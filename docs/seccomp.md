@@ -166,7 +166,11 @@ for, and a profile that sets `sdk_env` authorizes this exposure for that run alo
 `SANDBOX_DOCKER_SECCOMP` is the profile every run gets. `SANDBOX_DOCKER_SECCOMP_SDK` is
 the one a run gets instead when its grant sets `sdk_env`: `derived` makes it from the
 default; a path names a variant of your own (for a default that is not the shipped
-profile's shape, which the derivation refuses):
+profile's shape, which the derivation refuses). A profile file with a key given twice in
+one object, or with a key plimsoll's checks read (`defaultAction`, `architectures`,
+`syscalls`, `names` and the rest) in another letter case, is refused: docker reads such a
+key into its field anyway, keeping the last, so the checks would judge a profile other
+than the one docker applies:
 
 ```sh
 SANDBOX_PROVIDER=docker \

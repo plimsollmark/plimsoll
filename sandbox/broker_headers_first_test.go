@@ -61,7 +61,7 @@ func TestBrokerStreamedRefusalAtTheFirstPieceKeepsTheCharge(t *testing.T) {
 		RouteMaxRequestBytes: map[HostRoute]int64{jobs: 4 << 20}, // above the buffered limit: passed through
 		RouteMaxCalls:        map[HostRoute]int{jobs: 1},
 	}
-	core, err := newBrokerSession(g, "tok", nil) // the production transport
+	core, err := newBrokerSession(g, "tok-12345", nil) // the production transport
 	if err != nil {
 		t.Fatal(err)
 	}

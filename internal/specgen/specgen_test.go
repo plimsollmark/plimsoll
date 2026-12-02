@@ -426,6 +426,11 @@ func TestGenerateErrors(t *testing.T) {
 		want string
 	}{
 		{"bad json", `{`, "invalid JSON"},
+		// encoding/json would take "GET" as get, an operation OpenAPI does not define, and
+		// keep the later of two path items with one name.
+		{"a method key in capitals", `{"openapi":"3.1.0","paths":{"/x":{"GET":{"operationId":"g"}}}}`, `key "GET" is not spelled as the field "get"`},
+		{"a path twice", `{"openapi":"3.1.0","paths":{"/x":{"get":{"operationId":"g"}},"/x":{"put":{"operationId":"p"}}}}`, `key "/x" appears twice`},
+		{"a fold in an operation", `{"openapi":"3.1.0","paths":{"/x":{"get":{"operationId":"g","operationID":"h"}}}}`, `key "operationID" repeats`},
 		{"wrong version", `{"openapi":"2.0","paths":{"/x":{"get":{"operationId":"x"}}}}`, "unsupported openapi version"},
 		{"no paths", `{"openapi":"3.1.0","paths":{}}`, "no paths"},
 		{"missing operationId", `{"openapi":"3.1.0","paths":{"/x":{"get":{}}}}`, "no operationId"},

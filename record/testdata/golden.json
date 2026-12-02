@@ -376,6 +376,53 @@
       "sha256": "241fb5a23a8185617be96ae7677bde1c42fd8357686aa61912e411b94fbed880"
     },
     {
+      "name": "files join request",
+      "kind": "session",
+      "request": {
+        "protocol": 9,
+        "minimumIsolation": "container",
+        "timeoutMs": 30000,
+        "sessionId": "00112233445566778899aabbccddeeff",
+        "files": {
+          "scope": "FILES_SCOPE_WORK",
+          "join": {
+            "path": "b3V0L2NhZukKbGlzdC50eHQ=",
+            "pieces": [
+              "LnctMS4w",
+              "Y2Fm6QpsaXN0LnR4dA==",
+              "LnctMS4y"
+            ],
+            "mode": "FILES_WRITE_MODE_REPLACE",
+            "makeParents": true,
+            "sha256": "fz5DvXswquImssb5GtK3GT/TRpEIBpMPQiGcpCwL3Os="
+          }
+        }
+      },
+      "sha256": "95854842fb2d686842d5d575feaa4b0f7f9a2171a59566680053aafe3a10d86b"
+    },
+    {
+      "name": "files join request, create only, one piece",
+      "kind": "session",
+      "request": {
+        "protocol": 9,
+        "minimumIsolation": "container",
+        "timeoutMs": 30000,
+        "sessionId": "00112233445566778899aabbccddeeff",
+        "files": {
+          "scope": "FILES_SCOPE_SANDBOX",
+          "join": {
+            "path": "L3RtcC9uZXcuYmlu",
+            "pieces": [
+              "L3RtcC8udy0yLjA="
+            ],
+            "mode": "FILES_WRITE_MODE_CREATE_ONLY",
+            "sha256": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+          }
+        }
+      },
+      "sha256": "dedad6eac260f6a3d75e510764c4365855059e1d24522240a551a170dda74e2d"
+    },
+    {
       "name": "files request stating protocol 8",
       "kind": "session",
       "request": {
@@ -717,6 +764,36 @@
         }
       },
       "sha256": "20368c5af14adc86b65f49bb1fc63a67b3f1a0b33b501f5e7d1572456bdd80db"
+    },
+    {
+      "name": "files join result",
+      "recordVersion": 6,
+      "response": {
+        "sandbox": "docker",
+        "isolation": "kernel",
+        "durationMs": "12",
+        "files": {
+          "outcome": "PROJECT_OUTCOME_COMPLETED",
+          "join": {
+            "written": "9437195"
+          }
+        }
+      },
+      "sha256": "5b9ac58e5fa01990af54726547202c06d0e234c76cebde8b12f1546de073d563"
+    },
+    {
+      "name": "files join result, pieces changed",
+      "recordVersion": 6,
+      "response": {
+        "sandbox": "docker",
+        "isolation": "kernel",
+        "durationMs": "12",
+        "files": {
+          "outcome": "PROJECT_OUTCOME_COMPLETED",
+          "error": "FILES_ERROR_CHANGED"
+        }
+      },
+      "sha256": "7465b47b3b466a9d2712f1a49f509ec21def11b03c275c48624d16d080140c81"
     },
     {
       "name": "files error result",

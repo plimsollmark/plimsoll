@@ -283,6 +283,15 @@ function filesRequest(e: Encoder, f: WireFilesRun): void {
     e.bytes("from_path", b64(f.rename.fromPath));
     e.bytes("to_path", b64(f.rename.toPath));
     e.bool("replace", f.rename.replace ?? false);
+  } else if (f.join) {
+    e.str("op", "join");
+    e.bytes("path", b64(f.join.path));
+    const pieces = f.join.pieces ?? [];
+    e.int("pieces", pieces.length);
+    for (const x of pieces) e.bytes("piece", b64(x));
+    e.int("write_mode", enumNumber(FILES_WRITE_MODES, f.join.mode, "mode"));
+    e.bool("make_parents", f.join.makeParents ?? false);
+    e.bytes("sha256", b64(f.join.sha256));
   } else {
     e.str("op", "");
   }
@@ -292,7 +301,7 @@ function filesRequest(e: Encoder, f: WireFilesRun): void {
 export type FilesAnswerValues =
   | { op: "stat"; type: number; size: bigint; mode: number }
   | { op: "read"; content: Buffer; sizeAtOpen: bigint }
-  | { op: "write"; written: bigint }
+  | { op: "write" | "join"; written: bigint }
   | { op: "list"; entries: { path: Buffer; type: number; size: bigint }[]; more: boolean }
   | { op: "read_many"; items: { error: number; errno: string; content: Buffer; sizeAtOpen: bigint }[]; more: boolean }
   | { op: "make_dir" | "remove" | "rename" };
@@ -391,6 +400,7 @@ export function decodeFilesResult(f: WireFilesResult): FilesResultValues {
   } else if (f.makeDir) answer = { op: "make_dir" };
   else if (f.remove) answer = { op: "remove" };
   else if (f.rename) answer = { op: "rename" };
+  else if (f.join) answer = { op: "join", written: filesInt(f.join.written, "written", UINT64) };
   return { outcome: wireEnum(OUTCOMES, f.outcome, "outcome"), error: wireEnum(FILES_ERRORS, f.error, "error"), errno: wireStr(f.errno, "errno"), answer };
 }
 
@@ -416,7 +426,8 @@ function filesResult(e: Encoder, f: WireFilesResult): void {
       e.int("size_at_open", a.sizeAtOpen);
       break;
     case "write":
-      e.str("op", "write");
+    case "join":
+      e.str("op", a.op);
       e.int("written", a.written);
       break;
     case "list":
@@ -822,7 +833,7 @@ export function checkRecord(
 /** A FilesRun's operations and a FilesResult's answers, by their JSON names and their words. */
 const FILES_OPS = [
   ["stat", "stat"], ["read", "read"], ["write", "write"], ["list", "list"], ["readMany", "read_many"],
-  ["makeDir", "make_dir"], ["remove", "remove"], ["rename", "rename"],
+  ["makeDir", "make_dir"], ["remove", "remove"], ["rename", "rename"], ["join", "join"],
 ] as const;
 
 /** The word of the operation a file call's request (FilesRun) asks, "" for none. */

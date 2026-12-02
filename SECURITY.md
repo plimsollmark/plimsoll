@@ -82,7 +82,8 @@ project's full local check), and the isolation evidence each run reports.
 
 Report privately through GitHub Security Advisories:
 **Security → Report a vulnerability** on this repository. That keeps the report
-private until a fix exists.
+private until a fix exists. If you cannot use GitHub, email
+plimsoll-security@lattice-sys.com.
 
 Please do not open a public issue for a vulnerability.
 

@@ -22,7 +22,7 @@ func jobsAPI(t *testing.T) (string, *atomic.Int64) {
 }
 
 func cappedGrant(base string, caps map[HostRoute]int, allow ...HostRoute) *HostAPIGrant {
-	return &HostAPIGrant{BaseURL: base, Allow: allow, RouteMaxCalls: caps, Minter: StaticToken("t"), AllowInSessions: true}
+	return &HostAPIGrant{BaseURL: base, Allow: allow, RouteMaxCalls: caps, Minter: StaticToken("test-token"), AllowInSessions: true}
 }
 
 // calls makes n POSTs to target through a fresh broker core for grant, as one granted

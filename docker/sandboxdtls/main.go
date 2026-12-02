@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command plimsoll-sandboxd-tls is the agent-sandbox image's entrypoint
 // (docker/agentsandbox.Dockerfile): it puts TLS in front of sandboxd, the runtime daemon
 // of Kubernetes agent-sandbox, which serves none (its v1.0.7 user guide: "sandboxd does

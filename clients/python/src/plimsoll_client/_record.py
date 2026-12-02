@@ -204,6 +204,7 @@ def _files_request(e: _Encoder, f: Msg) -> None:
     e.int("scope", f.get_enum("scope", FILES_SCOPES))
     stat, read, write, listing = f.get_msg("stat"), f.get_msg("read"), f.get_msg("write"), f.get_msg("list")
     read_many, make_dir, remove, rename = f.get_msg("readMany"), f.get_msg("makeDir"), f.get_msg("remove"), f.get_msg("rename")
+    join = f.get_msg("join")
     if stat is not None:
         e.str("op", "stat")
         e.bytes("path", stat.get_bytes("path"))
@@ -246,6 +247,16 @@ def _files_request(e: _Encoder, f: Msg) -> None:
         e.bytes("from_path", rename.get_bytes("fromPath"))
         e.bytes("to_path", rename.get_bytes("toPath"))
         e.bool("replace", rename.get_bool("replace"))
+    elif join is not None:
+        e.str("op", "join")
+        e.bytes("path", join.get_bytes("path"))
+        pieces = join.get_bytes_list("pieces")
+        e.int("pieces", len(pieces))
+        for p in pieces:
+            e.bytes("piece", p)
+        e.int("write_mode", join.get_enum("mode", FILES_WRITE_MODES))
+        e.bool("make_parents", join.get_bool("makeParents"))
+        e.bytes("sha256", join.get_bytes("sha256"))
     else:
         e.str("op", "")
 
@@ -331,7 +342,7 @@ def _files_result(e: _Encoder, f: Msg) -> None:
     e.int("error", f.get_enum("error", FILES_ERRORS))
     e.str("errno", f.get_str("errno"))
     stat, read, write, listing = f.get_msg("stat"), f.get_msg("read"), f.get_msg("write"), f.get_msg("list")
-    read_many = f.get_msg("readMany")
+    read_many, join = f.get_msg("readMany"), f.get_msg("join")
     if stat is not None:
         e.str("op", "stat")
         e.int("type", stat.get_enum("type", FILES_ENTRY_TYPES))
@@ -369,6 +380,9 @@ def _files_result(e: _Encoder, f: Msg) -> None:
         e.str("op", "remove")
     elif f.has("rename"):
         e.str("op", "rename")
+    elif join is not None:
+        e.str("op", "join")
+        e.int("written", join.get_int("written", UINT64))
     else:
         e.str("op", "")
 
@@ -494,7 +508,7 @@ def files_answers(f: Msg) -> Tuple[str, ...]:
 # A FilesRun's operations and a FilesResult's answers, by their JSON names and their words
 # (the oneof members of each carry the same names).
 _FILES_OPS = (("stat", "stat"), ("read", "read"), ("write", "write"), ("list", "list"), ("readMany", "read_many"),
-              ("makeDir", "make_dir"), ("remove", "remove"), ("rename", "rename"))
+              ("makeDir", "make_dir"), ("remove", "remove"), ("rename", "rename"), ("join", "join"))
 
 
 _COMPLETED = OUTCOMES["PROJECT_OUTCOME_COMPLETED"]

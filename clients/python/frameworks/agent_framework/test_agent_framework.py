@@ -51,7 +51,7 @@ from plimsoll_client.execution import CodeExecutor
 from plimsoll_client.types import Artifact, ProjectResult, RunRecord, SessionSummary, StepResult
 from plimsoll_client.workspace import STATE_DIR, WorkspaceCallError
 
-CMD = STATE_DIR + "/cmd"
+CMD = STATE_DIR + ".cmd"  # beside the state folder (release-139)
 # Seconds a canceled call may take to end: a cut is a thread waking, milliseconds.
 PROMPT = 1.0
 

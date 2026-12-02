@@ -127,6 +127,9 @@ await t.runCell({ language: "python", code: "x" }); // the same interpreter
   session was opened with `keepNoAnswer: true`), checked against the record. A checkpoint
   saved while recovering carries the state (`recoveringRequestSha256`), so the worker that
   attaches from it is recovering too, knowing the lost call by its request digest alone.
+  Attached from such a checkpoint across a later lost call (one a Python worker's adapter
+  sent while recovering), the session still recovers from the call the checkpoint names,
+  and `session.lostWhileRecovering` holds the later call's checked record.
 - **The limit:** with no store, this client can name a lost call only when the answer was
   lost in the same process. A process that died mid-call leaves a gap the next one cannot
   explain unless your application recorded the call's request digest before sending.
@@ -303,7 +306,10 @@ a close would not help.
 Each tool answer also includes `isolation` and `recordSha256`. The client checks
 the run record before returning, then gives the tool the checked record's SHA-256.
 The digest names that record; it is not a signature or a proof that the guest
-computed honestly.
+computed honestly. What plimsoll states (`language`, `exitCode`, `timedOut`, `truncated`,
+`stateKept`, `filesPersist`, the fresh flags, `isolation`, `recordSha256`) comes before
+`stdout` and `stderr` in the answer, so a framework that shows the model only the start of
+a long answer still shows it.
 
 The model sees only a run record's digest (`recordSha256`). The record itself, checked by
 the client, goes to `onRecord(record, key)`, once for every call that ran: an answered call's,

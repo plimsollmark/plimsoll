@@ -130,7 +130,7 @@ func overrideGrant() *HostAPIGrant {
 func TestBrokerOverrideStandInNeverActsOnAnOverride(t *testing.T) {
 	t.Parallel()
 	standIn := &overrideStandIn{}
-	core, err := newBrokerSession(overrideGrant(), "tok", standIn)
+	core, err := newBrokerSession(overrideGrant(), "tok-12345", standIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestBrokerOverrideStandInNeverActsOnAnOverride(t *testing.T) {
 func TestBrokerOverrideStreamedBodyNeverArrivesWhole(t *testing.T) {
 	t.Parallel()
 	standIn := &overrideStandIn{}
-	core, err := newBrokerSession(overrideGrant(), "tok", standIn)
+	core, err := newBrokerSession(overrideGrant(), "tok-12345", standIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestBrokerOverrideRefusalKeepsTheChargeOnceABodyByteWent(t *testing.T) {
 	upload := HostRoute{Method: "POST", Path: "/v1/items/*/attachments"}
 	g.RouteMaxCalls = map[HostRoute]int{commentsRoute: 1, upload: 1}
 	standIn := &overrideStandIn{}
-	core, err := newBrokerSession(g, "tok", standIn)
+	core, err := newBrokerSession(g, "tok-12345", standIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestBrokerOverrideRefusalKeepsTheChargeOnceABodyByteWent(t *testing.T) {
 		g := overrideGrant()
 		g.RouteMaxCalls = map[HostRoute]int{upload: 1}
 		api := &decodingStandIn{}
-		core, err := newBrokerSession(g, "tok", api)
+		core, err := newBrokerSession(g, "tok-12345", api)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,7 +406,7 @@ func (s *decodingStandIn) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestBrokerForwardsFormAndUploadBodiesUnread(t *testing.T) {
 	t.Parallel()
 	standIn := &overrideStandIn{}
-	core, err := newBrokerSession(overrideGrant(), "tok", standIn)
+	core, err := newBrokerSession(overrideGrant(), "tok-12345", standIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +574,7 @@ func jsonKeyCases() []struct {
 func TestJSONKeyThatIsNotPlainIsRefused(t *testing.T) {
 	t.Parallel()
 	standIn := &overrideStandIn{}
-	core, err := newBrokerSession(overrideGrant(), "tok", standIn)
+	core, err := newBrokerSession(overrideGrant(), "tok-12345", standIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +627,7 @@ func TestBrokerRefusesUTF16JSONStreamed(t *testing.T) {
 	upload := HostRoute{Method: "POST", Path: "/v1/items/*/attachments"}
 	g.RouteContentTypes[upload] = append(g.RouteContentTypes[upload], "application/vnd.api+json")
 	standIn := &overrideStandIn{}
-	core, err := newBrokerSession(g, "tok", standIn)
+	core, err := newBrokerSession(g, "tok-12345", standIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -826,7 +826,7 @@ func TestStreamedScannerRefusesWhatIsNotJSON(t *testing.T) {
 	}
 
 	standIn := &overrideStandIn{}
-	core, err := newBrokerSession(overrideGrant(), "tok", standIn)
+	core, err := newBrokerSession(overrideGrant(), "tok-12345", standIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1014,7 +1014,7 @@ func brokerProxyChild(t *testing.T) {
 	// 192.0.2.1 is TEST-NET-1 (RFC 5737): never routed, and not loopback, so Go would
 	// send a call for it through an environment proxy. Without one the dial waits until
 	// the call's context ends.
-	core, err := newBrokerSession(&HostAPIGrant{BaseURL: "https://192.0.2.1", Allow: []HostRoute{{Method: "GET", Path: "/v1/x"}}}, "tok", nil)
+	core, err := newBrokerSession(&HostAPIGrant{BaseURL: "https://192.0.2.1", Allow: []HostRoute{{Method: "GET", Path: "/v1/x"}}}, "tok-12345", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

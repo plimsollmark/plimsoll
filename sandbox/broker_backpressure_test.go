@@ -69,7 +69,7 @@ func TestBrokerHealthProbeClosesBreakerOnRecovery(t *testing.T) {
 		BaseURL:     "https://api.internal",
 		Allow:       []HostRoute{{Method: "GET", Path: "/work"}},
 		HealthCheck: &HostRoute{Method: "GET", Path: "/health"},
-	}, "tok", brokerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	}, "tok-12345", brokerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/health":
 			healthHits++
@@ -122,7 +122,7 @@ func TestBrokerHealthProbeKeepsSheddingWhileDegraded(t *testing.T) {
 		BaseURL:     "https://api.internal",
 		Allow:       []HostRoute{{Method: "GET", Path: "/work"}},
 		HealthCheck: &HostRoute{Method: "GET", Path: "/health"},
-	}, "tok", brokerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	}, "tok-12345", brokerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/health" {
 			healthHits++
 			return jsonResp(http.StatusServiceUnavailable, "", `{"ok":false}`), nil
@@ -146,6 +146,49 @@ func TestBrokerHealthProbeKeepsSheddingWhileDegraded(t *testing.T) {
 	}
 	if trace := core.traceSnapshot(); trace == nil || trace.Shed != 1 {
 		t.Fatalf("trace = %+v, want one shed", trace)
+	}
+}
+
+// TestBrokerHealthCheckCutByTheGrantsEndSaysTheGrantEnded: the call picked to check the
+// API's health is out on that check when the run's grant ends. It is told what a call
+// that arrives after the end is told, and it is counted as refused, not as shed: the
+// check was cut, and said nothing of the API.
+func TestBrokerHealthCheckCutByTheGrantsEndSaysTheGrantEnded(t *testing.T) {
+	t.Parallel()
+	checking := make(chan struct{})
+	core, err := newBrokerSession(&HostAPIGrant{
+		BaseURL:     "https://api.internal",
+		Allow:       []HostRoute{{Method: "GET", Path: "/work"}},
+		HealthCheck: &HostRoute{Method: "GET", Path: "/health"},
+	}, "tok-12345", brokerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/health" {
+			close(checking)
+			<-req.Context().Done() // a health route that has not answered when the run ends
+			return nil, req.Context().Err()
+		}
+		return jsonResp(http.StatusServiceUnavailable, "20", `{"error":"overloaded"}`), nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	if got := core.Call(context.Background(), brokerCall{Method: "GET", RawTarget: "/work"}); got.Status != http.StatusServiceUnavailable {
+		t.Fatalf("first call status=%d, want the forwarded 503", got.Status)
+	}
+	answer := make(chan brokerResponse, 1)
+	go func() { answer <- core.Call(context.Background(), brokerCall{Method: "GET", RawTarget: "/work"}) }()
+	select {
+	case <-checking:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no health check was sent")
+	}
+	core.End()
+	got := <-answer
+	if got.Status != http.StatusServiceUnavailable || strings.TrimSpace(string(got.Body)) != errGrantEnded {
+		t.Fatalf("the call whose health check the run's end cut got %d %q, want 503 %q", got.Status, got.Body, errGrantEnded)
+	}
+	if trace := core.traceSnapshot(); trace.Shed != 0 || trace.Denied != 1 {
+		t.Fatalf("trace = %+v, want the call counted as refused and none as shed", trace)
 	}
 }
 
@@ -199,7 +242,7 @@ func TestBrokerDoesNotProbeAfterRateLimit(t *testing.T) {
 		BaseURL:     "https://api.internal",
 		Allow:       []HostRoute{{Method: "GET", Path: "/work"}},
 		HealthCheck: &HostRoute{Method: "GET", Path: "/health"},
-	}, "tok", brokerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	}, "tok-12345", brokerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/health" {
 			healthHits++
 			return jsonResp(http.StatusOK, "", `{"ok":true}`), nil // the service is fine

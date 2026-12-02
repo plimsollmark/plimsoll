@@ -29,7 +29,6 @@ the run was dispatched, the outcome; never the code or its output):
 
 from __future__ import annotations
 
-import json
 from typing import Any, List, Literal, Optional, Sequence, Type
 
 try:
@@ -130,7 +129,7 @@ class PlimsollCodeTool(BaseTool):
         answer = ct.run(self._executor, self._languages, self._max_output_chars, code, language, input_files,
                         trace_id=ls.trace_id(run_id))
         ls.label_run(answer, run_id)
-        return json.dumps(answer)
+        return ct.answer_json(answer)
 
     async def _arun(
         self,
@@ -145,4 +144,4 @@ class PlimsollCodeTool(BaseTool):
         # Here, not in the worker thread: this coroutine runs in the tool call's context,
         # where the tool call's LangSmith run is the active one.
         ls.label_run(answer, run_id)
-        return json.dumps(answer)
+        return ct.answer_json(answer)

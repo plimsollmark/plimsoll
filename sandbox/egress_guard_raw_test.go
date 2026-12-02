@@ -30,7 +30,7 @@ func TestEgressGuardRawRouteCarriesAStandardClientsRequest(t *testing.T) {
 	}))
 	defer upstream.Close()
 	reg := &guardRegistry{}
-	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "POST", Path: "/v1/messages"}}, Minter: StaticToken("minted"), PassHeaders: []string{"anthropic-version"}}
+	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "POST", Path: "/v1/messages"}}, Minter: StaticToken("minted-token"), PassHeaders: []string{"anthropic-version"}}
 	token, _, cleanup, err := reg.open(context.Background(), grant, 0, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestEgressGuardRawRouteCarriesAStandardClientsRequest(t *testing.T) {
 		if seenPath != "/v1/messages" || seenBody != `{"model":"x"}` {
 			t.Errorf("%s: upstream saw %s %q", target, seenPath, seenBody)
 		}
-		if got := seen.Get("Authorization"); got != "Bearer minted" {
+		if got := seen.Get("Authorization"); got != "Bearer minted-token" {
 			t.Errorf("%s: Authorization = %q", target, got)
 		}
 		if got := seen.Get("anthropic-version"); got != "2026-10-21" {

@@ -33,7 +33,7 @@ func TestDockerBrokerEnforcesPerRunCallBudget(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	b, err := startDockerBroker(&HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/ping"}}}, "tok")
+	b, err := startDockerBroker(&HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/ping"}}}, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestBrokerHonoursAGrantsOwnCallBudget(t *testing.T) {
 		BaseURL:  upstream.URL,
 		Allow:    []HostRoute{{Method: "GET", Path: "/ping"}},
 		MaxCalls: budget,
-	}, "tok")
+	}, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestGrantCallBudgetBounds(t *testing.T) {
 		g := &HostAPIGrant{
 			BaseURL:  "https://api.internal",
 			Allow:    []HostRoute{{Method: "GET", Path: "/v1/ping"}},
-			Minter:   StaticToken("tok"),
+			Minter:   StaticToken("tok-12345"),
 			MaxCalls: max,
 		}
 		return g.Validate()

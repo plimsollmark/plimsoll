@@ -108,12 +108,13 @@ export function executeCodeInput(languages: ToolLanguages = DEFAULT_LANGUAGES, g
 /** The tool's input after the schema applied its default language. */
 export type ExecuteCodeToolInput = z.output<ReturnType<typeof executeCodeInput>>;
 
+// In the order ExecuteCodeOutput states, the code's output last: zod returns a parsed object's
+// keys in its shape's order, so in a framework that validates answers with this schema (Mastra
+// does), this order, not the object's, is the one the model reads.
 export const executeCodeOutput = z.object({
   language: z.string(),
   exitCode: z.number(),
   timedOut: z.boolean(),
-  stdout: z.string(),
-  stderr: z.string(),
   truncated: z.boolean(),
   stateKept: z.boolean(),
   freshInterpreter: z.literal(true).optional(),
@@ -122,4 +123,6 @@ export const executeCodeOutput = z.object({
   isolation: z.string(),
   isolationQualification: z.string().optional(),
   recordSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  stdout: z.string(),
+  stderr: z.string(),
 });

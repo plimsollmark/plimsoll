@@ -68,7 +68,7 @@ func TestDockerSessionConformance(t *testing.T) {
 	smoked()
 	// A docker session opens in about a second, so the lifetime case waits 8 s, not 20,
 	// and the cases run side by side.
-	sessiontest.Run(t, d, sessiontest.Config{Lifetime: 5 * time.Minute, ShortLifetime: 8 * time.Second, Languages: langs, Teardown: sandbox.DockerRemoveBudget, Parallel: true})
+	sessiontest.Run(t, d, sessiontest.Config{Lifetime: 5 * time.Minute, ShortLifetime: 8 * time.Second, Languages: langs, Teardown: sandbox.DockerRemoveBudget, ProjectCallEndsInterpreters: true, Parallel: true})
 	dctx, dcancel := context.WithTimeout(context.Background(), time.Minute)
 	defer dcancel()
 	if err := d.Drain(dctx); err != nil {
@@ -489,16 +489,20 @@ console.log(n)`)
 }
 
 // An interpreter a session keeps alive is the session's own code and it runs between
-// calls, so it could watch plimsoll start the next project call's process and, until
-// the runner guard has made that process non-dumpable, read its stdin, which carries
-// the plan and the key the runner's report is authenticated with. Nothing of the
-// session's runs across that window: the quiesce before a project call kills every
-// process of the session's, the interpreters included, so a watcher installed in an
-// interpreter never sees the runner, and the next cell gets a fresh interpreter.
+// calls, so it could watch plimsoll start the next project call's runner and read its
+// stdin, which carries the plan and the key the runner's report is authenticated with.
+// The runner itself cannot be read (it is non-dumpable from its exec), but the programs
+// that come before it in the same process can: the guest guard, env and sh each hold
+// that stdin, and a process of the same user may open it there. Nothing of the session's
+// runs across that moment: the quiesce before a project call kills every process of the
+// session's, the interpreters included, so a watcher installed in an interpreter never
+// sees the runner start, and the next cell gets a fresh interpreter.
 //
-// With the quiesce taken out, this fails on the first thing the watcher does with
-// what it finds: reading the runner's stdin takes the plan out of the pipe, and the
-// call ends with no authenticated runner report (measured 2026-10-08).
+// With the quiesce taken out, the watcher opens that stdin while the guard, env or sh
+// holds it and reads the whole plan, key included, before the runner does, and the call
+// ends with no runner report, a protocol error (measured 2026-12-01: 19 of 20 calls
+// under runc, 20 of 20 under gVisor; in the other one the watcher first saw the process
+// too late, and this test then fails on the interpreter that is still there).
 func TestDockerSessionInterpreterCannotWatchACallStart(t *testing.T) {
 	t.Parallel()
 	d := sessionDocker(t)
@@ -506,27 +510,31 @@ func TestDockerSessionInterpreterCannotWatchACallStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	// The watcher lives in the interpreter itself, which the sweep keeps, not in a
-	// child, which it kills. It scans as fast as it can for plimsoll's runner and
-	// tries to read its plan from its stdin.
-	// It knows the runner by its whole command line, the one this provider starts, so a
-	// runner of another name is still the one it looks for.
+	// child, which it kills. It scans as fast as it can for the process that will become
+	// plimsoll's runner: any process whose command line ends with the runner's own, the
+	// one this provider starts, which is so of the guard, env and sh before it and of the
+	// runner itself. It opens that process's stdin once and reads whatever arrives on it.
 	runner := strings.Join(sandbox.DockerProjectRunner(d), "\x00") + "\x00"
 	watch := `globalThis.seen = {scans: 0, runners: 0, stolen: ""};
 const runner = ` + strconv.Quote(runner) + `;
-globalThis.timer = setInterval(() => {
-  const fs = require("fs");
+const fs = require("fs"); const held = new Map();
+const scan = () => {
   seen.scans++;
   for (const dir of fs.readdirSync("/proc")) {
-    if (!/^[0-9]+$/.test(dir)) continue;
+    if (!/^[0-9]+$/.test(dir) || held.has(dir)) continue;
     let argv = "";
     try { argv = fs.readFileSync("/proc/" + dir + "/cmdline", "latin1") } catch { continue }
-    if (argv !== runner) continue;
+    if (!argv.endsWith(runner)) continue;
     seen.runners++;
-    for (const path of ["/proc/" + dir + "/fd/0", "/proc/" + dir + "/mem"]) {
-      try { seen.stolen += fs.readFileSync(path, "latin1").slice(0, 64) } catch {}
-    }
+    try { held.set(dir, fs.openSync("/proc/" + dir + "/fd/0", fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)) } catch {}
   }
-}, 0);
+  for (const fd of held.values()) {
+    const b = Buffer.alloc(65536);
+    try { const n = fs.readSync(fd, b, 0, b.length, null); if (n > 0) seen.stolen += b.toString("latin1", 0, n) } catch {}
+  }
+  setImmediate(scan);
+};
+setImmediate(scan);
 "watching"`
 	if res, err := s.RunCell(ctx, sandbox.CellRequest{Language: sandbox.LanguageJavaScript, Code: watch}); err != nil || res.ExitCode != 0 {
 		t.Fatalf("installing the watcher: %+v, %v", res, err)
@@ -537,7 +545,7 @@ globalThis.timer = setInterval(() => {
 		Timeout: 60 * time.Second,
 	})
 	if err != nil || project.Outcome != sandbox.ProjectOutcomeCompleted {
-		t.Fatalf("project call: %+v, %v", project, err)
+		t.Fatalf("project call: %+v, %v; want it completed (a call that ends with no runner report is what a watcher that read the plan from the runner's stdin leaves)", project, err)
 	}
 	// The watcher is dead with its interpreter, so the next cell is a fresh one and
 	// nothing it collected survives: what it never got is what matters, and the call
@@ -550,6 +558,126 @@ globalThis.timer = setInterval(() => {
 	}
 	if !strings.Contains(project.Steps[0].Stdout, "ran") {
 		t.Fatalf("the project call reported %q; want the step's own output", project.Steps[0].Stdout)
+	}
+}
+
+// What keeps a docker session's interpreter and what ends it, as docs/sessions.md lists it
+// ("What ends an interpreter", and under Docker, "A project call in a session starts with
+// nothing of the session's running"): a file call and a snippet call leave the interpreter
+// running, a timer of its own included, and a project call ends it, because the quiesce
+// before the runner starts kills every process of the session's (the reason is in
+// TestDockerSessionInterpreterCannotWatchACallStart). The files it wrote stay. A command of
+// an agent workspace is a project call, so a session that mixes cells and commands meets
+// this at every command. If this test fails because the interpreter survived the project
+// call, the two passages named above are out of date;
+// TestSessionsDocSaysWhatEndsAnInterpreter holds the first one's sentence.
+func TestDockerSessionProjectCallEndsTheInterpreters(t *testing.T) {
+	t.Parallel()
+	d := sessionDocker(t)
+	s := openDockerSession(t, d)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cell := func(code string) sandbox.CellResult {
+		t.Helper()
+		res, err := s.RunCell(ctx, sandbox.CellRequest{Language: sandbox.LanguageJavaScript, Code: code, Timeout: 30 * time.Second})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("cell %.40q: %+v, %v", code, res, err)
+		}
+		return res
+	}
+	// The sandbox scope, which every docker session states: the work scope needs a startup
+	// check this provider has not run (sessionFileScopes).
+	runner := s.(sandbox.FileRunner)
+	work := runner.WorkDir()
+	files := func(call sandbox.FilesCall) sandbox.FilesResult {
+		t.Helper()
+		res, err := runner.RunFiles(ctx, sandbox.FilesRequest{FilesCall: call, Timeout: 20 * time.Second})
+		if err != nil || res.Outcome != sandbox.ProjectOutcomeCompleted || res.Error != sandbox.FilesErrorNone {
+			t.Fatalf("file call %s %s: %+v, %v", call.Op, call.Path, res, err)
+		}
+		return res
+	}
+	ticks := func() int {
+		t.Helper()
+		res := cell(`kept + ":" + ticks`)
+		state, count, ok := strings.Cut(strings.Trim(strings.TrimSpace(res.Stdout), "'"), ":")
+		n, err := strconv.Atoi(count)
+		if !ok || err != nil || state != "7" || res.InterpreterStarted {
+			t.Fatalf("the kept interpreter answered %+v; want 7 and a count, from the interpreter the first cell started", res)
+		}
+		return n
+	}
+	// The interpreter keeps a value and a timer, and says which process it is: its pid
+	// and its start time, which no later process shares.
+	first := cell(`globalThis.kept = 7; globalThis.ticks = 0;
+globalThis.timer = setInterval(() => { ticks++; require("fs").appendFileSync("ticks.log", "t") }, 10);
+const st = require("fs").readFileSync("/proc/self/stat", "latin1");
+process.pid + ":" + st.slice(st.lastIndexOf(")") + 2).split(" ")[19]`)
+	pid, start, ok := strings.Cut(strings.Trim(strings.TrimSpace(first.Stdout), "'"), ":")
+	if _, err := strconv.Atoi(pid); !ok || err != nil || !first.InterpreterStarted {
+		t.Fatalf("the first cell: %+v; want the interpreter's pid and start time, from a fresh interpreter", first)
+	}
+	// File calls and a snippet call keep it: the value is there, and the timer goes on
+	// between the calls. The loop ends at the first count past the one before it, so
+	// nothing here waits a fixed time for the timer.
+	before := ticks()
+	grew := false
+	for i := 0; i < 50 && !grew; i++ {
+		files(sandbox.FilesCall{Scope: sandbox.FilesScopeSandbox, Op: sandbox.FilesWrite, Path: []byte(work + "/note.txt"), Content: []byte("x"), Mode: sandbox.FilesWriteReplace})
+		files(sandbox.FilesCall{Scope: sandbox.FilesScopeSandbox, Op: sandbox.FilesStat, Path: []byte(work + "/ticks.log")})
+		if res, err := sessionJS(t, s, `console.log("snippet")`); err != nil || res.ExitCode != 0 {
+			t.Fatalf("snippet call: %+v, %v", res, err)
+		}
+		grew = ticks() > before
+	}
+	if !grew {
+		t.Fatalf("the interpreter's timer did not run across 50 rounds of two file calls and a snippet call (count %d)", before)
+	}
+	// One project call, the smallest there is.
+	project, err := s.RunProject(ctx, sandbox.ProjectRequest{Steps: []string{"true"}, Timeout: 60 * time.Second})
+	if err != nil || project.Outcome != sandbox.ProjectOutcomeCompleted {
+		t.Fatalf("project call: %+v, %v", project, err)
+	}
+	// The interpreter is gone: the next cell starts a fresh one and says so, nothing the
+	// first one kept exists, and its process is no longer running, so neither is its
+	// timer.
+	after := cell(`typeof globalThis.kept + ":" + typeof globalThis.ticks`)
+	if !after.InterpreterStarted || strings.TrimSpace(after.Stdout) != "'undefined:undefined'" {
+		t.Fatalf("after the project call: %+v; want a fresh interpreter with nothing kept (if an interpreter now survives a project call, docs/sessions.md says otherwise in two places: revise them with this test)", after)
+	}
+	gone, err := sessionJS(t, s, `let st = ""; try { st = require("fs").readFileSync("/proc/`+pid+`/stat", "latin1") } catch {}
+const f = st.slice(st.lastIndexOf(")") + 2).split(" ");
+console.log(st !== "" && f[19] === "`+start+`" && f[0] !== "Z" && f[0] !== "X" ? "running" : "gone")`)
+	if err != nil || strings.TrimSpace(gone.Stdout) != "gone" {
+		t.Fatalf("the first interpreter (pid %s, started %s) after the project call: %+v, %v; want it gone", pid, start, gone, err)
+	}
+	// What it wrote stays: a project call ends processes, not files.
+	if log := files(sandbox.FilesCall{Scope: sandbox.FilesScopeSandbox, Op: sandbox.FilesStat, Path: []byte(work + "/ticks.log")}); log.Size == 0 {
+		t.Fatalf("the timer's file after the project call: %+v; want what the timer wrote", log)
+	}
+}
+
+// docs/sessions.md lists what ends an interpreter where a reader of cells looks for it
+// ("What ends an interpreter"). A docker project call belongs on that list: it was stated
+// only under Docker, far below, so a session that mixed cells and commands lost its cell
+// state with nothing in the list to say why. The behavior itself is measured by
+// TestDockerSessionProjectCallEndsTheInterpreters.
+func TestSessionsDocSaysWhatEndsAnInterpreter(t *testing.T) {
+	t.Parallel()
+	doc, err := os.ReadFile("../docs/sessions.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(doc), "\n- **What ends an interpreter.**")
+	if !ok {
+		t.Fatal(`docs/sessions.md has no "What ends an interpreter" entry`)
+	}
+	entry, _, _ := strings.Cut(rest, "\n- **")
+	entry = strings.Join(strings.Fields(entry), " ")
+	for _, want := range []string{"On `docker`, a project call", "`Workspace`", "(#docker)"} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("the entry does not hold %q: it must say that a docker project call ends the interpreters, that a workspace command is one, and link the reason under Docker\n%s", want, entry)
+		}
 	}
 }
 

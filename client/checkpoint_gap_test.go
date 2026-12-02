@@ -270,3 +270,76 @@ func TestConcurrentCallsOnOneSessionEachStateTheHead(t *testing.T) {
 		t.Fatalf("%d calls ran, want %d", d.ProviderCalls(), cap(errs))
 	}
 }
+
+// recoveringAcrossLostCall builds the record a worker leaves when a call it sent while
+// recovering lost its answer too (release-135): a checkpoint saved while recovering from
+// the first lost call, and the later lost call after it. Only the Python client's adapters
+// send while recovering, so the later call is sent here by a worker that resolved first;
+// the checkpoint is the one saved before it, still naming the first lost call. It returns
+// that checkpoint, the first lost call's digest and the later one's.
+func recoveringAcrossLostCall(t *testing.T, url string) (Checkpoint, string, string) {
+	t.Helper()
+	ctx := context.Background()
+	_, cp, first := lostCallSession(t, url, sandbox.IsolationUnknown)
+	b, err := reattachRemote(t, url).AttachSession(ctx, cp, AttachOptions{LostRequestSHA256: first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := b.Checkpoint()
+	if err != nil || saved.RecoveringRequestSHA256 != first {
+		t.Fatalf("the checkpoint saved while recovering: %+v, %v", saved, err)
+	}
+	b.ResolveLostCall()
+	if _, err := b.RunCell(NewTraceContext(ctx, clientsuite.DropAnswerTrace), cell("z = 3")); err == nil {
+		t.Fatal("a dropped answer arrived")
+	}
+	later := b.LostRequestSHA256()
+	if later == "" || later == first {
+		t.Fatalf("the later lost call %q", later)
+	}
+	return saved, first, later
+}
+
+// A worker that takes over from a checkpoint saved while recovering, across a later call
+// whose answer was lost too, keeps recovering from the first lost call (the one that may
+// have changed files), as the checkpoint says, and keeps the later call's record on a
+// field of its own; the head follows the later call, and the checkpoint it saves still
+// names the first (release-135; the shared case attach/recovering-across-lost-call).
+func TestARecoveringCheckpointKeepsItsLostCallAcrossALaterOne(t *testing.T) {
+	d := clientsuite.ServeReattach(t)
+	ctx := context.Background()
+	saved, first, later := recoveringAcrossLostCall(t, d.URL)
+	c, err := reattachRemote(t, d.URL).AttachSession(ctx, saved, AttachOptions{LostRequestSHA256: later})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lc := c.LostCall(); lc == nil || lc.RequestSHA256 != first || lc.Record != nil || lc.Answer != nil {
+		t.Fatalf("the worker recovers from %+v, not the first lost call %s", lc, first[:12])
+	}
+	lw := c.LostWhileRecovering()
+	if lw == nil || lw.RequestSHA256 != later || lw.Sequence != saved.Calls+1 || lw.PreviousSHA256 != saved.LastRecordSHA256 {
+		t.Fatalf("the later lost call's record %+v", lw)
+	}
+	cp, err := c.Checkpoint()
+	if err != nil || cp.RecoveringRequestSHA256 != first || cp.Calls != saved.Calls+1 || cp.LastRecordSHA256 != lw.SHA256 {
+		t.Fatalf("the checkpoint after the takeover: %+v, %v", cp, err)
+	}
+	ran := d.ProviderCalls()
+	if _, err := c.RunCell(ctx, cell("w = 0")); !errors.Is(err, ErrRecovering) || d.ProviderCalls() != ran {
+		t.Fatalf("a call while recovering: %v", err)
+	}
+	c.ResolveLostCall()
+	if c.LostWhileRecovering() == nil {
+		t.Fatal("resolving dropped the later lost call's record")
+	}
+	r, err := c.RunCell(ctx, cell("w = 4"))
+	if err != nil || r.Record.PreviousSHA256 != lw.SHA256 {
+		t.Fatalf("the call after the resolve: %v", err)
+	}
+	// An attach across one lost call, not from a recovering checkpoint, holds no later one.
+	_, gapCp, lost := lostCallSession(t, d.URL, sandbox.IsolationUnknown)
+	e, err := reattachRemote(t, d.URL).AttachSession(ctx, gapCp, AttachOptions{LostRequestSHA256: lost})
+	if err != nil || e.LostWhileRecovering() != nil || e.LostCall() == nil || e.LostCall().Record == nil {
+		t.Fatalf("an attach across one lost call: %v", err)
+	}
+}

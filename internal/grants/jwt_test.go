@@ -63,9 +63,9 @@ func TestJWTMinterClaims(t *testing.T) {
 		t.Errorf("nbf missing: %v", c["nbf"])
 	}
 	exp, _ := c["exp"].(float64)
-	iat, _ := c["iat"].(float64)
 	// Lifetime is bounded by the run budget (30s) + 5s grace, NOT the 60s configured.
-	if d := exp - iat; d < 30 || d > 40 {
+	// It is measured from now: iat is stated earlier by the clock allowance.
+	if d := exp - float64(time.Now().Unix()); d < 30 || d > 40 {
 		t.Errorf("lifetime = %v s, want ~35 (run budget + grace)", d)
 	}
 	if tok.ExpiresAt.IsZero() {
@@ -177,5 +177,55 @@ func TestLoadRejectsJWTMissingAudience(t *testing.T) {
 	p := writeGrants(t, `{"profiles":{"p":{"base_url":"https://x","allow":["GET /a"],"allowed_callers":["test"],"token":{"type":"jwt","secret_env":"PL_SECRET"}}}}`)
 	if _, err := Load(p); err == nil {
 		t.Fatal("expected error for a jwt token with no audience")
+	}
+}
+
+// TestJWTMinterAllowsForAVerifierWhoseClockIsBehind: nbf and iat are stated
+// jwtClockAllowance before the moment of minting, so a verifier with no leeway whose
+// clock runs behind the daemon's still takes the token (PyJWT refuses a token whose nbf
+// or iat is after its own clock), while exp is unchanged: the token lives no longer.
+func TestJWTMinterAllowsForAVerifierWhoseClockIsBehind(t *testing.T) {
+	m := newJWTMinter([]byte("s3cr3t"), 60*time.Second, "", "aud", "")
+	before := time.Now().Unix()
+	tok, err := m.Mint(context.Background(), sandbox.MintScope{Subject: "user:alice", TTL: 30 * time.Second})
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	after := time.Now().Unix()
+	c := decodeJWT(t, tok.Value, "s3cr3t")
+	allowance := int64(jwtClockAllowance / time.Second)
+	if allowance < 1 {
+		t.Fatalf("jwtClockAllowance = %v, want at least a second", jwtClockAllowance)
+	}
+	for _, claim := range []string{"nbf", "iat"} {
+		v, _ := c[claim].(float64)
+		if got := int64(v); got < before-allowance || got > after-allowance {
+			t.Errorf("%s = %d, want the minting second less %d s (between %d and %d)", claim, got, allowance, before-allowance, after-allowance)
+		}
+	}
+	exp, _ := c["exp"].(float64)
+	if got := int64(exp); got < before+35 || got > after+35 {
+		t.Errorf("exp = %d, want the minting second plus 35 s: the allowance must not lengthen the token's life", got)
+	}
+	if !tok.ExpiresAt.Equal(time.Unix(int64(exp), 0)) {
+		t.Errorf("ExpiresAt %v does not match exp %d", tok.ExpiresAt, int64(exp))
+	}
+}
+
+// TestLoadRefusesNegativeJWTTTL: a ttl_sec below zero is an error at load that names
+// the profile and the field, never the signing secret; before, it was silently 60.
+func TestLoadRefusesNegativeJWTTTL(t *testing.T) {
+	secret := strings.Repeat("q", 32)
+	t.Setenv("PL_SECRET", secret)
+	p := writeGrants(t, `{"profiles":{"inv":{"base_url":"https://pl","allow":["GET /a"],"allowed_callers":["user:x"],"token":{"type":"jwt","secret_env":"PL_SECRET","ttl_sec":-5,"audience":"inventory-api"}}}}`)
+	_, err := Load(p)
+	if err == nil {
+		t.Fatal("a negative ttl_sec loaded")
+	}
+	if !strings.Contains(err.Error(), `"inv"`) || !strings.Contains(err.Error(), "ttl_sec") {
+		t.Errorf("the error does not name the profile and the field: %v", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("the error holds the secret: %v", err)
 	}
 }

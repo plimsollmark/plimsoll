@@ -130,6 +130,11 @@ func (d *DockerSandbox) unprovenLocked() error {
 }
 
 func (d *DockerSandbox) preflight(ctx context.Context) (retErr error) {
+	// Every host socket the provider will make goes under TMPDIR, at a length known now:
+	// refuse here a TMPDIR too long for the longest, rather than a later run or session.
+	if err := checkHostSocketPaths(os.TempDir()); err != nil {
+		return NotDispatched(RefusalEnvironment, err)
+	}
 	// Readiness is public and runs can also trigger lazy Preflight. A caller that
 	// loses the race waits a bounded time for the in-flight probe rather than
 	// failing outright; see waitForPreflight for why that is still queue-safe.

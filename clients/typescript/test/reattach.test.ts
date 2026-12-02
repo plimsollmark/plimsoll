@@ -328,6 +328,57 @@ test("a checkpoint saved while recovering carries the state to the next worker, 
   await c.close();
 });
 
+// The record a worker leaves when a call it sent while recovering lost its answer too
+// (release-135): a checkpoint saved while recovering from the first lost call, and the
+// later lost call after it. Only the Python client's adapters send while recovering, so the
+// later call is sent here by a worker that resolved first; the checkpoint is the one saved
+// before it, still naming the first lost call.
+async function recoveringAcrossLostCall() {
+  const { cp, lost: first } = await lostCall();
+  const b = await client().attachSession(cp, { lostRequestSha256: first });
+  const saved = await b.checkpoint();
+  assert.equal(saved.recoveringRequestSha256, first);
+  b.resolveLostCall();
+  await assert.rejects(b.runCell({ language: "python", code: "z = 3" }, { traceId: "drop-answer" }), (e: unknown) => e instanceof PlimsollError && !e.notDispatched);
+  const later = b.lostRequestSha256;
+  assert.match(later, /^[0-9a-f]{64}$/);
+  assert.notEqual(later, first);
+  return { saved, first, later };
+}
+
+test("a recovering checkpoint taken over across a later lost call keeps recovering from its own, and keeps the later record", { skip }, async () => {
+  const { saved, first, later } = await recoveringAcrossLostCall();
+  const c = await client().attachSession(saved, { lostRequestSha256: later });
+  const lw = c.lostWhileRecovering;
+  const cp = await c.checkpoint();
+  // The shared case attach/recovering-across-lost-call (internal/clientcases).
+  const which = (digest: string | undefined) => (!digest ? "none" : digest === first ? "first" : digest === later ? "later" : "other");
+  const head =
+    cp.calls === saved.calls && cp.lastRecordSha256 === saved.lastRecordSha256 ? "saved" : cp.calls === saved.calls + 1n ? "later" : "other";
+  const got = { recoveringFrom: which(c.lostCall?.requestSha256), lostWhileRecovering: which(lw?.requestSha256), head, saves: which(cp.recoveringRequestSha256) };
+  verdict("attach/recovering-across-lost-call", "attach-recovering", got);
+  assert.deepEqual(got, { recoveringFrom: "first", lostWhileRecovering: "later", head: "later", saves: "first" });
+  assert.deepEqual(c.lostCall, { requestSha256: first }, "the worker recovers from the first lost call");
+  assert.equal(lw?.requestSha256, later);
+  assert.equal(lw?.sequence, saved.calls + 1n);
+  assert.equal(lw?.previousSha256, saved.lastRecordSha256);
+  assert.deepEqual(c.chain, { calls: saved.calls + 1n, lastRecordSha256: lw?.sha256 });
+  const calls = await providerCalls();
+  await assert.rejects(c.runCell({ language: "python", code: "w = 0" }), recovering);
+  assert.equal(await providerCalls(), calls);
+  c.resolveLostCall();
+  assert.equal(c.lostWhileRecovering?.sha256, lw?.sha256, "resolving dropped the later record");
+  const r = await c.runCell({ language: "python", code: "w = 4" });
+  assert.equal(r.record.previousSha256, lw?.sha256);
+  await c.close();
+  // An attach across one lost call, not from a recovering checkpoint, holds no later one.
+  const one = await lostCall();
+  const d = await client().attachSession(one.cp, { lostRequestSha256: one.lost });
+  assert.equal(d.lostWhileRecovering, undefined);
+  assert.equal(d.lostCall?.record?.requestSha256, one.lost);
+  await d.close();
+});
+
 test("a session opened with keepNoAnswer gives the lost call back without its answer", { skip }, async () => {
   const opens: unknown[] = [];
   const spy: typeof fetch = async (input, init) => {

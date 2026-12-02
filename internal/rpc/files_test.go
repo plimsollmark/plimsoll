@@ -3,7 +3,9 @@ package rpc
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -101,6 +103,20 @@ func (s *fileSession) RunFiles(ctx context.Context, req sandbox.FilesRequest) (s
 		for name, b := range p.files {
 			res.Entries = append(res.Entries, sandbox.FilesEntry{Path: []byte(name), Type: sandbox.FilesTypeFile, Size: uint64(len(b))})
 		}
+	case sandbox.FilesJoin:
+		var joined []byte
+		for _, piece := range req.Paths {
+			joined = append(joined, p.files[string(piece)]...)
+		}
+		if sum := sha256.Sum256(joined); !bytes.Equal(sum[:], req.Sha256) {
+			res.Error = sandbox.FilesErrorChanged
+			return res, nil
+		}
+		for _, piece := range req.Paths {
+			delete(p.files, string(piece))
+		}
+		p.files[string(req.Path)] = joined
+		res.Op, res.Written = sandbox.FilesJoin, uint64(len(joined))
 	default:
 		res.Op = req.Op
 	}
@@ -230,6 +246,11 @@ func TestFileCallRefusalsBeforeDispatch(t *testing.T) {
 			Path: []byte("."), BudgetBytes: 10}}},
 		"a malformed glob": {Scope: plimsollv1.FilesScope_FILES_SCOPE_WORK, Op: &plimsollv1.FilesRun_List{List: &plimsollv1.FilesList{
 			Path: []byte("."), BudgetBytes: 8192, Match: []byte("a**")}}},
+		"a join that appends":       joinOf("out", plimsollv1.FilesWriteMode_FILES_WRITE_MODE_APPEND, make([]byte, 32), "p.0"),
+		"a join of no piece":        joinOf("out", plimsollv1.FilesWriteMode_FILES_WRITE_MODE_REPLACE, make([]byte, 32)),
+		"a join with half a digest": joinOf("out", plimsollv1.FilesWriteMode_FILES_WRITE_MODE_REPLACE, make([]byte, 16), "p.0"),
+		"a join of a piece that leaves the work folder": joinOf("out", plimsollv1.FilesWriteMode_FILES_WRITE_MODE_REPLACE, make([]byte, 32),
+			"p.0", "../etc/passwd"),
 	} {
 		_, err := headRun(svc, ctx, filesReq(id, f))
 		if connect.CodeOf(err) != connect.CodeInvalidArgument {
@@ -378,6 +399,8 @@ func TestFileCallsPassTheShipScan(t *testing.T) {
 			Path: []byte("."), BudgetBytes: 8192, Match: []byte("*" + heldOutSeed + "*")}}},
 		"a read_many path": {Scope: work, Op: &plimsollv1.FilesRun_ReadMany{ReadMany: &plimsollv1.FilesReadMany{
 			Paths: [][]byte{[]byte("ok"), []byte(heldOutSeed)}, MaxBytesEach: 10, BudgetBytes: 8192}}},
+		"a join's path":  joinOf("runs/"+heldOutSeed, plimsollv1.FilesWriteMode_FILES_WRITE_MODE_REPLACE, make([]byte, 32), "p.0"),
+		"a join's piece": joinOf("out", plimsollv1.FilesWriteMode_FILES_WRITE_MODE_REPLACE, make([]byte, 32), "p.0", "p."+heldOutSeed),
 	} {
 		_, err := headRun(svc, ctx, filesReq(id, f))
 		if _, marked := notDispatchedOf(err); connect.CodeOf(err) != connect.CodePermissionDenied || !marked {
@@ -390,6 +413,69 @@ func TestFileCallsPassTheShipScan(t *testing.T) {
 	// What the scan passes runs.
 	if _, err := headRun(svc, ctx, filesReq(id, writeOf("agent.py", "print('hi')"))); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// joinOf is a join of pieces into path in the work scope.
+func joinOf(path string, mode plimsollv1.FilesWriteMode, sum []byte, pieces ...string) *plimsollv1.FilesRun {
+	j := &plimsollv1.FilesJoin{Path: []byte(path), Mode: mode, Sha256: sum}
+	for _, p := range pieces {
+		j.Pieces = append(j.Pieces, []byte(p))
+	}
+	return &plimsollv1.FilesRun{Scope: plimsollv1.FilesScope_FILES_SCOPE_WORK, Op: &plimsollv1.FilesRun_Join{Join: j}}
+}
+
+// A join runs in the session's chain like any file call, its record checked with the request's
+// operation; its audit line counts the pieces and the file they make as its paths, carries no
+// content in (the pieces' bytes went in with the writes that made them) and names none of them;
+// pieces that are not the content asked for are an answered error, "changed".
+func TestAJoinRunsInTheChainAndItsAuditLineNamesNoPath(t *testing.T) {
+	svc, _, logs := fileService()
+	ctx := authenticatedContext("alice")
+	o := openFiles(t, svc, ctx)
+	id, openedFingerprint := o.GetSessionId(), o.GetSession()
+	const piece, target = "piece-name-5d1e", "joined-name-88a0"
+	for i, part := range []string{"one ", "two"} {
+		if _, err := headRun(svc, ctx, filesReq(id, &plimsollv1.FilesRun{Scope: plimsollv1.FilesScope_FILES_SCOPE_WORK,
+			Op: &plimsollv1.FilesRun_Write{Write: &plimsollv1.FilesWrite{Path: fmt.Appendf(nil, "%s.%d", piece, i), Content: []byte(part),
+				Mode: plimsollv1.FilesWriteMode_FILES_WRITE_MODE_CREATE_ONLY}}})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum := sha256.Sum256([]byte("one two"))
+	other := sha256.Sum256([]byte("one TWO"))
+	bad, err := headRun(svc, ctx, filesReq(id, joinOf(target, plimsollv1.FilesWriteMode_FILES_WRITE_MODE_REPLACE, other[:], piece+".0", piece+".1")))
+	if err != nil || bad.Msg.GetRun().GetFiles().GetError() != plimsollv1.FilesError_FILES_ERROR_CHANGED || bad.Msg.GetRun().GetFiles().GetAnswer() != nil {
+		t.Fatalf("a join of pieces with another digest: %v, %v; want the answered error changed", bad, err)
+	}
+	req := filesReq(id, joinOf(target, plimsollv1.FilesWriteMode_FILES_WRITE_MODE_REPLACE, sum[:], piece+".0", piece+".1"))
+	resp, err := headRun(svc, ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := resp.Msg.GetRun()
+	if j := run.GetFiles().GetJoin(); j == nil || j.GetWritten() != 7 || run.GetRecord().GetSequence() != 4 {
+		t.Fatalf("the join's answer: %v (sequence %d); want 7 bytes joined, the session's fourth call", run.GetFiles(), run.GetRecord().GetSequence())
+	}
+	if _, err := record.CheckSessionCall(req.Msg, run, openedFingerprint, 3, bad.Msg.GetRun().GetRecord().GetRecordSha256()); err != nil {
+		t.Fatalf("the join's record: %v", err)
+	}
+	got, err := headRun(svc, ctx, filesReq(id, readOf(target)))
+	if err != nil || string(got.Msg.GetRun().GetFiles().GetRead().GetContent()) != "one two" {
+		t.Fatalf("the joined file: %v, %v", got, err)
+	}
+	for _, secret := range []string{piece, target} {
+		if strings.Contains(logs.String(), secret) {
+			t.Errorf("the log holds %q:\n%s", secret, logs.String())
+		}
+	}
+	runs, err := auditline.Parse(bytes.NewReader(logs.Bytes()))
+	if err != nil || len(runs) != 5 {
+		t.Fatalf("%d run lines, %v:\n%s", len(runs), err, logs.String())
+	}
+	if refused, done := runs[2], runs[3]; refused.FilesOp != "join" || refused.FilesError != "changed" || refused.Outcome != "completed" ||
+		done.FilesOp != "join" || done.FilesError != "none" || done.Paths != 3 || done.BytesIn != 0 || done.FilesScope != "work" {
+		t.Errorf("the joins' lines: %+v and %+v", refused, done)
 	}
 }
 

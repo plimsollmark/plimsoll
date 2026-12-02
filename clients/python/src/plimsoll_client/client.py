@@ -9,6 +9,7 @@ chain of records so a call it did not make is caught.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import math
@@ -16,8 +17,9 @@ import re
 import secrets
 import ssl
 import threading
+from contextvars import ContextVar
 from dataclasses import replace
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Sequence, Tuple
 
 from . import _validate as v
 from ._record import VERSION as RECORD_VERSION_LIVE
@@ -218,6 +220,7 @@ def _files_result(resp: Msg, f: Msg) -> fs.FilesResult:
     answer: Optional[fs.FilesAnswer] = None
     op = ""
     stat, read, write, listing, read_many = f.get_msg("stat"), f.get_msg("read"), f.get_msg("write"), f.get_msg("list"), f.get_msg("readMany")
+    join = f.get_msg("join")
     if stat is not None:
         op = "stat"
         answer = fs.FilesStatAnswer(
@@ -229,6 +232,9 @@ def _files_result(resp: Msg, f: Msg) -> fs.FilesResult:
     elif write is not None:
         op = "write"
         answer = fs.FilesWriteAnswer(written=write.get_int("written", UINT64))
+    elif join is not None and not any(f.get_msg(name) is not None for name in ("makeDir", "remove", "rename")):
+        op = "join"
+        answer = fs.FilesWriteAnswer(written=join.get_int("written", UINT64))
     elif listing is not None:
         op = "list"
         answer = fs.FilesListAnswer(
@@ -302,7 +308,7 @@ def _files_payload(op: Any) -> Dict[str, Any]:
             raise v.invalid(f"the file call's {what} is an integer from 0 to {top}")
         return n
 
-    if not isinstance(op, (fs.FilesStat, fs.FilesRead, fs.FilesWrite, fs.FilesList, fs.FilesReadMany, fs.FilesMakeDir, fs.FilesRemove, fs.FilesRename)):
+    if not isinstance(op, (fs.FilesStat, fs.FilesRead, fs.FilesWrite, fs.FilesList, fs.FilesReadMany, fs.FilesMakeDir, fs.FilesRemove, fs.FilesRename, fs.FilesJoin)):
         raise v.invalid(f"a file call's operation is one of plimsoll_client.files' operations, not {type(op).__name__}")
     scope = _FILES_SCOPES.get(op.scope) if isinstance(op.scope, str) else None
     if scope is None:
@@ -340,6 +346,21 @@ def _files_payload(op: Any) -> Dict[str, Any]:
         out["makeDir"] = {"path": path(op.path, "path"), "parents": flag(op.parents, "parents")}
     elif isinstance(op, fs.FilesRemove):
         out["remove"] = {"path": path(op.path, "path"), "dir": flag(op.dir, "dir")}
+    elif isinstance(op, fs.FilesJoin):
+        mode = {"replace": "FILES_WRITE_MODE_REPLACE", "create_only": "FILES_WRITE_MODE_CREATE_ONLY"}.get(op.mode) if isinstance(op.mode, str) else None
+        if mode is None:
+            raise v.invalid("the file call's join mode is replace or create_only")
+        if not isinstance(op.pieces, (list, tuple)) or not 1 <= len(op.pieces) <= fs.MAX_JOIN_PIECES:
+            raise v.invalid(f"the file call's pieces are a list or tuple of 1 to {fs.MAX_JOIN_PIECES} paths")
+        if not isinstance(op.sha256, (bytes, bytearray, memoryview)) or len(bytes(op.sha256)) != 32:
+            raise v.invalid("the file call's sha256 is the 32 bytes of a SHA-256")
+        out["join"] = {
+            "path": path(op.path, "path"),
+            "pieces": [path(p, "pieces") for p in op.pieces],
+            "mode": mode,
+            "makeParents": flag(op.make_parents, "make_parents"),
+            "sha256": b64encode(bytes(op.sha256)),
+        }
     else:
         out["rename"] = {"fromPath": path(op.from_path, "from_path"), "toPath": path(op.to_path, "to_path"), "replace": flag(op.replace, "replace")}
     return out
@@ -922,6 +943,7 @@ class Client:
         info, head = m.get_msg("sessionInfo"), m.get_msg("checkpoint")
         lost_msg, answer_msg = m.get_msg("lostRecord"), m.get_msg("lostAnswer")
         recovering: Optional[LostCall] = LostCall(request_sha256=cp.recovering_request_sha256) if cp.recovering_request_sha256 else None
+        lost_call: Optional[RunRecord] = None
         problem = ""
         if answer_msg is not None and lost_msg is None:
             problem = "carries a lost call's answer without the lost call's record"
@@ -932,7 +954,8 @@ class Client:
                 answer: Any = None
                 if answer_msg is not None:
                     answer, problem = _lost_answer(answer_msg, lost_call)
-                recovering = LostCall(request_sha256=lost_call.request_sha256, record=lost_call, answer=answer)
+                if recovering is None:
+                    recovering = LostCall(request_sha256=lost_call.request_sha256, record=lost_call, answer=answer)
                 calls, last = lost_call.sequence, lost_call.sha256
         if not problem and (info is None or head is None):
             problem = "lacks the session or its checkpoint"
@@ -961,9 +984,26 @@ class Client:
         s = Session(self._transport, info.get_str("sessionId"), info, rule, cp.open_floor, self.daemon_name)
         s._calls, s._last = calls, last
         s._recovering = recovering
+        if lost_call is not None and cp.recovering_request_sha256:
+            # The checkpoint was recovering already, so the call lost since is one sent under
+            # _sending_unresolved: the session still recovers from the earlier lost call, and
+            # the later one's record is kept for the adapter's log of records.
+            s._lost_while_recovering = lost_call
         return s
 
 
+# The session whose calls are sent while it is recovering, in this context (Session._sending_unresolved).
+_UNRESOLVED: "ContextVar[Optional[Session]]" = ContextVar("plimsoll_sending_unresolved", default=None)
+
+# The file operations that change nothing (their keys in a FilesRun): the only calls a recovering session sends.
+_READING_FILE_OPS = frozenset({"stat", "read", "list", "readMany"})
+
+
+def _reads_only(kind: str, req: Dict[str, Any]) -> bool:
+    """Whether a session call is a file call that reads: run by plimsoll's helper in the sandbox, with no shell and
+    nothing of the guest's sourced, and changing nothing."""
+    files = req.get("files")
+    return kind == "files" and isinstance(files, dict) and set(files) - {"scope"} <= _READING_FILE_OPS and len(files) == 2
 _DAEMON_NAME = re.compile(DAEMON_NAME_PATTERN)
 _FINGERPRINT = re.compile("[0-9a-f]{64}")
 # How many times an attach writes its record over one a stale worker wrote meanwhile: a
@@ -1102,6 +1142,9 @@ class Session:
         # stopped with no answer it could check.
         self._recovering: Optional[LostCall] = None
         self._lost_request = ""
+        # The record of a call sent under _sending_unresolved and lost before this session was
+        # attached.
+        self._lost_while_recovering: Optional[RunRecord] = None
 
     def __repr__(self) -> str:
         return f"Session(fingerprint={self.fingerprint[:12]!r}, calls={self._calls})"
@@ -1168,6 +1211,19 @@ class Session:
         ``answer`` is the call's result when the daemon kept it."""
         return self._recovering
 
+    @property
+    def lost_while_recovering(self) -> Optional[RunRecord]:
+        """The record of a call sent while the session was recovering whose answer was lost
+        too, as the attach that took the session over across it returned it and this client
+        checked it, or None (Go: ``Session.LostWhileRecovering``; TypeScript:
+        ``session.lostWhileRecovering``). A worker whose framework adapter sent reads while
+        recovering can leave such a call after the checkpoint it saved; the session attached
+        from that record still recovers from the call the checkpoint names
+        (:attr:`lost_call`), which may have changed files, and the later call's record is
+        kept here, so neither is forgotten. The session's head follows it. Resolving the
+        lost call does not clear it."""
+        return self._lost_while_recovering
+
     def resolve_lost_call(self) -> None:
         """Ends the recovering state (Go: ``Session.ResolveLostCall``): the application has
         read the lost call (:attr:`lost_call`) and handled its outcome, or accepts it as
@@ -1197,6 +1253,23 @@ class Session:
                     raise CheckpointConflictError("plimsoll: the checkpoint store changed under this worker; nothing was sent", sent=False)
                 self._stored = ready
             self._recovering = None
+
+    @contextlib.contextmanager
+    def _sending_unresolved(self) -> Iterator[None]:
+        """Private to plimsoll's framework adapters: within it, this context's calls (those of
+        a thread ``asyncio.to_thread`` starts in it included) are sent while the session is
+        recovering, and leave it recovering (the store's record keeps the lost call's digest,
+        so a worker that attaches from it is recovering too). For calls that only read, which
+        an adapter answers while the model has not been told of the lost call yet, and only
+        file calls that read are sent so (stat, read, list, readmany: plimsoll's helper runs
+        them, with no shell and nothing of the guest's sourced); any other call is refused
+        here as it is outside (RecoveringError, nothing sent), whatever the adapter meant by
+        it. On a session that is not recovering it changes nothing."""
+        token = _UNRESOLVED.set(self)
+        try:
+            yield
+        finally:
+            _UNRESOLVED.reset(token)
 
     def __enter__(self) -> "Session":
         return self
@@ -1333,9 +1406,20 @@ class Session:
                 )
             self._refuse_if_stopped()
             # A session recovering from a lost call sends nothing until the application has
-            # resolved it: every call is refused here, whatever it is.
+            # resolved it: every call is refused here, whatever it is, but for an adapter's
+            # reads (_sending_unresolved), and of those only a file call that reads: a
+            # command or a snippet runs a shell or an interpreter, which can run what code
+            # in the sandbox left for it (the shell's saved exports), so it could change the
+            # sandbox before anyone was told of the lost call.
             if self._recovering is not None:
-                raise RecoveringError(f"plimsoll: {RECOVERING_TEXT}; nothing was sent", not_dispatched="request")
+                if _UNRESOLVED.get() is not self:
+                    raise RecoveringError(f"plimsoll: {RECOVERING_TEXT}; nothing was sent", not_dispatched="request")
+                if not _reads_only(kind, req):
+                    raise RecoveringError(
+                        f"plimsoll: {RECOVERING_TEXT}; nothing was sent (while it is, an adapter's read is sent only as "
+                        "a file call that reads: stat, read, list or readmany)",
+                        not_dispatched="request",
+                    )
             # The head this call expects, filled in here, inside the lock that serializes the
             # session's calls, so each call carries the head the call before it left.
             req["head"] = {"generation": str(self._generation), "calls": str(self._calls), "lastRecordSha256": self._last}
@@ -1414,8 +1498,8 @@ class Session:
         marked = isinstance(error, PlimsollError) and error.not_dispatched is not None
         if not moved and not marked:
             return
-        # A call is sent only once the session is not recovering, so the record it leaves
-        # carries no lost call.
+        # A call is sent once the session is not recovering, and the record it leaves carries
+        # no lost call; one sent under _sending_unresolved leaves the lost call in it.
         recovering = self._recovering.request_sha256 if self._recovering is not None else ""
         checkpoint = replace(pending.checkpoint, calls=self._calls, last_record_sha256=self._last, recovering_request_sha256=recovering)
         ready = StoredCheckpoint(revision=pending.revision + 1, state="ready", operation="", checkpoint=checkpoint)

@@ -81,12 +81,7 @@ What the workspace needs and does:
   does not show that the command ran to its end) or the call ended without an answer (which does not show that the
   command started: it may have done none, part or all of its work), and the call's answer when the daemon kept it
   (it keeps the last answer in memory unless the session was opened to keep none).
-  The session is then recovering, and plimsoll's client sends nothing until it is resolved. The model's next tool
-  call, whichever it is (`plimsoll_shell` or a file tool), is not run: the lost call's record goes to your
-  `record_sink` first, the model gets a failed tool result (PydanticAI's `ToolFailed`) saying what the record says and
-  the lost call's output when its answer came back (cut to `max_output_chars`), the backend resolves the session, and
-  the run goes on. So a lost command or file write is never sent again before the model has been told; once told, the
-  model may send it again on purpose, and then it runs. The store is an object with `load` and an atomic `compare_and_set`, kept where only your application can write
+  The session is then recovering, and what the model is told first is the next point. The store is an object with `load` and an atomic `compare_and_set`, kept where only your application can write
   ([checkpoint store (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions.md#carrying-a-session-on-from-another-worker)),
   and the client needs `daemon_name` equal to the capability's `daemon` and a token: plimsoll refuses the takeover in
   open development mode. Without a store, another process, or this one after a restart, gets
@@ -96,10 +91,49 @@ What the workspace needs and does:
   `"plimsoll"`) and the session's public fingerprint, never the session ID (which works as a key) or a URL. With
   `owner=`, a function of the run context that names your application's verified end user, a ref reaches a session
   only for the user who opened it, and the daemon's per-user cap applies (`SANDBOX_MAX_SESSIONS_PER_OWNER`).
+- **The model is told of a lost call before any tool call of its own runs.** After a takeover across a lost call, the
+  model's next tool call, whichever it is (`plimsoll_shell` or a file tool), is not run, and neither is any other that
+  reaches the sandbox until a model has been told, the other calls of the same turn included. The model gets a failed
+  tool result (PydanticAI's `ToolFailed`) saying what the lost call's record says and the lost call's output when its
+  answer came back (cut to `max_output_chars`), and the run goes on; the record goes to your `record_sink` before
+  anything is sent. The session is resolved once the model has answered a request that carried that message, so a
+  process that ends before that leaves it to the next. So the model never sends a lost command or file write again
+  before it has been told; once told, the model may send it again on purpose, and then it runs.
+  - *Outside a tool call, reads are answered and changes are refused.* `FileSystem` asks for the working directory and
+    `RepoContext` reads `AGENTS.md` when a run starts, `ReportStaleFiles` reads files before a model request, and your
+    own code may use the backend. None of these tells the model, so none of them uses up the telling: a read is
+    answered with the session still recovering, in the store too, and a change raises `PlimsollLostCallError` until the
+    model has been told, or until you read `backend.session.lost_call` and call `backend.session.resolve_lost_call()`.
+    Those reads go through plimsoll's file calls (stat, read, list), and the session itself sends nothing else while
+    it recovers, so plimsoll starts nothing of the code in the sandbox before the model is told: a command starts a
+    shell, which could run something that code left behind for it (on E2B and OpenShell a fixed shell line that
+    sources nothing of the guest's starts plimsoll's file helper, and OpenShell's makes the work folder again if it is
+    gone). That is a rule about what is sent, not a pause: a Python cell interpreter the session keeps can still change
+    files from a thread or a timer, and the rule is the Python client's, which the daemon does not enforce. The reads
+    answer as they do at any other time, but for three cases: `realpath` of a path that passes through a symbolic link
+    (a shortcut to another path) raises `PlimsollLostCallError`, since no file call can read where a link points;
+    `stat` of a link to a file the guest may not read gives the file no size (`None`), since only a read could learn
+    it; and a path with a backslash or a control character other than a line break is refused with `ValueError`
+    (plimsoll's file calls refuse such a path; a line break is refused at any time). Plimsoll's own state directory
+    (`.plimsoll-shell`), and every name beside it that begins `.plimsoll-shell.`, is refused with `PermissionError`
+    by every operation, `exists` and `realpath` included, and left out of a listing, at any time.
+  - *What it does not cover.* The run needs `PlimsollWorkspace` among its agent's capabilities: an agent given a backend
+    alone has its reads answered and its changes refused until you resolve the session. If a sub-agent that has the
+    capability makes the first tool call, the sub-agent's model is told and the session is resolved for both. If a
+    process ends after its model answered and before you kept that run's messages, a run continued from older messages
+    is not told. PydanticAI's realtime sessions have not been run on it.
 - **Not for durable execution yet.** Under Temporal, DBOS or Prefect, PydanticAI rebuilds the backend for every
   workspace call in whichever worker runs it, and runs a call again when its answer was lost. The checkpoint store is
   what makes that safe, but no engine's own test has run against this package yet, so it still refuses durable
   execution with a `UserError` that says why, before anything runs.
+- **`FileSystem` opens the session at the start of a run.** PydanticAI's `FileSystem` asks the workspace for its
+  working directory before the run's first model request, to name it in the model's instructions, so a run with it
+  opens a session (or, in another process with a checkpoint store, takes the conversation's session over) whether or
+  not the model calls a tool. PydanticAI records a workspace's ref on the run's model responses only: a run that fails
+  or is canceled before its first response leaves an open session that no message names, until its lifetime ends. To
+  close it sooner, pass a backend of your own, `agent.run(..., workspace=backend)` with `backend = workspace.backend()`,
+  and call `workspace.destroy(backend.ref)`. `FileSystem(defer_loading=True)`, with an `id` and a `description`, does
+  not ask.
 - **A run never closes the session.** It ends when its lifetime does (`lifetime=`, which may only shorten the
   daemon's, 30 minutes by default and 12 hours at most), or when you call `workspace.destroy(ref)`. A session left idle
   is suspended by the daemon and resumes, files kept, on its next call.
@@ -140,11 +174,11 @@ an error's class, so this package raises its own subclasses of PydanticAI's:
 - **`PlimsollOutcomeUnknownError`**, a `WorkspaceUnavailableError`: the call may have run (its answer was lost, did
   not check, or its record could not be kept). It was not retried. Unless the session recorded the call, the session
   sends nothing more and later operations raise `PlimsollWorkspaceGoneError`.
-- **`PlimsollLostCallError`**, PydanticAI's `ToolFailed` and a plain `WorkspaceError`: the first operation after a
-  takeover across a lost call, which was not sent; its message is what the model is told (what the lost call's record
-  says, and its output when its answer came back), and `.lost` holds the lost call. The backend resolved the session
-  before raising it, so the next operation runs. Raised inside a tool, PydanticAI gives it to the model as a failed
-  tool result and the run goes on.
+- **`PlimsollLostCallError`**, PydanticAI's `ToolFailed` and a plain `WorkspaceError`: an operation after a takeover
+  across a lost call that no model has been told of yet, which was not sent; `.lost` holds the lost call. Inside a tool
+  call (any operation but asking for the working directory) its message is what the model is told (what the lost call's
+  record says, and its output when its answer came back), and PydanticAI gives it to the model as a failed tool result
+  and the run goes on. Outside one it is raised for a change only, and its message says what has to come first.
 - **`PlimsollWorkspaceGoneError`**, a `WorkspaceUnavailableError`: the session ended, is not open in this process, or
   plimsoll refused it for good (`reason` names which: `isolation`, `permission`, `closed`, `expired` and so on).
 - **`PlimsollRetryableError`**, a `ConnectionError`: plimsoll refused before anything ran, and another try may pass
@@ -157,8 +191,8 @@ an error's class, so this package raises its own subclasses of PydanticAI's:
 
 Every record the client checked goes to `record_sink=`, a function you pass; without one they are kept on the backend,
 `backend.records`. The record of a call lost before a takeover goes there too, once, before the new process sends any
-call (a sink that fails is offered it again on the next operation, and nothing is sent until it takes it), so the logs
-of two processes that held the session form one chain with no hole. `JsonLinesRecordSink(path)` appends each to a file,
+call. A sink that fails is offered the record again on the next operation, and nothing is sent until it takes it, so
+the logs of two processes that held the session form one chain with no hole. `JsonLinesRecordSink(path)` appends each to a file,
 one JSON object a line; the lines of one session form its chain, each naming the one before. It is a log of checked
 records, not a signed bundle.
 
@@ -171,9 +205,12 @@ from pydantic_ai_plimsoll import Client, CodeExecutor, plimsoll_code_tool
 agent = Agent(model, tools=[plimsoll_code_tool(CodeExecutor(Client("https://plimsoll.internal:8746", token=TOKEN)))])
 ```
 
-The model gets back JSON saying whether the code ran (yes, no with the reason, or unknown), the output, the exit code,
-whether anything was cut short or timed out, the isolation tier the code ran behind, and the SHA-256 of the run's
-record. The tool never raises: a refusal is information for the model. Its answer's `metadata`, which PydanticAI keeps
+The model gets back JSON saying whether the code ran, the output, the exit code, whether anything was cut short or timed
+out, the isolation tier the code ran behind, and the SHA-256 of the run's record. The `ran` field is `true` (the code
+ran), `false` (none of it did) or `"unknown"` (an error, or a run that ended without its report, after which the code may
+have run; it was not retried). With `false`, a `refused` field gives the reason when plimsoll refused the call before
+handing it to a sandbox; with no `refused` field, `outcome` is `setup_failed`: the daemon took the run and the code's
+step never began, so a sandbox may have started on the daemon's machine. The tool never raises: a refusal is information for the model. Its answer's `metadata`, which PydanticAI keeps
 for your application and does not send to the model, carries plimsoll's labels (`plimsoll_dispatched`,
 `plimsoll_refused`, `plimsoll_outcome`, `plimsoll_isolation`, `plimsoll_record_sha256`), as does `plimsoll_shell`'s.
 `CodeExecutor` requires the `kernel` tier by default. The tool's default language is Python, which on docker needs a
@@ -195,7 +232,7 @@ The workspace and `plimsoll_shell` take no grant.
 ## How it was tested
 
 PydanticAI's own conformance suite for workspace backends (`pydantic_ai.workspaces.conformance`, pydantic-ai-slim
-2.70.0) runs on real docker sessions: the 20 rules a backend with files only can be held to pass, and 20 of its 40
+2.77.0) runs on real docker sessions: the 20 rules a backend with files only can be held to pass, and 20 of its 40
 rules skip. Every one of those needs commands (every command rule, the file rules that make their case with a
 command: a symlink, a FIFO, a `chmod`, and the attach rule that starts a detached process). The two other attach rules
 run with a backend of a second capability, standing for another process, taking the session over from a shared
@@ -221,7 +258,7 @@ any test.
 
 This package's version moves with plimsoll's releases, and each version requires the `plimsoll-client` release of the
 same number, which holds the code (`plimsoll_client.pydantic_ai`). The names here are plimsoll-client's own, gathered
-so an agent imports from one place. It pins `pydantic-ai-slim` at exactly 2.70.0: PydanticAI's guide says new or
+so an agent imports from one place. It pins `pydantic-ai-slim` at exactly 2.77.0: PydanticAI's guide says new or
 stricter rules for backends may come in minor releases, so each new release is tested against the conformance suite
 before the pin moves. The durable-execution check reads one private name of PydanticAI's
 (`pydantic_ai.durable_exec._operation_backend.in_durable_unit`) and the run context's `in_durable_context`; it names

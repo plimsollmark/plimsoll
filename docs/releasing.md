@@ -111,8 +111,21 @@ The smolagents package `smolagents-plimsoll` (clients/python/smolagents-plimsoll
 (environment `pypi`, as the others). It requires exactly the smolagents its suite is locked to (`smolagents==1.26.0`),
 and its framework suite holds the SHA-256 of the source of each part of smolagents the executor's final-answer protocol
 is copied from, so requiring a newer smolagents starts with that suite: a smolagents that changed any of them
-fails it. One test, `TestAdaptersPinTheVersionTheirLockInstalls`, fails when any framework package under
-`clients/python/*-plimsoll` declares a framework version other than exactly the one its suite's lock file installs.
+fails it. One test, `TestAdaptersPinTheVersionTheirLockInstalls`, fails when a framework package under
+`clients/python/*-plimsoll` declares a framework version other than exactly the one its suite's lock file installs, with
+two exceptions. `crewai-plimsoll` and `langchain-plimsoll` accept a range, so a user's project can take the framework's
+patch releases without waiting for a plimsoll release: from the locked version up to, not including, the next minor
+release (`crewai>=1.15.47,<1.16`, `langchain-core>=1.8.5,<1.9`). The same test fails when the range starts anywhere but
+the locked version, ends anywhere but the next minor release, or has no end. Raising either lock moves the range with it.
+
+What is newer than the lock inside a range is not tested before a release. Every Monday the
+[newest-frameworks workflow](../.github/workflows/newest-frameworks.yml) installs each framework's newest release inside its
+range and runs the same suite on it, and fails when the suite fails, when a case is skipped or none runs, when pip settles
+on another version, or when the newest release of all is outside the range. Its one report is the failed run. Before a
+release, look at its last run; `make py-newest py-newest-suite py-newest-range` is the same run by hand, and since it
+installs packages without hashes and runs their code, it belongs in a throwaway container or machine that holds no
+credentials. GitHub disables a scheduled workflow in a public repository after 60 days with no repository activity, and
+sends a scheduled run's notification to whoever last changed the schedule line.
 
 The PydanticAI package `pydantic-ai-plimsoll` (clients/python/pydantic-ai-plimsoll, which gives a PydanticAI agent
 the files of one plimsoll sandbox kept for its conversation, a shell in that sandbox, and a function that runs code in

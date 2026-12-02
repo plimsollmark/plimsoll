@@ -11,7 +11,7 @@ import (
 )
 
 // A file call is one operation on a session's files (stat, read, write, list, read_many,
-// make_dir, remove, rename), carried out inside the session's sandbox by plimsoll's native
+// make_dir, remove, rename, join), carried out inside the session's sandbox by plimsoll's native
 // helper as the guest's own user (docs/session-files.md is the helper's contract; the shared
 // driver is sandbox/internal/sessionkit/files.go). It is a session call like any other: one
 // at a time, in the chain, with a record. A provider whose sessions carry file calls
@@ -48,6 +48,9 @@ const (
 	FilesMakeDir  = sessionkit.FileMakeDir
 	FilesRemove   = sessionkit.FileRemove
 	FilesRename   = sessionkit.FileRename
+	// FilesJoin makes one file of the pieces earlier writes made: how a write past one call's
+	// 4 MiB ends.
+	FilesJoin = sessionkit.FileJoin
 
 	FilesWriteReplace    = sessionkit.FileWriteReplace
 	FilesWriteCreateOnly = sessionkit.FileWriteCreateOnly
@@ -67,6 +70,8 @@ const (
 	FilesErrorNotEmpty         = sessionkit.FileErrorNotEmpty
 	FilesErrorScanLimit        = sessionkit.FileErrorScanLimit
 	FilesErrorOther            = sessionkit.FileErrorOther
+	// FilesErrorChanged: a join's pieces are not the content asked for.
+	FilesErrorChanged = sessionkit.FileErrorChanged
 
 	FilesTypeFile  = sessionkit.FileTypeFile
 	FilesTypeDir   = sessionkit.FileTypeDir
@@ -169,7 +174,7 @@ func ValidateFilesRequest(req FilesRequest) error {
 // policy, software). It returns sweep, whether the session's lifecycle must sweep after the
 // call (sessionkit.Life.CallSweepIf): false only when the helper answered a call that cannot add
 // to the disk (filesGrowDisk), since the helper is the one process a file call starts and it
-// has exited. After an answered write or make_dir the sweep runs all the same: it is what
+// has exited. After an answered write, join or make_dir the sweep runs all the same: it is what
 // measures the session's disk against SessionOptions.DiskBytes, so a session of writes alone
 // ends when it leaves more than that, as a session of project calls does (review finding
 // session-files-17; on docker the work tmpfs is sized from the operator's disk budget, which
@@ -219,8 +224,9 @@ func SessionFiles(ctx context.Context, req FilesRequest, fail FilesResult, exec 
 }
 
 // filesGrowDisk reports whether an answered call of op can add to what the sandbox's disk
-// holds: a write, answered done or not (an append cut short, folders PARENTS made), and a
-// make_dir. A read, stat, listing, readmany, removal or rename adds nothing.
+// holds: a write, answered done or not (an append cut short, folders PARENTS made), a join
+// (its file beside the one it replaces, folders PARENTS made), and a make_dir. A read, stat,
+// listing, readmany, removal or rename adds nothing.
 func filesGrowDisk(op FilesOp) bool {
-	return op == FilesWrite || op == FilesMakeDir
+	return op == FilesWrite || op == FilesMakeDir || op == FilesJoin
 }

@@ -138,7 +138,7 @@ func TestHostAPIErrorCarriesStatusAndBody(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":"command_id reused"}`)
 	}))
 	defer upstream.Close()
-	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "POST", Path: "/v1/missions"}}, Minter: StaticToken("t")}
+	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "POST", Path: "/v1/missions"}}, Minter: StaticToken("test-token")}
 	res, err := testWasm().RunJavaScript(context.Background(), Request{
 		Code:  `host.post("/v1/missions", {}).then(function(){console.log("resolved")}, function(e){console.log(e.status + "|" + e.body.error + "|" + e.message)})`,
 		Grant: grant,

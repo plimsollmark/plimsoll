@@ -10,6 +10,7 @@ leaves, as version 3 of the helper's contract does; the sandbox scope follows ev
 
 from __future__ import annotations
 
+import hashlib
 import re
 import posixpath
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -19,7 +20,7 @@ from plimsoll_client import files as fs
 
 ERRNO = {"not_found": "ENOENT", "is_dir": "EISDIR", "not_dir": "ENOTDIR", "exists": "EEXIST", "symlink": "ELOOP",
          "permission_denied": "EACCES", "too_large": "EFBIG", "no_space": "ENOSPC", "read_only": "EROFS",
-         "not_empty": "ENOTEMPTY", "not_regular": "", "scan_limit": "", "other": "EIO"}
+         "not_empty": "ENOTEMPTY", "not_regular": "", "scan_limit": "", "other": "EIO", "changed": ""}
 
 
 class _Error(Exception):
@@ -274,6 +275,9 @@ class MemoryFiles:
                 raise _Error("not_found")
             if self._kind(b) and not op.replace:
                 raise _Error("exists")
+            if self._kind(b) != "dir":  # what is at TO, a link included, is replaced, never followed
+                self.files.pop(b, None)
+                self.links.pop(b, None)
             for store in (self.files, self.links):
                 if a in store:
                     store[b] = store.pop(a)
@@ -286,7 +290,34 @@ class MemoryFiles:
                     for q in [q for q in store if q.startswith(a + b"/")]:
                         store[b + q[len(a) :]] = store.pop(q)
             return result("rename")
+        if isinstance(op, fs.FilesJoin):
+            return self._join(op)
         raise AssertionError(f"no such operation {op!r}")
+
+    def _join(self, op: fs.FilesJoin) -> fs.FilesResult:
+        """A join as the helper answers one: every piece a regular file of at most 4 MiB at
+        its own name (a link at its last part is not followed), their bytes with the digest
+        asked for, or ``changed`` with nothing touched; then a write of those bytes in the
+        join's mode, and the pieces' names removed (never the joined file's own)."""
+        if op.mode not in ("replace", "create_only") or len(bytes(op.sha256)) != 32 or not 1 <= len(op.pieces) <= fs.MAX_JOIN_PIECES:
+            raise AssertionError(f"a join the daemon would refuse: {op!r}")
+        pieces = []
+        for q in op.pieces:
+            try:
+                p = self._resolve(fs.path_bytes(q), op.scope, follow_last=False)
+            except _Error:
+                raise _Error("changed") from None
+            if self._kind(p) != "file" or p in self.unreadable or len(self.files[p]) > fs.MAX_WRITE:
+                raise _Error("changed")
+            pieces.append(p)
+        content = b"".join(self.files[p] for p in pieces)
+        if hashlib.sha256(content).digest() != bytes(op.sha256):
+            raise _Error("changed")
+        target = self._put(fs.path_bytes(op.path), op.scope, op.mode, op.make_parents, content)
+        for p in pieces:
+            if p != target:
+                self.files.pop(p, None)
+        return result("join", fs.FilesWriteAnswer(written=len(content)))
 
     def _read_target(self, path: bytes, scope: str) -> bytes:
         p = self._resolve(path, scope, follow_last=True)
@@ -300,13 +331,18 @@ class MemoryFiles:
         return p
 
     def _write(self, op: fs.FilesWrite) -> fs.FilesResult:
-        path = fs.path_bytes(op.path)
-        p = self._resolve(path, op.scope, follow_last=op.mode == "append", parents=op.make_parents)
+        self._put(fs.path_bytes(op.path), op.scope, op.mode, op.make_parents, bytes(op.content))
+        return result("write", fs.FilesWriteAnswer(written=len(op.content)))
+
+    def _put(self, path: bytes, scope: str, mode: str, make_parents: bool, content: bytes) -> bytes:
+        """Writes ``content`` at ``path`` as a write in ``mode`` does, and returns the name
+        it was written at."""
+        p = self._resolve(path, scope, follow_last=mode == "append", parents=make_parents)
         parent = posixpath.dirname(p)
         if self._kind(parent) != "dir":
             if self._kind(parent) == "file":
                 raise _Error("not_dir")
-            if not op.make_parents:
+            if not make_parents:
                 raise _Error("not_found")
             d = parent
             while self._kind(d) == "":
@@ -319,16 +355,16 @@ class MemoryFiles:
             raise _Error("is_dir")
         if p in self.unreadable:
             raise _Error("permission_denied")
-        if op.mode == "create_only" and k:
+        if mode == "create_only" and k:
             raise _Error("exists")
-        if op.mode == "append":
+        if mode == "append":
             if k != "file":
                 raise _Error("not_found")
-            self.files[p] += bytes(op.content)
+            self.files[p] += content
         else:
             self.links.pop(p, None)
-            self.files[p] = bytes(op.content)
-        return result("write", fs.FilesWriteAnswer(written=len(op.content)))
+            self.files[p] = content
+        return p
 
     def _list(self, op: fs.FilesList) -> fs.FilesResult:
         d = self._resolve(fs.path_bytes(op.path), op.scope, follow_last=True)

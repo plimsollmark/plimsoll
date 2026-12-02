@@ -41,7 +41,6 @@ from plimsoll_client.verifiers_runtime import (
 from tests._env import setting
 
 ROOT = "/work"
-STATE = ROOT + "/" + ws.STATE_DIR
 ENVIRONMENT = "fake-image:sha256:0001"
 
 Program = Callable[["FakeSandbox", List[str], Dict[str, str], bytes], Tuple[int, bytes, bytes]]
@@ -105,8 +104,8 @@ class FakeSandbox:
         self.steps.append(step)
         code, out, err = 0, b"", b""
         if step == ws._RUN_STEP:
-            stdin = base64.b64decode(self.files[STATE + "/in.b64"])
-            env, argv = parse_script(self._text(STATE + "/run"))
+            stdin = base64.b64decode(self.files[ROOT + "/" + ws._IN_B64])
+            env, argv = parse_script(self._text(ROOT + "/" + ws._RUN))
             self.runs.append((argv, env, stdin))
             code, out, err = self.program(self, argv, env, stdin)
         elif step != ws._EXEC_STEP:

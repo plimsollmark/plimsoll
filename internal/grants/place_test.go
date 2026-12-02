@@ -10,7 +10,7 @@ import (
 // basic authentication, the default stays Authorization: Bearer, and a stray or wrong
 // setting fails the load.
 func TestLoadProfileTokenPlace(t *testing.T) {
-	t.Setenv("PLACE_TOKEN", "tok-123")
+	t.Setenv("PLACE_TOKEN", "tok-12345")
 	load := func(token string) (*sandbox.HostAPIGrant, error) {
 		p := writeGrants(t, `{"profiles": {"x": {"base_url": "https://api.example", "allow": ["GET /v1/models"],
 		  "allowed_callers": ["agent-a"], "token": `+token+`}}}`)

@@ -91,6 +91,20 @@ func filesCall(t *testing.T, c map[string]json.RawMessage) sandbox.FilesCall {
 		f.Path, f.Dir = hx("path"), flag("dir")
 	case sandbox.FilesRename:
 		f.Path, f.To, f.Replace = hx("from"), hx("to"), flag("replace")
+	case sandbox.FilesJoin:
+		modes := map[string]sandbox.FilesWriteMode{"replace": sandbox.FilesWriteReplace, "create_only": sandbox.FilesWriteCreateOnly}
+		var ps []string
+		if err := json.Unmarshal(c["pieces"], &ps); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range ps {
+			b, err := hex.DecodeString(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Paths = append(f.Paths, b)
+		}
+		f.Path, f.Mode, f.Parents, f.Sha256 = hx("path"), modes[str("mode")], flag("make_parents"), hx("sha256")
 	default:
 		t.Fatalf("a case names the operation %q", f.Op)
 	}
@@ -111,7 +125,7 @@ func filesAnswerSays(r sandbox.FilesResult) map[string]any {
 		a["type"], a["size"], a["mode"] = entryWord(r.Type), r.Size, r.Mode
 	case sandbox.FilesRead:
 		a["content"], a["size_at_open"] = hex.EncodeToString(r.Content), r.SizeAtOpen
-	case sandbox.FilesWrite:
+	case sandbox.FilesWrite, sandbox.FilesJoin:
 		a["written"] = r.Written
 	case sandbox.FilesList:
 		es := []any{}

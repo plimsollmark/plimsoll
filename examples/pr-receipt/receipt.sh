@@ -60,8 +60,8 @@ trap 'exit 143' TERM
 # runner's RUNNER_TEMP (which the runner empties at each job's start and end) when that is
 # short enough, else /tmp, in a new directory mktemp names at random with mode 0700, never a
 # fixed name another local user could make first; removed at exit. socket_room is the
-# longest name the daemon makes in it, plimsoll-docker-config-<up to 10 digits>/alive.sock
-# (sandbox/docker_cli.go); receipt_test.go checks it against every socket the provider makes.
+# longest name the daemon makes in it, plimsoll-docker-config-<10 random characters>/alive.sock
+# (sandbox/docker_hostsock.go); receipt_test.go checks it against every socket the provider makes.
 socket_room=44
 daemon_parent="${RUNNER_TEMP:-/tmp}"
 # 16 is "/plimsoll.XXXXXX", 1 the slash before the socket's own directory.

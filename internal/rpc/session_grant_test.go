@@ -19,7 +19,7 @@ import (
 // in a session, code an earlier call left running could use the grant while the call
 // runs. A profile that sets it reaches the session's call.
 func TestSessionGrantProfileNeedsAllowInSessions(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-xyz")
+	t.Setenv("HUE_TOKEN", "tok-xyz-1")
 	path := filepath.Join(t.TempDir(), "grants.json")
 	const profile = `"base_url":"https://hue.internal","allow":["GET /v1/lights"],"allowed_callers":["alice"],"token":{"type":"static","env":"HUE_TOKEN"}`
 	if err := os.WriteFile(path, []byte(`{"profiles":{"plain":{`+profile+`},"shared":{`+profile+`,"allow_in_sessions":true}}}`), 0o600); err != nil {
@@ -61,7 +61,7 @@ func TestSessionGrantProfileNeedsAllowInSessions(t *testing.T) {
 // before admission: it spends no rate token. Opening takes one of two tokens, the
 // refused call none, so the allowed call after it still gets the second.
 func TestRefusedSessionGrantSpendsNoRateToken(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-xyz")
+	t.Setenv("HUE_TOKEN", "tok-xyz-1")
 	path := filepath.Join(t.TempDir(), "grants.json")
 	const profile = `"base_url":"https://hue.internal","allow":["GET /v1/lights"],"allowed_callers":["alice"],"token":{"type":"static","env":"HUE_TOKEN"}`
 	if err := os.WriteFile(path, []byte(`{"profiles":{"plain":{`+profile+`},"shared":{`+profile+`,"allow_in_sessions":true}}}`), 0o600); err != nil {

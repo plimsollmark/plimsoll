@@ -3,6 +3,8 @@ package sessionkit
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -52,10 +54,13 @@ const (
 	FileMakeDir  FileOp = "make_dir"
 	FileRemove   FileOp = "remove"
 	FileRename   FileOp = "rename"
+	// FileJoin makes one file of pieces earlier writes made, published as a write's is: how
+	// a write past one call's MaxFileWrite ends (docs/session-files.md, "join").
+	FileJoin FileOp = "join"
 )
 
 // FileOps are every operation, in the wire's order.
-var FileOps = []FileOp{FileStat, FileRead, FileWrite, FileList, FileReadMany, FileMakeDir, FileRemove, FileRename}
+var FileOps = []FileOp{FileStat, FileRead, FileWrite, FileList, FileReadMany, FileMakeDir, FileRemove, FileRename, FileJoin}
 
 // FileWriteMode is how a write treats a file already there; the numbers are the wire's.
 type FileWriteMode int
@@ -86,6 +91,10 @@ const (
 	FileErrorNotEmpty         FileError = 11
 	FileErrorScanLimit        FileError = 12
 	FileErrorOther            FileError = 13
+	// FileErrorChanged: a join's pieces are not the content asked for (one is not there or is
+	// not a regular file of a write's size, or their bytes have another SHA-256); nothing was
+	// published.
+	FileErrorChanged FileError = 14
 )
 
 var fileErrorNames = map[FileError]string{
@@ -93,6 +102,7 @@ var fileErrorNames = map[FileError]string{
 	FileErrorExists: "exists", FileErrorSymlink: "symlink", FileErrorNotRegular: "not_regular",
 	FileErrorPermissionDenied: "permission_denied", FileErrorTooLarge: "too_large", FileErrorNoSpace: "no_space",
 	FileErrorReadOnly: "read_only", FileErrorNotEmpty: "not_empty", FileErrorScanLimit: "scan_limit", FileErrorOther: "other",
+	FileErrorChanged: "changed",
 }
 
 // String is the error's word on an audit line and a metric's label.
@@ -106,7 +116,7 @@ func (e FileError) String() string {
 // helperExit is one of the helper's exit codes that names an error: the error, and the errno
 // name the result states for it. The errno is the one the contract names first: the helper
 // answers EACCES and EPERM both with 86, and ENOSPC and EDQUOT both with 89, and says nothing
-// more, so the result states the first (the call's errno is not known to be it). 85 and 91
+// more, so the result states the first (the call's errno is not known to be it). 85, 91 and 93
 // have no errno of their own.
 type helperExit struct {
 	err   FileError
@@ -132,6 +142,7 @@ var HelperExits = map[int]helperExit{
 	89: {FileErrorNoSpace, "ENOSPC"},
 	90: {FileErrorReadOnly, "EROFS"},
 	91: {FileErrorScanLimit, ""},
+	93: {FileErrorChanged, ""},
 	1:  {FileErrorOther, ""},
 }
 
@@ -192,6 +203,7 @@ const (
 	MinFileBudget   = 8192    // bytes of a list or readmany answer, at least: room for its largest entry
 	MaxFileBudget   = 8 << 20 // and at most
 	MaxFileReadMany = 16384   // paths of one readmany; its budget, not the count, bounds its answer
+	MaxFileJoin     = 512     // pieces of one join, each at most MaxFileWrite bytes
 	// fileOutCap bounds what the driver keeps of the helper's stdout: the largest answer
 	// (a whole budget, or a read of MaxFileRead with its two frames) and room for the rest.
 	fileOutCap = MaxFileBudget + 4096
@@ -205,6 +217,8 @@ const (
 //   - list: Path (the folder), Recursive, Match, After, Budget.
 //   - read_many: Paths, MaxBytes (each), Budget.
 //   - make_dir: Path, Parents. remove: Path, Dir. rename: Path (from), To, Replace.
+//   - join: Path (the file made), Paths (the pieces, in order), Mode (replace or create only),
+//     Parents, Sha256 (the 32 bytes the pieces' bytes must hash to).
 type FileCall struct {
 	Scope     FileScope
 	Op        FileOp
@@ -222,6 +236,7 @@ type FileCall struct {
 	Budget    uint32
 	Dir       bool
 	Replace   bool
+	Sha256    []byte
 }
 
 // ErrFileRequest is a file call the helper would refuse as malformed: the daemon checks it
@@ -302,6 +317,25 @@ func (c FileCall) Check() error {
 			return err
 		}
 		return path("rename's to_path", c.To, false)
+	case FileJoin:
+		if len(c.Paths) < 1 || len(c.Paths) > MaxFileJoin {
+			return fileRequestErr("a join takes 1 to %d pieces", MaxFileJoin)
+		}
+		if c.Mode != FileWriteReplace && c.Mode != FileWriteCreateOnly {
+			return fileRequestErr("a join's mode is replace or create only")
+		}
+		if len(c.Sha256) != sha256.Size {
+			return fileRequestErr("a join's sha256 is %d bytes", sha256.Size)
+		}
+		if err := path("join's path", c.Path, false); err != nil {
+			return err
+		}
+		for i, p := range c.Paths {
+			if err := path(fmt.Sprintf("join's pieces[%d]", i), p, false); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return fileRequestErr("the operation is one of %v", FileOps)
 }
@@ -440,14 +474,16 @@ func (c FileCall) words() [][]byte {
 		return []byte("0")
 	}
 	n := func(v uint64) []byte { return strconv.AppendUint(nil, v, 10) }
+	mode := map[FileWriteMode]string{FileWriteReplace: "replace", FileWriteCreateOnly: "create-only", FileWriteAppend: "append"}[c.Mode]
 	switch c.Op {
 	case FileStat:
 		return [][]byte{[]byte("stat"), c.Path}
 	case FileRead:
 		return [][]byte{[]byte("read"), c.Path, n(c.Offset), n(uint64(c.MaxBytes))}
 	case FileWrite:
-		mode := map[FileWriteMode]string{FileWriteReplace: "replace", FileWriteCreateOnly: "create-only", FileWriteAppend: "append"}[c.Mode]
 		return [][]byte{[]byte("write"), c.Path, []byte(mode), b(c.Parents)}
+	case FileJoin:
+		return [][]byte{[]byte("join"), c.Path, []byte(mode), b(c.Parents), []byte(hex.EncodeToString(c.Sha256))}
 	case FileList:
 		w := [][]byte{[]byte("list"), c.Path, b(c.Recursive), n(uint64(c.Budget))}
 		if len(c.Match) > 0 {
@@ -474,8 +510,8 @@ func (c FileCall) Argv() []string {
 }
 
 // Stdin is what the helper reads: the count of words, ":", each word ended by a NUL, then the
-// command's own input (a write's content, a listing's cursor, read_many's paths each ended by
-// a NUL).
+// command's own input (a write's content, a listing's cursor, read_many's paths and a join's
+// pieces each ended by a NUL).
 func (c FileCall) Stdin() []byte {
 	words := c.words()
 	in := strconv.AppendInt(nil, int64(len(words)), 10)
@@ -488,7 +524,7 @@ func (c FileCall) Stdin() []byte {
 		in = append(in, c.Content...)
 	case FileList:
 		in = append(in, c.After...)
-	case FileReadMany:
+	case FileReadMany, FileJoin:
 		for _, p := range c.Paths {
 			in = append(append(in, p...), 0)
 		}
@@ -524,7 +560,7 @@ type FileAnswer struct {
 	// read
 	Content    []byte
 	SizeAtOpen uint64
-	// write
+	// write and join
 	Written uint64
 	// list and read_many
 	Entries []FileEntry
@@ -691,7 +727,7 @@ func parseFileAnswer(c FileCall, out []byte) (FileAnswer, error) {
 		}
 		return ans, nil
 	}
-	group := map[FileOp]int{FileStat: 4, FileRead: 2, FileWrite: 1, FileList: 3, FileReadMany: 3}[c.Op]
+	group := map[FileOp]int{FileStat: 4, FileRead: 2, FileWrite: 1, FileJoin: 1, FileList: 3, FileReadMany: 3}[c.Op]
 	entries, whole, err := readFrames(out, group)
 	if err != nil {
 		return ans, err
@@ -748,6 +784,19 @@ func parseFileAnswer(c FileCall, out []byte) (FileAnswer, error) {
 		}
 		if ans.Written != uint64(len(c.Content)) {
 			return ans, errors.New("a count of bytes written other than the content's")
+		}
+	case FileJoin:
+		e, err := one("n")
+		if err != nil {
+			return ans, err
+		}
+		if ans.Written, err = plainNumber(e[0].payload); err != nil {
+			return ans, err
+		}
+		// The driver does not hold the content: the most a join can answer is every piece at
+		// a write's most.
+		if ans.Written > uint64(len(c.Paths))*MaxFileWrite {
+			return ans, errors.New("more bytes joined than the pieces can hold")
 		}
 	case FileList:
 		ans.More = !whole

@@ -2,10 +2,13 @@ package python
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,13 +35,7 @@ func TestPythonFrameworks(t *testing.T) {
 	if err != nil || len(dirs) == 0 {
 		t.Fatalf("no framework suites under frameworks/: %v", err)
 	}
-	env := append(withoutTracing(os.Environ()), clientsuite.Env(t)...)
-	env = append(env,
-		"PLIMSOLL_INTEGRATION_REQUIRED=1",
-		// plimsoll-client, and every framework package (<name>-plimsoll/src) a suite imports.
-		"PYTHONPATH="+strings.Join(append([]string{"src"}, frameworkPackages(t)...), string(os.PathListSeparator)),
-		"PYTHONDONTWRITEBYTECODE=1",
-	)
+	env := frameworkSuiteEnv(t)
 	for _, req := range dirs {
 		dir := filepath.Dir(req)
 		name := filepath.Base(dir)
@@ -50,28 +47,119 @@ func TestPythonFrameworks(t *testing.T) {
 			if _, err := os.Stat(python); err != nil {
 				clientSkipOrFail(t, "no environment for %s at %s: run make clients-suite", name, python)
 			}
-			// A suite whose directory has a pytest.ini runs under pytest (LangChain's
-			// standard tests are pytest classes); every other under unittest.
-			args, runner, skipped := []string{"-B", "-m", "unittest", "discover", "-s", dir, "-t", ".", "-v"}, "unittest", pythonSkip
-			if _, err := os.Stat(filepath.Join(dir, "pytest.ini")); err == nil {
-				args, runner, skipped = []string{"-B", "-m", "pytest", "-p", "no:cacheprovider", "-v", "-rsxX", dir}, "pytest", pytestSkip
-			}
-			cmd := exec.Command(python, args...)
-			cmd.Env = env
-			out, err := cmd.CombinedOutput()
-			t.Logf("%s", out)
-			if err != nil {
-				t.Fatalf("%s: python -m %s: %v", name, runner, err)
-			}
-			if skipped.Match(out) {
-				t.Fatalf("the %s suite skipped a case; under this test every case must run", name)
-			}
-			// The environment holds no LangSmith key (withoutTracing), so an upload a suite
-			// set off fails, and LangSmith's client logs the failure with its URL.
-			if bytes.Contains(out, []byte("api.smith.langchain.com")) {
-				t.Fatalf("the %s suite tried to send runs to LangSmith; no test may", name)
-			}
+			runFrameworkSuite(t, dir, python, env)
 		})
+	}
+}
+
+// TestPythonFrameworksAtNewest runs the suites of the frameworks PLIMSOLL_FRAMEWORKS_NEWEST
+// names, as TestPythonFrameworks does, in the environments make py-newest built: the newest
+// release of the framework inside the range its package accepts, with whatever pip resolves
+// beside it, instead of the lock. make py-newest-suite sets the variable and is the only way
+// it runs (.github/workflows/newest-frameworks.yml, weekly); every other run skips it, and
+// clients-suite leaves it out.
+func TestPythonFrameworksAtNewest(t *testing.T) {
+	names := strings.Fields(os.Getenv("PLIMSOLL_FRAMEWORKS_NEWEST"))
+	if len(names) == 0 {
+		t.Skip("runs a framework's newest release from the package index: make py-newest py-newest-suite")
+	}
+	env := frameworkSuiteEnv(t)
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join("frameworks", name)
+			if _, err := os.Stat(filepath.Join(dir, "requirements.in")); err != nil {
+				t.Fatalf("no framework suite %q: %v", name, err)
+			}
+			python, err := filepath.Abs(filepath.Join("..", "..", "tmp", "py-frameworks-newest", name, "bin", "python"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(python); err != nil {
+				t.Fatalf("no environment for %s at %s: run make py-newest", name, python)
+			}
+			runFrameworkSuite(t, dir, python, env)
+		})
+	}
+}
+
+// frameworkSuiteEnv is what a framework suite runs in: the daemons of internal/clientsuite,
+// plimsoll-client and every framework package (<name>-plimsoll/src) from this checkout, and
+// no tracing.
+func frameworkSuiteEnv(t *testing.T) []string {
+	t.Helper()
+	return append(append(withoutTracing(os.Environ()), clientsuite.Env(t)...),
+		"PLIMSOLL_INTEGRATION_REQUIRED=1",
+		"PYTHONPATH="+strings.Join(append([]string{"src"}, frameworkPackages(t)...), string(os.PathListSeparator)),
+		"PYTHONDONTWRITEBYTECODE=1",
+	)
+}
+
+// runFrameworkSuite runs the suite in dir with python, and fails when the suite fails, skips
+// a case or runs none.
+func runFrameworkSuite(t *testing.T, dir, python string, env []string) {
+	t.Helper()
+	name := filepath.Base(dir)
+	// A suite whose directory has a pytest.ini runs under pytest (LangChain's
+	// standard tests are pytest classes); every other under unittest.
+	args, runner, skipped, ran := []string{"-B", "-m", "unittest", "discover", "-s", dir, "-t", ".", "-v"}, "unittest", pythonSkip, unittestRan
+	if _, err := os.Stat(filepath.Join(dir, "pytest.ini")); err == nil {
+		args, runner, skipped, ran = []string{"-B", "-m", "pytest", "-p", "no:cacheprovider", "-v", "-rsxX", dir}, "pytest", pytestSkip, pytestRan
+	}
+	cmd := exec.Command(python, args...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil {
+		t.Fatalf("%s: python -m %s: %v", name, runner, err)
+	}
+	if fault := suiteFault(out, skipped, ran); fault != "" {
+		t.Fatalf("the %s suite %s", name, fault)
+	}
+}
+
+// suiteFault is what is wrong with the report of a suite that exited 0, or "": under these
+// tests every case must run, so a skipped case is a fault and so is a suite of none.
+func suiteFault(out []byte, skipped, ran *regexp.Regexp) string {
+	switch {
+	case skipped.Match(out):
+		return "skipped a case; under this test every case must run"
+	case !ran.Match(out):
+		return "ran no case, by its own report"
+	// The environment holds no LangSmith key (withoutTracing), so an upload a suite
+	// set off fails, and LangSmith's client logs the failure with its URL.
+	case bytes.Contains(out, []byte("api.smith.langchain.com")):
+		return "tried to send runs to LangSmith; no test may"
+	}
+	return ""
+}
+
+// The runners' own count of cases, from 1: unittest's last lines, and pytest's.
+var (
+	unittestRan = regexp.MustCompile(`(?m)^Ran [1-9][0-9]* tests? in `)
+	pytestRan   = regexp.MustCompile(`(?m)\b[1-9][0-9]* passed\b`)
+)
+
+// TestAFrameworkSuiteThatSkipsOrRunsNothingIsAFault: the reports a suite can end with and
+// exit 0, each judged.
+func TestAFrameworkSuiteThatSkipsOrRunsNothingIsAFault(t *testing.T) {
+	for _, c := range []struct {
+		report, want string
+		skipped, ran *regexp.Regexp
+	}{
+		{"test_a ... ok\n\nRan 2 tests in 0.1s\n\nOK\n", "", pythonSkip, unittestRan},
+		{"Ran 1 test in 0.1s\n\nOK\n", "", pythonSkip, unittestRan},
+		{"Ran 0 tests in 0.0s\n\nOK\n", "ran no case", pythonSkip, unittestRan},
+		{"", "ran no case", pythonSkip, unittestRan},
+		{"Ran 2 tests in 0.1s\n\nOK (skipped=1)\n", "skipped a case", pythonSkip, unittestRan},
+		{"==== 12 passed in 1.0s ====\n", "", pytestSkip, pytestRan},
+		{"==== 11 passed, 1 skipped in 1.0s ====\n", "skipped a case", pytestSkip, pytestRan},
+		{"==== no tests ran in 0.0s ====\n", "ran no case", pytestSkip, pytestRan},
+		{"==== 1 passed in 1.0s ====\nhttps://api.smith.langchain.com/runs\n", "LangSmith", pytestSkip, pytestRan},
+	} {
+		got := suiteFault([]byte(c.report), c.skipped, c.ran)
+		if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%q: %q; want %q", c.report, got, c.want)
+		}
 	}
 }
 
@@ -99,8 +187,11 @@ func frameworkPackages(t *testing.T) []string {
 // declared a range of framework versions and were tested at one). plimsoll-client's own
 // extras (clients/python/pyproject.toml, one per framework adapter it carries) are held
 // the same way, each to its extra's suite, since the same day (hunt-quality-74: they still
-// declared ranges, and five adapters are installed only through them). It reads the files
-// as text and needs no Python.
+// declared ranges, and five adapters are installed only through them). Two packages accept
+// a range since 2026-12-01 (rangedAdapters): from the locked version up to, not including,
+// the next minor release, no more and no less; what is newer than the lock inside it is
+// tested weekly (.github/workflows/newest-frameworks.yml), not by this gate. It reads the
+// files as text and needs no Python.
 func TestAdaptersPinTheVersionTheirLockInstalls(t *testing.T) {
 	dirs, err := filepath.Glob("*-plimsoll")
 	if err != nil || len(dirs) < 5 {
@@ -140,15 +231,17 @@ func TestAdaptersPinTheVersionTheirLockInstalls(t *testing.T) {
 				switch {
 				case !ok:
 					t.Errorf("%s: %s requires %s, which its suite's lock file %s does not install", pkg, what, name, lockFile)
-				case spec != "=="+locked:
-					t.Errorf("%s: %s declares %q; want %s==%s, exactly the version its suite's lock file %s installs", pkg, what, req, m[1], locked, lockFile)
 				default:
+					if fault := pinFault(spec, locked, acceptsRange(pkg, what, name)); fault != "" {
+						t.Errorf("%s: %s declares %q, which its suite's lock file %s installs at %s: %s", pkg, what, req, lockFile, locked, fault)
+						continue
+					}
 					pinned++
 				}
 			}
 		}
 		if len(deps) > 0 {
-			check("its dependencies", strings.TrimSuffix(dir, "-plimsoll"), deps)
+			check(ownDependencies, strings.TrimSuffix(dir, "-plimsoll"), deps)
 		}
 		for extra, reqs := range extras {
 			check("its extra "+extra, extra, reqs)
@@ -156,6 +249,150 @@ func TestAdaptersPinTheVersionTheirLockInstalls(t *testing.T) {
 		if pinned == 0 && !t.Failed() {
 			t.Errorf("%s pins no framework: is the scan reading its pyproject.toml?", pkg)
 		}
+	}
+	// A range named here is declared: a package renamed or dropped leaves no exception behind.
+	for pkg, name := range rangedAdapters {
+		deps, _ := pyprojectRequirements(t, filepath.Join(pkg, "pyproject.toml"))
+		if !slices.ContainsFunc(deps, func(req string) bool {
+			m := pyRequirement.FindStringSubmatch(req)
+			return m != nil && pyName(m[1]) == name
+		}) {
+			t.Errorf("rangedAdapters names %s's %s, which it does not require", pkg, name)
+		}
+	}
+}
+
+// ownDependencies is how TestAdaptersPinTheVersionTheirLockInstalls names a package's
+// [project] dependencies, as opposed to an extra's.
+const ownDependencies = "its dependencies"
+
+// rangedAdapters is each package that accepts a range of its framework's versions, with the
+// framework. Every other package, every extra and plimsoll-client's own extras require
+// exactly the locked version. The ceiling is the next minor release for both. CrewAI's
+// adapter guards CrewAI's tool cache, and the guard was checked on one minor line. LangChain
+// says only a major release breaks its API, and its minor releases have all the same changed
+// what a user sees: langchain-core 1.7.0's notes say to pin below 1.7 to keep the old
+// streamed tool-call arguments, and 1.8.0 dropped Python 3.10.
+var rangedAdapters = map[string]string{
+	"crewai-plimsoll":    "crewai",
+	"langchain-plimsoll": "langchain-core",
+}
+
+// acceptsRange: pkg's own dependency on its framework, and nothing an extra names.
+func acceptsRange(pkg, what, name string) bool {
+	return what == ownDependencies && rangedAdapters[pkg] == name
+}
+
+func TestOnlyTwoPackagesAcceptARange(t *testing.T) {
+	for _, c := range []struct {
+		pkg, what, name string
+		want            bool
+	}{
+		{"crewai-plimsoll", ownDependencies, "crewai", true},
+		{"langchain-plimsoll", ownDependencies, "langchain-core", true},
+		{"langchain-plimsoll", "its extra deepagents", "langchain-core", false},
+		{"langchain-plimsoll", "its extra deepagents", "deepagents", false},
+		{"crewai-plimsoll", ownDependencies, "langchain-core", false},
+		{"plimsoll-client", "its extra crewai", "crewai", false},
+		{"pydantic-ai-plimsoll", ownDependencies, "pydantic-ai-slim", false},
+		{"smolagents-plimsoll", ownDependencies, "smolagents", false},
+		{"agent-framework-plimsoll", ownDependencies, "agent-framework-tools", false},
+	} {
+		if got := acceptsRange(c.pkg, c.what, c.name); got != c.want {
+			t.Errorf("acceptsRange(%q, %q, %q) = %v", c.pkg, c.what, c.name, got)
+		}
+	}
+	// The weekly run (make py-newest and the workflow's jobs) tests these and no others.
+	var names []string
+	for pkg := range rangedAdapters {
+		names = append(names, strings.TrimSuffix(pkg, "-plimsoll"))
+	}
+	slices.Sort(names)
+	for file, want := range map[string]string{
+		filepath.Join("..", "..", "Makefile"):                                      "\nNEWEST_FRAMEWORKS ?= " + strings.Join(names, " ") + "\n",
+		filepath.Join("..", "..", ".github", "workflows", "newest-frameworks.yml"): "\n        framework: [" + strings.Join(names, ", ") + "]\n",
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s does not hold %q (%v): the weekly run must test every package that accepts a range", file, want, err)
+		}
+	}
+	if len(rangedAdapters) != 2 {
+		t.Errorf("%d packages accept a range; want crewai-plimsoll and langchain-plimsoll alone", len(rangedAdapters))
+	}
+}
+
+// pinFault is what is wrong with a requirement's version rule (spec, without spaces) beside
+// the version the suite's lock installs, or "". Exact: == that version. Ranged: that version
+// or later, below the next minor release.
+func pinFault(spec, locked string, ranged bool) string {
+	if !ranged {
+		if spec != "=="+locked {
+			return "want exactly the locked version, ==" + locked
+		}
+		return ""
+	}
+	minor := regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.[0-9]+$`).FindStringSubmatch(locked)
+	if minor == nil {
+		return "the locked version is not MAJOR.MINOR.PATCH, so it has no next minor release"
+	}
+	n, err := strconv.Atoi(minor[2])
+	if err != nil {
+		return err.Error()
+	}
+	floor, ceiling, _ := strings.Cut(spec, ",")
+	if floor != ">="+locked {
+		return "its range must start at the locked version, >=" + locked
+	}
+	if want := fmt.Sprintf("<%s.%d", minor[1], n+1); ceiling != want {
+		return "its range must end before the next minor release, " + want
+	}
+	return ""
+}
+
+func TestPinFault(t *testing.T) {
+	for _, c := range []struct {
+		spec, locked string
+		ranged       bool
+		want         string
+	}{
+		{"==1.15.47", "1.15.47", false, ""},
+		{">=1.15.47,<1.16", "1.15.47", false, "exactly the locked version"}, // another package becomes a range
+		{"==1.15.46", "1.15.47", false, "exactly the locked version"},
+		{">=1.15.47,<1.16", "1.15.47", true, ""},
+		{">=1.9.3,<1.10", "1.9.3", true, ""},
+		{"==1.15.47", "1.15.47", true, "start at the locked version"},
+		{">=1.15.46,<1.16", "1.15.47", true, "start at the locked version"},
+		{">=1.15.48,<1.16", "1.15.47", true, "start at the locked version"},
+		{">1.15.47,<1.16", "1.15.47", true, "start at the locked version"},
+		{">=1.15.47", "1.15.47", true, "end before the next minor release, <1.16"}, // no ceiling
+		{">=1.15.47,<1.17", "1.15.47", true, "end before the next minor release"},
+		{">=1.15.47,<2", "1.15.47", true, "end before the next minor release"},
+		{">=1.15.47,<=1.16", "1.15.47", true, "end before the next minor release"},
+		{">=1.15.47,<1.16,!=1.15.48", "1.15.47", true, "end before the next minor release"},
+		{">=1.15,<1.16", "1.15", true, "MAJOR.MINOR.PATCH"},
+	} {
+		got := pinFault(c.spec, c.locked, c.ranged)
+		if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+			t.Errorf("pinFault(%q, %q, %v) = %q; want %q", c.spec, c.locked, c.ranged, got, c.want)
+		}
+	}
+}
+
+// TestCrewAIRangeIsTheGuardsLine: the CrewAI releases crewai-plimsoll accepts are the ones
+// the adapter's cache guard says it was checked on (_CHECKED_CREWAI), so nothing pip may
+// install beside it makes the adapter warn, and raising the lock past the line needs both.
+func TestCrewAIRangeIsTheGuardsLine(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("src", "plimsoll_client", "crewai.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^_CHECKED_CREWAI = "([0-9]+\.[0-9]+\.)"$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("crewai.py has no _CHECKED_CREWAI naming a minor line")
+	}
+	if locked := lockedVersions(t, filepath.Join("frameworks", "crewai", "requirements.txt"))["crewai"]; !strings.HasPrefix(locked, string(m[1])) {
+		t.Errorf("the lock installs crewai %s, outside the %sx line the cache guard was checked on", locked, m[1])
 	}
 }
 

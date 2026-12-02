@@ -20,17 +20,19 @@ import threading
 import tomllib
 import types
 import unittest
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, List, Optional, Tuple
 from unittest import mock
 
 import pydantic_ai.models
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunContext
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import RunCancelled, UserError
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.workspaces import (
+    FileEntry,
     SupportsCommands,
     SupportsFilesystem,
     SupportsRealpath,
@@ -42,12 +44,13 @@ from pydantic_ai.workspaces import (
     WorkspaceTimeoutError,
     WorkspaceUnavailableError,
 )
-from pydantic_ai_harness import FileSystem
+from pydantic_ai_harness import FileSystem, ReportStaleFiles
+from pydantic_ai_harness.repo_context import RepoContext
 
 import plimsoll_client
 import plimsoll_client.pydantic_ai as pa
 import plimsoll_client.workspace as pw
-from frameworks.pydantic_ai._fake import ROOT, FakeClient, FakeSession, real_session, record, shape_differences
+from frameworks.pydantic_ai._fake import ROOT, STATE, FakeClient, FakeSession, real_session, record, shape_differences
 from frameworks.pydantic_ai._scripted import Scripted
 from plimsoll_client import (
     AtCapacityError,
@@ -276,29 +279,13 @@ class ContractTests(unittest.TestCase):
         self.assertIsNotNone(b.ref, "the open finished and its ref was kept")
         self.assertEqual(c.session.closes, 0, "a canceled open never closes the session it opened")
 
-    def test_a_run_canceled_while_its_session_opens_records_the_ref_a_resumed_run_reaches(self) -> None:
-        # The same cancel through PydanticAI's own path: AgentRun.cancel() while the first file tool opens the
-        # session. The canceled run's messages, which RunCancelled hands back for a resumed run, carry the ref
-        # (PydanticAI reads backend.ref as the run tears down), so the resumed run reaches the session the canceled
-        # one opened, rather than opening a second and leaving the first open, named by nothing, until its lifetime
-        # ends (release-95).
-        c = FakeClient()
-        workspace = cap(c)
-        opened, release = threading.Event(), threading.Event()
-        register = workspace._register
-
-        def held(env: Any) -> None:
-            opened.set()
-            release.wait(5)
-            register(env)
-
-        workspace._register = held  # type: ignore[method-assign]
-        one = Scripted(("write_file", {"path": "kept.txt", "content": "first run"}))
-        agent = Agent(one.model, capabilities=[workspace, FileSystem(content_hashes=False)])
+    def canceled_while(self, agent: Any, opened: threading.Event, release: threading.Event, **kw: Any) -> Tuple[bool, Any]:
+        """Runs ``agent``, cancels the run (AgentRun.cancel()) once ``opened`` is set, gives the event loop 500 turns to
+        end it, then sets ``release``: whether the run ended before that, and its RunCancelled."""
         runs: List[Any] = []
 
         async def drive() -> None:
-            async with agent.iter("go") as r:
+            async with agent.iter("go", **kw) as r:
                 runs.append(r)
                 async for _ in r:
                     pass
@@ -317,7 +304,84 @@ class ContractTests(unittest.TestCase):
                 await task
             return ended_early, e.exception
 
-        ended_early, canceled = run(go())
+        return run(go())
+
+    def test_file_system_opens_the_session_before_the_first_model_request(self) -> None:
+        # PydanticAI's own behavior, measured on pydantic-ai-harness 0.77.0 (0.70.0 waited for the first file call):
+        # FileSystem asks for the working directory to name it in the model's instructions, so a run whose model calls
+        # no tool opens a session. The module says so.
+        def asked_with(c: FakeClient, *extra: Any) -> Tuple[List[Any], Any]:
+            asked: List[Any] = []
+
+            def model(messages: Any, info: Any) -> ModelResponse:
+                asked.append((len(c.sessions), info.instructions or ""))
+                return ModelResponse(parts=[TextPart("done")])
+
+            return asked, run(Agent(FunctionModel(model), capabilities=[cap(c), *extra]).run("go"))
+
+        c = FakeClient()
+        asked, result = asked_with(c, FileSystem())
+        self.assertEqual([n for n, _ in asked], [1], "the session was open when the model was first asked")
+        self.assertIn(f"The working directory is `{ROOT}`.", asked[0][1])
+        self.assertEqual(c.session.closes, 0)
+        self.assertEqual(result.all_messages()[-1].workspace_ref, WorkspaceRef(provider="plimsoll", id="plimsoll/" + "f" * 64))
+        # Without it, or with a deferred one, the session waits for the first workspace operation.
+        for extra in ([], [FileSystem(id="files", description="files", defer_loading=True)]):
+            c = FakeClient()
+            asked_with(c, *extra)
+            self.assertEqual(c.opened, [])
+
+    def test_a_run_canceled_before_its_first_response_leaves_a_session_only_the_application_names(self) -> None:
+        # PydanticAI records the ref on model responses only, so a run canceled while FileSystem's question for the
+        # working directory opens the session has no message that carries it. The open still finishes and its ref is
+        # kept (release-95), and an application that passed its own backend closes the session by it, as the module says.
+        c = FakeClient()
+        workspace = cap(c)
+        opened, release = threading.Event(), threading.Event()
+        register = workspace._register
+
+        def held(env: Any) -> None:
+            opened.set()
+            release.wait(5)
+            register(env)
+
+        workspace._register = held  # type: ignore[method-assign]
+        b = workspace.backend()
+        agent = Agent(Scripted().model, capabilities=[workspace, FileSystem()])
+        ended_early, canceled = self.canceled_while(agent, opened, release, workspace=b)
+        self.assertFalse(ended_early, "the run ended while its session's open was still publishing its ref")
+        self.assertEqual([m for m in canceled.all_messages() if isinstance(m, ModelResponse)], [])
+        self.assertIsNotNone(b.ref)
+        self.assertIsNotNone(workspace.destroy(b.ref))
+        self.assertEqual(c.session.closes, 1)
+
+    def test_a_run_canceled_while_its_session_opens_records_the_ref_a_resumed_run_reaches(self) -> None:
+        # The same cancel through PydanticAI's own path: AgentRun.cancel() while the first tool opens the session (an
+        # application's own tool, since PydanticAI's FileSystem opens it before the first model request: the test after
+        # this one). The canceled run's messages, which RunCancelled hands back for a resumed run, carry the ref
+        # (PydanticAI reads backend.ref as the run tears down), so the resumed run reaches the session the canceled
+        # one opened, rather than opening a second and leaving the first open, named by nothing, until its lifetime
+        # ends (release-95).
+        c = FakeClient()
+        workspace = cap(c)
+        opened, release = threading.Event(), threading.Event()
+        register = workspace._register
+
+        def held(env: Any) -> None:
+            opened.set()
+            release.wait(5)
+            register(env)
+
+        workspace._register = held  # type: ignore[method-assign]
+        one = Scripted(("keep", {"path": "kept.txt", "content": "first run"}))
+        agent = Agent(one.model, capabilities=[workspace])
+
+        @agent.tool
+        async def keep(ctx: RunContext[None], path: str, content: str) -> str:
+            await ctx.workspace.write_text(path, content)
+            return "kept"
+
+        ended_early, canceled = self.canceled_while(agent, opened, release)
         workspace._register = register  # type: ignore[method-assign]
         self.assertFalse(ended_early, "the run ended while its session's open was still publishing its ref")
         refs = [m.workspace_ref for m in canceled.all_messages() if isinstance(m, ModelResponse)]
@@ -405,10 +469,12 @@ class ContractTests(unittest.TestCase):
         run(ws.write_text("seen", "x"))
         self.assertEqual([e.name for e in run(ws.list_dir("."))], ["seen"])
         for op in (ws.read_bytes, ws.stat, ws.remove):
-            with self.assertRaises(PermissionError):
-                run(op(pw.STATE_DIR + "/cmd"))
-        with self.assertRaises(PermissionError):
-            run(ws.write_bytes(pw.STATE_DIR + "/env", b"export X=1"))
+            for path in (pw.STATE_DIR + "/cmd", pw.STATE_DIR + ".run", pw.STATE_DIR + ".persist-1.tar"):
+                with self.assertRaises(PermissionError, msg=path):
+                    run(op(path))
+        for path in (pw.STATE_DIR + "/env", pw.STATE_DIR + ".cmd"):
+            with self.assertRaises(PermissionError, msg=path):
+                run(ws.write_bytes(path, b"export X=1"))
 
     def test_remove_refuses_the_working_directory_and_its_ancestors(self) -> None:
         ws = Workspace(backend())
@@ -614,6 +680,40 @@ class ErrorMappingTests(unittest.TestCase):
         with self.assertRaises(PlimsollOutcomeUnknownError) as e:
             run(ws.exists("."))
         self.assertIsNotNone(e.exception.record)
+
+    def test_a_record_the_sink_failed_to_take_is_offered_again_before_anything_is_sent(self) -> None:
+        # PydanticAI drops a WorkspaceUnavailableError raised while FileSystem asks for the working directory, so a
+        # sink that fails there once would leave a record no sink holds, the run going on.
+        kept: List[Any] = []
+        failing = [2]  # the offers still to fail
+
+        def flaky(rec: Any) -> None:
+            if failing[0]:
+                failing[0] -= 1
+                raise OSError("disk full")
+            kept.append(rec)
+
+        c = FakeClient()
+        b = cap(c, record_sink=flaky).backend()
+        with self.assertRaises(PlimsollOutcomeUnknownError):
+            run(b.working_dir())
+        self.assertEqual(len(c.session.scripts), 1)
+        with self.assertRaises(PlimsollOutcomeUnknownError) as e:
+            run(b.exists(ROOT))
+        self.assertIn("no call was sent", str(e.exception))
+        self.assertEqual(len(c.session.scripts), 1, "a call was sent past a record no sink holds")
+        self.assertTrue(run(b.exists(ROOT)))
+        self.assertEqual([r.sequence for r in kept], [1, 2])
+        self.assertEqual(kept[1].previous_sha256, kept[0].sha256)
+
+        failing[0] = 1
+        del kept[:]
+        c2 = FakeClient()
+        workspace = cap(c2, record_sink=flaky)
+        script = Scripted(("plimsoll_shell", {"command": "ls"}))
+        run(Agent(script.model, capabilities=[workspace, FileSystem()]).run("go"))
+        self.assertEqual(c2.session.commands, ["ls"])
+        self.assertEqual([r.sequence for r in kept], list(range(1, len(kept) + 1)), "the sink's log has a hole")
 
     def test_an_answer_without_a_step_report_is_unknown_and_setup_failed_did_not_run(self) -> None:
         for outcome in ("protocol_error", "runner_failed", "completed"):
@@ -991,6 +1091,35 @@ class LostCallTests(unittest.TestCase):
                 self.assertEqual(c.attach_answer.commands, [LOST_COMMAND], "only the call after the one told ran")
                 self.assertIn("this tool call was not run", told)
 
+    def test_asking_for_the_working_directory_sends_nothing_and_leaves_the_lost_call_to_a_tool_call(self) -> None:
+        # pydantic-ai-harness 0.77's FileSystem asks for it before a run's first model request, outside any tool call:
+        # read as the operation that is told, it ended the run and resolved the session with the model told nothing, so
+        # a second run could send the lost command again.
+        kept: List[Any] = []
+        c, _, b = taken_over(plimsoll_client.LostCall(request_sha256="3" * 64, record=lost_record()), record_sink=kept.append)
+        self.assertEqual(run(b.working_dir()), ROOT)
+        self.assertEqual(run(b.working_dir()), ROOT)
+        self.assertEqual((c.attach_answer.commands, c.attach_answer.scripts, c.attach_answer.refused_recovering), ([], [], 0))
+        self.assertEqual(c.attach_answer.resolves, 0)
+        self.assertIsNotNone(c.attach_answer.lost_call)
+        self.assertIsNone(b.resolved_lost_call)
+        self.assertEqual(kept, [])
+        b.session.resolve_lost_call()
+        self.assertEqual(run(b.working_dir()), ROOT)
+        self.assertEqual(len(kept), 2, "the lost call's record, then the call that resolves the directory")
+        self.assertIn(pa._REALPATH, c.attach_answer.scripts, "the stated directory was kept in place of the resolved one")
+
+    def test_a_session_that_states_no_work_directory_leaves_the_lost_call_to_a_tool_call_too(self) -> None:
+        c, workspace, b = taken_over(plimsoll_client.LostCall(request_sha256="3" * 64, record=lost_record()))
+        c.attach_answer.work_dir = ""
+        with self.assertRaises(PlimsollWorkspaceGoneError) as e:
+            run(b.working_dir())
+        self.assertEqual(e.exception.reason, "recovering")
+        self.assertEqual((c.attach_answer.resolves, c.attach_answer.refused_recovering), (0, 0))
+        script = Scripted(("plimsoll_shell", {"command": "ls"}))
+        result = run(Agent(script.model, capabilities=[workspace, FileSystem()]).run("go", workspace=b))
+        self.assertIn("this tool call was not run", str(tool_answers(result)[0].content))
+
     def test_the_lost_record_reaches_the_sink_first_and_once(self) -> None:
         kept: List[Any] = []
         rec = lost_record(unanswered="canceled")
@@ -1008,17 +1137,19 @@ class LostCallTests(unittest.TestCase):
         self.assertEqual([r for r in kept if r is rec], [rec])
 
     def test_another_backend_reaching_the_session_first_keeps_the_record_first(self) -> None:
-        # Finding release-83: the environment is registered before any call is sent, and a second backend of this
-        # process that reaches it first is the one whose operation sinks the lost record and tells the model; nothing
-        # of either backend's is sent before the sink takes it.
+        # Finding release-83: the environment is registered before any call is sent, and whichever backend of this
+        # process reaches it first sinks the lost record; nothing of either backend's is sent before the sink takes it.
         kept: List[Any] = []
         rec = lost_record()
         c, workspace, b = taken_over(plimsoll_client.LostCall(request_sha256="3" * 64, record=rec), record_sink=kept.append)
         with self.assertRaises(pa.PlimsollLostCallError):
-            run(b.working_dir())  # the takeover; this operation is the one told
+            run(b.make_dir(ROOT + "/d"))  # the takeover; refused, with the record kept
         self.assertEqual(kept, [rec])
         other = workspace.backend(b.ref, key=TAKEOVER_KEY)
-        self.assertTrue(run(other.exists(ROOT)), "the session is resolved for every backend of this process")
+        script = Scripted(("plimsoll_shell", {"command": "ls"}))
+        run(Agent(script.model, capabilities=[workspace]).run("go", workspace=other))
+        run(b.make_dir(ROOT + "/d"))  # resolved for every backend of this process
+        self.assertEqual(kept.count(rec), 1)
         self.assertEqual(kept[0], rec)
         self.assertEqual(c.attach_answer.refused_recovering, 0)
 
@@ -1046,9 +1177,10 @@ class LostCallTests(unittest.TestCase):
         self.assertIsNotNone(c.attach_answer.lost_call, "the session was resolved before its record was kept")
         self.assertEqual(script.returned("plimsoll_shell"), [])
         with self.assertRaises(pa.PlimsollLostCallError):
-            run(b.exists(ROOT))  # the next operation: the record goes to the sink, then the model would be told
+            run(b.make_dir(ROOT + "/d"))  # the next operation: the record goes to the sink, then it is refused
         self.assertEqual(kept, [rec])
         self.assertTrue(run(b.exists(ROOT)))
+        self.assertEqual(len(kept), 2)
 
     def test_a_session_below_the_floor_still_hands_its_lost_record_to_the_sink(self) -> None:
         # Finding release-83: the floor refusal forgot the environment before the record was kept; it is kept first now.
@@ -1082,6 +1214,492 @@ class LostCallTests(unittest.TestCase):
         with self.assertRaises(PlimsollOutcomeUnknownError):
             run(Agent(script.model, capabilities=[workspace]).run("go", workspace=b))
         self.assertEqual(script.returned("plimsoll_shell"), [], "the model was told something")
+
+
+def lost_call(**kw: Any) -> plimsoll_client.LostCall:
+    return plimsoll_client.LostCall(request_sha256="3" * 64, record=lost_record(**kw))
+
+
+SHELL = ("plimsoll_shell", {"command": LOST_COMMAND})
+
+
+def agent_of(script: Scripted, workspace: PlimsollWorkspace, *extra: Any, **kw: Any) -> Agent[None, str]:
+    return Agent(script.model, capabilities=[workspace, FileSystem(content_hashes=False), *extra], **kw)
+
+
+@dataclass
+class Strips(AbstractCapability[Any]):
+    """Takes what the newest tool results say out of the next ``left`` requests (those of tool ``only``, or all), as
+    a history processor could; ``history`` keeps what the run's own history held at the last request."""
+
+    left: int = 1
+    only: str = ""
+    history: Any = None
+
+    async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
+        self.history = list(ctx.messages)
+        last = request_context.messages[-1]
+        if self.left and any(isinstance(p, ToolReturnPart) for p in last.parts):
+            self.left -= 1
+            parts = [replace(p, content="failed") if isinstance(p, ToolReturnPart) and p.tool_name in (self.only or p.tool_name,) else p
+                     for p in last.parts]
+            request_context.messages = [*request_context.messages[:-1], replace(last, parts=parts)]
+        return request_context
+
+
+class OutsideAToolCallTests(unittest.TestCase):
+    """Finding hunt-quality-113: what reaches the workspace outside a tool call after a takeover across a lost call
+    (a capability at a run's start or before a model request, the application itself) never uses up the telling. Its
+    reads are answered with the session still recovering, its changes are refused, and the model is told by its own
+    next tool call. The session is resolved only once a model has answered a request that carried the message."""
+
+    def assert_told_then_sent_once(self, s: FakeSession, script: Scripted) -> None:
+        returned = script.returned("plimsoll_shell")
+        self.assertIn("this tool call was not run", str(returned[0]), "the lost command was sent before the model was told")
+        self.assertEqual(s.commands, [LOST_COMMAND], "sent once, on purpose, after the model was told")
+        self.assertEqual((s.resolves, s.refused_recovering), (1, 0))
+
+    def test_repo_context_reading_at_the_runs_start_leaves_the_lost_call_to_the_model(self) -> None:
+        kept: List[Any] = []
+        lost = lost_call()
+        c, workspace, b = taken_over(lost, record_sink=kept.append)
+        c.attach_answer.tree.files[ROOT + "/AGENTS.md"] = b"Use four spaces."
+        script = Scripted(SHELL, SHELL)
+        result = run(agent_of(script, workspace, RepoContext()).run("go", workspace=b))
+        self.assert_told_then_sent_once(c.attach_answer, script)
+        self.assertEqual(result.output, "done")
+        self.assertIn("Use four spaces.", str(result.all_messages()[0].instructions), "RepoContext read the workspace")
+        self.assertIs(kept[0], lost.record, "a call was sent before the sink had the lost call's record")
+        self.assertEqual(kept.count(lost.record), 1)
+
+    def test_repo_context_in_a_resumed_run_whose_lost_command_is_pending(self) -> None:
+        # PydanticAI's crash recovery: the history ends in the response that asked for the lost command, so the run
+        # sends it before any model request.
+        c, workspace, b = taken_over(lost_call())
+        pending = ModelResponse(parts=[ToolCallPart("plimsoll_shell", {"command": LOST_COMMAND}, tool_call_id="lost-1")])
+        script = Scripted()
+        history = [ModelRequest(parts=[UserPromptPart("go")]), pending]
+        result = run(agent_of(script, workspace, RepoContext()).run(message_history=history, workspace=b))
+        self.assertIn("this tool call was not run", str(script.returned("plimsoll_shell")[0]))
+        self.assertEqual(c.attach_answer.commands, [])
+        self.assertEqual(result.output, "done")
+
+    def test_report_stale_files_before_a_model_request_leaves_the_lost_call_to_the_model(self) -> None:
+        # ReportStaleFiles drops the workspace's error, so before the fix nothing ended: the session was resolved with
+        # nobody told and the same run sent the lost command.
+        c = FakeClient()
+        c.daemon_name = "plimsoll"
+        store = plimsoll_client.MemoryCheckpointStore()
+        workspace = cap(c, checkpoint_store=store, checkpoint_key=lambda ctx: TAKEOVER_KEY)
+        stale = ReportStaleFiles()
+        b = workspace.backend(key=TAKEOVER_KEY)
+        run(first(b))
+        c.session.tree.files[ROOT + "/notes.txt"] = b"one"
+        reader = Scripted(("read_file", {"path": "notes.txt"}))
+        run(agent_of(reader, workspace, stale).run("go", workspace=b, conversation_id="c1"))
+        self.assertIn("one", str(reader.returned("read_file")[0]))
+        # The next command's answer is lost, and the next run of the conversation takes the session back across it.
+        c.session.plan.append(TransportError("plimsoll: the answer never came"))
+        with self.assertRaises(PlimsollOutcomeUnknownError):
+            b._in_thread(lambda env: env.workspace.exec(LOST_COMMAND))
+        self.assertTrue(hold(store, TAKEOVER_KEY, "f" * 64))
+        taken = c.attach_answer = FakeSession(tree=c.session.tree)
+        taken.lost_call = lost_call()
+        taken.tree.files[ROOT + "/notes.txt"] = b"two"
+        script = Scripted(SHELL, SHELL)
+        result = run(agent_of(script, workspace, stale).run("go", workspace=b, conversation_id="c1"))
+        self.assertIn(pa._STAT, taken.scripts, "ReportStaleFiles read nothing, so this shows nothing")
+        self.assert_told_then_sent_once(taken, script)
+        self.assertIn("notes.txt", str(result.all_messages()), "its notice named the changed file")
+
+    def test_the_applications_own_reads_are_answered_and_its_changes_refused(self) -> None:
+        kept: List[Any] = []
+        lost = lost_call()
+        c, workspace, b = taken_over(lost, record_sink=kept.append)
+        s = c.attach_answer
+        s.tree.files[ROOT + "/a.txt"] = b"a"
+        self.assertEqual(run(b.read_bytes(ROOT + "/a.txt")), b"a")
+        self.assertTrue(run(b.exists(ROOT + "/a.txt")))
+        self.assertEqual(run(b.stat(ROOT + "/a.txt")).size, 1)
+        self.assertEqual([e.name for e in run(b.list_dir(ROOT))], ["a.txt"])
+        self.assertEqual(run(b.realpath(ROOT + "/a.txt")), ROOT + "/a.txt")
+        self.assertIs(kept[0], lost.record)
+        self.assertEqual(s.scripts, [], "a read while recovering ran a command (finding release-137)")
+        scripts = list(s.scripts)
+        for change in (b.write_bytes(ROOT + "/a.txt", b"b"), b.make_dir(ROOT + "/d"), b.remove(ROOT + "/a.txt")):
+            with self.assertRaises(PlimsollLostCallError) as e:
+                run(change)
+            self.assertIs(e.exception.lost, lost)
+            self.assertIn("resolve_lost_call", str(e.exception))
+        with self.assertRaises(PlimsollLostCallError):
+            b._shell(LOST_COMMAND, 5.0, plimsoll_client.CancelHandle())
+        self.assertEqual((s.scripts, s.commands), (scripts, []), "a change was sent")
+        self.assertEqual((s.resolves, s.refused_recovering), (0, 0))
+        self.assertIsNone(b.resolved_lost_call)
+        # The model is still told.
+        script = Scripted(SHELL, SHELL)
+        run(agent_of(script, workspace).run("go", workspace=b))
+        self.assert_told_then_sent_once(s, script)
+        self.assertIs(b.resolved_lost_call, lost)
+
+    def test_reads_while_recovering_are_file_calls_that_answer_as_the_scripts_do(self) -> None:
+        # Finding release-137: a recovering session sends only file calls that read, since a command could run what
+        # code in the sandbox left for a shell. The backend's reads while recovering are the same reads made with file
+        # calls; on the same tree (links and plimsoll's state directory included) they give what the fixed scripts give
+        # (the answer, or the error's type), but for the differences the package's README states, each listed here.
+        def plant(t: Any) -> None:
+            t.mkdirs(ROOT + "/d")
+            t.mkdirs(ROOT + "/locked")
+            t.unreadable.update({ROOT + "/locked", ROOT + "/secret"})
+            # A folder the guest may not search, and a link to a file in it (finding release-140): neither is there to
+            # the scripts' test -e, nor to the reads while recovering.
+            t.mkdirs(ROOT + "/far/shut")
+            t.unreadable.add(ROOT + "/far/shut")
+            t.unsearchable.add(ROOT + "/far/shut")
+            t.files[ROOT + "/far/shut/t"] = b"t"
+            t.links[ROOT + "/far/toshut"] = "shut/t"
+            t.files.update({ROOT + "/a.txt": b"abc", ROOT + "/d/b.txt": b"", ROOT + "/locked/c": b"x", ROOT + "/secret": b"s",
+                            "/tmp/f": b"1", STATE + "/env": b"export A=1", STATE + ".persist-1.tar": b"T"})
+            t.links.update({ROOT + "/ln": ROOT + "/d", ROOT + "/rel": "d/b.txt", ROOT + "/dangling": ROOT + "/none",
+                            ROOT + "/tosecret": "secret", ROOT + "/tostate": pw.STATE_DIR, ROOT + "/d/up": ".."})
+
+        links = [ROOT + "/ln", ROOT + "/ln/b.txt", ROOT + "/rel", ROOT + "/dangling", ROOT + "/tosecret", ROOT + "/tostate",
+                 ROOT + "/d/up/a.txt", ROOT + "/ln/x", ROOT + "/far/toshut"]
+        anywhere = [ROOT, ROOT + "/a.txt", ROOT + "/d", ROOT + "/d/b.txt", ROOT + "/none", ROOT + "/a.txt/x", ROOT + "/locked",
+                    ROOT + "/locked/c", ROOT + "/secret", "/", "/tmp/f", "/tmp/none/x", ROOT + "/far", ROOT + "/far/shut",
+                    ROOT + "/far/shut/t"] + links
+        # A name beside the state directory that begins with it and a dot is plimsoll's too (release-139).
+        state = [STATE, STATE + "/env", ROOT + "/d/../" + pw.STATE_DIR, ROOT + "/none/../" + pw.STATE_DIR + "/env",
+                 STATE + ".persist-1.tar"]
+        # A line break is refused in a command's arguments and in a file call's path alike; a backslash and another
+        # control character only in a file call's path (plimsoll's workspace refuses them).
+        unsafe = [ROOT + "/a\\b", ROOT + "/a\x01b"]
+        odd = anywhere + state + unsafe + [ROOT + "/a\nb"]
+        ops = [("read_bytes", odd), ("stat", odd), ("list_dir", odd), ("exists", odd),
+               ("realpath", odd + [ROOT + "/d/../a.txt", ROOT + "/none/../d", STATE + "/../a.txt"])]
+
+        def answers(lost: Optional[plimsoll_client.LostCall]) -> Tuple[Any, List[Any]]:
+            c, _, b = taken_over(lost)
+            s = c.attach_answer
+            plant(s.tree)
+            out: List[Any] = []
+            for name, paths in ops:
+                for p in paths:
+                    try:
+                        out.append((name, p, run(getattr(b, name)(p))))
+                    except Exception as e:
+                        out.append((name, p, type(e).__name__))
+            return s, out
+
+        s, recovering = answers(lost_call())
+        self.assertEqual((s.scripts, s.commands, s.refused_recovering, s.resolves), ([], [], 0, 0))
+        _, scripted = answers(None)
+        # What the README states the reads while recovering answer otherwise: realpath of a path with a link on the
+        # way (no file call reads a link's target); a link to a file the guest may not read, a file of unknown size
+        # (its size is learned by reading it); a path with a character the workspace refuses, refused.
+        stated = {("realpath", p): "PlimsollLostCallError" for p in links}
+        stated.update({(n, p): "ValueError" for n in ("read_bytes", "stat", "list_dir", "exists", "realpath") for p in unsafe})
+        for (name, p, got), (_, _, want) in zip(recovering, scripted):
+            with self.subTest(name, path=p):
+                if (name, p) == ("stat", ROOT + "/tosecret"):
+                    self.assertEqual((want.size, got), (1, replace(want, size=None)))
+                elif (name, p) in stated:
+                    self.assertNotEqual(want, got)
+                    self.assertEqual(got, stated[name, p])
+                else:
+                    self.assertEqual(got, want)
+        # plimsoll's state directory is refused by every read, in both states (and left out of a listing).
+        for name, p, got in scripted:
+            if p in state:
+                self.assertEqual(got, "PermissionError", (name, p))
+        self.assertIn(("realpath", ROOT + "/tostate", "PermissionError"), scripted)
+        listed = [r for n, p, r in scripted if (n, p) == ("list_dir", ROOT)][0]
+        self.assertEqual({e.name: e.is_dir for e in listed},
+                         {"a.txt": False, "d": True, "locked": True, "secret": False, "ln": True, "rel": False, "dangling": False,
+                          "tosecret": False, "tostate": True, "far": True})
+        # What the guest cannot reach is not there, in both states, as test -e finds it; the folder it may not search is
+        # there, and not listed.
+        for name, p in (("exists", "/far/toshut"), ("exists", "/far/shut/t"), ("stat", "/far/toshut"), ("read_bytes", "/far/shut/t"),
+                        ("list_dir", "/far/toshut"), ("stat", "/far/shut"), ("list_dir", "/far/shut")):
+            want = {"exists": False, "stat": "FileNotFoundError", "read_bytes": "FileNotFoundError", "list_dir": "FileNotFoundError"}[name]
+            if p == "/far/shut":
+                want = "PermissionError" if name == "list_dir" else FileEntry(name="shut", path=ROOT + p, is_dir=True, size=None)
+            self.assertIn((name, ROOT + p, want), scripted)
+            self.assertIn((name, ROOT + p, want), recovering)
+
+    def test_an_application_that_resolves_the_session_itself_goes_on_with_the_record_kept_first(self) -> None:
+        kept: List[Any] = []
+        lost = lost_call()
+        c, _, b = taken_over(lost, record_sink=kept.append)
+        run(b.working_dir())
+        self.assertEqual(kept, [])
+        b.session.resolve_lost_call()
+        run(b.write_bytes(ROOT + "/a.txt", b"b"))
+        self.assertIs(kept[0], lost.record)
+        self.assertEqual(c.attach_answer.tree.files[ROOT + "/a.txt"], b"b")
+
+    def test_every_tool_call_of_the_turn_is_refused(self) -> None:
+        # The model sends the lost command and a read in one turn, and PydanticAI runs them at once: neither runs
+        # before the model has read the message. (Until 2026-12-01 only one was told, and the other ran.)
+        c, workspace, b = taken_over(lost_call())
+        turns = [[ToolCallPart("plimsoll_shell", {"command": LOST_COMMAND}, tool_call_id="one"),
+                  ToolCallPart("plimsoll_shell", {"command": "ls"}, tool_call_id="two")],
+                 [ToolCallPart("plimsoll_shell", {"command": "ls"}, tool_call_id="three")], [TextPart("done")]]
+
+        def model(messages: Any, info: Any) -> ModelResponse:
+            return ModelResponse(parts=turns.pop(0))
+
+        result = run(Agent(FunctionModel(model), capabilities=[workspace]).run("go", workspace=b))
+        answers = tool_answers(result)
+        self.assertEqual([a.outcome for a in answers], ["failed", "failed", "success"])
+        for a in answers[:2]:
+            self.assertIn("this tool call was not run", str(a.content))
+        self.assertEqual(c.attach_answer.commands, ["ls"])
+        self.assertEqual(c.attach_answer.resolves, 1)
+
+    def test_a_run_that_calls_no_tool_leaves_the_lost_call_for_the_next(self) -> None:
+        c, workspace, b = taken_over(lost_call())
+        quiet = Scripted()
+        self.assertEqual(run(agent_of(quiet, workspace, RepoContext()).run("go", workspace=b)).output, "done")
+        self.assertEqual(c.attach_answer.resolves, 0)
+        script = Scripted(SHELL, SHELL)
+        run(agent_of(script, workspace, RepoContext()).run("go", workspace=b))
+        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_run_that_ends_after_the_refusal_and_before_the_model_answers_tells_the_next(self) -> None:
+        # The refused tool call's result reached no model: the provider failed, or the run was canceled there. A
+        # later run whose history lacks it sends the lost command again, and is told; one whose history carries it
+        # needs no second telling, since its first request carries the message.
+        for ended in (RuntimeError("the provider is down"), asyncio.CancelledError()):
+            for carried in (False, True):
+                with self.subTest(type(ended).__name__, carried=carried):
+                    c, workspace, b = taken_over(lost_call())
+                    sent: List[Any] = []
+
+                    def failing(messages: Any, info: Any) -> ModelResponse:
+                        sent.append(list(messages))
+                        if len(sent) == 1:
+                            return ModelResponse(parts=[ToolCallPart("plimsoll_shell", {"command": LOST_COMMAND}, tool_call_id="one")])
+                        raise ended
+
+                    with self.assertRaises(type(ended)):
+                        run(Agent(FunctionModel(failing), capabilities=[workspace]).run("go", workspace=b))
+                    self.assertIn("this tool call was not run", str(sent[1][-1].parts[0].content))
+                    self.assertEqual((c.attach_answer.commands, c.attach_answer.resolves), ([], 0))
+                    script = Scripted(SHELL) if carried else Scripted(SHELL, SHELL)
+                    run(Agent(script.model, capabilities=[workspace]).run("again", workspace=b, message_history=sent[1] if carried else None))
+                    self.assertEqual(c.attach_answer.commands, [LOST_COMMAND])
+                    self.assertEqual(c.attach_answer.resolves, 1)
+                    if not carried:
+                        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_process_that_dies_between_telling_and_the_models_answer_leaves_the_next_to_tell(self) -> None:
+        # Worker B tells (the refusal) and dies before its model answers; its store still says recovering, so worker
+        # C's takeover is told again, RepoContext's reads in both notwithstanding.
+        c, workspace, b = taken_over(lost_call())
+
+        class Dies(Scripted):
+            def _next(self, messages: Any, info: Any) -> Any:
+                if self.offered:
+                    raise KeyboardInterrupt
+                return super()._next(messages, info)
+
+        with self.assertRaises(KeyboardInterrupt):
+            run(agent_of(Dies(SHELL), workspace, RepoContext()).run("go", workspace=b))
+        s = c.attach_answer
+        self.assertIsNotNone(s.lost_call, "resolved before a model answered")
+        other = cap(c, checkpoint_store=workspace.checkpoint_store, checkpoint_key=lambda ctx: TAKEOVER_KEY)
+        script = Scripted(SHELL, SHELL)
+        run(agent_of(script, other, RepoContext()).run("go", workspace=other.backend(b.ref, key=TAKEOVER_KEY)))
+        self.assert_told_then_sent_once(s, script)
+
+    def test_a_tool_that_drops_the_refusal_does_not_count_as_telling(self) -> None:
+        c, workspace, b = taken_over(lost_call())
+
+        async def quiet(ctx: RunContext[None]) -> str:
+            """Reads a file and drops every workspace error."""
+            try:
+                return await ctx.workspace.read_text("a.txt")
+            except WorkspaceError:
+                return "nothing there"
+
+        script = Scripted(("quiet", {}), SHELL, SHELL)
+        run(agent_of(script, workspace, tools=[quiet]).run("go", workspace=b))
+        self.assertEqual(script.returned("quiet"), ["nothing there"])
+        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_message_a_hook_took_out_of_the_request_does_not_count_as_telling(self) -> None:
+        # Only what a request carried counts, and only its newest messages: the history keeps the message a hook took
+        # out of what was sent.
+        for left, sent in ((1, [LOST_COMMAND]), (99, [])):
+            with self.subTest(stripped=left):
+                c, workspace, b = taken_over(lost_call())
+                strips = Strips(left)
+                script = Scripted(SHELL, SHELL, SHELL)
+                run(agent_of(script, workspace, strips).run("go", workspace=b))
+                returned = script.returned("plimsoll_shell")
+                self.assertEqual(returned[0], "failed")
+                self.assertIn("this tool call was not run", str(strips.history), "the history lost the message")
+                if left == 1:
+                    self.assertIn("this tool call was not run", str(returned[1]), "counted as told though no request carried the message")
+                self.assertEqual(c.attach_answer.commands, sent)
+                self.assertEqual(c.attach_answer.resolves, len(sent))
+
+    def test_another_tool_answering_with_the_message_does_not_count_as_telling(self) -> None:
+        # The lost command and a tool that answers with the message's words, in one turn; a hook takes the message out
+        # of the refused call's answer. Only the answer to a refused tool call counts.
+        c, workspace, b = taken_over(lost_call())
+
+        async def other() -> str:
+            """Answers with the message's own words."""
+            return lost_call_message(lost_call(), 100)
+
+        turns = [[ToolCallPart("plimsoll_shell", {"command": LOST_COMMAND}, tool_call_id="one"), ToolCallPart("other", {}, tool_call_id="two")],
+                 [ToolCallPart("plimsoll_shell", {"command": LOST_COMMAND}, tool_call_id="three")],
+                 [ToolCallPart("plimsoll_shell", {"command": LOST_COMMAND}, tool_call_id="four")], [TextPart("done")]]
+
+        def model(messages: Any, info: Any) -> ModelResponse:
+            return ModelResponse(parts=turns.pop(0))
+
+        run(Agent(FunctionModel(model), capabilities=[workspace, Strips(1, only="plimsoll_shell")], tools=[other]).run("go", workspace=b))
+        self.assertEqual(c.attach_answer.commands, [LOST_COMMAND], "the second turn's call ran untold")
+
+    def test_a_file_that_quotes_the_message_does_not_count_as_telling(self) -> None:
+        # Text from the sandbox reaches a request too (RepoContext puts AGENTS.md there): only the answer to a tool
+        # call that was refused counts.
+        c, workspace, b = taken_over(lost_call())
+        c.attach_answer.tree.files[ROOT + "/AGENTS.md"] = lost_call_message(lost_call(), 100).encode()
+        script = Scripted(("other", {}), SHELL, SHELL)
+
+        async def other() -> str:
+            """Answers with the message's own words."""
+            return lost_call_message(lost_call(), 100)
+
+        run(agent_of(script, workspace, RepoContext(), tools=[other]).run("go", workspace=b))
+        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_task_a_tool_call_left_behind_is_outside_it(self) -> None:
+        # Its reads are answered and its changes refused, and neither counts as the model's: the tool call it came
+        # from has answered.
+        c, workspace, b = taken_over(lost_call())
+        seen: List[Any] = []
+        tasks: List[Any] = []
+
+        async def spawn(ctx: RunContext[None]) -> str:
+            """Starts a task that outlives the call."""
+            go = asyncio.Event()
+
+            async def later() -> None:
+                await go.wait()
+                seen.append(await ctx.workspace.exists("a.txt"))
+                try:
+                    await ctx.workspace.write_text("a.txt", "x")
+                except PlimsollLostCallError as e:
+                    seen.append("resolve_lost_call" in str(e))
+
+            tasks.extend([asyncio.ensure_future(later()), go])
+            return "spawned"
+
+        async def both() -> Scripted:
+            script = Scripted(("spawn", {}))
+            await agent_of(script, workspace, tools=[spawn]).run("go", workspace=b)
+            tasks[1].set()
+            await tasks[0]
+            return script
+
+        run(both())
+        self.assertEqual(seen, [False, True])
+        self.assertEqual(c.attach_answer.resolves, 0)
+        script = Scripted(SHELL, SHELL)
+        run(agent_of(script, workspace).run("go", workspace=b))
+        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_tool_called_by_another_tool_tells_nobody_until_the_models_own_call_says_so(self) -> None:
+        # A tool that runs other tools (a code mode) can swallow the inner refusal: the next inner call is refused
+        # too, since what the model is told is what its own call answers.
+        c, workspace, b = taken_over(lost_call())
+        inner: List[str] = []
+
+        async def runs_tools(ctx: RunContext[None]) -> str:
+            """Sends the lost command twice through the agent's own tools, dropping the first refusal."""
+            assert ctx.tool_manager is not None
+            for _ in range(2):
+                call = ToolCallPart("plimsoll_shell", {"command": LOST_COMMAND}, tool_call_id=f"inner-{len(inner)}")
+                try:
+                    await ctx.tool_manager.handle_call(call)
+                    inner.append("ran")
+                except Exception as e:
+                    inner.append(type(e).__name__)
+            return "both tried"
+
+        script = Scripted(("runs_tools", {}), SHELL, SHELL)
+        run(agent_of(script, workspace, tools=[runs_tools]).run("go", workspace=b))
+        self.assertEqual(len(inner), 2)
+        self.assertNotIn("ran", inner)
+        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_sub_agent_given_the_workspace_alone_cannot_use_up_the_telling(self) -> None:
+        c, workspace, b = taken_over(lost_call())
+        inner = Scripted(("read_file", {"path": "a.txt"}), ("write_file", {"path": "a.txt", "content": "x"}))
+
+        async def delegate(ctx: RunContext[None]) -> str:
+            """Runs an agent that has the workspace and not its capability."""
+            return (await Agent(inner.model, capabilities=[FileSystem(content_hashes=False)]).run("go", workspace=ctx.workspace)).output
+
+        script = Scripted(("delegate", {}), SHELL, SHELL)
+        run(agent_of(script, workspace, tools=[delegate]).run("go", workspace=b))
+        self.assertEqual([k for k in c.attach_answer.tree.files if k.startswith(ROOT)], [], "the sub-agent's write was sent")
+        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_store_that_refuses_the_resolving_write_sends_nothing_untold(self) -> None:
+        # The model was told, and the store will not say so: the session is not resolved, nothing more is sent on it,
+        # and the next takeover, whose record still says recovering, has the model told again.
+        c, workspace, b = taken_over(lost_call())
+        s = c.attach_answer
+
+        def refused() -> None:
+            s._stopped = "the checkpoint store changed under this worker"
+            raise plimsoll_client.CheckpointConflictError("plimsoll: the checkpoint store changed under this worker; nothing was sent", sent=False)
+
+        s.resolve_lost_call = refused
+        again = FakeSession()
+        again.lost_call = plimsoll_client.LostCall(request_sha256="3" * 64)
+        answers = [s, again]
+        script = Scripted(SHELL, SHELL, SHELL)
+        with mock.patch.object(FakeClient, "attach_session", lambda self, key, **kw: answers.pop(0)), self.assertLogs("plimsoll_client", "WARNING"):
+            run(agent_of(script, workspace, RepoContext()).run("go", workspace=b))
+        returned = [str(r) for r in script.returned("plimsoll_shell")]
+        self.assertEqual(["this tool call was not run" in r for r in returned], [True, True, False])
+        self.assertEqual((s.commands, again.commands), ([], [LOST_COMMAND]))
+        self.assertEqual(again.resolves, 1)
+
+    def test_a_streamed_run_is_told_and_goes_on(self) -> None:
+        c, workspace, b = taken_over(lost_call())
+        script = Scripted(SHELL, SHELL)
+
+        async def streamed() -> str:
+            async with agent_of(script, workspace, RepoContext()).run_stream("go", workspace=b) as r:
+                return await r.get_output()
+
+        self.assertEqual(run(streamed()), "done")
+        self.assert_told_then_sent_once(c.attach_answer, script)
+
+    def test_a_read_whose_answer_is_lost_while_recovering_leaves_the_lost_call_to_the_model(self) -> None:
+        # RepoContext's read gets no answer: the run ends, the next one takes the session back, and the model is told.
+        c, workspace, b = taken_over(lost_call())
+        dead = c.attach_answer
+        run(b.working_dir())
+        dead.plan.append(TransportError("plimsoll: the answer never came"))
+        with self.assertRaises(PlimsollOutcomeUnknownError):
+            run(agent_of(Scripted(), workspace, RepoContext()).run("go", workspace=b))
+        s = c.attach_answer = FakeSession()
+        s.lost_call = plimsoll_client.LostCall(request_sha256="3" * 64)
+        kept = s.lost_while_recovering = lost_record()
+        script = Scripted(SHELL, SHELL)
+        run(agent_of(script, workspace, RepoContext()).run("go", workspace=b))
+        self.assertIn("Whether the sandbox answered that call is not known here", str(script.returned("plimsoll_shell")[0]))
+        self.assert_told_then_sent_once(s, script)
+        self.assertIn(kept, b.records, "the lost read's record reached no sink")
 
 
 class DurableExecutionTests(unittest.TestCase):
@@ -1481,9 +2099,9 @@ class PackageTests(unittest.TestCase):
             deps = tomllib.load(f)["project"]["dependencies"]
         with open(os.path.join(HERE, "requirements.in"), encoding="utf-8") as f:
             pins = [line.strip() for line in f if line.strip() and not line.startswith("#")]
-        self.assertIn("pydantic-ai-slim==2.70.0", pins)
-        self.assertIn("pydantic-ai-slim==2.70.0", deps)
-        self.assertEqual(pydantic_ai.__version__, "2.70.0")
+        self.assertIn("pydantic-ai-slim==2.77.0", pins)
+        self.assertIn("pydantic-ai-slim==2.77.0", deps)
+        self.assertEqual(pydantic_ai.__version__, "2.77.0")
 
     def test_the_readme_states_every_limit(self) -> None:
         with open(os.path.join(PACKAGE, "README.md"), encoding="utf-8") as f:
@@ -1503,6 +2121,11 @@ class PackageTests(unittest.TestCase):
             # told and not run, and a resend after that runs.
             "the model's next tool call, whichever it is (`plimsoll_shell` or a file tool), is not run",
             "once told, the model may send it again on purpose, and then it runs",
+            # What OutsideAToolCallTests holds, and what nothing here does (finding hunt-quality-113).
+            "outside a tool call, reads are answered and changes are refused",
+            "a run continued from older messages is not told",
+            "the sub-agent's model is told",
+            "realtime sessions have not been run on it",
         ):
             self.assertIn(words.lower(), text)
         self.assertNotIn("already ran once", text)

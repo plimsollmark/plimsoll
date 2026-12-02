@@ -555,23 +555,24 @@ func receiptDaemonSockets(t *testing.T) [][2]string {
 		}
 		return string(b)
 	}
-	// The reaper's list names every private directory the provider makes in TMPDIR.
-	m := regexp.MustCompile(`dockerHostDirPrefixes = \[\]string\{([^}]*)\}`).FindStringSubmatch(read("../../sandbox/docker_hostdirs.go"))
-	if m == nil {
-		t.Fatal("sandbox/docker_hostdirs.go no longer lists dockerHostDirPrefixes")
-	}
-	var prefixes []string
-	for _, q := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(m[1], -1) {
-		prefixes = append(prefixes, q[1])
+	// The provider's list of socket directory kinds (which the reaper reads too) names every
+	// private directory it makes in TMPDIR and the socket in each.
+	hostsock := read("../../sandbox/docker_hostsock.go")
+	var kinds []string
+	for _, q := range regexp.MustCompile(`hostSocketDir\{prefix: "([^"]*)", socket: (\w+|"[^"]*")\}`).FindAllStringSubmatch(hostsock, -1) {
+		kinds = append(kinds, q[1]+" "+strings.Trim(strings.Replace(q[2], "dockerAliveSocket", "alive.sock", 1), `"`))
 	}
 	var counted []string
 	for _, s := range sockets {
-		counted = append(counted, s[0])
+		counted = append(counted, s[0]+" "+s[1])
 	}
-	slices.Sort(prefixes)
+	slices.Sort(kinds)
 	slices.Sort(counted)
-	if !slices.Equal(prefixes, counted) {
-		t.Errorf("the provider's private directories are %v; this test counts %v", prefixes, counted)
+	if !slices.Equal(kinds, counted) {
+		t.Errorf("the provider's socket directories are %v; this test counts %v", kinds, counted)
+	}
+	if !strings.Contains(hostsock, "const hostSocketDirRand = 10") {
+		t.Error("sandbox/docker_hostsock.go no longer names its directories with 10 random characters")
 	}
 	// Every Unix listener in what plimsolld runs is one of those: three call sites. The two
 	// fakes are programs that run inside a test's sandbox, never in plimsolld.
@@ -606,10 +607,10 @@ func receiptDaemonSockets(t *testing.T) [][2]string {
 		t.Errorf("Unix listeners %v; this test counts %v", found, want)
 	}
 	for file, names := range map[string][]string{
-		"docker_cli.go":     {`os.MkdirTemp("", "plimsoll-docker-config-")`, `dockerAliveSocket = "alive.sock"`},
-		"docker_broker.go":  {`os.MkdirTemp("", prefix)`, `"host-api.sock"`, `startUnixBroker("crsbx-broker"`},
-		"docker_session.go": {`startUnixBroker("crsbx-session-broker"`},
-		"docker_smoke.go":   {`os.MkdirTemp("", "crsbx-smoke-sock")`, `"host-api.sock"`},
+		"docker_cli.go":     {`makeHostSocketDir(processFilesDir)`, `dockerAliveSocket = "alive.sock"`},
+		"docker_broker.go":  {`makeHostSocketDir(k)`, `startUnixBroker(runBrokerDir`},
+		"docker_session.go": {`startUnixBroker(sessionBrokerDir`},
+		"docker_smoke.go":   {`makeHostSocketDir(smokeSocketDir)`},
 	} {
 		body := read("../../sandbox/" + file)
 		for _, s := range names {
@@ -623,8 +624,7 @@ func receiptDaemonSockets(t *testing.T) [][2]string {
 
 // The daemon's sockets fit Linux's limit wherever the checkout is. A socket path is at most
 // 107 bytes (sun_path's 108, less the terminating zero), and the docker provider makes its
-// sockets in the daemon's TMPDIR, each in a directory os.MkdirTemp names with up to 10 random
-// digits. On a GitHub runner the tools sit under $GITHUB_WORKSPACE/tools/plimsoll, and the
+// sockets in the daemon's TMPDIR, each in a directory named with 10 random characters. On a GitHub runner the tools sit under $GITHUB_WORKSPACE/tools/plimsoll, and the
 // workspace is /home/runner/work/<repository>/<repository>, so a TMPDIR under the checkout
 // grows with the repository's name. This runs receipt.sh from a checkout of that shape for a
 // 100-character name (under this test's scratch directory, so longer still) with a stand-in
@@ -671,7 +671,7 @@ func main() {
 	fmt.Printf("TMPDIR %s\n", tmp)
 	for _, s := range [][2]string{
 ` + table.String() + `	} {
-		dir := filepath.Join(tmp, s[0]+"4294967295")
+		dir := filepath.Join(tmp, s[0]+"0123456789")
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			fmt.Printf("no directory %s: %v\n", dir, err)
 			continue

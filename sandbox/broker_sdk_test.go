@@ -198,7 +198,7 @@ func TestBrokerCoreDropsHostilePassedValues(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(``))}, nil
 			})
 			grant := &HostAPIGrant{BaseURL: "https://api.internal", Allow: []HostRoute{{Method: "GET", Path: "/v1/models"}}, PassHeaders: []string{"anthropic-version"}}
-			core, err := newBrokerSession(grant, "t", transport)
+			core, err := newBrokerSession(grant, "test-token", transport)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func TestBrokerSocketRefusesTargetsThatNameAnOrigin(t *testing.T) {
 	}))
 	defer upstream.Close()
 	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/items"}, {Method: "POST", Path: "/v1/items"}}}
-	b, err := startDockerBroker(grant, "tok")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestBrokerSocketNoRetryHeaderMarksOnlyTheBrokersOwnAnswers(t *testing.T) {
 	}))
 	defer upstream.Close()
 	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/items"}}}
-	b, err := startDockerBroker(grant, "tok")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}

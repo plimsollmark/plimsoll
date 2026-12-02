@@ -44,7 +44,8 @@ from plimsoll_client import (AtCapacityError, Client, InsufficientIsolationError
                              SessionEndedError, UnsupportedError)
 from plimsoll_client import _langsmith
 from plimsoll_client import workspace as w
-from plimsoll_client.files import FilesRead, FilesReadAnswer, FilesResult, FilesWrite, FilesWriteAnswer, path_bytes
+from plimsoll_client.files import (FilesJoin, FilesMakeDir, FilesRead, FilesReadAnswer, FilesRemove, FilesRename, FilesResult, FilesStat,
+                                   FilesStatAnswer, FilesWrite, FilesWriteAnswer, path_bytes)
 from plimsoll_client._tables import OUTCOME_NAMES, REFUSAL_NAMES, TIERS
 from plimsoll_client.adk import (PlimsollCall, PlimsollEnvironment, PlimsollEnvironmentError, PlimsollEnvironmentGuard,
                                  PlimsollExecutionResult)
@@ -142,7 +143,8 @@ class FakeSession:
     def run_files(self, op: Any, *, timeout: Optional[float] = None, cancel: Any = None,
                   trace_id: Optional[str] = None) -> FilesResult:
         """A file call (the workspace's reads and writes), answered from the kept files as the helper answers."""
-        kind = {FilesRead: "read", FilesWrite: "write"}.get(type(op))
+        kind = {FilesRead: "read", FilesWrite: "write", FilesStat: "stat", FilesRename: "rename", FilesRemove: "remove",
+                FilesMakeDir: "mkdir", FilesJoin: "join"}.get(type(op))
         if kind is None:
             raise AssertionError(f"a file call this fake does not know: {op!r}")
         if op.scope not in self.file_scopes:
@@ -150,7 +152,7 @@ class FakeSession:
             raise UnsupportedError(f"plimsoll: this session takes no {op.scope}-scope file calls; nothing ran",
                                    not_dispatched="unsupported")
         assert op.scope == "sandbox", op  # the environment's workspace is unconfined
-        p = self._norm(path_bytes(op.path).decode("utf-8", "surrogateescape"))
+        p = self._norm(path_bytes(op.from_path if isinstance(op, FilesRename) else op.path).decode("utf-8", "surrogateescape"))
         entry: Dict[str, Any] = {"kind": kind, "timeout": timeout, "trace_id": trace_id, "path": p}
         self.log.append(entry)
         how = self.fail.get(kind, [])
@@ -158,6 +160,43 @@ class FakeSession:
         self._refuse(mode)
         if mode in ("runner_failed", "protocol_error", "runner_failed_after_step"):
             return self._files_result(outcome="runner_failed" if mode == "runner_failed_after_step" else mode)
+        if isinstance(op, FilesStat):
+            if self._is_dir(p):
+                return self._files_result(FilesStatAnswer(type="dir", size=0, mode=0o755))
+            if p in self.special:
+                return self._files_result(FilesStatAnswer(type="other", size=0, mode=0o644))
+            if p in self.files:
+                return self._files_result(FilesStatAnswer(type="file", size=len(self.files[p]), mode=0o644))
+            return self._files_result(error="not_found", errno="ENOENT")
+        if isinstance(op, FilesRename):
+            to = self._norm(path_bytes(op.to_path).decode("utf-8", "surrogateescape"))
+            if p not in self.files:
+                return self._files_result(error="not_found", errno="ENOENT")
+            if to in self.files and not op.replace:
+                return self._files_result(error="exists", errno="EEXIST")
+            self.files[to] = self.files.pop(p)
+            return self._files_result()
+        if isinstance(op, FilesRemove):
+            if self.files.pop(p, None) is None:
+                return self._files_result(error="not_found", errno="ENOENT")
+            return self._files_result()
+        if isinstance(op, FilesMakeDir):
+            self.dirs.add(p)
+            return self._files_result()
+        if isinstance(op, FilesJoin):
+            # A write past 4 MiB ends with one join of its pieces (finding release-143), answered as
+            # the helper answers it: pieces that are not the content asked for are "changed".
+            pieces = [self._norm(path_bytes(q).decode("utf-8", "surrogateescape")) for q in op.pieces]
+            if any(q not in self.files for q in pieces) or hashlib.sha256(b"".join(self.files[q] for q in pieces)).digest() != op.sha256:
+                return self._files_result(error="changed")
+            if p in self.unreadable:
+                return self._files_result(error="permission_denied", errno="EACCES")
+            if self._is_dir(p):
+                return self._files_result(error="is_dir", errno="EISDIR")
+            if op.mode == "create_only" and p in self.files:
+                return self._files_result(error="exists", errno="EEXIST")
+            self.files[p] = b"".join(self.files.pop(q) for q in pieces)
+            return self._files_result(FilesWriteAnswer(written=len(self.files[p])))
         if isinstance(op, FilesWrite):
             if mode == "write_denied" or p in self.unreadable:
                 return self._files_result(error="permission_denied", errno="EACCES")
@@ -169,6 +208,8 @@ class FakeSession:
             if any("/".join(parts[:i]) in self.files for i in range(1, len(parts))):
                 return self._files_result(error="not_dir", errno="ENOTDIR")  # a folder on the way is a file
             data = bytes(op.content)
+            if op.mode == "create_only" and p in self.files:
+                return self._files_result(error="exists", errno="EEXIST")
             self.files[p] = (self.files.get(p, b"") + data) if op.mode == "append" else data
             return self._files_result(FilesWriteAnswer(written=len(data)))
         if self.before_read is not None:
@@ -244,7 +285,8 @@ class FakeSession:
         return FilesResult(provider="fake", isolation=self.isolation, isolation_qualification=self.isolation_qualification,
                            environment="", software_identity="", duration_ms=1, record=record, outcome=outcome,
                            error=error if outcome == "completed" else "none", errno=errno, answer=answer,
-                           op="" if answer is None else ("read" if isinstance(answer, FilesReadAnswer) else "write"))
+                           op="" if answer is None else ("read" if isinstance(answer, FilesReadAnswer) else
+                                                                 "stat" if isinstance(answer, FilesStatAnswer) else "write"))
 
     def _result(self, steps: List[StepResult], *, outcome: str = "completed", detail: str = "",
                 artifacts: Optional[List[Artifact]] = None) -> ProjectResult:

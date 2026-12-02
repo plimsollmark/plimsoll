@@ -30,7 +30,7 @@ func TestCredentialThreadsSubjectAndScope(t *testing.T) {
 	rm := &recordingMinter{}
 	g := &HostAPIGrant{BaseURL: "https://x", Allow: sampleAllow, Scopes: []string{"a:read"}, Minter: rm}
 	ctx := WithSubject(context.Background(), "user:z")
-	tok, err := g.credential(ctx, 30*time.Second)
+	tok, err := g.credential(ctx, subjectFromContext(ctx), 30*time.Second)
 	if err != nil {
 		t.Fatalf("credential: %v", err)
 	}
@@ -43,8 +43,8 @@ func TestCredentialThreadsSubjectAndScope(t *testing.T) {
 	if rm.last.TTL != 30*time.Second {
 		t.Errorf("ttl = %v, want 30s", rm.last.TTL)
 	}
-	if tok != "tok-for-user:z" {
-		t.Errorf("token = %q", tok)
+	if tok.Value != "tok-for-user:z" {
+		t.Errorf("token = %q", tok.Value)
 	}
 }
 
@@ -53,7 +53,7 @@ func TestCredentialCentrallyRejectsAnonymousSubjectBoundMinter(t *testing.T) {
 		m := &subjectBoundRecordingMinter{}
 		g := &HostAPIGrant{BaseURL: "https://x", Minter: m}
 		ctx := WithSubject(context.Background(), subject)
-		if _, err := g.credential(ctx, time.Minute); err == nil || !strings.Contains(err.Error(), "stable authenticated subject") {
+		if _, err := g.credential(ctx, subjectFromContext(ctx), time.Minute); err == nil || !strings.Contains(err.Error(), "stable authenticated subject") {
 			t.Fatalf("subject %q credential error = %v", subject, err)
 		}
 		if m.called {
@@ -117,12 +117,58 @@ func TestHostAPIGrantValidateRejectsUnsafeRoutes(t *testing.T) {
 }
 
 func TestCredentialRejectsInvalidMintedToken(t *testing.T) {
-	for _, token := range []string{"", " token", "token with-space", "token\nheader", "tök"} {
-		grant := &HostAPIGrant{BaseURL: "https://host.internal", Minter: StaticToken(token)}
-		if _, err := grant.credential(context.Background(), time.Second); err == nil {
-			t.Errorf("credential accepted invalid token %q", token)
+	for _, token := range []string{"", " token", "token with-space", "token\nheader", "tök", "token\n", "token\x7f", "token\xff"} {
+		for want, p := range map[string]CredentialPlacement{
+			"bearer placement":                  {},
+			"header placement (x-goog-api-key)": {Kind: CredentialHeader, Header: "x-goog-api-key"},
+			"basic placement":                   {Kind: CredentialBasic, Username: "svc"},
+		} {
+			grant := &HostAPIGrant{BaseURL: "https://host.internal", Minter: StaticToken(token), CredentialPlacement: p}
+			_, err := grant.credential(context.Background(), "", time.Second)
+			if err == nil {
+				t.Errorf("credential accepted invalid token %q", token)
+				continue
+			}
+			// newBrokerSession takes "" as an unauthenticated API, so it is not asked then.
+			errs := []error{err}
+			if token != "" {
+				if _, err := newBrokerSession(grant, token, nil); err == nil {
+					t.Errorf("newBrokerSession accepted invalid token %q", token)
+				} else {
+					errs = append(errs, err)
+				}
+			}
+			for _, err := range errs {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%q: the error does not name the %s: %v", token, want, err)
+				}
+				if want != "bearer placement" && strings.Contains(err.Error(), "bearer") {
+					t.Errorf("%q: the error names bearer for the %s: %v", token, want, err)
+				}
+				// The sentence itself says "token" nowhere, so any hit is the value.
+				if token != "" && (strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "token")) {
+					t.Errorf("the error holds the credential: %v", err)
+				}
+			}
 		}
 	}
+	// The first and last byte the rule takes, and an expired one named by its placement.
+	for _, token := range []string{"!!!!!!!!", "~~~~~~~~", "a/b+c==a/b+c=="} {
+		if err := CheckCredential(token); err != nil {
+			t.Errorf("CheckCredential(%q) = %v", token, err)
+		}
+	}
+	grant := &HostAPIGrant{BaseURL: "https://host.internal", Minter: expiredMinter{},
+		CredentialPlacement: CredentialPlacement{Kind: CredentialHeader, Header: "x-k"}}
+	if _, err := grant.credential(context.Background(), "", time.Second); err == nil || !strings.Contains(err.Error(), "header placement (x-k) has expired") {
+		t.Errorf("an expired credential: err = %v", err)
+	}
+}
+
+type expiredMinter struct{}
+
+func (expiredMinter) Mint(context.Context, MintScope) (MintedToken, error) {
+	return MintedToken{Value: "expired-value", ExpiresAt: time.Unix(1, 0)}, nil
 }
 
 func TestHostNetPreambleQuotesGlobalName(t *testing.T) {

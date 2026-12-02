@@ -3,5 +3,5 @@
 # langchain-core alone. Lock with:
 #   pip-compile --allow-unsafe --generate-hashes --no-emit-index-url \
 #     --output-file=requirements.txt --strip-extras requirements.in
-langchain-core==1.8.0
+langchain-core==1.8.5
 langchain-tests==1.2.0

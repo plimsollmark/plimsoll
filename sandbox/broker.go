@@ -112,10 +112,9 @@ const brokerNoRetryHeader = "X-Should-Retry"
 // one run; provider adapters only translate their framing to/from brokerCall.
 type brokerSession struct {
 	grant *HostAPIGrant
-	token string
-	// copies is what applyCredential sends upstream for token, as bytes: every exact
-	// copy is removed from an answer before the guest reads it (broker_scrub.go).
-	copies    [][]byte
+	// cred is the run's token, minted again before it expires, and every value it has
+	// had, which no answer may hold when the guest reads it (broker_scrub.go).
+	cred      *runCredential
 	origin    *url.URL
 	transport http.RoundTripper
 	requests  chan struct{}
@@ -135,12 +134,19 @@ type brokerSession struct {
 	// broker socket outlives its calls, so without it a request a leftover process
 	// began during a call could reach the API with that call's credential after the
 	// call ended, and land in no trace.
-	life     context.Context
-	end      context.CancelFunc
-	mu       sync.Mutex
-	ended    bool
+	life  context.Context
+	end   context.CancelFunc
+	mu    sync.Mutex
+	ended bool
+	// endedWhy is what a call is told once the grant has ended, when the broker ended
+	// it for a reason the guest may know (revokeBecause); "" is errGrantEnded.
+	endedWhy string
 	inflight sync.WaitGroup
 }
+
+// errGrantEnded is the broker's answer to a call that arrives after the run's grant has
+// ended, when nothing more is to be said of why.
+const errGrantEnded = "host api grant has ended"
 
 // breaker is the per-run circuit breaker that implements host-API backpressure. It is
 // closed until an upstream 429/503 opens it for a cooldown; while open the broker sheds
@@ -269,8 +275,10 @@ func newBrokerSession(grant *HostAPIGrant, token string, transport http.RoundTri
 	if err := grant.Validate(); err != nil {
 		return nil, err
 	}
-	if token != "" && strings.IndexFunc(token, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
-		return nil, errors.New("host api broker: credential is not a valid bearer token")
+	if token != "" { // "" is an unauthenticated host API
+		if err := CheckCredential(token); err != nil {
+			return nil, fmt.Errorf("host api broker: the credential for %s cannot be sent: %w", grant.CredentialPlacement.where(), err)
+		}
 	}
 	origin, err := url.Parse(grant.BaseURL)
 	if err != nil {
@@ -289,8 +297,7 @@ func newBrokerSession(grant *HostAPIGrant, token string, transport http.RoundTri
 	life, end := context.WithCancel(context.Background())
 	return &brokerSession{
 		grant:     grant,
-		token:     token,
-		copies:    credentialCopies(grant, token),
+		cred:      newRunCredential(life, grant, token),
 		origin:    origin,
 		transport: transport,
 		requests:  make(chan struct{}, maxHostConcurrent),
@@ -325,13 +332,22 @@ func brokerSessionForGrant(ctx context.Context, grant *HostAPIGrant, timeout tim
 	if err := grant.Validate(); err != nil {
 		return nil, refuse(err)
 	}
-	token, err := grant.credential(ctx, timeout)
+	subject := subjectFromContext(ctx)
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	minted := time.Now() // before the mint: runCredential.minted
+	tok, err := grant.credential(ctx, subject, timeout)
 	if err != nil {
 		return nil, refuse(err)
 	}
-	core, err := newBrokerSession(grant, token, nil)
+	core, err := newBrokerSession(grant, tok.Value, nil)
 	if err != nil {
 		return nil, refuse(err)
+	}
+	if !tok.ExpiresAt.IsZero() {
+		core.cred.renewable(subject, deadline, minted, tok.ExpiresAt)
 	}
 	if routes != nil {
 		core.routes = routes
@@ -381,6 +397,47 @@ func (b *brokerSession) revoke() {
 	b.end()
 }
 
+// revokeBecause is revoke for a grant the broker itself ends for a reason the guest may
+// know: every later call of the run is refused with why. The first reason given stays.
+func (b *brokerSession) revokeBecause(why string) {
+	b.mu.Lock()
+	if b.endedWhy == "" {
+		b.endedWhy = why
+	}
+	b.mu.Unlock()
+	b.revoke()
+}
+
+// credentialFor returns the run's token for a request about to leave, minted again
+// first when it nears its expiry (runCredential.current), or the words the request's
+// call is refused with. It is the one place the broker takes the token, for a guest's
+// call and for the health check alike, so what ends the run's grant there ends it for
+// both: when the token is due once more after the last renewal a run may make
+// (maxCredentialRenewals), the grant is revoked here, at once, and this call and every
+// later one is told why. A renewal that failed refuses this request alone; a later one
+// may find a token.
+func (b *brokerSession) credentialFor(ctx context.Context) (token, refusal string) {
+	token, err := b.cred.current(ctx)
+	switch {
+	case errors.Is(err, errRenewalsSpent):
+		b.revokeBecause(errCredentialRenewals)
+		return "", errCredentialRenewals
+	case err != nil:
+		return "", errCredentialRenewal
+	}
+	return token, ""
+}
+
+// endedAnswer is what a call is told once the run's grant has ended.
+func (b *brokerSession) endedAnswer() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.endedWhy != "" {
+		return b.endedWhy
+	}
+	return errGrantEnded
+}
+
 // enter counts a call in flight, or reports that the run's authority has ended.
 func (b *brokerSession) enter() bool {
 	b.mu.Lock()
@@ -421,7 +478,7 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	}
 	if !b.enter() {
 		b.trace.recordDenied()
-		return brokerError(http.StatusServiceUnavailable, "host api grant has ended")
+		return brokerError(http.StatusServiceUnavailable, b.endedAnswer())
 	}
 	defer b.inflight.Done()
 	ctx, cancel := context.WithCancel(ctx)
@@ -458,7 +515,16 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	if shedding, elected, gen := b.breaker.gate(time.Now(), b.health != nil); shedding {
 		recovered := false
 		if elected {
-			if healthy, cooldown := b.probeHealth(ctx); healthy {
+			healthy, cooldown := b.probeHealth(ctx)
+			// The check sends the run's credential, and taking it can end the run's
+			// grant (credentialFor); the run can also end while the check is out. This
+			// call is then told that the grant has ended and why, as every later call
+			// is, and not that the API is unwell: the check said nothing of the API.
+			if b.life.Err() != nil {
+				b.trace.recordDenied()
+				return brokerError(http.StatusServiceUnavailable, b.endedAnswer())
+			}
+			if healthy {
 				recovered = b.breaker.resetIf(gen)
 			} else {
 				b.breaker.open(time.Now(), cooldown, false)
@@ -546,17 +612,6 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 		b.trace.recordDenied()
 		return brokerError(http.StatusForbidden, "forbidden by sandbox capability allowlist")
 	}
-	// A route's cap bounds the calls that reach the API (docs/capability-grants.md), so
-	// it is charged last, once nothing else can refuse the call: a shed call, an
-	// over-size body or a non-canonical path used to spend it too, and backpressure
-	// alone could eat a run's whole allowance on a paid route (review, 2026-10-26). The
-	// per-run call budget above is different: every attempt spends it, denied ones
-	// included, so a guest cannot probe for free.
-	if !b.chargeRouteCaps(method, call.RawTarget) {
-		b.trace.recordDenied()
-		return brokerError(http.StatusTooManyRequests, "host api call budget for this route is exhausted")
-	}
-
 	// The call's deadline. A buffered answer has hostCallTimeout for headers and body
 	// together, read under the same context. A streamed answer keeps that limit for its
 	// headers (the transport's ResponseHeaderTimeout is the same value) and then moves
@@ -596,7 +651,24 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	if requestBody != nil {
 		req.Header.Set("Content-Type", contentType)
 	}
-	b.grant.applyCredential(req.Header, b.token)
+	// The token is taken as late as possible, so it is fresh when the request leaves: it
+	// is minted again here when it nears its expiry (runCredential).
+	token, refusal := b.credentialFor(ctx)
+	if refusal != "" {
+		b.trace.recordDenied()
+		return brokerError(http.StatusServiceUnavailable, refusal)
+	}
+	// A route's cap bounds the calls that reach the API (docs/capability-grants.md), so
+	// it is charged last, once nothing else can refuse the call: a shed call, an
+	// over-size body, a non-canonical path or a token that could not be renewed used to
+	// spend it too, and backpressure alone could eat a run's whole allowance on a paid
+	// route (review, 2026-10-26). The per-run call budget above is different: every
+	// attempt spends it, denied ones included, so a guest cannot probe for free.
+	if !b.chargeRouteCaps(method, call.RawTarget) {
+		b.trace.recordDenied()
+		return brokerError(http.StatusTooManyRequests, "host api call budget for this route is exhausted")
+	}
+	b.grant.applyCredential(req.Header, token)
 
 	// SEAM(forensic-logging): this is the only shared point where an authorized
 	// call's request and response bytes are both in scope. Any future opt-in sink
@@ -605,7 +677,7 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	// call that lent this grant to end: check that it has not, as late as possible.
 	if b.life.Err() != nil {
 		b.trace.recordDenied()
-		return brokerError(http.StatusServiceUnavailable, "host api grant has ended")
+		return brokerError(http.StatusServiceUnavailable, b.endedAnswer())
 	}
 	started := time.Now()
 	resp, err := b.transport.RoundTrip(req) // RoundTrip never follows redirects.
@@ -677,7 +749,7 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	// held it anywhere: an answer that holds a copy of the credential is withheld whole and
 	// ends the run's grant (credentialMatched).
 	answerHeader := []byte(resp.Header.Get("Content-Type"))
-	if holdsCopy(responseBody, b.copies) || holdsCopy(answerHeader, b.copies) {
+	if copies := b.cred.scrubCopies(); holdsCopy(responseBody, copies) || holdsCopy(answerHeader, copies) {
 		return b.credentialMatched(CallRow{
 			Method:   strings.ToUpper(route.Method),
 			Route:    route.Path,
@@ -728,7 +800,7 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 	idle := time.AfterFunc(hostStreamIdleTimeout, cancel)
 	defer idle.Stop()
 	contentType := resp.Header.Get("Content-Type")
-	if holdsCopy([]byte(contentType), b.copies) {
+	if holdsCopy([]byte(contentType), b.cred.scrubCopies()) {
 		cancel()
 		return b.credentialMatched(CallRow{
 			Method:   strings.ToUpper(route.Method),
@@ -742,7 +814,12 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 		b.breaker.open(time.Now(), retryAfterCooldown(resp.Header.Get("Retry-After")), resp.StatusCode == http.StatusTooManyRequests)
 	}
 	w := sink.Begin(resp.StatusCode, contentType)
-	scrub := newStreamScrubber(b.copies) // nil with no credential to look for
+	var scrub *streamScrubber // nil for a run that sends no credential
+	if b.cred.sends {
+		// From the first byte, also while no value is long enough to look for: a token
+		// minted while this answer streams may be (streamScrubber).
+		scrub = newStreamScrubber(b.cred.scrubCopies())
+	}
 	buf := make([]byte, streamPiece)
 	written := 0 // bytes read from the upstream, against the cap
 	sent := 0    // bytes handed to the guest
@@ -756,6 +833,9 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 			if n > 0 {
 				piece := buf[:n]
 				if scrub != nil {
+					// A token minted for another call while this answer streams is looked
+					// for from the next piece on.
+					scrub.use(b.cred.scrubCopies())
 					if piece = scrub.next(piece); scrub.hit {
 						break // the piece that holds a copy is not sent
 					}
@@ -777,6 +857,7 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 		if err == io.EOF {
 			delivered = true
 			if scrub != nil {
+				scrub.use(b.cred.scrubCopies())
 				if tail := scrub.end(); scrub.hit {
 					delivered = false // nor is a held last word that holds one
 				} else if len(tail) > 0 {
@@ -897,7 +978,14 @@ func (b *brokerSession) probeHealth(ctx context.Context) (healthy bool, cooldown
 	}
 	req.Header = make(http.Header)
 	req.Header.Set("Accept", "application/json")
-	b.grant.applyCredential(req.Header, b.token)
+	// A token due past the renewal bound has ended the run's grant (credentialFor), and
+	// the caller answers for that. A renewal that failed is a check that did not pass:
+	// no request could be sent, so nothing says the API has recovered.
+	token, refusal := b.credentialFor(pctx)
+	if refusal != "" {
+		return false, breakerDefaultCooldown
+	}
+	b.grant.applyCredential(req.Header, token)
 	resp, err := b.transport.RoundTrip(req)
 	if err != nil || resp == nil || resp.Body == nil {
 		return false, breakerDefaultCooldown

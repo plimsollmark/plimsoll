@@ -1,3 +1,5 @@
+//go:build linux
+
 package sandbox
 
 // The fault rounds: the docker provider run against a docker CLI that fails on purpose.

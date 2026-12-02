@@ -282,7 +282,10 @@ func (s *Session) Checkpoint() (Checkpoint, error) {
 // is recovering: Session.LostCall returns what it knows of the lost call, and every call
 // is refused before it is sent until Session.ResolveLostCall. The lost call's record says
 // whether the daemon answered it: a result digest when it did, an unanswered code when the
-// call ended without an answer.
+// call ended without an answer. From a checkpoint saved while recovering, across a later
+// lost call (one sent while recovering), the session still recovers from the call the
+// checkpoint names, and the later call's record, checked as above, is
+// Session.LostWhileRecovering.
 //
 // A transport failure or a canceled attach comes back as it is and is never retried: the
 // daemon may have raised the generation, so cp may already be stale.
@@ -333,17 +336,26 @@ func (r *Remote) attached(cp Checkpoint, lost string, m *plimsollv1.AttachSessio
 		return nil, errors.New("carries a lost call's answer without the lost call's record")
 	}
 	calls, last := cp.Calls, cp.LastRecordSHA256
+	var lostWhileRecovering *sandbox.RunRecord
 	if m.GetLostRecord() != nil {
 		lr, err := lostRecord(cp, lost, m.GetLostRecord())
 		if err != nil {
 			return nil, err
 		}
-		recovering = &LostCall{RequestSHA256: lr.RequestSHA256, Record: lr}
-		if a := m.GetLostAnswer(); a != nil {
+		a := m.GetLostAnswer()
+		if a != nil {
 			if err := record.CheckLostAnswer(a, m.GetLostRecord()); err != nil {
 				return nil, fmt.Errorf("carries a lost call's answer that does not check against its record: %w", err)
 			}
-			recovering.Answer = a
+		}
+		if recovering != nil {
+			// The checkpoint was saved while recovering, so the call lost since was sent
+			// while recovering: the session still recovers from the call the checkpoint
+			// names, which may have changed files, and keeps the later one's record
+			// (release-135, as the Python client and docs/sessions.md do).
+			lostWhileRecovering = lr
+		} else {
+			recovering = &LostCall{RequestSHA256: lr.RequestSHA256, Record: lr, Answer: a}
 		}
 		calls, last = lr.Sequence, lr.SHA256
 	}
@@ -387,6 +399,8 @@ func (r *Remote) attached(cp Checkpoint, lost string, m *plimsollv1.AttachSessio
 		calls:         calls,
 		last:          last,
 		recovering:    recovering,
+
+		lostWhileRecovering: lostWhileRecovering,
 	}, nil
 }
 

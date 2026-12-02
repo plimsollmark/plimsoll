@@ -352,6 +352,275 @@
    }
   },
   {
+   "id": "files-call/join",
+   "family": "files-call",
+   "breaks": "nothing: a file made of two pieces through each client's own file call, names holding bytes that are not UTF-8 (0xfe, 0xff) and a newline; the pieces removed once joined; a create_only join refused where the file is; pieces that hold other bytes than the digest, or of which one is gone, refused as changed with every piece left; a replace join over the file",
+   "paths": [
+    "files-call"
+   ],
+   "input": {
+    "calls": [
+     {
+      "call": {
+       "op": "write",
+       "path": "2e77fe2e30",
+       "content": "6f6e6520",
+       "mode": "create_only",
+       "make_parents": false
+      }
+     },
+     {
+      "call": {
+       "op": "write",
+       "path": "2e77fe2e31",
+       "content": "74776f",
+       "mode": "create_only",
+       "make_parents": false
+      }
+     },
+     {
+      "call": {
+       "op": "join",
+       "path": "6f75742f6aff0a2e62696e",
+       "pieces": [
+        "2e77fe2e30",
+        "2e77fe2e31"
+       ],
+       "sha256": "8ab63e29a4ba14e4e1688f9c15e5af90895421358c945b0431f85d66977bd3d2",
+       "mode": "create_only",
+       "make_parents": true
+      }
+     },
+     {
+      "call": {
+       "op": "read",
+       "path": "6f75742f6aff0a2e62696e",
+       "offset": 0,
+       "max_bytes": 64
+      }
+     },
+     {
+      "call": {
+       "op": "list",
+       "path": "2e",
+       "recursive": false,
+       "match": "",
+       "after": "",
+       "budget_bytes": 8192
+      }
+     },
+     {
+      "call": {
+       "op": "write",
+       "path": "71",
+       "content": "78",
+       "mode": "create_only",
+       "make_parents": false
+      }
+     },
+     {
+      "call": {
+       "op": "join",
+       "path": "6f75742f6aff0a2e62696e",
+       "pieces": [
+        "71"
+       ],
+       "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+       "mode": "create_only",
+       "make_parents": false
+      }
+     },
+     {
+      "call": {
+       "op": "join",
+       "path": "6b",
+       "pieces": [
+        "71"
+       ],
+       "sha256": "a3ead5eedad5df82318c51685dbc1c147a36d1ff8584fc82de6b08d0bf63a795",
+       "mode": "replace",
+       "make_parents": false
+      }
+     },
+     {
+      "call": {
+       "op": "join",
+       "path": "6b",
+       "pieces": [
+        "71",
+        "616273656e74"
+       ],
+       "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+       "mode": "replace",
+       "make_parents": false
+      }
+     },
+     {
+      "call": {
+       "op": "stat",
+       "path": "71"
+      }
+     },
+     {
+      "call": {
+       "op": "join",
+       "path": "6f75742f6aff0a2e62696e",
+       "pieces": [
+        "71"
+       ],
+       "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+       "mode": "replace",
+       "make_parents": false
+      }
+     },
+     {
+      "call": {
+       "op": "read",
+       "path": "6f75742f6aff0a2e62696e",
+       "offset": 0,
+       "max_bytes": 64
+      }
+     },
+     {
+      "call": {
+       "op": "stat",
+       "path": "71"
+      }
+     }
+    ]
+   },
+   "expect": {
+    "files-call": {
+     "calls": [
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "write",
+        "written": 4
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "write",
+        "written": 3
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "join",
+        "written": 7
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "read",
+        "content": "6f6e652074776f",
+        "size_at_open": 7
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "list",
+        "entries": [
+         {
+          "path": "6f7574",
+          "type": "dir",
+          "size": 0
+         }
+        ],
+        "more": false
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "write",
+        "written": 1
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "exists",
+        "errno": "EEXIST",
+        "op": ""
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "changed",
+        "errno": "",
+        "op": ""
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "changed",
+        "errno": "",
+        "op": ""
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "stat",
+        "type": "file",
+        "size": 1,
+        "mode": 420
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "join",
+        "written": 1
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "none",
+        "errno": "",
+        "op": "read",
+        "content": "78",
+        "size_at_open": 1
+       }
+      },
+      {
+       "answer": {
+        "outcome": "completed",
+        "error": "not_found",
+        "errno": "ENOENT",
+        "op": ""
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
    "id": "files-call/forged/answer-op",
    "family": "files-call",
    "breaks": "the answer is of another operation than the one asked, its record sealed again: refused by the record's rule, and the session sends nothing more",

@@ -529,7 +529,7 @@
       for each run, naming the calling principal as its subject. The caller sends only the
       profile's name. A grant sent in full with a request is refused, an empty route list reaches
       nothing, and the scopes may not include <code>code:run</code> or <code>*</code>. plimsoll
-      asks for the credential once per run.</p>
+      asks for the credential before each run, and again during it when the token nears its expiry.</p>
     </div>
   </section>
 
@@ -874,7 +874,7 @@
     },
     profile: {
       tone: 'good',
-      rows: [['source text', 'a profile name and a generic client: host.get, host.post and friends'], ['network', 'none. The container keeps --network none; calls travel a per-run socket or host function'], ['credential', 'never present. Minted once per run in Go and attached by the broker, after the route check'], ['routes', 'exactly the listed ones, byte-for-byte: no query strings, no traversal, no encodings']],
+      rows: [['source text', 'a profile name and a generic client: host.get, host.post and friends'], ['network', 'none. The container keeps --network none; calls travel a per-run socket or host function'], ['credential', 'never present. Minted per run in Go (again when it nears expiry) and attached by the broker, after the route check'], ['routes', 'exactly the listed ones, byte-for-byte: no query strings, no traversal, no encodings']],
       note: 'The design that costs a little more to build. A fully compromised run holds nothing worth stealing and has nowhere to send it.'
     }
   };

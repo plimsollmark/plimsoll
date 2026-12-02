@@ -127,6 +127,10 @@ type SandboxService struct {
 	// ran (refusals.go). The zero value is ready to use.
 	refusals refusalLog
 
+	// authFailures counts refused credentials in one rate-limited line (auth.go). The zero
+	// value is ready to use; CloseRefusedCredentials ends it.
+	authFailures authFailureLog
+
 	// fileCalls counts file calls by operation, outcome and error, for /metrics
 	// (files.go). The zero value is ready to use.
 	fileCalls fileCallStats

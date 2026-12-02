@@ -205,9 +205,25 @@ func (fw *fakeForwarding) relay(e *fakeExec) error {
 	var waiting []net.Conn
 	var sendMu sync.Mutex
 	say := func(s string) { sendMu.Lock(); _ = e.stdout([]byte(s + "\n")); sendMu.Unlock() }
+	// As sessionkit.PairJS: a side's end of stream is passed on as a half-close; an error
+	// ends both; both close once both directions are done.
 	pair := func(g, u net.Conn) {
-		go func() { _, _ = io.Copy(u, g); _ = u.Close(); _ = g.Close() }()
-		go func() { _, _ = io.Copy(g, u); _ = g.Close(); _ = u.Close() }()
+		var both sync.WaitGroup
+		pass := func(to, from net.Conn) {
+			defer both.Done()
+			if _, err := io.Copy(to, from); err != nil {
+				_ = to.Close()
+				_ = from.Close()
+				return
+			}
+			if hc, ok := to.(interface{ CloseWrite() error }); ok {
+				_ = hc.CloseWrite()
+			}
+		}
+		both.Add(2)
+		go pass(u, g)
+		go pass(g, u)
+		go func() { both.Wait(); _ = g.Close(); _ = u.Close() }()
 	}
 	go func() {
 		for {

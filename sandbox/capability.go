@@ -315,6 +315,20 @@ func validRequestMediaType(t string) bool {
 // are short tokens (a date, a comma-separated list of feature names).
 const maxPassHeaderValueBytes = 1024
 
+// maxBasicUsernameBytes bounds a basic placement's user name. With maxCredentialBytes
+// it fixes the longest value the broker can send as a credential (scrubHold).
+const maxBasicUsernameBytes = maxPassHeaderValueBytes / 2
+
+// maxCredentialBytes is the longest credential a run may send. A streamed answer is
+// kept from handing the guest a copy of the credential by holding back as many bytes as
+// the longest copy can have (scrubHold), so that length needs a bound, and a token
+// longer than it is refused where it is minted or loaded. 8192: the credential travels
+// as one header line, and a line much over 8 KiB is refused by the common servers as
+// they are shipped (Apache httpd's LimitRequestFieldSize is 8190 bytes, nginx's
+// large_client_header_buffers 8k a line), so a longer credential would not reach an API
+// behind either. A signed token is some hundreds of bytes, an API key less.
+const maxCredentialBytes = 8192
+
 // maxSDKEnvValueBytes bounds one SDKEnv value: a URL or a dummy key.
 const maxSDKEnvValueBytes = 1024
 
@@ -383,6 +397,18 @@ type CredentialPlacement struct {
 	Username string // CredentialBasic: the user name; may be empty; no ':' and visible ASCII
 }
 
+// where names the placement in an error: where the credential goes, never its value.
+func (p CredentialPlacement) where() string {
+	switch p.Kind {
+	case "":
+		return CredentialBearer + " placement"
+	case CredentialHeader:
+		return fmt.Sprintf("%s placement (%s)", p.Kind, p.Header)
+	default:
+		return p.Kind + " placement"
+	}
+}
+
 // validate checks a placement against the grant that holds it. A name the broker or the
 // transport owns is refused whatever the placement, so a credential can not be pointed at
 // Host or Content-Length; Authorization has its own two placements.
@@ -418,7 +444,7 @@ func (p CredentialPlacement) validate(g *HostAPIGrant) error {
 		if p.Header != "" {
 			return errors.New("host-api grant: CredentialPlacement basic takes no header")
 		}
-		if strings.IndexFunc(p.Username, func(r rune) bool { return r < 0x21 || r > 0x7e || r == ':' }) >= 0 || len(p.Username) > maxPassHeaderValueBytes/2 {
+		if strings.IndexFunc(p.Username, func(r rune) bool { return r < 0x21 || r > 0x7e || r == ':' }) >= 0 || len(p.Username) > maxBasicUsernameBytes {
 			return errors.New("host-api grant: CredentialPlacement username must be visible ASCII without ':'")
 		}
 	default:
@@ -617,9 +643,45 @@ func (g *HostAPIGrant) Clone() *HostAPIGrant {
 }
 
 // TokenMinter issues the credential a granted run presents to the host API.
-// plimsoll calls Mint once per run with that run's scope; the returned value is
-// injected by Docker's host-side broker. Implementations should issue short-lived
-// tokens scoped to exactly MintScope so theft is self-limiting.
+// plimsoll calls Mint before the run with that run's scope, and again during the run
+// whenever the token it issued last is near its ExpiresAt (runCredential), with the
+// run's remaining budget as the TTL; the value is put on each request by the host-side
+// broker and never reaches the guest. Implementations should issue short-lived tokens
+// scoped to exactly MintScope so theft is self-limiting, and must be safe to call from
+// more than one run at once.
+//
+// Mint must return when ctx ends. Before the run, ctx is the run's own. For a renewal
+// it is the broker's: it ends 10 seconds after the call (credentialRenewTimeout) and
+// when the run's grant ends, and it carries the caller as WithSubject does. A run has
+// one renewal at a time. When a renewal's ctx ends, the calls that waited for it go on
+// with the token they have, or are refused once that token has 5 seconds or less left
+// (credentialUseMargin), whether or not Mint has returned.
+//
+// A Mint that ignores ctx cannot be stopped from outside, so the broker bounds what it
+// costs: one Mint call for each run can stay outstanding, and no more. That call holds
+// one goroutine, and whatever Mint itself holds, until it returns, which may be after
+// the run has ended; no second Mint is started for the run beside it, so the run gets
+// no further renewal until it returns; and no call of the run waits for it past the 10
+// seconds. Over many runs that is one goroutine for each run whose Mint is stuck, and
+// they are released only as those Mint calls return: a minter that can block for good
+// must watch ctx. A token such a call returns late is taken if it can still be sent,
+// and refused as any other is if not.
+//
+// A token is refused, and at a renewal the renewal has then failed, when it is shorter
+// than 8 bytes (minScrubbedCredential) or longer than 8192 (maxCredentialBytes), holds a
+// byte that is not visible ASCII, has already expired, or at a renewal has no more than
+// its last-use margin left. A Mint that panics during a renewal is a failed renewal. A
+// run renews its token at most 256 times (maxCredentialRenewals); the call that would
+// need one more is refused and the run's grant ends, so a minter for long runs issues
+// tokens that live long enough: with tokens of 60 seconds a run renews every 30 seconds
+// and reaches the bound after about 2 hours, with tokens of 5 minutes after about 19
+// hours.
+//
+// An error Mint returns goes no further. The run's caller and the daemon's log are told
+// where the credential would have gone and that it could not be minted, or at a renewal
+// that it could not be renewed, in the broker's words; the error is neither shown nor
+// wrapped, since it may hold what a token service answered. A minter whose failure is
+// to be known reports it itself.
 type TokenMinter interface {
 	Mint(ctx context.Context, scope MintScope) (MintedToken, error)
 }
@@ -671,8 +733,9 @@ func subjectFromContext(ctx context.Context) string {
 	return s
 }
 
-// MintedToken is a credential from a TokenMinter. ExpiresAt is informational
-// (zero = no expiry, e.g. a static token).
+// MintedToken is a credential from a TokenMinter. ExpiresAt is when the host API stops
+// taking it (zero = no expiry, e.g. a static token): the broker mints a fresh one before
+// then (runCredential), and refuses a call rather than send a token past it.
 type MintedToken struct {
 	Value     string
 	ExpiresAt time.Time
@@ -934,16 +997,18 @@ func validateRoutePattern(pattern string) error {
 	return nil
 }
 
-// credential mints the per-run token for a run with the given wall-clock budget.
-// It returns "" when the grant has no minter (an unauthenticated host API).
-func (g *HostAPIGrant) credential(ctx context.Context, budget time.Duration) (string, error) {
+// credential mints a token for subject's run with the given remaining wall-clock
+// budget: before the run, and again when the run's token nears its expiry
+// (runCredential). It returns a zero token when the grant has no minter (an
+// unauthenticated host API). Its errors are in the broker's words alone, the first
+// time as at a renewal: none holds a token or anything the minter said.
+func (g *HostAPIGrant) credential(ctx context.Context, subject string, budget time.Duration) (MintedToken, error) {
 	if g == nil || g.Minter == nil {
-		return "", nil
+		return MintedToken{}, nil
 	}
-	subject := subjectFromContext(ctx)
 	if g.RequiresSubject() && (!utf8.ValidString(subject) || subject == "" || subject == "*" ||
 		subject != strings.TrimSpace(subject) || strings.IndexFunc(subject, unicode.IsControl) >= 0) {
-		return "", errors.New("host-api grant: subject-bound minter requires a stable authenticated subject")
+		return MintedToken{}, errors.New("host-api grant: subject-bound minter requires a stable authenticated subject")
 	}
 	tok, err := g.Minter.Mint(ctx, MintScope{
 		BaseURL: g.BaseURL,
@@ -953,15 +1018,56 @@ func (g *HostAPIGrant) credential(ctx context.Context, budget time.Duration) (st
 		Subject: subject,
 	})
 	if err != nil {
-		return "", err
+		// The minter's error is the operator's own and may hold anything, a secret it
+		// sent to its token service among it. This one goes to the run's caller and
+		// into the daemon's log, so it says where the credential would have gone, in
+		// the broker's words, and neither holds nor wraps what the minter said. A
+		// minter whose failure is to be known reports it itself.
+		return MintedToken{}, errors.New("host-api grant: the credential for " + g.CredentialPlacement.where() + " could not be minted")
 	}
-	if tok.Value == "" || strings.IndexFunc(tok.Value, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
-		return "", errors.New("host-api grant: minter returned an empty or invalid bearer token")
+	if err := CheckCredential(tok.Value); err != nil {
+		return MintedToken{}, &credentialRefused{where: g.CredentialPlacement.where(), why: "cannot be sent: " + err.Error()}
 	}
 	if !tok.ExpiresAt.IsZero() && !tok.ExpiresAt.After(time.Now()) {
-		return "", errors.New("host-api grant: minter returned an expired bearer token")
+		return MintedToken{}, &credentialRefused{where: g.CredentialPlacement.where(), why: "has expired"}
 	}
-	return tok.Value, nil
+	return tok, nil
+}
+
+// credentialRefused is the error for a token a minter returned and the broker will not
+// send. Its words are the broker's own, where the credential would have gone and the
+// rule it broke, never the minter's and never the token, so a renewal may put them in
+// the daemon's log (runCredential.renew).
+type credentialRefused struct{ where, why string }
+
+func (e *credentialRefused) Error() string {
+	return "host-api grant: the credential minted for " + e.where + " " + e.why
+}
+
+// CheckCredential reports why value cannot be a run's credential, or nil: it must hold
+// visible ASCII bytes and nothing else, at least 8 of them (minScrubbedCredential: a
+// shorter value is one the broker cannot look for in an answer, and so cannot keep from
+// the guest) and at most maxCredentialBytes, whichever placement sends it. It is the
+// one rule for a credential's bytes: a run applies it to what the Minter returned,
+// before the run and at every renewal, and the grants loader to a static token, so a
+// token no run could use fails at startup. The error never holds the value, nor, for a
+// value that is too short, its length.
+func CheckCredential(value string) error {
+	if value == "" {
+		return errors.New("it is empty")
+	}
+	if len(value) < minScrubbedCredential {
+		return fmt.Errorf("it is shorter than %d bytes, the least a run's credential may be: the broker cannot look for a shorter value in an answer, so it could not keep one from the sandboxed code", minScrubbedCredential)
+	}
+	if len(value) > maxCredentialBytes {
+		return fmt.Errorf("it is %d bytes long, and the longest credential a run may send is %d", len(value), maxCredentialBytes)
+	}
+	for i := 0; i < len(value); i++ {
+		if !credentialByte(value[i]) {
+			return errors.New("it holds a byte that is not visible ASCII, such as a space or the newline a secret read from a file often ends in")
+		}
+	}
+	return nil
 }
 
 func (g *HostAPIGrant) globalName() string {

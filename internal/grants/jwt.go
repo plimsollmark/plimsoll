@@ -36,6 +36,17 @@ type jwtMinter struct {
 	keyID    string
 }
 
+// jwtClockAllowance is how far before the moment of minting the token's nbf and iat
+// are stated. A verifier refuses a token whose nbf, or with PyJWT also whose iat, is
+// later than its own clock, and PyJWT's default leeway is none; stated as the minting
+// second itself, a token is refused by an API whose clock is behind the daemon's by a
+// fraction of a second. Stating them earlier lengthens no one's use of the token: it did
+// not exist before it was minted, and exp is unchanged. 30 seconds covers two clocks kept
+// by NTP (within a second of each other) many times over, and a host whose time sync has
+// been down for days at a drift of a few seconds a day, while staying small beside the
+// token's life for a verifier that refuses a token older than an age it reads from iat.
+const jwtClockAllowance = 30 * time.Second
+
 func newJWTMinter(secret []byte, ttl time.Duration, issuer, audience, keyID string) *jwtMinter {
 	if ttl <= 0 {
 		ttl = 60 * time.Second
@@ -61,12 +72,16 @@ func (m *jwtMinter) Mint(_ context.Context, scope sandbox.MintScope) (sandbox.Mi
 
 	now := time.Now()
 	// Bound the token's life to the run budget (plus a small grace) but never longer
-	// than the configured ttl, so an exfiltrated token dies with the run.
+	// than the configured ttl, so an exfiltrated token dies with the run. A run that
+	// outlives the token gets a fresh one from the broker before this one expires.
 	life := m.ttl
 	if scope.TTL > 0 && scope.TTL+5*time.Second < life {
 		life = scope.TTL + 5*time.Second
 	}
-	exp := now.Add(life)
+	// The claim holds whole seconds, so the expiry reported to the broker is the
+	// second the verifier reads, not the instant before it was cut.
+	exp := time.Unix(now.Add(life).Unix(), 0)
+	valid := now.Add(-jwtClockAllowance).Unix()
 
 	jti, err := newJTI()
 	if err != nil {
@@ -74,8 +89,8 @@ func (m *jwtMinter) Mint(_ context.Context, scope sandbox.MintScope) (sandbox.Mi
 	}
 	claims := map[string]any{
 		"sub": sub,
-		"iat": now.Unix(),
-		"nbf": now.Unix(),
+		"iat": valid,
+		"nbf": valid,
 		"exp": exp.Unix(),
 		"jti": jti,
 	}

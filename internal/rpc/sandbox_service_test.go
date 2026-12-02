@@ -211,7 +211,7 @@ func TestRunJavaScriptUnknownGrantProfile(t *testing.T) {
 // profile's ACL must get the same answer for a configured profile and an absent one,
 // or it can enumerate the operator's profile names (external review, 2026-09-28).
 func TestGrantProfileRefusalDoesNotLeakExistence(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-xyz")
+	t.Setenv("HUE_TOKEN", "tok-xyz-1")
 	path := filepath.Join(t.TempDir(), "grants.json")
 	if err := os.WriteFile(path, []byte(`{"profiles":{"hue":{"base_url":"https://hue.internal","allow":["GET /v1/lights"],"allowed_callers":["mcp-a"],"token":{"type":"static","env":"HUE_TOKEN"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestGrantProfileRefusalDoesNotLeakExistence(t *testing.T) {
 }
 
 func TestRunJavaScriptGrantProfileFlowsToRequest(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-xyz")
+	t.Setenv("HUE_TOKEN", "tok-xyz-1")
 	path := filepath.Join(t.TempDir(), "grants.json")
 	if err := os.WriteFile(path, []byte(`{"profiles":{"hue":{"base_url":"https://hue.internal","allow":["GET /v1/lights"],"allowed_callers":["mcp-a"],"token":{"type":"static","env":"HUE_TOKEN"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func TestRunJavaScriptGrantProfileFlowsToRequest(t *testing.T) {
 }
 
 func TestRunJavaScriptGrantProfileEnforcesCallerACL(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-xyz")
+	t.Setenv("HUE_TOKEN", "tok-xyz-1")
 	path := filepath.Join(t.TempDir(), "grants.json")
 	if err := os.WriteFile(path, []byte(`{"profiles":{"hue":{"base_url":"https://hue.internal","allow":["GET /v1/lights"],"allowed_callers":["mcp-a"],"token":{"type":"static","env":"HUE_TOKEN"}}}}`), 0o600); err != nil {
 		t.Fatal(err)

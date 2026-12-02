@@ -126,6 +126,7 @@ export type WireFilesRun = {
   makeDir?: { path?: string; parents?: boolean };
   remove?: { path?: string; dir?: boolean };
   rename?: { fromPath?: string; toPath?: string; replace?: boolean };
+  join?: { path?: string; pieces?: string[]; mode?: string | number; makeParents?: boolean; sha256?: string };
 };
 
 /** A file call's result (FilesResult), in its JSON form. */
@@ -141,6 +142,7 @@ export type WireFilesResult = {
   makeDir?: Record<string, never>;
   remove?: Record<string, never>;
   rename?: Record<string, never>;
+  join?: { written?: string | number };
 };
 
 export type WireRunResponse = {

@@ -73,15 +73,16 @@ func (d Reattach) ProviderCalls() int {
 	return n
 }
 
-// ServeReattach serves the real handler over the in-memory session provider, behind
-// ReattachToken, for t. A SessionRun whose trace ID is DropAnswerTrace runs, and then its
+// ServeReattach serves the real handler over the in-memory session provider, its sessions
+// taking file calls as the files daemon's do (a recovering session sends a framework
+// adapter's reads as file calls alone), behind ReattachToken, for t. A SessionRun whose trace ID is DropAnswerTrace runs, and then its
 // connection is cut before any byte of the answer is written. GET /test/calls answers
 // {"calls": n} with ProviderCalls; GET /test/checkpoint-vectors answers with
 // CheckpointVectors.
 func ServeReattach(t *testing.T) Reattach {
 	t.Helper()
 	d := Reattach{Token: ReattachToken, Provider: &sandboxtest.Sessions{}}
-	svc := sessionService(d.Provider, rpc.SessionConfig{MaxSessions: 16, Lifetime: time.Minute, IdleTimeout: time.Minute, KeptAnswerBytes: keptAnswerBytes, KeptAnswersTotalBytes: keptAnswersTotalBytes})
+	svc := sessionService(filesProvider{d.Provider}, rpc.SessionConfig{MaxSessions: 16, Lifetime: time.Minute, IdleTimeout: time.Minute, KeptAnswerBytes: keptAnswerBytes, KeptAnswersTotalBytes: keptAnswersTotalBytes})
 	d.URL = serveDropping(t, svc, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /test/calls", func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]int{"calls": d.ProviderCalls()})

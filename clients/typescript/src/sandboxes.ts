@@ -287,13 +287,15 @@ export type ExecuteCodeInput = {
   files?: { path: string; content: string }[];
 };
 
-/** What the executeCode tool returns to the model. */
+/**
+ * What the executeCode tool returns to the model, its fields in this order: what plimsoll
+ * states comes before the code's own output, since a framework may show the model only the
+ * start of a long answer.
+ */
 export type ExecuteCodeOutput = {
   language: Language;
   exitCode: number;
   timedOut: boolean;
-  stdout: string;
-  stderr: string;
   /** Output was cut, by the daemon's cap or by maxOutputChars. */
   truncated: boolean;
   /**
@@ -330,12 +332,34 @@ export type ExecuteCodeOutput = {
   isolationQualification?: string;
   /** SHA-256 of the run record checked by the client before this result was returned. */
   recordSha256: string;
+  stdout: string;
+  stderr: string;
 };
 
 /** The qualification beside a result's tier, as a field only when the provider states one. */
 function qualification(q: string): { isolationQualification?: string } {
   return q === "" ? {} : { isolationQualification: q };
 }
+
+/** What a call's answer is built from, whichever way it ran. */
+type Ran = {
+  exitCode: number;
+  timedOut: boolean;
+  stdout: string;
+  stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  isolation: string;
+  isolationQualification: string;
+  record: RunRecord;
+};
+
+/** What of a call can be there for the next one. */
+type Kept = Pick<ExecuteCodeOutput, "stateKept" | "freshInterpreter" | "filesPersist" | "freshSandbox">;
+const NOTHING_KEPT: Kept = { stateKept: false, filesPersist: false };
+
+/** A granted project that timed out before its step could report. */
+const NO_STEP = { exitCode: 124, timedOut: true, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false };
 
 type Entry = {
   key: SandboxKey;
@@ -550,16 +574,12 @@ export class CodeSandboxes {
         // flags say whether they did.
         const ended = session.ended !== undefined;
         if (ended) this.#drop(key, session); // the next call opens a new one
-        return {
-          ...this.#cut(language, r.exitCode, r.timedOut, r.stdout, r.stderr, r.stdoutTruncated || r.stderrTruncated),
+        return this.#output(language, r, {
           stateKept: !r.interpreterEnded && !ended,
           ...(r.interpreterStarted ? { freshInterpreter: true as const } : {}),
           filesPersist: !ended,
           ...(first ? { freshSandbox: true as const } : {}),
-          isolation: r.isolation,
-          ...qualification(r.isolationQualification),
-          recordSha256: r.record.sha256,
-        };
+        });
       } catch (e) {
         if (e instanceof PlimsollError && e.record) this.#record(e.record, key);
         // Aborted while its sandbox opened: nothing was sent, and a sandbox no call has
@@ -623,7 +643,7 @@ export class CodeSandboxes {
     if (plan.snippets) {
       const r = await this.client.runJavaScript(SNIPPET_CELL[0] + JSON.stringify(input.code) + SNIPPET_CELL[1], opts);
       this.#record(r.record, key);
-      return this.#freshOutput(language, r.timedOut ? 124 : r.exitCode, r.timedOut, r.stdout, r.stderr, r.stdoutTruncated || r.stderrTruncated, r.isolation, r.isolationQualification, r.record);
+      return this.#output(language, { ...r, exitCode: r.timedOut ? 124 : r.exitCode }, NOTHING_KEPT);
     }
     const cell = GRANTED_CELL[language];
     const project = { files: [...files, ...cell.files, { path: cell.codePath, content: input.code }], steps: [cell.step] };
@@ -638,28 +658,14 @@ export class CodeSandboxes {
     const step = r.steps[0];
     if (!step) {
       // As a cell run by itself reads the same ends (sandbox.RunCellFresh).
-      if (r.outcome === "timed_out") return this.#freshOutput(language, 124, true, "", "", false, r.isolation, r.isolationQualification, r.record);
+      if (r.outcome === "timed_out") return this.#output(language, { ...r, ...NO_STEP }, NOTHING_KEPT);
       if (r.outcome === "setup_failed") {
         throw new PlimsollError("invalid_argument", `plimsoll: the call's files could not be set up, so none of its code ran: ${r.detail}`, { notDispatched: "request", result: r });
       }
       throw new PlimsollError("unknown", `plimsoll: the run ended ${r.outcome} without a step's report (${r.detail}); the code may have run`, { result: r });
     }
     const timedOut = step.timedOut || r.outcome === "timed_out";
-    return this.#freshOutput(language, timedOut ? 124 : step.exitCode, timedOut, step.stdout, step.stderr, step.stdoutTruncated || step.stderrTruncated, r.isolation, r.isolationQualification, r.record);
-  }
-
-  #freshOutput(
-    language: Language, exitCode: number, timedOut: boolean, stdout: string, stderr: string, truncated: boolean,
-    isolation: string, isolationQualification: string, record: RunRecord,
-  ): ExecuteCodeOutput {
-    return {
-      ...this.#cut(language, exitCode, timedOut, stdout, stderr, truncated),
-      stateKept: false,
-      filesPersist: false,
-      isolation,
-      ...qualification(isolationQualification),
-      recordSha256: record.sha256,
-    };
+    return this.#output(language, { ...r, ...step, timedOut, exitCode: timedOut ? 124 : step.exitCode }, NOTHING_KEPT);
   }
 
   /** Closes the key's sandbox, if it has one. Safe to call more than once. */
@@ -714,14 +720,7 @@ export class CodeSandboxes {
     const preferWarm = (this.#opts.sessions ?? "auto") !== "never";
     const r = await this.client.runCell({ language, code, files }, { ...opts, preferWarm });
     this.#record(r.record, key);
-    return {
-      ...this.#cut(language, r.exitCode, r.timedOut, r.stdout, r.stderr, r.stdoutTruncated || r.stderrTruncated),
-      stateKept: false,
-      filesPersist: false,
-      isolation: r.isolation,
-      ...qualification(r.isolationQualification),
-      recordSha256: r.record.sha256,
-    };
+    return this.#output(language, r, NOTHING_KEPT);
   }
 
   #session(key: SandboxKey): Promise<Session> {
@@ -864,7 +863,9 @@ export class CodeSandboxes {
     entry.timer.unref?.();
   }
 
-  #cut(language: Language, exitCode: number, timedOut: boolean, stdout: string, stderr: string, truncated: boolean) {
+  // Every answer is built here, so one place decides its order: plimsoll's own facts, then
+  // the code's output (ExecuteCodeOutput says why).
+  #output(language: Language, r: Ran, kept: Kept): ExecuteCodeOutput {
     const max = this.#opts.maxOutputChars ?? 16_000;
     // Never end on the first half of a surrogate pair: a lone surrogate is not valid
     // Unicode, and a strict provider can refuse the request that carries it back.
@@ -875,11 +876,15 @@ export class CodeSandboxes {
     };
     return {
       language,
-      exitCode,
-      timedOut,
-      stdout: cut(stdout),
-      stderr: cut(stderr),
-      truncated: truncated || stdout.length > max || stderr.length > max,
+      exitCode: r.exitCode,
+      timedOut: r.timedOut,
+      truncated: r.stdoutTruncated || r.stderrTruncated || r.stdout.length > max || r.stderr.length > max,
+      ...kept,
+      isolation: r.isolation,
+      ...qualification(r.isolationQualification),
+      recordSha256: r.record.sha256,
+      stdout: cut(r.stdout),
+      stderr: cut(r.stderr),
     };
   }
 }

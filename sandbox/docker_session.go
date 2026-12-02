@@ -1760,7 +1760,7 @@ type dockerSessionBroker struct {
 
 func startDockerSessionBroker() (*dockerSessionBroker, error) {
 	b := &dockerSessionBroker{}
-	u, err := startUnixBroker("crsbx-session-broker", b.current)
+	u, err := startUnixBroker(sessionBrokerDir, b.current)
 	if err != nil {
 		return nil, err
 	}

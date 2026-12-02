@@ -10,6 +10,7 @@ collects it."""
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any, Dict, Iterator, List
 
 import pytest
@@ -17,9 +18,10 @@ from deepagents import create_deep_agent
 from deepagents.backends.protocol import SandboxBackendProtocol
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.runnables.config import var_child_runnable_config
 from langchain_tests.integration_tests import SandboxIntegrationTests
 
-from plimsoll_client import CheckpointConflictError, Client, MemoryCheckpointStore
+from plimsoll_client import CancelHandle, CheckpointConflictError, Client, MemoryCheckpointStore, RecoveringError, RequestCanceledError
 from plimsoll_client.deepagents import PlimsollSandbox
 
 URL = os.environ.get("PLIMSOLL_DOCKER_SESSIONS_URL", "")
@@ -96,6 +98,16 @@ class Scripted(GenericFakeChatModel):
         return self
 
 
+class Recording(Scripted):
+    """A scripted model that keeps the messages of each request it was sent."""
+
+    seen: List[Any] = []
+
+    def _generate(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+        self.seen.append(list(messages))
+        return super()._generate(messages, *args, **kwargs)
+
+
 def calls(*steps: Dict[str, Any]) -> List[AIMessage]:
     return [AIMessage(content="", tool_calls=[{"name": s["tool"], "args": s["args"], "id": f"c{i}", "type": "tool_call"}])
             for i, s in enumerate(steps)] + [AIMessage(content="done")]
@@ -158,3 +170,68 @@ def test_a_thread_resumed_on_another_worker_gets_the_same_sandbox() -> None:
         assert second.execute("cat /work/notes.txt").output == "from the first worker"
     finally:
         second.close()
+
+
+def test_reads_while_recovering_run_nothing_left_in_the_shells_saved_state() -> None:
+    # Code in the sandbox can add commands to the shell's saved exports (.plimsoll-shell/env, which every execute
+    # sources first) and keep them there by exiting before the shell saves its state. The lost call does that here,
+    # and the next worker takes the session over across it. Before the model is told of the lost call, Deep Agents'
+    # middleware reads (skills= lists its folder, memory= reads AGENTS.md, one present and one missing), and so does
+    # a middleware of the application's own (ls, read, grep, glob): none of it may run those commands, which would
+    # change the sandbox while the session is recovering.
+    store = MemoryCheckpointStore()
+    key = "user-1/thread-planted"
+    first = PlimsollSandbox.open(client(), minimum_isolation=FLOOR, checkpoint_store=store, checkpoint_key=key)
+    second = None
+    try:
+        (up,) = first.upload_files([("/work/AGENTS.md", b"Use four spaces.")])
+        assert up.error is None, up.error
+        planted = "printf 'echo ran >> /work/planted.log\\n' >> /work/.plimsoll-shell/env; sleep 3; exit 0"
+        handle = CancelHandle()
+        threading.Timer(0.7, handle.cancel).start()
+        with pytest.raises(RequestCanceledError):
+            first._execute(planted, None, handle)
+        held = store.load(key)
+        assert held is not None and held.state == "pending", held
+        second = PlimsollSandbox.attach(client(), key, store=store, minimum_isolation=FLOOR)
+        assert second.session.lost_call is not None
+        # A middleware's place in the graph, as LangGraph states it to the backend.
+        token = var_child_runnable_config.set({"metadata": {"langgraph_node": "AppMiddleware.before_agent"}})
+        try:
+            listed = second.ls("/work")
+            read, grep, glob = second.read("/work/AGENTS.md"), second.grep("four", "/work"), second.glob("*.md", "/work")
+            (mark,) = second.download_files(["/work/planted.log"])  # a middleware's read too: file calls alone
+            # The session's own rule, whatever an adapter sends: while it is recovering, a call sent as an adapter's
+            # read that is not a file call that reads (a command here) is refused, with nothing sent.
+            with second.session._sending_unresolved(), pytest.raises(RecoveringError, match="only as a file call that reads"):
+                second._workspace.exec("true")
+            (after,) = second.download_files(["/work/planted.log"])
+        finally:
+            var_child_runnable_config.reset(token)
+        print("ls:", listed, "read:", read, "grep:", grep, "glob:", glob)
+        assert [e["path"] for e in listed.entries or []] == ["/work/AGENTS.md"], listed  # plimsoll's state left out
+        assert all("this read was not run" in (r.error or "") for r in (read, grep, glob)), (read, grep, glob)
+        assert mark.error == "file_not_found", f"a middleware's read while recovering ran the planted commands: {mark.content!r}"
+        assert after.error == "file_not_found", f"a command sent as a read while recovering ran the planted commands: {after.content!r}"
+        held = store.load(key)
+        assert held is not None and held.checkpoint.recovering_request_sha256, "a read cleared the store's mark"
+        model = Recording(messages=iter(calls({"tool": "ls", "args": {"path": "/work"}})))
+        agent = create_deep_agent(model=model, backend=second, skills=["/work/skills/"],
+                                  memory=["/work/AGENTS.md", "/work/missing/AGENTS.md"])
+        out = agent.invoke({"messages": [{"role": "user", "content": "go"}]})
+        assert "Use four spaces." in str(model.seen[0]), "the memory middleware read nothing"
+        (told,) = [m for m in out["messages"] if isinstance(m, ToolMessage)]
+        assert "plimsoll found that the last call sent to this sandbox" in str(told.content), told.content
+        assert second.session.lost_call is None, "the tool call did not resolve the session"
+        (mark,) = second.download_files(["/work/planted.log"])
+        assert mark.error == "file_not_found", f"Deep Agents' middleware ran the planted commands while recovering: {mark.content!r}"
+        # Resolved, ls is deepagents' own script again (a command, which sources the saved exports as any execute's
+        # does, so the planted line may run now). It answers as the file calls did while recovering: plimsoll's state
+        # directory left out, the entries in the order of their bytes.
+        again = second.ls("/work")
+        assert [e for e in again.entries or [] if e["path"] != "/work/planted.log"] == listed.entries, (again, listed)
+    finally:
+        if second is not None:
+            second.close()
+        else:
+            first.close()

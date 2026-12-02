@@ -78,6 +78,9 @@ func TestDockerRunsTheOpenShellSmokeProject(t *testing.T) {
 // connection on the loopback port. A guest that arrives first makes the relay ask for a
 // connection ("need") and is paired once one arrives; a plimsoll connection that waits
 // idle is paired with the next guest without a "need". Bytes cross both ways each time.
+// A third guest half-closes after its request and reads slowly, and plimsoll's side
+// answers 1 MiB and ends at once: the guest gets every byte (the relay passes each side's
+// end of stream on, sessionkit.PairJS).
 const relayDriver = `const cp = require("child_process"), net = require("net");
 const script = %s, port = 20000 + process.pid %% 20000, sock = "/tmp/relay-" + process.pid + ".sock";
 const relay = cp.spawn(process.execPath, ["-e", script, String(port), sock], { stdio: ["ignore", "pipe", "pipe"] });
@@ -111,9 +114,24 @@ const cross = async (from, to, text) => {
   await cross(g2, u2, "second guest");
   await cross(u2, g2, "second answer");
   const needs = lines().filter(l => l === "need").length;
-  for (const c of [g1, u1, g2, u2]) c.destroy();
+  // A guest that half-closes after its request, and reads slowly, gets the whole answer
+  // although plimsoll's side ends right after writing it.
+  const g3 = await open(net.connect(sock));
+  await until("a third need", () => lines().filter(l => l === "need").length === needs + 1);
+  const u3 = await open(net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }));
+  const SIZE = 1 << 20;
+  let sawEnd = false;
+  u3.on("data", () => {});
+  u3.on("end", () => { sawEnd = true; u3.end(Buffer.alloc(SIZE, 120)); });
+  let tail = 0, tailDone = false;
+  g3.on("data", d => { tail += d.length; g3.pause(); setTimeout(() => g3.resume(), 1); });
+  g3.on("end", () => { tailDone = true; });
+  g3.on("error", () => { tailDone = true; });
+  g3.end("request");
+  await until("the guest's end of stream", () => tailDone);
+  for (const c of [g1, u1, g2, u2, g3, u3]) c.destroy();
   relay.kill();
-  process.stdout.write(JSON.stringify({ lines: lines(), needs }));
+  process.stdout.write(JSON.stringify({ lines: lines(), needs, sawEnd, tail, want: SIZE }));
 })().catch(e => { relay.kill(); console.error(String(e)); process.exit(3); });
 `
 
@@ -139,13 +157,22 @@ func TestDockerRunsTheOpenShellGrantRelay(t *testing.T) {
 		t.Fatalf("exit %d: %s %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	var got struct {
-		Lines []string `json:"lines"`
-		Needs int      `json:"needs"`
+		Lines  []string `json:"lines"`
+		Needs  int      `json:"needs"`
+		SawEnd bool     `json:"sawEnd"`
+		Tail   int      `json:"tail"`
+		Want   int      `json:"want"`
 	}
 	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
 		t.Fatalf("unparseable %q: %v", res.Stdout, err)
 	}
-	if !slices.Equal(got.Lines, []string{"ready", "need"}) || got.Needs != 1 {
-		t.Fatalf("the relay said %v, want ready then one need (the second guest found a waiting connection)", got.Lines)
+	if !slices.Equal(got.Lines, []string{"ready", "need", "need"}) || got.Needs != 1 {
+		t.Fatalf("the relay said %v, want ready, a need for the first guest and one for the third (the second guest found a waiting connection)", got.Lines)
+	}
+	if !got.SawEnd {
+		t.Error("plimsoll's side never saw the guest's half-close")
+	}
+	if got.Tail != got.Want {
+		t.Errorf("the half-closed slow guest received %d of %d bytes of an answer whose sender ended right after writing it", got.Tail, got.Want)
 	}
 }

@@ -19,7 +19,7 @@ func TestGuardRegistrySessionSlot(t *testing.T) {
 	if g.lookup(token) != nil {
 		t.Fatal("an empty slot reaches a grant")
 	}
-	core, err := brokerSessionForGrant(context.Background(), &HostAPIGrant{BaseURL: "https://api.example.com", Minter: StaticToken("t")}, time.Minute, nil)
+	core, err := brokerSessionForGrant(context.Background(), &HostAPIGrant{BaseURL: "https://api.example.com", Minter: StaticToken("test-token")}, time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

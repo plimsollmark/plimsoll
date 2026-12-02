@@ -9,14 +9,17 @@ import (
 )
 
 // SessionFiles asks for the sweep after an answered call exactly when the call can add to the
-// sandbox's disk, a write or a make_dir (review finding session-files-17: the sweep is what
+// sandbox's disk, a write, a join or a make_dir (review finding session-files-17: the sweep is what
 // holds a session of file calls alone to its disk budget), and never after an answered read,
 // stat, listing, readmany, removal or rename, whose helper has exited and left nothing. A call
 // the helper did not answer is swept whatever its operation.
 func TestSessionFilesSweepsAfterWhatCanGrowTheDisk(t *testing.T) {
 	t.Parallel()
-	grows := map[FilesOp]bool{FilesWrite: true, FilesMakeDir: true}
-	for _, op := range []FilesOp{FilesStat, FilesRead, FilesWrite, FilesList, FilesReadMany, FilesMakeDir, FilesRemove, FilesRename} {
+	grows := map[FilesOp]bool{FilesWrite: true, FilesMakeDir: true, FilesJoin: true}
+	if len(FilesOps) != 9 {
+		t.Fatalf("%d operations; say here whether the new one can add to the disk", len(FilesOps))
+	}
+	for _, op := range FilesOps {
 		req := FilesRequest{FilesCall: FilesCall{Scope: FilesScopeWork, Op: op, Path: []byte("a")}}
 		for _, c := range []struct {
 			name      string

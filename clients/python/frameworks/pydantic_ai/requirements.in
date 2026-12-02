@@ -9,6 +9,6 @@
 # pydantic-ai-slim. Lock with:
 #   pip-compile --allow-unsafe --generate-hashes --no-emit-index-url \
 #     --output-file=requirements.txt --strip-extras requirements.in
-pydantic-ai-slim==2.70.0
-pydantic-ai-harness[coder]==0.70.0
+pydantic-ai-slim==2.77.0
+pydantic-ai-harness[coder]==0.77.0
 pytest==9.2.0

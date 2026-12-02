@@ -44,6 +44,7 @@ import (
 	"unicode"
 
 	"github.com/plimsollmark/plimsoll/internal/grants"
+	"github.com/plimsollmark/plimsoll/internal/strictjson"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
@@ -63,7 +64,7 @@ type Options struct {
 // holds it: a JSON array of "METHOD /path" strings.
 func ParseOnly(data []byte) ([]sandbox.HostRoute, error) {
 	var lines []string
-	if err := json.Unmarshal(data, &lines); err != nil {
+	if err := strictjson.Decode(data, &lines); err != nil {
 		return nil, fmt.Errorf("specgen: the -only list is not a JSON array of \"METHOD /path\" strings: %w", err)
 	}
 	out := make([]sandbox.HostRoute, 0, len(lines))
@@ -361,8 +362,12 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 		global = "host"
 	}
 
+	// The document is the API owner's, so keys specgen does not read pass; but a key given
+	// twice, or one that matches a field only by letter case ("GET" for "get", which OpenAPI
+	// does not define and encoding/json would take as get), is refused rather than turned
+	// into a route the document's other readers do not see.
 	var doc oaDoc
-	if err := json.Unmarshal(spec, &doc); err != nil {
+	if err := strictjson.DecodeOpen(spec, &doc); err != nil {
 		return nil, fmt.Errorf("specgen: invalid JSON: %w", err)
 	}
 	if !strings.HasPrefix(doc.OpenAPI, "3.") {

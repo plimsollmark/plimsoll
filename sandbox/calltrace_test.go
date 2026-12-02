@@ -99,7 +99,7 @@ func TestBrokerTraceCountsDeniedWithoutPath(t *testing.T) {
 		BaseURL: upstream.URL,
 		Allow:   []HostRoute{{Method: "GET", Path: "/items/*"}},
 	}
-	b, err := startDockerBroker(grant, "tok")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatalf("startDockerBroker: %v", err)
 	}

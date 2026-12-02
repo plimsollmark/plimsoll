@@ -100,7 +100,7 @@ SCOPE = {"FILES_SCOPE_" + n: i for i, n in enumerate(["UNSPECIFIED", "WORK", "SA
 WRITE_MODE = {"FILES_WRITE_MODE_" + n: i for i, n in enumerate(["UNSPECIFIED", "REPLACE", "CREATE_ONLY", "APPEND"])}
 ERROR = {"FILES_ERROR_" + n: i for i, n in enumerate(
     ["UNSPECIFIED", "NOT_FOUND", "IS_DIR", "NOT_DIR", "EXISTS", "SYMLINK", "NOT_REGULAR", "PERMISSION_DENIED",
-     "TOO_LARGE", "NO_SPACE", "READ_ONLY", "NOT_EMPTY", "SCAN_LIMIT", "OTHER"])}
+     "TOO_LARGE", "NO_SPACE", "READ_ONLY", "NOT_EMPTY", "SCAN_LIMIT", "OTHER", "CHANGED"])}
 ENTRY_TYPE = {"FILES_ENTRY_TYPE_" + n: i for i, n in enumerate(["UNSPECIFIED", "FILE", "DIR", "LINK", "OTHER"])}
 
 
@@ -220,6 +220,16 @@ def request_digest(req):
             e.b("from_path", o.get("fromPath"))
             e.b("to_path", o.get("toPath"))
             e.t("replace", o.get("replace"))
+        elif "join" in f:
+            o = f["join"]
+            e.s("op", "join")
+            e.b("path", o.get("path"))
+            e.i("pieces", len(o.get("pieces") or []))
+            for x in o.get("pieces") or []:
+                e.b("piece", x)
+            e.i("write_mode", enum(WRITE_MODE, o.get("mode")))
+            e.t("make_parents", o.get("makeParents"))
+            e.b("sha256", o.get("sha256"))
         else:
             e.s("op", "")
     else:
@@ -325,6 +335,9 @@ def result_digest(resp, version):
             e.s("op", "remove")
         elif "rename" in f:
             e.s("op", "rename")
+        elif "join" in f:
+            e.s("op", "join")
+            e.i("written", f["join"].get("written"))
         else:
             e.s("op", "")
     else:
@@ -547,6 +560,12 @@ new_requests = [
     files_request("files make_dir request", {"makeDir": {"path": B64(b"out/logs"), "parents": True}}),
     files_request("files remove request", {"remove": {"path": B64(b"old"), "dir": True}}),
     files_request("files rename request", {"rename": {"fromPath": B64(b".tmp-1"), "toPath": B64(b"big.bin"), "replace": True}}),
+    files_request("files join request", {"join": {"path": B64(b"out/" + NON_UTF8), "pieces": [B64(b".w-1.0"), B64(NON_UTF8), B64(b".w-1.2")],
+                                                  "mode": "FILES_WRITE_MODE_REPLACE", "makeParents": True,
+                                                  "sha256": B64(hashlib.sha256(b"the joined content").digest())}}),
+    files_request("files join request, create only, one piece", {"join": {
+        "path": B64(b"/tmp/new.bin"), "pieces": [B64(b"/tmp/.w-2.0")], "mode": "FILES_WRITE_MODE_CREATE_ONLY",
+        "sha256": B64(hashlib.sha256(b"").digest())}}, scope="FILES_SCOPE_SANDBOX"),
     # Under plimsoll.run-request.v2 a files payload is no kind: every reader encodes it as the
     # empty kind, and refuses a record of it.
     files_request("files request stating protocol 8", {"stat": {"path": B64(b"src/main.py")}}, protocol=8),
@@ -579,6 +598,8 @@ new_results = [dict(r, name=r["name"] + ", version 6", recordVersion=6) for r in
     files_result("files make_dir result", dict(DONE, makeDir={})),
     files_result("files remove result", dict(DONE, remove={})),
     files_result("files rename result", dict(DONE, rename={})),
+    files_result("files join result", dict(DONE, join={"written": "9437195"})),
+    files_result("files join result, pieces changed", dict(DONE, error="FILES_ERROR_CHANGED")),
     files_result("files error result", dict(DONE, error="FILES_ERROR_SYMLINK", errno="ELOOP")),
     files_result("files timed out result", {"outcome": "PROJECT_OUTCOME_TIMED_OUT"}),
     # Under plimsoll.run-result.v1 a files result is no kind: every reader encodes it as the

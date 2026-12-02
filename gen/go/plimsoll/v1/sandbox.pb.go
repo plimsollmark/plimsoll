@@ -228,6 +228,10 @@ const (
 	// read, the names it may hold, the depth below the folder, or a path's 4096 bytes.
 	FilesError_FILES_ERROR_SCAN_LIMIT FilesError = 12
 	FilesError_FILES_ERROR_OTHER      FilesError = 13
+	// A join's pieces are not the content asked for: one is not there or is not a regular
+	// file of at most 4 MiB (a link at its last part is not followed), or their bytes have
+	// another SHA-256 than the call gave. Nothing was published.
+	FilesError_FILES_ERROR_CHANGED FilesError = 14
 )
 
 // Enum value maps for FilesError.
@@ -247,6 +251,7 @@ var (
 		11: "FILES_ERROR_NOT_EMPTY",
 		12: "FILES_ERROR_SCAN_LIMIT",
 		13: "FILES_ERROR_OTHER",
+		14: "FILES_ERROR_CHANGED",
 	}
 	FilesError_value = map[string]int32{
 		"FILES_ERROR_UNSPECIFIED":       0,
@@ -263,6 +268,7 @@ var (
 		"FILES_ERROR_NOT_EMPTY":         11,
 		"FILES_ERROR_SCAN_LIMIT":        12,
 		"FILES_ERROR_OTHER":             13,
+		"FILES_ERROR_CHANGED":           14,
 	}
 )
 
@@ -3725,6 +3731,7 @@ type FilesRun struct {
 	//	*FilesRun_MakeDir
 	//	*FilesRun_Remove
 	//	*FilesRun_Rename
+	//	*FilesRun_Join
 	Op            isFilesRun_Op `protobuf_oneof:"op"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3846,6 +3853,15 @@ func (x *FilesRun) GetRename() *FilesRename {
 	return nil
 }
 
+func (x *FilesRun) GetJoin() *FilesJoin {
+	if x != nil {
+		if x, ok := x.Op.(*FilesRun_Join); ok {
+			return x.Join
+		}
+	}
+	return nil
+}
+
 type isFilesRun_Op interface {
 	isFilesRun_Op()
 }
@@ -3882,6 +3898,10 @@ type FilesRun_Rename struct {
 	Rename *FilesRename `protobuf:"bytes,17,opt,name=rename,proto3,oneof"`
 }
 
+type FilesRun_Join struct {
+	Join *FilesJoin `protobuf:"bytes,18,opt,name=join,proto3,oneof"`
+}
+
 func (*FilesRun_Stat) isFilesRun_Op() {}
 
 func (*FilesRun_Read) isFilesRun_Op() {}
@@ -3897,6 +3917,8 @@ func (*FilesRun_MakeDir) isFilesRun_Op() {}
 func (*FilesRun_Remove) isFilesRun_Op() {}
 
 func (*FilesRun_Rename) isFilesRun_Op() {}
+
+func (*FilesRun_Join) isFilesRun_Op() {}
 
 // FilesStat states one path's type, size and permission bits.
 type FilesStat struct {
@@ -4077,6 +4099,98 @@ func (x *FilesWrite) GetMakeParents() bool {
 	return false
 }
 
+// FilesJoin makes one file at path of the pieces, in order, and removes the pieces: how a
+// write past one call's 4 MiB ends, its pieces files that earlier writes made. The file is
+// published as a write's is (a file of the helper's own, synced and put at the name whole),
+// in mode replace or create_only; append is refused, InvalidArgument. Each piece is opened
+// once, a link at its last part never followed, and must be a regular file of at most 4 MiB,
+// and the bytes copied must have the SHA-256 given; otherwise nothing is published and the
+// error is FILES_ERROR_CHANGED, so pieces that code in the sandbox removed, replaced or
+// rewrote are never taken for the content. Every other error says what is at path, as a
+// write's does. A join answered with an error removed no piece and left path as it was. One
+// that got no answer may have left the joined file at path, or a file that code in the
+// sandbox swapped in while the helper's was being published, and may have removed pieces.
+// The SHA-256 is of the bytes the helper copied, not of what path holds afterwards: code in
+// the sandbox can write into the helper's file while it is being published, and the join
+// answers all the same (docs/session-files.md, "What a successful write proves"). A daemon
+// that does not know the operation reads the call as one with no operation and refuses it,
+// InvalidArgument, before anything runs.
+type FilesJoin struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          []byte                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Pieces        [][]byte               `protobuf:"bytes,2,rep,name=pieces,proto3" json:"pieces,omitempty"`                               // 1 to 512 paths, in the scope's form
+	Mode          FilesWriteMode         `protobuf:"varint,3,opt,name=mode,proto3,enum=plimsoll.v1.FilesWriteMode" json:"mode,omitempty"`  // replace or create_only
+	MakeParents   bool                   `protobuf:"varint,4,opt,name=make_parents,json=makeParents,proto3" json:"make_parents,omitempty"` // make the folders above path that are missing
+	Sha256        []byte                 `protobuf:"bytes,5,opt,name=sha256,proto3" json:"sha256,omitempty"`                               // the 32 bytes of the SHA-256 the pieces' bytes, in order, must have
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FilesJoin) Reset() {
+	*x = FilesJoin{}
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FilesJoin) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FilesJoin) ProtoMessage() {}
+
+func (x *FilesJoin) ProtoReflect() protoreflect.Message {
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FilesJoin.ProtoReflect.Descriptor instead.
+func (*FilesJoin) Descriptor() ([]byte, []int) {
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *FilesJoin) GetPath() []byte {
+	if x != nil {
+		return x.Path
+	}
+	return nil
+}
+
+func (x *FilesJoin) GetPieces() [][]byte {
+	if x != nil {
+		return x.Pieces
+	}
+	return nil
+}
+
+func (x *FilesJoin) GetMode() FilesWriteMode {
+	if x != nil {
+		return x.Mode
+	}
+	return FilesWriteMode_FILES_WRITE_MODE_UNSPECIFIED
+}
+
+func (x *FilesJoin) GetMakeParents() bool {
+	if x != nil {
+		return x.MakeParents
+	}
+	return false
+}
+
+func (x *FilesJoin) GetSha256() []byte {
+	if x != nil {
+		return x.Sha256
+	}
+	return nil
+}
+
 // FilesList lists a folder, one page at a time: entries sorted by their bytes, folders
 // depth first, until budget_bytes (8 KiB to 8 MiB) ends the page (FilesListAnswer.more), a
 // page that ends with more always holding an entry.
@@ -4096,7 +4210,7 @@ type FilesList struct {
 
 func (x *FilesList) Reset() {
 	*x = FilesList{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[33]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4108,7 +4222,7 @@ func (x *FilesList) String() string {
 func (*FilesList) ProtoMessage() {}
 
 func (x *FilesList) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[33]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4121,7 +4235,7 @@ func (x *FilesList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesList.ProtoReflect.Descriptor instead.
 func (*FilesList) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{33}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *FilesList) GetPath() []byte {
@@ -4173,7 +4287,7 @@ type FilesReadMany struct {
 
 func (x *FilesReadMany) Reset() {
 	*x = FilesReadMany{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[34]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4185,7 +4299,7 @@ func (x *FilesReadMany) String() string {
 func (*FilesReadMany) ProtoMessage() {}
 
 func (x *FilesReadMany) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[34]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4198,7 +4312,7 @@ func (x *FilesReadMany) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesReadMany.ProtoReflect.Descriptor instead.
 func (*FilesReadMany) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{34}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *FilesReadMany) GetPaths() [][]byte {
@@ -4232,7 +4346,7 @@ type FilesMakeDir struct {
 
 func (x *FilesMakeDir) Reset() {
 	*x = FilesMakeDir{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[35]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4244,7 +4358,7 @@ func (x *FilesMakeDir) String() string {
 func (*FilesMakeDir) ProtoMessage() {}
 
 func (x *FilesMakeDir) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[35]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4257,7 +4371,7 @@ func (x *FilesMakeDir) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesMakeDir.ProtoReflect.Descriptor instead.
 func (*FilesMakeDir) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{35}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *FilesMakeDir) GetPath() []byte {
@@ -4286,7 +4400,7 @@ type FilesRemove struct {
 
 func (x *FilesRemove) Reset() {
 	*x = FilesRemove{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[36]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4298,7 +4412,7 @@ func (x *FilesRemove) String() string {
 func (*FilesRemove) ProtoMessage() {}
 
 func (x *FilesRemove) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[36]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4311,7 +4425,7 @@ func (x *FilesRemove) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesRemove.ProtoReflect.Descriptor instead.
 func (*FilesRemove) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{36}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *FilesRemove) GetPath() []byte {
@@ -4341,7 +4455,7 @@ type FilesRename struct {
 
 func (x *FilesRename) Reset() {
 	*x = FilesRename{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[37]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4353,7 +4467,7 @@ func (x *FilesRename) String() string {
 func (*FilesRename) ProtoMessage() {}
 
 func (x *FilesRename) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[37]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4366,7 +4480,7 @@ func (x *FilesRename) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesRename.ProtoReflect.Descriptor instead.
 func (*FilesRename) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{37}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *FilesRename) GetFromPath() []byte {
@@ -4415,6 +4529,7 @@ type FilesResult struct {
 	//	*FilesResult_MakeDir
 	//	*FilesResult_Remove
 	//	*FilesResult_Rename
+	//	*FilesResult_Join
 	Answer        isFilesResult_Answer `protobuf_oneof:"answer"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4422,7 +4537,7 @@ type FilesResult struct {
 
 func (x *FilesResult) Reset() {
 	*x = FilesResult{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[38]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4434,7 +4549,7 @@ func (x *FilesResult) String() string {
 func (*FilesResult) ProtoMessage() {}
 
 func (x *FilesResult) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[38]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4447,7 +4562,7 @@ func (x *FilesResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesResult.ProtoReflect.Descriptor instead.
 func (*FilesResult) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{38}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *FilesResult) GetOutcome() ProjectOutcome {
@@ -4550,6 +4665,15 @@ func (x *FilesResult) GetRename() *FilesDone {
 	return nil
 }
 
+func (x *FilesResult) GetJoin() *FilesWriteAnswer {
+	if x != nil {
+		if x, ok := x.Answer.(*FilesResult_Join); ok {
+			return x.Join
+		}
+	}
+	return nil
+}
+
 type isFilesResult_Answer interface {
 	isFilesResult_Answer()
 }
@@ -4586,6 +4710,10 @@ type FilesResult_Rename struct {
 	Rename *FilesDone `protobuf:"bytes,17,opt,name=rename,proto3,oneof"`
 }
 
+type FilesResult_Join struct {
+	Join *FilesWriteAnswer `protobuf:"bytes,18,opt,name=join,proto3,oneof"` // written is the joined file's length
+}
+
 func (*FilesResult_Stat) isFilesResult_Answer() {}
 
 func (*FilesResult_Read) isFilesResult_Answer() {}
@@ -4602,6 +4730,8 @@ func (*FilesResult_Remove) isFilesResult_Answer() {}
 
 func (*FilesResult_Rename) isFilesResult_Answer() {}
 
+func (*FilesResult_Join) isFilesResult_Answer() {}
+
 type FilesStatAnswer struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Type          FilesEntryType         `protobuf:"varint,1,opt,name=type,proto3,enum=plimsoll.v1.FilesEntryType" json:"type,omitempty"`
@@ -4613,7 +4743,7 @@ type FilesStatAnswer struct {
 
 func (x *FilesStatAnswer) Reset() {
 	*x = FilesStatAnswer{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[39]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4625,7 +4755,7 @@ func (x *FilesStatAnswer) String() string {
 func (*FilesStatAnswer) ProtoMessage() {}
 
 func (x *FilesStatAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[39]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4638,7 +4768,7 @@ func (x *FilesStatAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesStatAnswer.ProtoReflect.Descriptor instead.
 func (*FilesStatAnswer) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{39}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *FilesStatAnswer) GetType() FilesEntryType {
@@ -4675,7 +4805,7 @@ type FilesReadAnswer struct {
 
 func (x *FilesReadAnswer) Reset() {
 	*x = FilesReadAnswer{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[40]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4687,7 +4817,7 @@ func (x *FilesReadAnswer) String() string {
 func (*FilesReadAnswer) ProtoMessage() {}
 
 func (x *FilesReadAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[40]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4700,7 +4830,7 @@ func (x *FilesReadAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesReadAnswer.ProtoReflect.Descriptor instead.
 func (*FilesReadAnswer) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{40}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *FilesReadAnswer) GetContent() []byte {
@@ -4726,7 +4856,7 @@ type FilesWriteAnswer struct {
 
 func (x *FilesWriteAnswer) Reset() {
 	*x = FilesWriteAnswer{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[41]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4738,7 +4868,7 @@ func (x *FilesWriteAnswer) String() string {
 func (*FilesWriteAnswer) ProtoMessage() {}
 
 func (x *FilesWriteAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[41]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4751,7 +4881,7 @@ func (x *FilesWriteAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesWriteAnswer.ProtoReflect.Descriptor instead.
 func (*FilesWriteAnswer) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{41}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *FilesWriteAnswer) GetWritten() uint64 {
@@ -4772,7 +4902,7 @@ type FilesEntry struct {
 
 func (x *FilesEntry) Reset() {
 	*x = FilesEntry{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[42]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4784,7 +4914,7 @@ func (x *FilesEntry) String() string {
 func (*FilesEntry) ProtoMessage() {}
 
 func (x *FilesEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[42]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4797,7 +4927,7 @@ func (x *FilesEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesEntry.ProtoReflect.Descriptor instead.
 func (*FilesEntry) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{42}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *FilesEntry) GetPath() []byte {
@@ -4831,7 +4961,7 @@ type FilesListAnswer struct {
 
 func (x *FilesListAnswer) Reset() {
 	*x = FilesListAnswer{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[43]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4843,7 +4973,7 @@ func (x *FilesListAnswer) String() string {
 func (*FilesListAnswer) ProtoMessage() {}
 
 func (x *FilesListAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[43]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4856,7 +4986,7 @@ func (x *FilesListAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesListAnswer.ProtoReflect.Descriptor instead.
 func (*FilesListAnswer) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{43}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *FilesListAnswer) GetEntries() []*FilesEntry {
@@ -4887,7 +5017,7 @@ type FilesReadManyItem struct {
 
 func (x *FilesReadManyItem) Reset() {
 	*x = FilesReadManyItem{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[44]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4899,7 +5029,7 @@ func (x *FilesReadManyItem) String() string {
 func (*FilesReadManyItem) ProtoMessage() {}
 
 func (x *FilesReadManyItem) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[44]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4912,7 +5042,7 @@ func (x *FilesReadManyItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesReadManyItem.ProtoReflect.Descriptor instead.
 func (*FilesReadManyItem) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{44}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *FilesReadManyItem) GetError() FilesError {
@@ -4953,7 +5083,7 @@ type FilesReadManyAnswer struct {
 
 func (x *FilesReadManyAnswer) Reset() {
 	*x = FilesReadManyAnswer{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[45]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4965,7 +5095,7 @@ func (x *FilesReadManyAnswer) String() string {
 func (*FilesReadManyAnswer) ProtoMessage() {}
 
 func (x *FilesReadManyAnswer) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[45]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4978,7 +5108,7 @@ func (x *FilesReadManyAnswer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesReadManyAnswer.ProtoReflect.Descriptor instead.
 func (*FilesReadManyAnswer) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{45}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *FilesReadManyAnswer) GetItems() []*FilesReadManyItem {
@@ -5004,7 +5134,7 @@ type FilesDone struct {
 
 func (x *FilesDone) Reset() {
 	*x = FilesDone{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[46]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5016,7 +5146,7 @@ func (x *FilesDone) String() string {
 func (*FilesDone) ProtoMessage() {}
 
 func (x *FilesDone) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[46]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5029,7 +5159,7 @@ func (x *FilesDone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesDone.ProtoReflect.Descriptor instead.
 func (*FilesDone) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{46}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{47}
 }
 
 type SessionRunResponse struct {
@@ -5046,7 +5176,7 @@ type SessionRunResponse struct {
 
 func (x *SessionRunResponse) Reset() {
 	*x = SessionRunResponse{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[47]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5058,7 +5188,7 @@ func (x *SessionRunResponse) String() string {
 func (*SessionRunResponse) ProtoMessage() {}
 
 func (x *SessionRunResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[47]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5071,7 +5201,7 @@ func (x *SessionRunResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionRunResponse.ProtoReflect.Descriptor instead.
 func (*SessionRunResponse) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{47}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SessionRunResponse) GetRun() *RunResponse {
@@ -5108,7 +5238,7 @@ type CloseSessionRequest struct {
 
 func (x *CloseSessionRequest) Reset() {
 	*x = CloseSessionRequest{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[48]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5120,7 +5250,7 @@ func (x *CloseSessionRequest) String() string {
 func (*CloseSessionRequest) ProtoMessage() {}
 
 func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[48]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5133,7 +5263,7 @@ func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionRequest.ProtoReflect.Descriptor instead.
 func (*CloseSessionRequest) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{48}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *CloseSessionRequest) GetProtocol() uint32 {
@@ -5172,7 +5302,7 @@ type CloseSessionResponse struct {
 
 func (x *CloseSessionResponse) Reset() {
 	*x = CloseSessionResponse{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5184,7 +5314,7 @@ func (x *CloseSessionResponse) String() string {
 func (*CloseSessionResponse) ProtoMessage() {}
 
 func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5197,7 +5327,7 @@ func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionResponse.ProtoReflect.Descriptor instead.
 func (*CloseSessionResponse) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{49}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *CloseSessionResponse) GetSession() string {
@@ -5240,7 +5370,7 @@ type SessionEnded struct {
 
 func (x *SessionEnded) Reset() {
 	*x = SessionEnded{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5252,7 +5382,7 @@ func (x *SessionEnded) String() string {
 func (*SessionEnded) ProtoMessage() {}
 
 func (x *SessionEnded) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5265,7 +5395,7 @@ func (x *SessionEnded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionEnded.ProtoReflect.Descriptor instead.
 func (*SessionEnded) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{50}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *SessionEnded) GetReason() SessionEnd {
@@ -5303,7 +5433,7 @@ type NotDispatched struct {
 
 func (x *NotDispatched) Reset() {
 	*x = NotDispatched{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5315,7 +5445,7 @@ func (x *NotDispatched) String() string {
 func (*NotDispatched) ProtoMessage() {}
 
 func (x *NotDispatched) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5328,7 +5458,7 @@ func (x *NotDispatched) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NotDispatched.ProtoReflect.Descriptor instead.
 func (*NotDispatched) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{51}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *NotDispatched) GetReason() NotDispatchedReason {
@@ -5357,7 +5487,7 @@ type UnansweredCall struct {
 
 func (x *UnansweredCall) Reset() {
 	*x = UnansweredCall{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5369,7 +5499,7 @@ func (x *UnansweredCall) String() string {
 func (*UnansweredCall) ProtoMessage() {}
 
 func (x *UnansweredCall) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5382,7 +5512,7 @@ func (x *UnansweredCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnansweredCall.ProtoReflect.Descriptor instead.
 func (*UnansweredCall) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{52}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *UnansweredCall) GetRecord() *RunRecord {
@@ -5663,7 +5793,7 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\x10stdout_truncated\x18\x05 \x01(\bR\x0fstdoutTruncated\x12)\n" +
 	"\x10stderr_truncated\x18\x06 \x01(\bR\x0fstderrTruncated\x12/\n" +
 	"\x13interpreter_started\x18\a \x01(\bR\x12interpreterStarted\x12+\n" +
-	"\x11interpreter_ended\x18\b \x01(\bR\x10interpreterEnded\"\xd5\x03\n" +
+	"\x11interpreter_ended\x18\b \x01(\bR\x10interpreterEnded\"\x83\x04\n" +
 	"\bFilesRun\x12-\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\x17.plimsoll.v1.FilesScopeR\x05scope\x12,\n" +
 	"\x04stat\x18\n" +
@@ -5674,7 +5804,8 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\tread_many\x18\x0e \x01(\v2\x1a.plimsoll.v1.FilesReadManyH\x00R\breadMany\x126\n" +
 	"\bmake_dir\x18\x0f \x01(\v2\x19.plimsoll.v1.FilesMakeDirH\x00R\amakeDir\x122\n" +
 	"\x06remove\x18\x10 \x01(\v2\x18.plimsoll.v1.FilesRemoveH\x00R\x06remove\x122\n" +
-	"\x06rename\x18\x11 \x01(\v2\x18.plimsoll.v1.FilesRenameH\x00R\x06renameB\x04\n" +
+	"\x06rename\x18\x11 \x01(\v2\x18.plimsoll.v1.FilesRenameH\x00R\x06rename\x12,\n" +
+	"\x04join\x18\x12 \x01(\v2\x16.plimsoll.v1.FilesJoinH\x00R\x04joinB\x04\n" +
 	"\x02op\"\x1f\n" +
 	"\tFilesStat\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\fR\x04path\"T\n" +
@@ -5687,7 +5818,13 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\x04path\x18\x01 \x01(\fR\x04path\x12\x18\n" +
 	"\acontent\x18\x02 \x01(\fR\acontent\x12/\n" +
 	"\x04mode\x18\x03 \x01(\x0e2\x1b.plimsoll.v1.FilesWriteModeR\x04mode\x12!\n" +
-	"\fmake_parents\x18\x04 \x01(\bR\vmakeParents\"\x8c\x01\n" +
+	"\fmake_parents\x18\x04 \x01(\bR\vmakeParents\"\xa3\x01\n" +
+	"\tFilesJoin\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\fR\x04path\x12\x16\n" +
+	"\x06pieces\x18\x02 \x03(\fR\x06pieces\x12/\n" +
+	"\x04mode\x18\x03 \x01(\x0e2\x1b.plimsoll.v1.FilesWriteModeR\x04mode\x12!\n" +
+	"\fmake_parents\x18\x04 \x01(\bR\vmakeParents\x12\x16\n" +
+	"\x06sha256\x18\x05 \x01(\fR\x06sha256\"\x8c\x01\n" +
 	"\tFilesList\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\fR\x04path\x12\x1c\n" +
 	"\trecursive\x18\x02 \x01(\bR\trecursive\x12\x14\n" +
@@ -5707,7 +5844,7 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\vFilesRename\x12\x1b\n" +
 	"\tfrom_path\x18\x01 \x01(\fR\bfromPath\x12\x17\n" +
 	"\ato_path\x18\x02 \x01(\fR\x06toPath\x12\x18\n" +
-	"\areplace\x18\x03 \x01(\bR\areplace\"\xc0\x04\n" +
+	"\areplace\x18\x03 \x01(\bR\areplace\"\xf5\x04\n" +
 	"\vFilesResult\x125\n" +
 	"\aoutcome\x18\x01 \x01(\x0e2\x1b.plimsoll.v1.ProjectOutcomeR\aoutcome\x12-\n" +
 	"\x05error\x18\x02 \x01(\x0e2\x17.plimsoll.v1.FilesErrorR\x05error\x12\x14\n" +
@@ -5720,7 +5857,8 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\tread_many\x18\x0e \x01(\v2 .plimsoll.v1.FilesReadManyAnswerH\x00R\breadMany\x123\n" +
 	"\bmake_dir\x18\x0f \x01(\v2\x16.plimsoll.v1.FilesDoneH\x00R\amakeDir\x120\n" +
 	"\x06remove\x18\x10 \x01(\v2\x16.plimsoll.v1.FilesDoneH\x00R\x06remove\x120\n" +
-	"\x06rename\x18\x11 \x01(\v2\x16.plimsoll.v1.FilesDoneH\x00R\x06renameB\b\n" +
+	"\x06rename\x18\x11 \x01(\v2\x16.plimsoll.v1.FilesDoneH\x00R\x06rename\x123\n" +
+	"\x04join\x18\x12 \x01(\v2\x1d.plimsoll.v1.FilesWriteAnswerH\x00R\x04joinB\b\n" +
 	"\x06answer\"j\n" +
 	"\x0fFilesStatAnswer\x12/\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x1b.plimsoll.v1.FilesEntryTypeR\x04type\x12\x12\n" +
@@ -5791,7 +5929,7 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\x1cFILES_WRITE_MODE_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18FILES_WRITE_MODE_REPLACE\x10\x01\x12 \n" +
 	"\x1cFILES_WRITE_MODE_CREATE_ONLY\x10\x02\x12\x1b\n" +
-	"\x17FILES_WRITE_MODE_APPEND\x10\x03*\x84\x03\n" +
+	"\x17FILES_WRITE_MODE_APPEND\x10\x03*\x9d\x03\n" +
 	"\n" +
 	"FilesError\x12\x1b\n" +
 	"\x17FILES_ERROR_UNSPECIFIED\x10\x00\x12\x19\n" +
@@ -5808,7 +5946,8 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\x12\x19\n" +
 	"\x15FILES_ERROR_NOT_EMPTY\x10\v\x12\x1a\n" +
 	"\x16FILES_ERROR_SCAN_LIMIT\x10\f\x12\x15\n" +
-	"\x11FILES_ERROR_OTHER\x10\r*\xbf\x01\n" +
+	"\x11FILES_ERROR_OTHER\x10\r\x12\x17\n" +
+	"\x13FILES_ERROR_CHANGED\x10\x0e*\xbf\x01\n" +
 	"\x0eFilesEntryType\x12 \n" +
 	"\x1cFILES_ENTRY_TYPE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15FILES_ENTRY_TYPE_FILE\x10\x01\x12\x18\n" +
@@ -5874,7 +6013,7 @@ func file_plimsoll_v1_sandbox_proto_rawDescGZIP() []byte {
 }
 
 var file_plimsoll_v1_sandbox_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_plimsoll_v1_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 53)
+var file_plimsoll_v1_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
 var file_plimsoll_v1_sandbox_proto_goTypes = []any{
 	(ProjectOutcome)(0),           // 0: plimsoll.v1.ProjectOutcome
 	(FilesScope)(0),               // 1: plimsoll.v1.FilesScope
@@ -5917,26 +6056,27 @@ var file_plimsoll_v1_sandbox_proto_goTypes = []any{
 	(*FilesStat)(nil),             // 38: plimsoll.v1.FilesStat
 	(*FilesRead)(nil),             // 39: plimsoll.v1.FilesRead
 	(*FilesWrite)(nil),            // 40: plimsoll.v1.FilesWrite
-	(*FilesList)(nil),             // 41: plimsoll.v1.FilesList
-	(*FilesReadMany)(nil),         // 42: plimsoll.v1.FilesReadMany
-	(*FilesMakeDir)(nil),          // 43: plimsoll.v1.FilesMakeDir
-	(*FilesRemove)(nil),           // 44: plimsoll.v1.FilesRemove
-	(*FilesRename)(nil),           // 45: plimsoll.v1.FilesRename
-	(*FilesResult)(nil),           // 46: plimsoll.v1.FilesResult
-	(*FilesStatAnswer)(nil),       // 47: plimsoll.v1.FilesStatAnswer
-	(*FilesReadAnswer)(nil),       // 48: plimsoll.v1.FilesReadAnswer
-	(*FilesWriteAnswer)(nil),      // 49: plimsoll.v1.FilesWriteAnswer
-	(*FilesEntry)(nil),            // 50: plimsoll.v1.FilesEntry
-	(*FilesListAnswer)(nil),       // 51: plimsoll.v1.FilesListAnswer
-	(*FilesReadManyItem)(nil),     // 52: plimsoll.v1.FilesReadManyItem
-	(*FilesReadManyAnswer)(nil),   // 53: plimsoll.v1.FilesReadManyAnswer
-	(*FilesDone)(nil),             // 54: plimsoll.v1.FilesDone
-	(*SessionRunResponse)(nil),    // 55: plimsoll.v1.SessionRunResponse
-	(*CloseSessionRequest)(nil),   // 56: plimsoll.v1.CloseSessionRequest
-	(*CloseSessionResponse)(nil),  // 57: plimsoll.v1.CloseSessionResponse
-	(*SessionEnded)(nil),          // 58: plimsoll.v1.SessionEnded
-	(*NotDispatched)(nil),         // 59: plimsoll.v1.NotDispatched
-	(*UnansweredCall)(nil),        // 60: plimsoll.v1.UnansweredCall
+	(*FilesJoin)(nil),             // 41: plimsoll.v1.FilesJoin
+	(*FilesList)(nil),             // 42: plimsoll.v1.FilesList
+	(*FilesReadMany)(nil),         // 43: plimsoll.v1.FilesReadMany
+	(*FilesMakeDir)(nil),          // 44: plimsoll.v1.FilesMakeDir
+	(*FilesRemove)(nil),           // 45: plimsoll.v1.FilesRemove
+	(*FilesRename)(nil),           // 46: plimsoll.v1.FilesRename
+	(*FilesResult)(nil),           // 47: plimsoll.v1.FilesResult
+	(*FilesStatAnswer)(nil),       // 48: plimsoll.v1.FilesStatAnswer
+	(*FilesReadAnswer)(nil),       // 49: plimsoll.v1.FilesReadAnswer
+	(*FilesWriteAnswer)(nil),      // 50: plimsoll.v1.FilesWriteAnswer
+	(*FilesEntry)(nil),            // 51: plimsoll.v1.FilesEntry
+	(*FilesListAnswer)(nil),       // 52: plimsoll.v1.FilesListAnswer
+	(*FilesReadManyItem)(nil),     // 53: plimsoll.v1.FilesReadManyItem
+	(*FilesReadManyAnswer)(nil),   // 54: plimsoll.v1.FilesReadManyAnswer
+	(*FilesDone)(nil),             // 55: plimsoll.v1.FilesDone
+	(*SessionRunResponse)(nil),    // 56: plimsoll.v1.SessionRunResponse
+	(*CloseSessionRequest)(nil),   // 57: plimsoll.v1.CloseSessionRequest
+	(*CloseSessionResponse)(nil),  // 58: plimsoll.v1.CloseSessionResponse
+	(*SessionEnded)(nil),          // 59: plimsoll.v1.SessionEnded
+	(*NotDispatched)(nil),         // 60: plimsoll.v1.NotDispatched
+	(*UnansweredCall)(nil),        // 61: plimsoll.v1.UnansweredCall
 }
 var file_plimsoll_v1_sandbox_proto_depIdxs = []int32{
 	10, // 0: plimsoll.v1.DescribeResponse.javascript_environment:type_name -> plimsoll.v1.PayloadEnvironment
@@ -5956,7 +6096,7 @@ var file_plimsoll_v1_sandbox_proto_depIdxs = []int32{
 	23, // 14: plimsoll.v1.RunResponse.project:type_name -> plimsoll.v1.ProjectResult
 	27, // 15: plimsoll.v1.RunResponse.module:type_name -> plimsoll.v1.ModuleResult
 	36, // 16: plimsoll.v1.RunResponse.cell:type_name -> plimsoll.v1.CellResult
-	46, // 17: plimsoll.v1.RunResponse.files:type_name -> plimsoll.v1.FilesResult
+	47, // 17: plimsoll.v1.RunResponse.files:type_name -> plimsoll.v1.FilesResult
 	13, // 18: plimsoll.v1.JavaScriptResult.advice:type_name -> plimsoll.v1.AdviceFinding
 	19, // 19: plimsoll.v1.ProjectRun.files:type_name -> plimsoll.v1.ProjectFile
 	20, // 20: plimsoll.v1.ProjectResult.steps:type_name -> plimsoll.v1.StepResult
@@ -5986,51 +6126,54 @@ var file_plimsoll_v1_sandbox_proto_depIdxs = []int32{
 	38, // 44: plimsoll.v1.FilesRun.stat:type_name -> plimsoll.v1.FilesStat
 	39, // 45: plimsoll.v1.FilesRun.read:type_name -> plimsoll.v1.FilesRead
 	40, // 46: plimsoll.v1.FilesRun.write:type_name -> plimsoll.v1.FilesWrite
-	41, // 47: plimsoll.v1.FilesRun.list:type_name -> plimsoll.v1.FilesList
-	42, // 48: plimsoll.v1.FilesRun.read_many:type_name -> plimsoll.v1.FilesReadMany
-	43, // 49: plimsoll.v1.FilesRun.make_dir:type_name -> plimsoll.v1.FilesMakeDir
-	44, // 50: plimsoll.v1.FilesRun.remove:type_name -> plimsoll.v1.FilesRemove
-	45, // 51: plimsoll.v1.FilesRun.rename:type_name -> plimsoll.v1.FilesRename
-	2,  // 52: plimsoll.v1.FilesWrite.mode:type_name -> plimsoll.v1.FilesWriteMode
-	0,  // 53: plimsoll.v1.FilesResult.outcome:type_name -> plimsoll.v1.ProjectOutcome
-	3,  // 54: plimsoll.v1.FilesResult.error:type_name -> plimsoll.v1.FilesError
-	47, // 55: plimsoll.v1.FilesResult.stat:type_name -> plimsoll.v1.FilesStatAnswer
-	48, // 56: plimsoll.v1.FilesResult.read:type_name -> plimsoll.v1.FilesReadAnswer
-	49, // 57: plimsoll.v1.FilesResult.write:type_name -> plimsoll.v1.FilesWriteAnswer
-	51, // 58: plimsoll.v1.FilesResult.list:type_name -> plimsoll.v1.FilesListAnswer
-	53, // 59: plimsoll.v1.FilesResult.read_many:type_name -> plimsoll.v1.FilesReadManyAnswer
-	54, // 60: plimsoll.v1.FilesResult.make_dir:type_name -> plimsoll.v1.FilesDone
-	54, // 61: plimsoll.v1.FilesResult.remove:type_name -> plimsoll.v1.FilesDone
-	54, // 62: plimsoll.v1.FilesResult.rename:type_name -> plimsoll.v1.FilesDone
-	4,  // 63: plimsoll.v1.FilesStatAnswer.type:type_name -> plimsoll.v1.FilesEntryType
-	4,  // 64: plimsoll.v1.FilesEntry.type:type_name -> plimsoll.v1.FilesEntryType
-	50, // 65: plimsoll.v1.FilesListAnswer.entries:type_name -> plimsoll.v1.FilesEntry
-	3,  // 66: plimsoll.v1.FilesReadManyItem.error:type_name -> plimsoll.v1.FilesError
-	52, // 67: plimsoll.v1.FilesReadManyAnswer.items:type_name -> plimsoll.v1.FilesReadManyItem
-	16, // 68: plimsoll.v1.SessionRunResponse.run:type_name -> plimsoll.v1.RunResponse
-	5,  // 69: plimsoll.v1.SessionRunResponse.ended:type_name -> plimsoll.v1.SessionEnd
-	5,  // 70: plimsoll.v1.CloseSessionResponse.ended:type_name -> plimsoll.v1.SessionEnd
-	5,  // 71: plimsoll.v1.SessionEnded.reason:type_name -> plimsoll.v1.SessionEnd
-	7,  // 72: plimsoll.v1.NotDispatched.reason:type_name -> plimsoll.v1.NotDispatchedReason
-	6,  // 73: plimsoll.v1.NotDispatched.limit:type_name -> plimsoll.v1.CapacityLimit
-	17, // 74: plimsoll.v1.UnansweredCall.record:type_name -> plimsoll.v1.RunRecord
-	14, // 75: plimsoll.v1.SandboxService.Run:input_type -> plimsoll.v1.RunRequest
-	8,  // 76: plimsoll.v1.SandboxService.Describe:input_type -> plimsoll.v1.DescribeRequest
-	28, // 77: plimsoll.v1.SandboxService.OpenSession:input_type -> plimsoll.v1.OpenSessionRequest
-	31, // 78: plimsoll.v1.SandboxService.AttachSession:input_type -> plimsoll.v1.AttachSessionRequest
-	34, // 79: plimsoll.v1.SandboxService.SessionRun:input_type -> plimsoll.v1.SessionRunRequest
-	56, // 80: plimsoll.v1.SandboxService.CloseSession:input_type -> plimsoll.v1.CloseSessionRequest
-	16, // 81: plimsoll.v1.SandboxService.Run:output_type -> plimsoll.v1.RunResponse
-	9,  // 82: plimsoll.v1.SandboxService.Describe:output_type -> plimsoll.v1.DescribeResponse
-	29, // 83: plimsoll.v1.SandboxService.OpenSession:output_type -> plimsoll.v1.OpenSessionResponse
-	32, // 84: plimsoll.v1.SandboxService.AttachSession:output_type -> plimsoll.v1.AttachSessionResponse
-	55, // 85: plimsoll.v1.SandboxService.SessionRun:output_type -> plimsoll.v1.SessionRunResponse
-	57, // 86: plimsoll.v1.SandboxService.CloseSession:output_type -> plimsoll.v1.CloseSessionResponse
-	81, // [81:87] is the sub-list for method output_type
-	75, // [75:81] is the sub-list for method input_type
-	75, // [75:75] is the sub-list for extension type_name
-	75, // [75:75] is the sub-list for extension extendee
-	0,  // [0:75] is the sub-list for field type_name
+	42, // 47: plimsoll.v1.FilesRun.list:type_name -> plimsoll.v1.FilesList
+	43, // 48: plimsoll.v1.FilesRun.read_many:type_name -> plimsoll.v1.FilesReadMany
+	44, // 49: plimsoll.v1.FilesRun.make_dir:type_name -> plimsoll.v1.FilesMakeDir
+	45, // 50: plimsoll.v1.FilesRun.remove:type_name -> plimsoll.v1.FilesRemove
+	46, // 51: plimsoll.v1.FilesRun.rename:type_name -> plimsoll.v1.FilesRename
+	41, // 52: plimsoll.v1.FilesRun.join:type_name -> plimsoll.v1.FilesJoin
+	2,  // 53: plimsoll.v1.FilesWrite.mode:type_name -> plimsoll.v1.FilesWriteMode
+	2,  // 54: plimsoll.v1.FilesJoin.mode:type_name -> plimsoll.v1.FilesWriteMode
+	0,  // 55: plimsoll.v1.FilesResult.outcome:type_name -> plimsoll.v1.ProjectOutcome
+	3,  // 56: plimsoll.v1.FilesResult.error:type_name -> plimsoll.v1.FilesError
+	48, // 57: plimsoll.v1.FilesResult.stat:type_name -> plimsoll.v1.FilesStatAnswer
+	49, // 58: plimsoll.v1.FilesResult.read:type_name -> plimsoll.v1.FilesReadAnswer
+	50, // 59: plimsoll.v1.FilesResult.write:type_name -> plimsoll.v1.FilesWriteAnswer
+	52, // 60: plimsoll.v1.FilesResult.list:type_name -> plimsoll.v1.FilesListAnswer
+	54, // 61: plimsoll.v1.FilesResult.read_many:type_name -> plimsoll.v1.FilesReadManyAnswer
+	55, // 62: plimsoll.v1.FilesResult.make_dir:type_name -> plimsoll.v1.FilesDone
+	55, // 63: plimsoll.v1.FilesResult.remove:type_name -> plimsoll.v1.FilesDone
+	55, // 64: plimsoll.v1.FilesResult.rename:type_name -> plimsoll.v1.FilesDone
+	50, // 65: plimsoll.v1.FilesResult.join:type_name -> plimsoll.v1.FilesWriteAnswer
+	4,  // 66: plimsoll.v1.FilesStatAnswer.type:type_name -> plimsoll.v1.FilesEntryType
+	4,  // 67: plimsoll.v1.FilesEntry.type:type_name -> plimsoll.v1.FilesEntryType
+	51, // 68: plimsoll.v1.FilesListAnswer.entries:type_name -> plimsoll.v1.FilesEntry
+	3,  // 69: plimsoll.v1.FilesReadManyItem.error:type_name -> plimsoll.v1.FilesError
+	53, // 70: plimsoll.v1.FilesReadManyAnswer.items:type_name -> plimsoll.v1.FilesReadManyItem
+	16, // 71: plimsoll.v1.SessionRunResponse.run:type_name -> plimsoll.v1.RunResponse
+	5,  // 72: plimsoll.v1.SessionRunResponse.ended:type_name -> plimsoll.v1.SessionEnd
+	5,  // 73: plimsoll.v1.CloseSessionResponse.ended:type_name -> plimsoll.v1.SessionEnd
+	5,  // 74: plimsoll.v1.SessionEnded.reason:type_name -> plimsoll.v1.SessionEnd
+	7,  // 75: plimsoll.v1.NotDispatched.reason:type_name -> plimsoll.v1.NotDispatchedReason
+	6,  // 76: plimsoll.v1.NotDispatched.limit:type_name -> plimsoll.v1.CapacityLimit
+	17, // 77: plimsoll.v1.UnansweredCall.record:type_name -> plimsoll.v1.RunRecord
+	14, // 78: plimsoll.v1.SandboxService.Run:input_type -> plimsoll.v1.RunRequest
+	8,  // 79: plimsoll.v1.SandboxService.Describe:input_type -> plimsoll.v1.DescribeRequest
+	28, // 80: plimsoll.v1.SandboxService.OpenSession:input_type -> plimsoll.v1.OpenSessionRequest
+	31, // 81: plimsoll.v1.SandboxService.AttachSession:input_type -> plimsoll.v1.AttachSessionRequest
+	34, // 82: plimsoll.v1.SandboxService.SessionRun:input_type -> plimsoll.v1.SessionRunRequest
+	57, // 83: plimsoll.v1.SandboxService.CloseSession:input_type -> plimsoll.v1.CloseSessionRequest
+	16, // 84: plimsoll.v1.SandboxService.Run:output_type -> plimsoll.v1.RunResponse
+	9,  // 85: plimsoll.v1.SandboxService.Describe:output_type -> plimsoll.v1.DescribeResponse
+	29, // 86: plimsoll.v1.SandboxService.OpenSession:output_type -> plimsoll.v1.OpenSessionResponse
+	32, // 87: plimsoll.v1.SandboxService.AttachSession:output_type -> plimsoll.v1.AttachSessionResponse
+	56, // 88: plimsoll.v1.SandboxService.SessionRun:output_type -> plimsoll.v1.SessionRunResponse
+	58, // 89: plimsoll.v1.SandboxService.CloseSession:output_type -> plimsoll.v1.CloseSessionResponse
+	84, // [84:90] is the sub-list for method output_type
+	78, // [78:84] is the sub-list for method input_type
+	78, // [78:78] is the sub-list for extension type_name
+	78, // [78:78] is the sub-list for extension extendee
+	0,  // [0:78] is the sub-list for field type_name
 }
 
 func init() { file_plimsoll_v1_sandbox_proto_init() }
@@ -6067,8 +6210,9 @@ func file_plimsoll_v1_sandbox_proto_init() {
 		(*FilesRun_MakeDir)(nil),
 		(*FilesRun_Remove)(nil),
 		(*FilesRun_Rename)(nil),
+		(*FilesRun_Join)(nil),
 	}
-	file_plimsoll_v1_sandbox_proto_msgTypes[38].OneofWrappers = []any{
+	file_plimsoll_v1_sandbox_proto_msgTypes[39].OneofWrappers = []any{
 		(*FilesResult_Stat)(nil),
 		(*FilesResult_Read)(nil),
 		(*FilesResult_Write)(nil),
@@ -6077,6 +6221,7 @@ func file_plimsoll_v1_sandbox_proto_init() {
 		(*FilesResult_MakeDir)(nil),
 		(*FilesResult_Remove)(nil),
 		(*FilesResult_Rename)(nil),
+		(*FilesResult_Join)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -6084,7 +6229,7 @@ func file_plimsoll_v1_sandbox_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_plimsoll_v1_sandbox_proto_rawDesc), len(file_plimsoll_v1_sandbox_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   53,
+			NumMessages:   54,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

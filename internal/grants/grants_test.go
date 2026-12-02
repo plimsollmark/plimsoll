@@ -1,6 +1,7 @@
 package grants
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ func writeGrants(t *testing.T, body string) string {
 // TestLoadProfilePassHeadersAndSDKEnv: the two fields a standard client library needs
 // load into the grant, and a name the broker owns fails at load, not at first call.
 func TestLoadProfilePassHeadersAndSDKEnv(t *testing.T) {
-	t.Setenv("CLAUDE_TOKEN", "tok-123")
+	t.Setenv("CLAUDE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "claude": {
@@ -63,7 +64,7 @@ func TestLoadProfilePassHeadersAndSDKEnv(t *testing.T) {
 // max_request_bytes load into the grant keyed by allow entry, and a key that is not a
 // route, a limit over the ceiling or a type the broker does not forward fails the load.
 func TestLoadProfileUploadFields(t *testing.T) {
-	t.Setenv("MODEL_TOKEN", "tok-123")
+	t.Setenv("MODEL_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "checker": {
@@ -108,7 +109,7 @@ func TestLoadProfileUploadFields(t *testing.T) {
 }
 
 func TestLoadProfile(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "hue-control": {
@@ -147,7 +148,7 @@ func TestLoadProfile(t *testing.T) {
 }
 
 func TestLoadHealthCheck(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "hue-control": {
@@ -171,7 +172,7 @@ func TestLoadHealthCheck(t *testing.T) {
 }
 
 func TestLoadCatalog(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "hue-control": {
@@ -199,7 +200,7 @@ func TestLoadCatalog(t *testing.T) {
 }
 
 func TestLoadBatchOf(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{"profiles": {"hue-control": {"base_url": "https://hue.internal", "allow": ["GET /v1/lights/*"],
 	  "batch_of": {"get /v1/lights": ["GET /v1/lights/*", "GET /v1/rooms/*/lights/*"]},
 	  "allowed_callers": ["mcp-a"], "token": {"type": "static", "env": "HUE_TOKEN"}}}}`)
@@ -227,7 +228,7 @@ func TestLoadBatchOf(t *testing.T) {
 // A declaration that could never match a finding, or that is ambiguous, fails the load
 // rather than sit there doing nothing.
 func TestLoadRejectsBatchOfThatCannotApply(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	for name, batchOf := range map[string]string{
 		"a write batch route":      `{"PUT /v1/lights": ["GET /v1/lights/*"]}`,
 		"a write served route":     `{"GET /v1/lights": ["PUT /v1/lights/*"]}`,
@@ -249,7 +250,7 @@ func TestLoadRejectsBatchOfThatCannotApply(t *testing.T) {
 // A catalog route is named to an operator as the route to add, so one a grant could
 // never hold is refused at load (v0.15.0 review, M2).
 func TestLoadRejectsCatalogRoutesAGrantCannotHold(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	for _, route := range []string{"GET /v1/../admin", "GET /v1/..;/admin", "HEAD /v1/lights", "GET /v1/light*"} {
 		p := writeGrants(t, `{"profiles": {"hue-control": {"base_url": "https://hue.internal", "allow": ["GET /v1/lights/*"],
 		  "catalog": [`+strconv.Quote(route)+`], "allowed_callers": ["mcp-a"], "token": {"type": "static", "env": "HUE_TOKEN"}}}}`)
@@ -260,7 +261,7 @@ func TestLoadRejectsCatalogRoutesAGrantCannotHold(t *testing.T) {
 }
 
 func TestLoadRejectsNonGetHealthCheck(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "hue-control": {
@@ -278,7 +279,7 @@ func TestLoadRejectsNonGetHealthCheck(t *testing.T) {
 }
 
 func TestLoadAdviceModes(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	base := `"base_url":"https://x","allow":["GET /a"],"allowed_callers":["test"],"token":{"type":"static","env":"HUE_TOKEN"}`
 	p := writeGrants(t, `{"profiles":{
 	  "silent":{`+base+`},
@@ -311,7 +312,7 @@ func TestLoadAdviceModes(t *testing.T) {
 }
 
 func TestLoadRejectsUnknownAdviceMode(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{"profiles":{"bad":{"base_url":"https://x","allow":["GET /a"],"allowed_callers":["test"],"token":{"type":"static","env":"HUE_TOKEN"},"advice":"loud"}}}`)
 	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "advice") {
 		t.Fatalf("expected an advice-mode error, got %v", err)
@@ -319,7 +320,7 @@ func TestLoadRejectsUnknownAdviceMode(t *testing.T) {
 }
 
 func TestLoadAdviceRetention(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	base := `"base_url":"https://x","allow":["GET /a"],"allowed_callers":["test"],"token":{"type":"static","env":"HUE_TOKEN"}`
 	p := writeGrants(t, `{"profiles":{
 	  "silent":{`+base+`,"advice":"operator"},
@@ -352,7 +353,7 @@ func TestLoadAdviceRetention(t *testing.T) {
 }
 
 func TestLoadRejectsUnknownAdviceRetention(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{"profiles":{"bad":{"base_url":"https://x","allow":["GET /a"],"allowed_callers":["test"],"token":{"type":"static","env":"HUE_TOKEN"},"advice":"operator","advice_retention":"forever"}}}`)
 	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "advice_retention") {
 		t.Fatalf("expected an advice_retention error, got %v", err)
@@ -573,7 +574,7 @@ func TestNilRegistryGet(t *testing.T) {
 // must never change what the next Get returns. Without this, hostile-input
 // handling anywhere downstream could permanently widen a loaded profile.
 func TestRegistryIsFrozenAfterLoad(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "hue": {
@@ -615,7 +616,7 @@ func TestRegistryIsFrozenAfterLoad(t *testing.T) {
 // design, and the ceiling is enforced at load time rather than at the first call, so a
 // misconfigured profile fails while an operator is still looking at it.
 func TestLoadMaxCalls(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	body := func(maxCalls string) string {
 		return `{
 	  "profiles": {
@@ -668,7 +669,7 @@ func TestLoadMaxCalls(t *testing.T) {
 // TestLoadRouteMaxCalls: route_max_calls caps an allow entry as written there, and
 // names nothing else.
 func TestLoadRouteMaxCalls(t *testing.T) {
-	t.Setenv("GPU_KEY", "key-123")
+	t.Setenv("GPU_KEY", "key-12345")
 	body := func(caps string) string {
 		return `{"profiles": {"gpu": {"base_url": "https://gpu.internal",
 	  "allow": ["post /v2/ep1/run", "GET /v2/ep1/status/*"], "allowed_callers": ["agent-a"],
@@ -697,11 +698,132 @@ func TestLoadRouteMaxCalls(t *testing.T) {
 	}
 }
 
+// TestLoadRefusesTwoSpellingsOfOneRoute (hunt-quality-12): each setting keyed by route
+// refuses two keys that parse to one route, naming both spellings, instead of keeping
+// whichever Go's map order wrote last. Keys for different routes still load.
+func TestLoadRefusesTwoSpellingsOfOneRoute(t *testing.T) {
+	t.Setenv("GPU_KEY", "key-12345")
+	load := func(setting string) (*Registry, error) {
+		return Load(writeGrants(t, `{"profiles": {"gpu": {"base_url": "https://gpu.internal",
+	  "allow": ["POST /v1/run", "PUT /v1/run", "POST /v1/runs"], "allowed_callers": ["agent-a"],
+	  "token": {"type": "static", "env": "GPU_KEY"}, `+setting+`}}}`))
+	}
+	for field, v := range map[string][3]string{
+		"route_max_calls":         {"2", "50", "9"},
+		"route_max_request_bytes": {"1024", "2048", "4096"},
+		"route_content_types":     {`["text/plain"]`, `["multipart/form-data"]`, `["text/csv"]`},
+	} {
+		for name, c := range map[string]struct {
+			keys string
+			a, b string // the spellings the refusal names
+		}{
+			"three spellings": {`"POST /v1/run": ` + v[0] + `, "post /v1/run": ` + v[1] + `, "POST  /v1/run": ` + v[2], "POST  /v1/run", "POST /v1/run"},
+			"method case":     {`"post /v1/run": ` + v[0] + `, "POST /v1/run": ` + v[1], "POST /v1/run", "post /v1/run"},
+			"one value twice": {`"POST /v1/run": ` + v[0] + `, "POST /v1/run ": ` + v[0], "POST /v1/run", "POST /v1/run "},
+			"a tab":           {`"POST /v1/run": ` + v[0] + `, "POST\t/v1/run": ` + v[1], "POST\t/v1/run", "POST /v1/run"},
+		} {
+			_, err := load(`"` + field + `": {` + c.keys + `}`)
+			if err == nil {
+				t.Errorf("%s, %s: loaded", field, name)
+				continue
+			}
+			for _, want := range []string{`profile "gpu"`, field, strconv.Quote(c.a), strconv.Quote(c.b)} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s, %s: the refusal does not name %s: %v", field, name, want, err)
+				}
+			}
+		}
+		// One spelling each of three routes that differ by method or by one letter.
+		r, err := load(`"` + field + `": {"post  /v1/run": ` + v[0] + `, "PUT /v1/run": ` + v[1] + `, "POST /v1/runs": ` + v[2] + `}`)
+		if err != nil {
+			t.Errorf("%s: three routes: %v", field, err)
+			continue
+		}
+		p, _ := r.Get("gpu")
+		g := p.Grant()
+		if n := len(g.RouteMaxCalls) + len(g.RouteMaxRequestBytes) + len(g.RouteContentTypes); n != 3 {
+			t.Errorf("%s: %d entries, want 3", field, n)
+		}
+	}
+}
+
+// TestLoadRefusesAStaticTokenNoRunCouldUse (hunt-quality-14): a static token whose bytes
+// every run would refuse (a newline at its end, as a secret read from a file has) fails
+// the load, naming the profile and the variable and never the value, for each placement.
+func TestLoadRefusesAStaticTokenNoRunCouldUse(t *testing.T) {
+	load := func(place string) error {
+		_, err := Load(writeGrants(t, `{"profiles": {"lights": {"base_url": "https://api.example", "allow": ["GET /v1/x"],
+	  "allowed_callers": ["agent-a"], "token": {"env": "HUNT14_TOKEN"`+place+`}}}}`))
+		return err
+	}
+	const core = "test-key-0123456789abcdef"
+	for _, place := range []string{``, `, "place": "header", "header": "x-k"`, `, "place": "basic", "username": "svc"`} {
+		for _, token := range []string{core + "\n", core + "\r\n", " " + core, "Bearer " + core, core + "\t", core + "é", "\n", strings.Repeat("k", 8193)} {
+			t.Setenv("HUNT14_TOKEN", token)
+			err := load(place)
+			if err == nil {
+				t.Errorf("%s: loaded token %q", place, token)
+				continue
+			}
+			if !strings.Contains(err.Error(), `profile "lights"`) || !strings.Contains(err.Error(), `token env "HUNT14_TOKEN"`) {
+				t.Errorf("%s: the refusal does not name the profile and the variable: %v", place, err)
+			}
+			if strings.Contains(err.Error(), "0123456789") || strings.Contains(err.Error(), "test-key") {
+				t.Errorf("%s: the refusal holds the token: %v", place, err)
+			}
+		}
+		// The same token without the stray byte, one of every visible punctuation mark,
+		// and the longest a run may send.
+		for _, token := range []string{core, "!\"#$%&'()*+,-./:;<=>?@[]^_`{|}~", strings.Repeat("k", 8192)} {
+			t.Setenv("HUNT14_TOKEN", token)
+			if err := load(place); err != nil {
+				t.Errorf("%s: refused a token a run can use: %v", place, err)
+			}
+		}
+	}
+}
+
+// TestLoadRefusesAStaticTokenTooShortToLookFor: a static token under 8 bytes is one the
+// broker's scan of an answer never looks for, so a route that echoes its request would
+// hand it to the guest whole. It fails the load at every length under 8, for each
+// placement, naming the profile and the variable and never the value; 8 bytes load.
+func TestLoadRefusesAStaticTokenTooShortToLookFor(t *testing.T) {
+	load := func(place string) error {
+		_, err := Load(writeGrants(t, `{"profiles": {"lights": {"base_url": "https://api.example", "allow": ["GET /v1/x"],
+	  "allowed_callers": ["agent-a"], "token": {"env": "SHORT_TOKEN"`+place+`}}}}`))
+		return err
+	}
+	const secret = "Zq7#kP2x" // 8 bytes; its prefixes are the short tokens
+	for _, place := range []string{``, `, "place": "header", "header": "x-k"`, `, "place": "basic", "username": "svc"`} {
+		for n := 1; n < len(secret); n++ {
+			t.Setenv("SHORT_TOKEN", secret[:n])
+			err := load(place)
+			if err == nil {
+				t.Errorf("%s: loaded a token of %d bytes", place, n)
+				continue
+			}
+			if !strings.Contains(err.Error(), `profile "lights"`) || !strings.Contains(err.Error(), `token env "SHORT_TOKEN"`) {
+				t.Errorf("%s: the refusal of a %d-byte token does not name the profile and the variable: %v", place, n, err)
+			}
+			if n > 1 && strings.Contains(err.Error(), secret[:n]) {
+				t.Errorf("%s: the refusal holds the %d-byte token: %v", place, n, err)
+			}
+			if !strings.Contains(err.Error(), "8 bytes") {
+				t.Errorf("%s: the refusal of a %d-byte token does not give the least length: %v", place, n, err)
+			}
+		}
+		t.Setenv("SHORT_TOKEN", secret)
+		if err := load(place); err != nil {
+			t.Errorf("%s: refused a token of %d bytes: %v", place, len(secret), err)
+		}
+	}
+}
+
 // TestOpenToEveryCallerNamesWildcardProfiles: "*" in allowed_callers opens a profile
 // to every authenticated caller, so the registry names such profiles for the daemon to
 // log at startup (external review of v0.10.0, finding 13, 2026-09-28).
 func TestOpenToEveryCallerNamesWildcardProfiles(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	p := writeGrants(t, `{
 	  "profiles": {
 	    "shared": {"base_url": "https://hue.internal", "allow": ["GET /v1/lights"], "allowed_callers": ["*"], "token": {"type": "static", "env": "HUE_TOKEN"}},
@@ -720,7 +842,7 @@ func TestOpenToEveryCallerNamesWildcardProfiles(t *testing.T) {
 // A profile is off limits to calls inside a session unless it says otherwise, and the
 // setting reaches the grant every dispatch gets.
 func TestLoadAllowInSessions(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-123")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	body := func(extra string) string {
 		return `{
 	  "profiles": {
@@ -752,13 +874,19 @@ func TestLoadAllowInSessions(t *testing.T) {
 // writes its static token, or its jwt signing secret, into sdk_env, the preamble (inline
 // or from its file), the global's name or a set_headers value fails to load, naming the
 // field and never the value; a token inside a longer value is found too; a token shorter
-// than 8 bytes is matched only as a whole value; a placeholder key loads.
+// than 8 bytes is matched only as a whole value; for HTTP basic authentication the base64
+// the broker sends is found too; a placeholder key loads, and so does each near miss.
 func TestLoadRefusesTheTokenSecretInWhatTheGuestReceives(t *testing.T) {
 	const token = "test-token-0123456789abcdef"
 	const secret = "0123456789abcdef0123456789abcdef-hs256"
+	const ident = "TOK_0123456789ABCDEF" // a token that is also a JavaScript and a variable name
 	t.Setenv("HUNT6_TOKEN", token)
 	t.Setenv("HUNT6_SECRET", secret)
-	t.Setenv("HUNT6_SHORT", "tok")
+	t.Setenv("HUNT6_IDENT", ident)
+	basic := `"token": {"type": "static", "env": "HUNT6_TOKEN", "place": "basic", "username": "svc"}`
+	header := `"token": {"type": "static", "env": "HUNT6_TOKEN", "place": "header", "header": "x-k"}`
+	identTok := `"token": {"type": "static", "env": "HUNT6_IDENT"}`
+	basicForm := base64.StdEncoding.EncodeToString([]byte("svc:" + token))
 	static := `"token": {"type": "static", "env": "HUNT6_TOKEN"}`
 	jwt := `"token": {"type": "jwt", "secret_env": "HUNT6_SECRET", "audience": "api"}`
 	profile := func(tok, extra string) string {
@@ -770,16 +898,23 @@ func TestLoadRefusesTheTokenSecretInWhatTheGuestReceives(t *testing.T) {
 		{"sdk_env inside a longer value", static, `, "sdk_env": {"OPENAI_BASE_URL": "{origin}/v1?k=` + token + `"}`, `sdk_env "OPENAI_BASE_URL"`},
 		{"preamble", static, `, "preamble": "globalThis.k = '` + token + `';"`, "preamble"},
 		{"set_headers", static, `, "set_headers": {"X-Auth-Token": "` + token + `"}`, `set_headers "X-Auth-Token"`},
+		{"global", identTok, `, "global": "` + ident + `"`, "global"},
+		{"sdk_env, its name the token too", identTok, `, "sdk_env": {"` + ident + `": "` + ident + `"}`, "sdk_env"},
+		{"set_headers, its name the token too", identTok, `, "set_headers": {"` + ident + `": "` + ident + `"}`, "set_headers"},
+		{"header placement", header, `, "sdk_env": {"API_KEY": "` + token + `"}`, `sdk_env "API_KEY"`},
+		{"basic placement, the token", basic, `, "sdk_env": {"API_KEY": "` + token + `"}`, `sdk_env "API_KEY"`},
+		{"basic placement, user:token", basic, `, "preamble": "const c = 'svc:` + token + `';"`, "preamble"},
+		{"basic placement, what is sent", basic, `, "preamble": "const c = 'Basic ` + basicForm + `';"`, "preamble"},
+		{"basic placement, what is sent in set_headers", basic, `, "set_headers": {"X-Auth": "Basic ` + basicForm + `"}`, `set_headers "X-Auth"`},
 		{"jwt secret in sdk_env", jwt, `, "sdk_env": {"SIGNING_KEY": "` + secret + `"}`, `sdk_env "SIGNING_KEY"`},
 		{"jwt secret in preamble", jwt, `, "preamble": "const s = '` + secret + `';"`, "preamble"},
-		{"short token as a whole value", `"token": {"type": "static", "env": "HUNT6_SHORT"}`, `, "sdk_env": {"API_KEY": "tok"}`, `sdk_env "API_KEY"`},
 	} {
 		_, err := Load(writeGrants(t, profile(c.tok, c.extra)))
 		if err == nil || !strings.Contains(err.Error(), c.field+" holds the profile's token secret") {
 			t.Errorf("%s: err = %v, want the field %s named", c.name, err, c.field)
 			continue
 		}
-		if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), secret) {
+		if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), ident) || strings.Contains(err.Error(), basicForm) {
 			t.Errorf("%s: the error names the secret: %v", c.name, err)
 		}
 	}
@@ -797,10 +932,14 @@ func TestLoadRefusesTheTokenSecretInWhatTheGuestReceives(t *testing.T) {
 		t.Errorf("preamble_file: err = %v", err)
 	}
 
-	// What still loads: a placeholder key, and a short token's letters inside a preamble.
+	// What still loads: a placeholder key, a value that shares all but the token's last
+	// byte or is the token in another case, and a basic credential built from a
+	// placeholder. (A token too short to tell from ordinary words no longer loads at all:
+	// TestLoadRefusesAStaticTokenTooShortToLookFor.)
 	for _, ok := range []string{
 		profile(static, `, "sdk_env": {"OPENAI_BASE_URL": "{origin}/v1", "OPENAI_API_KEY": "plimsoll-grant"}`),
-		profile(`"token": {"type": "static", "env": "HUNT6_SHORT"}`, `, "preamble": "const tokens = [];"`),
+		profile(static, `, "sdk_env": {"API_KEY": "`+token[:len(token)-1]+`"}, "set_headers": {"X-A": "`+strings.ToUpper(token)+`"}`),
+		profile(basic, `, "sdk_env": {"API_USER": "svc", "API_AUTH": "Basic `+base64.StdEncoding.EncodeToString([]byte("svc:placeholder"))+`"}`),
 	} {
 		if _, err := Load(writeGrants(t, ok)); err != nil {
 			t.Errorf("load: %v", err)
@@ -811,7 +950,7 @@ func TestLoadRefusesTheTokenSecretInWhatTheGuestReceives(t *testing.T) {
 // TestLoadRefusesOverrideHeaders (hunt-security-5): a profile that passes or sets a
 // header a framework reads as the request's method or path fails to load, saying why.
 func TestLoadRefusesOverrideHeaders(t *testing.T) {
-	t.Setenv("HUNT5_TOKEN", "tok-123")
+	t.Setenv("HUNT5_TOKEN", "tok-12345")
 	for _, extra := range []string{
 		`"pass_headers": ["X-HTTP-Method-Override"]`, `"pass_headers": ["x-http-method"]`, `"pass_headers": ["X-Method-Override"]`,
 		`"pass_headers": ["X-Original-URL"]`, `"pass_headers": ["x-rewrite-url"]`,

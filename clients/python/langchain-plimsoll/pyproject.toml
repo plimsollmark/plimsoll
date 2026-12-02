@@ -8,18 +8,22 @@ build-backend = "setuptools.build_meta"
 # Deep Agents backend plimsoll_client.deepagents.PlimsollSandbox; this package depends on
 # that exact plimsoll-client release, and its version moves with plimsoll's releases
 # (TestClientVersionsAgree in clients/typescript checks both). langchain-core and deepagents
-# need Python 3.11 or later.
+# need Python 3.11 or later. langchain-core is a range: from the version its suite is locked
+# to, up to the next minor release, no other (TestAdaptersPinTheVersionTheirLockInstalls).
+# What is newer than the lock inside it is run weekly (.github/workflows/newest-frameworks.yml).
+# The deepagents extra is exact, and takes whatever langchain-core the range gives it (the
+# README says what that installs and that it was not tested together).
 [project]
 name = "langchain-plimsoll"
-version = "0.30.0"
+version = "0.31.0"
 description = "A LangChain tool and a Deep Agents sandbox backend that run agent-written code in plimsoll, a self-hosted sandbox that refuses to run below the isolation you require"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    "langchain-core==1.8.0",
-    "plimsoll-client==0.30.0",
+    "langchain-core>=1.8.5,<1.9",
+    "plimsoll-client==0.31.0",
 ]
 keywords = ["langchain", "langgraph", "deepagents", "sandbox", "code execution", "agents", "gvisor"]
 classifiers = [

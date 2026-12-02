@@ -9,6 +9,7 @@
 // and written down for the judge of the shared cases (test/cases.ts).
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -130,6 +131,8 @@ function operation(c: Record<string, any>): FilesOperation {
       return { op: "remove", path: x(c.path), dir: c.dir };
     case "rename":
       return { op: "rename", fromPath: x(c.from), toPath: x(c.to), replace: c.replace };
+    case "join":
+      return { op: "join", path: x(c.path), pieces: (c.pieces as string[]).map(x), sha256: x(c.sha256), mode: c.mode, makeParents: c.make_parents };
   }
   throw new Error(`a case names the operation ${c.op}`);
 }
@@ -142,7 +145,7 @@ function answerSays(r: FilesResult): unknown {
   const ans = r.answer;
   if (ans?.op === "stat") Object.assign(a, { type: ans.type, size: Number(ans.size), mode: ans.mode });
   else if (ans?.op === "read") Object.assign(a, { content: hex(ans.content), size_at_open: Number(ans.sizeAtOpen) });
-  else if (ans?.op === "write") Object.assign(a, { written: Number(ans.written) });
+  else if (ans?.op === "write" || ans?.op === "join") Object.assign(a, { written: Number(ans.written) });
   else if (ans?.op === "list") Object.assign(a, { entries: ans.entries.map((e) => ({ path: hex(e.path), type: e.type, size: Number(e.size) })), more: ans.more });
   else if (ans?.op === "read_many") {
     Object.assign(a, { items: ans.items.map((i) => ({ error: i.error, errno: i.errno, content: hex(i.content), size_at_open: Number(i.sizeAtOpen) })), more: ans.more });
@@ -207,6 +210,29 @@ test("the file methods over runFiles", { skip: !filesUrl ? "run through `go test
   await assert.rejects(s.stat("a\ud800b"), (e: any) => e.notDispatched === "request");
   await assert.rejects(s.runFiles({ op: "copy", path: "a" } as any), (e: any) => e.notDispatched === "request");
   await assert.rejects(s.readFile("a", { maxBytes: -1 }), (e: any) => e.notDispatched === "request");
+  // A join: an append, no piece, one piece too many, a digest that is not 32 bytes or not bytes.
+  const digest = new Uint8Array(32);
+  for (const bad of [
+    { op: "join", path: "o", pieces: ["p"], sha256: digest, mode: "append" },
+    { op: "join", path: "o", pieces: [], sha256: digest },
+    { op: "join", path: "o", pieces: new Array(513).fill("p"), sha256: digest },
+    { op: "join", path: "o", pieces: "p", sha256: digest },
+    { op: "join", path: "o", pieces: ["p"], sha256: digest.subarray(1) },
+    { op: "join", path: "o", pieces: ["p"], sha256: "00".repeat(32) },
+  ]) {
+    await assert.rejects(s.runFiles(bad as any), (e: any) => e.notDispatched === "request", JSON.stringify(bad).slice(0, 80));
+  }
   assert.equal(s.chain.calls, calls, "a refused call was sent");
+  // The thin method: two pieces joined, removed, and pieces that hold other bytes refused.
+  await s.writeFile("p.0", "one ", { mode: "create_only" });
+  await s.writeFile("p.1", "two", { mode: "create_only" });
+  const sum = new Uint8Array(createHash("sha256").update("one two").digest());
+  const other = new Uint8Array(createHash("sha256").update("one TWO").digest());
+  assert.equal((await s.joinFiles("j", ["p.0", "p.1"], other)).error, "changed");
+  assert.deepEqual((await s.joinFiles("j", ["p.0", "p.1"], sum, { mode: "create_only" })).answer, { op: "join", written: 7n });
+  assert.equal((await s.stat("p.0")).error, "not_found");
+  const joined = await s.readFile("j");
+  assert.ok(joined.answer?.op === "read");
+  assert.equal(Buffer.from(joined.answer.content).toString(), "one two");
   await s.close();
 });

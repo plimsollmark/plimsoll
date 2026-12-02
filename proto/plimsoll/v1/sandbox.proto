@@ -766,6 +766,7 @@ message FilesRun {
     FilesMakeDir make_dir = 15;
     FilesRemove remove = 16;
     FilesRename rename = 17;
+    FilesJoin join = 18;
   }
 }
 
@@ -812,6 +813,30 @@ enum FilesWriteMode {
   FILES_WRITE_MODE_REPLACE = 1; // the file's whole content becomes content
   FILES_WRITE_MODE_CREATE_ONLY = 2; // refused with FILES_ERROR_EXISTS if path is there
   FILES_WRITE_MODE_APPEND = 3; // content goes after the file's end
+}
+
+// FilesJoin makes one file at path of the pieces, in order, and removes the pieces: how a
+// write past one call's 4 MiB ends, its pieces files that earlier writes made. The file is
+// published as a write's is (a file of the helper's own, synced and put at the name whole),
+// in mode replace or create_only; append is refused, InvalidArgument. Each piece is opened
+// once, a link at its last part never followed, and must be a regular file of at most 4 MiB,
+// and the bytes copied must have the SHA-256 given; otherwise nothing is published and the
+// error is FILES_ERROR_CHANGED, so pieces that code in the sandbox removed, replaced or
+// rewrote are never taken for the content. Every other error says what is at path, as a
+// write's does. A join answered with an error removed no piece and left path as it was. One
+// that got no answer may have left the joined file at path, or a file that code in the
+// sandbox swapped in while the helper's was being published, and may have removed pieces.
+// The SHA-256 is of the bytes the helper copied, not of what path holds afterwards: code in
+// the sandbox can write into the helper's file while it is being published, and the join
+// answers all the same (docs/session-files.md, "What a successful write proves"). A daemon
+// that does not know the operation reads the call as one with no operation and refuses it,
+// InvalidArgument, before anything runs.
+message FilesJoin {
+  bytes path = 1;
+  repeated bytes pieces = 2; // 1 to 512 paths, in the scope's form
+  FilesWriteMode mode = 3; // replace or create_only
+  bool make_parents = 4; // make the folders above path that are missing
+  bytes sha256 = 5; // the 32 bytes of the SHA-256 the pieces' bytes, in order, must have
 }
 
 // FilesList lists a folder, one page at a time: entries sorted by their bytes, folders
@@ -879,6 +904,7 @@ message FilesResult {
     FilesDone make_dir = 15;
     FilesDone remove = 16;
     FilesDone rename = 17;
+    FilesWriteAnswer join = 18; // written is the joined file's length
   }
 }
 
@@ -900,6 +926,10 @@ enum FilesError {
   // read, the names it may hold, the depth below the folder, or a path's 4096 bytes.
   FILES_ERROR_SCAN_LIMIT = 12;
   FILES_ERROR_OTHER = 13;
+  // A join's pieces are not the content asked for: one is not there or is not a regular
+  // file of at most 4 MiB (a link at its last part is not followed), or their bytes have
+  // another SHA-256 than the call gave. Nothing was published.
+  FILES_ERROR_CHANGED = 14;
 }
 
 enum FilesEntryType {

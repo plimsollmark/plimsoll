@@ -60,12 +60,12 @@ func TestPydanticAIDocker(t *testing.T) {
 }
 
 // pydanticAIPasses is how many cases of the docker check pass: the 20 conformance rules the package promises and the
-// check's 10 agent and backend cases.
-const pydanticAIPasses = 20 + 10
+// check's 11 agent and backend cases.
+const pydanticAIPasses = 20 + 11
 
 const noCommands = "backend does not implement SupportsCommands"
 
-// pydanticAISkips is every rule of pydantic-ai-slim 2.70.0's WorkspaceBackendSuite that pydantic-ai-plimsoll
+// pydanticAISkips is every rule of pydantic-ai-slim 2.77.0's WorkspaceBackendSuite that pydantic-ai-plimsoll
 // does not promise, with the reason the suite skips it. The backend
 // implements no SupportsCommands: the command rules skip, and so do the file rules that make their case with a
 // command (a symlink, a FIFO, a chmod); the docker check makes those cases through plimsoll's shell tool and holds

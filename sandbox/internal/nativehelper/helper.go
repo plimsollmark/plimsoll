@@ -50,7 +50,7 @@ var Files = []string{InContainer, "files"}
 // commands, their arguments, the framing and the exit codes) in the committed build. Wherever
 // the startup check verified this build at InContainer, the commands are this version. Raise
 // it with any change a caller of the commands would see.
-const FilesVersion = 8
+const FilesVersion = 9
 
 // SHA256 is the hex SHA-256 of the committed helper for goarch: what a provider requires of
 // the file at InContainer before it starts it as the runner.

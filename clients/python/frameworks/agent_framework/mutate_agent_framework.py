@@ -58,7 +58,7 @@ MUTATIONS = [
     ("the file store takes an absolute path", AF, '    if path.startswith("/"):\n        raise ValueError(f"Invalid path: {path!r}. Paths must be relative',
      '    if False:\n        raise ValueError(f"Invalid path: {path!r}. Paths must be relative'),
     ("the file store takes a dot-dot segment", AF, '    if any(seg in (".", "..") for seg in segments):', "    if False:"),
-    ("the file store reaches the workspace's state", AF, "    if segments and segments[0] == STATE_DIR:", "    if False:"),
+    ("the file store reaches the workspace's state", AF, "    if segments and _is_state_name(segments[0]):", "    if False:"),
     ("the file store's search ignores the bytes of a batch's paths", AF, "\n                          or named + length + room > _BATCH_PATH_BYTES):", "):"),
     ("the file store works on a session that takes no file calls", AF, '            if not getattr(session, "file_scopes", ()):', "            if False:"),
     ("a file operation that may have run does not stop the run", AF,
@@ -70,6 +70,13 @@ MUTATIONS = [
      '    unasked = shell._approval_mode == "never_require"'),
     ("harness_options takes any file_approval", AF, "    if file_approval is not None and file_approval not in _APPROVAL_MODES:", "    if False:"),
     ("overwrite=False replaces a file there", AF, '"replace" if overwrite else "create_only"', '"replace"'),
+    # What an import of the adapter prints and leaves alone (test_file_store.ImportTests).
+    ("an import prints the framework's ExperimentalWarning", AF, '    __module__ = "agent_framework_plimsoll"\n', ""),
+    ("the file store is named in the add-on package", AF, "PlimsollFileStore.__module__ = __name__\n", ""),
+    ("an import silences warnings", AF, "class PlimsollFileStore(AgentFileStore):\n",
+     "import warnings as _w\n_w.simplefilter('ignore')\n\n\nclass PlimsollFileStore(AgentFileStore):\n"),
+    ("an import marks the framework's warning as given", AF, '    __module__ = "agent_framework_plimsoll"\n',
+     "    import agent_framework._feature_stage as _fs\n    _fs._WARNED_FEATURES.add((_fs.ExperimentalWarning, 'HARNESS'))\n"),
 ]
 
 

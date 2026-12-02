@@ -235,7 +235,8 @@ bound plimsoll chose on how much input the command reads, so that a wrong file p
 by mistake is refused instead of stored, not a limit HTTP imposes. None of the rules
 checks entropy: a token you import is as strong as you made it. Refused requests are
 counted, never logged one by one: the daemon logs how many it refused at most every 30
-seconds, without the tokens. `rotate -token-stdin` takes the same input to replace an existing
+seconds, without the tokens, and a burst that stops is still counted on a line when its 30
+seconds end (or when the daemon shuts down, if that comes first). `rotate -token-stdin` takes the same input to replace an existing
 caller's token with one created elsewhere.
 
 ## What the file enforces
@@ -243,7 +244,8 @@ caller's token with one created elsewhere.
 The format is [clients.example.json](clients.example.json): a `clients` array of
 `{id, token_sha256, scopes}`, an optional `paid_seconds_per_day` (not negative), and
 nothing else. Both the command and the daemon
-reject unknown fields, trailing data, a missing or duplicate id, a `token_sha256`
+reject unknown fields, a key given twice in one object, a key in another letter case
+(`"Scopes"` is not `scopes`), trailing data, a missing or duplicate id, a `token_sha256`
 that is not 64 hex characters, two callers sharing a fingerprint, and a scope that
 is empty, repeated, or contains whitespace. Ids and fingerprints are trimmed and
 fingerprints lower-cased on load, so a hand-edited file is normalised the same way

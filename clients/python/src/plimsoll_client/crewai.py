@@ -13,16 +13,23 @@ CrewAI no longer ships a code interpreter of its own (since April 2026 an agent'
 crew runs code on infrastructure you choose.
 
 A crew or agent that opts into CrewAI's tool cache (``Crew(cache=True)``, an agent with
-``cache=True`` set or a ``cache_handler``; both off by default in CrewAI 1.15.23) looks a
+``cache=True`` set or a ``cache_handler``; both off by default in CrewAI 1.15.47) looks a
 call up in that cache by tool name and arguments before calling the tool, whatever the
 tool's ``cache_function`` says, so another tool of the same name could
 answer for this one with nothing run and no run record checked. The tool never writes
 to the cache, and constructing one makes every read of CrewAI's ``CacheHandler`` miss
-for its name, so CrewAI always calls it. A cache handler of your own that overrides
-``read`` is not covered: keep caching off for such a crew (``cache=False``).
+for its name, so no cached answer stands in for a run. A cache handler of your own that
+overrides ``read`` is not covered: keep caching off for such a crew (``cache=False``).
 
 The tool, ``plimsoll_run_code`` (code, language, input_files), answers with the dict
-``plimsoll_client._code_tool`` describes, as JSON. Every call runs in a fresh
+``plimsoll_client._code_tool`` describes, as JSON, sized so CrewAI hands the model all of it:
+CrewAI 1.15.47 keeps a tool answer estimated at more than a quarter of the model's usable window
+in a file and shows the model only its first 2,000 characters. The tool keeps the start and the
+end of stdout and stderr and leaves out the middle, marked in ``stdout_cut`` or ``stderr_cut``
+(``_code_tool.fit_ends``), so the whole answer stays under that quarter. It learns the model's
+window from the agent calling it, through a before-tool-call hook it registers with CrewAI once
+per process (it only reads the window and never blocks a call); called outside an agent, it
+sizes for CrewAI's assumption about a model whose window it does not know. Every call runs in a fresh
 sandbox through :class:`~plimsoll_client.execution.CodeExecutor`, which sets the
 isolation floor, the time budget and the software rule; nothing persists between
 calls and nothing is installed. Needs ``crewai`` (``pip install
@@ -32,9 +39,10 @@ calls and nothing is installed. Needs ``crewai`` (``pip install
 from __future__ import annotations
 
 import inspect
-import json
+import sys
 import threading
 import warnings
+from contextvars import ContextVar
 from importlib.metadata import version as _version
 from typing import Any, List, Literal, Optional, Sequence, Set, Type
 
@@ -42,6 +50,9 @@ try:
     from crewai.agents.cache.cache_handler import CacheHandler
 except ImportError as e:  # pragma: no cover
     raise ImportError("plimsoll_client.crewai needs CrewAI: pip install 'plimsoll-client[crewai]'") from e
+import crewai.llms.base_llm as _crewai_llm
+import crewai.llms.context_window as _crewai_window
+from crewai.hooks import get_before_tool_call_hooks, register_before_tool_call_hook
 from crewai.tools import BaseTool
 from crewai.utilities.string_utils import sanitize_tool_name
 from pydantic import BaseModel, Field, PrivateAttr, create_model
@@ -87,11 +98,11 @@ _CHECKED_CREWAI = "1.15."
 
 
 def _never_read_from_cache(name: str) -> None:
-    """Makes every CacheHandler read miss for the tool name. CrewAI 1.15.23 reads its
-    cache before calling a tool in five places (tools/tool_usage.py twice,
-    agents/crew_agent_executor.py, utilities/agent_utils.py, experimental/
-    agent_executor.py), all through CacheHandler.read and none asking the tool, so the
-    read is wrapped once, process wide; it changes nothing for any other tool's name.
+    """Makes every CacheHandler read miss for the tool name. CrewAI 1.15.47 reads its
+    cache before calling a tool in four places (tools/tool_usage.py twice,
+    utilities/agent_utils.py, agents/agent_executor.py), all through CacheHandler.read
+    and none asking the tool, so the read is wrapped once, process wide; it changes
+    nothing for any other tool's name.
     A CacheHandler.read of another shape is refused, since the guard could not hold."""
     with _uncached_lock:
         _uncached.add(sanitize_tool_name(name))
@@ -119,12 +130,66 @@ def _never_read_from_cache(name: str) -> None:
         CacheHandler.read = read  # type: ignore[method-assign]
 
 
+# CrewAI's own numbers, read from it: it defers an answer estimated at more than THRESHOLD of the usable window, and a
+# model whose window it does not know gets DEFAULT tokens of which USAGE are usable. The values beside them are
+# CrewAI 1.15.47's, for a release that renames one (the framework suite fails then).
+_THRESHOLD = float(getattr(_crewai_llm, "TOOL_RESULT_CONTEXT_WINDOW_THRESHOLD", 0.25))
+_UNKNOWN_WINDOW = int(getattr(_crewai_window, "DEFAULT_CONTEXT_WINDOW_SIZE", 8192)
+                      * getattr(_crewai_window, "CONTEXT_WINDOW_USAGE_RATIO", 0.85))
+
+
+def answer_limit(window: int) -> int:
+    """The longest answer, in characters, CrewAI hands whole to a model of this usable window (tokens). CrewAI
+    estimates a tool answer at one token per four characters, rounded up ((chars + 3) // 4), unless the model's
+    class counts tokens itself, and defers it above window * _THRESHOLD tokens; the largest answer it keeps is then
+    four times that, rounded down. A class that counts tokens itself (the OpenAI, Anthropic and Gemini ones) counts
+    differently, so for it this is an estimate."""
+    return 4 * int(window * _THRESHOLD)
+
+
+# The usable window of the model whose agent is about to call a plimsoll tool, set by _note_window, CrewAI's
+# before-tool-call hook, and taken (read and cleared) by the call. The hook and the call run in the same thread
+# and context, one call after the other (AgentExecutor._execute_single_native_tool_call in 1.15.47).
+_window: ContextVar[Optional[int]] = ContextVar("plimsoll_crewai_window", default=None)
+_hook_lock = threading.Lock()
+
+
+def _note_window(context: Any) -> None:
+    """Keeps the window of the calling agent's model for a plimsoll tool's call; for any other tool, nothing. Never
+    blocks a call (only False would)."""
+    if not isinstance(getattr(context.tool, "_original_tool", None), PlimsollCodeTool):
+        return None
+    size = getattr(getattr(context.agent, "llm", None), "get_context_window_size", None)
+    try:
+        window = size() if callable(size) else None
+    except Exception:
+        window = None
+    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+        _window.set(window)
+    return None
+
+
+def _hook_window() -> None:
+    """Registers _note_window with CrewAI once, and again if the application cleared CrewAI's hooks since."""
+    with _hook_lock:
+        if _note_window not in get_before_tool_call_hooks():
+            register_before_tool_call_hook(_note_window)
+
+
+def _take_window() -> int:
+    window = _window.get()
+    _window.set(None)
+    return window if window is not None else _UNKNOWN_WINDOW
+
+
 class PlimsollCodeTool(BaseTool):
     """CrewAI tool ``plimsoll_run_code``.
 
     ``languages`` are the languages the tool offers, the first being the default;
     offer only what the daemon's project image runs. ``max_output_chars`` cuts stdout
-    and stderr before the model sees them (the result says ``truncated``). Other
+    and stderr before the model sees them, each to its start and its end (the result says
+    ``truncated``, and ``stdout_cut`` or ``stderr_cut`` where the middle was left out); the
+    whole answer is also cut so CrewAI shows the model all of it (the module's docstring). Other
     keyword arguments are CrewAI's tool fields (``max_usage_count``,
     ``result_as_answer``, ...).
 
@@ -164,6 +229,7 @@ class PlimsollCodeTool(BaseTool):
         kwargs.setdefault("args_schema", _args_schema(langs))
         super().__init__(**kwargs)
         _never_read_from_cache(self.name)
+        _hook_window()
         self._executor = executor
         self._languages = langs
         self._max_output_chars = ct.check_max_output(max_output_chars)
@@ -177,8 +243,13 @@ class PlimsollCodeTool(BaseTool):
         """The languages the tool offers, the first being the default."""
         return self._languages
 
+    # The streams come back whole (sys.maxsize) and fit_ends cuts them, so their ends are kept.
     def _run(self, code: str, language: Optional[str] = None, input_files: Optional[List[Any]] = None) -> str:
-        return json.dumps(ct.run(self._executor, self._languages, self._max_output_chars, code, language, input_files))
+        limit = answer_limit(_take_window())
+        answer = ct.run(self._executor, self._languages, sys.maxsize, code, language, input_files)
+        return ct.answer_json(ct.fit_ends(answer, self._max_output_chars, limit))
 
     async def _arun(self, code: str, language: Optional[str] = None, input_files: Optional[List[Any]] = None) -> str:
-        return json.dumps(await ct.arun(self._executor, self._languages, self._max_output_chars, code, language, input_files))
+        limit = answer_limit(_take_window())
+        answer = await ct.arun(self._executor, self._languages, sys.maxsize, code, language, input_files)
+        return ct.answer_json(ct.fit_ends(answer, self._max_output_chars, limit))

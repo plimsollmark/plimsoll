@@ -77,7 +77,7 @@ func TestBrokerStreamsEventStreamPieceByPiece(t *testing.T) {
 	pieces := []string{"event: message_start\ndata: {}\n\n", "event: content_block_delta\ndata: {\"text\":\"hi\"}\n\n", "event: message_stop\ndata: {}\n\n"}
 	upstream, u := newSSEUpstream(t, pieces, 400*time.Millisecond, http.StatusOK)
 	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "POST", Path: "/v1/messages"}}}
-	b, err := startDockerBroker(grant, "tok")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,9 @@ func TestBrokerStreamsEventStreamPieceByPiece(t *testing.T) {
 
 // TestBrokerStreamIsCutAtTheByteCap: a flood is cut at maxHostResponseBytes; the client
 // gets exactly that many bytes and then the end of the body; the row says the answer
-// was not delivered whole.
+// was not delivered whole. A run that sends a credential
+// loses the unfinished last word of a cut stream as well: here the cut falls inside
+// a word longer than the hold, so the hold's worth of it.
 func TestBrokerStreamIsCutAtTheByteCap(t *testing.T) {
 	t.Parallel()
 	piece := "data: " + strings.Repeat("x", 64<<10) + "\n\n"
@@ -123,23 +125,25 @@ func TestBrokerStreamIsCutAtTheByteCap(t *testing.T) {
 	for i := 0; i < 100; i++ { // about 6.4 MiB, past the 4 MiB cap
 		pieces = append(pieces, piece)
 	}
-	upstream, _ := newSSEUpstream(t, pieces, 0, http.StatusOK)
-	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/stream"}}}
-	b, err := startDockerBroker(grant, "tok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-	resp, conn := socketStream(t, b.sock, "GET", "/v1/stream")
-	defer conn.Close()
-	got, _ := io.ReadAll(resp.Body) // the cut ends the body, with or without an error
-	resp.Body.Close()
-	if len(got) != maxHostResponseBytes {
-		t.Fatalf("client received %d bytes, want exactly the cap %d", len(got), maxHostResponseBytes)
-	}
-	trace := b.core.traceSnapshot()
-	if trace == nil || len(trace.Calls) != 1 || trace.Calls[0].Delivered || trace.Calls[0].RespBytes != maxHostResponseBytes {
-		t.Fatalf("trace = %+v", trace)
+	for token, want := range map[string]int{"": maxHostResponseBytes, "tok-12345": maxHostResponseBytes - scrubHold} {
+		upstream, _ := newSSEUpstream(t, pieces, 0, http.StatusOK)
+		grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/stream"}}}
+		b, err := startDockerBroker(grant, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		resp, conn := socketStream(t, b.sock, "GET", "/v1/stream")
+		defer conn.Close()
+		got, _ := io.ReadAll(resp.Body) // the cut ends the body, with or without an error
+		resp.Body.Close()
+		if len(got) != want {
+			t.Fatalf("credential %q: client received %d bytes, want %d of the cap's %d", token, len(got), want, maxHostResponseBytes)
+		}
+		trace := b.core.traceSnapshot()
+		if trace == nil || len(trace.Calls) != 1 || trace.Calls[0].Delivered || trace.Calls[0].RespBytes != want {
+			t.Fatalf("credential %q: trace = %+v", token, trace)
+		}
 	}
 }
 
@@ -153,7 +157,7 @@ func TestBrokerStreamIsCutWhenIdle(t *testing.T) {
 	pieces := []string{"event: message_start\ndata: {}\n\n", "event: message_stop\ndata: {}\n\n"}
 	upstream, _ := newSSEUpstream(t, pieces, 3*time.Second, http.StatusOK)
 	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/stream"}}}
-	b, err := startDockerBroker(grant, "tok")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +195,7 @@ func TestBrokerBuffersAnswersThatAreNotEventStreams(t *testing.T) {
 	}))
 	defer upstream.Close()
 	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/small"}, {Method: "GET", Path: "/v1/big"}}}
-	b, err := startDockerBroker(grant, "tok")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +223,7 @@ func TestBrokerCoreWithoutASinkBuffersAnEventStream(t *testing.T) {
 	pieces := []string{"data: a\n\n", "data: b\n\n"}
 	upstream, _ := newSSEUpstream(t, pieces, 0, http.StatusOK)
 	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/stream"}}}
-	core, err := newBrokerSession(grant, "tok", nil)
+	core, err := newBrokerSession(grant, "tok-12345", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

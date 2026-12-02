@@ -132,9 +132,6 @@ func TestCredentialCopies(t *testing.T) {
 	if got := credentialCopies(&HostAPIGrant{}, ""); got != nil {
 		t.Fatalf("no credential, yet copies: %q", got)
 	}
-	if newStreamScrubber(nil) != nil {
-		t.Fatal("a scrubber with nothing to look for")
-	}
 	if holdsCopy([]byte("stoked tokens"), credentialCopies(&HostAPIGrant{}, "tok")) {
 		t.Fatal("a short credential matched an answer")
 	}
@@ -296,7 +293,14 @@ func TestStreamScrubberMatchesTheWholeAnswerInARunLongerThanTheHold(t *testing.T
 				middle = plantedCredential[1:]
 			}
 			text := strings.Repeat("x", lead) + middle + strings.Repeat("y", scrubHold+50) + plantedCredential[:7]
+			// Every cut near the copy and near where the hold begins, and one in 101 of
+			// the rest: the hold is some 11 KiB, and every cut of a text three times that
+			// took half a minute.
+			near := func(cut, at int) bool { return cut >= at-len(middle)-2 && cut <= at+len(middle)+2 }
 			for cut := 0; cut <= len(text); cut++ {
+				if cut%101 != 0 && !near(cut, lead) && !near(cut, len(text)-scrubHold) && !near(cut, len(text)) {
+					continue
+				}
 				outs, tail, hit := scrubPieces(plantedCredential, []string{text[:cut], text[cut:]})
 				got := strings.Join(outs, "") + tail
 				if hit != copied || strings.Contains(got, plantedCredential) || (!copied && got != text) {
@@ -304,6 +308,9 @@ func TestStreamScrubberMatchesTheWholeAnswerInARunLongerThanTheHold(t *testing.T
 				}
 			}
 			for _, size := range []int{1, 2, 3, 5, 17, len(plantedCredential) - 1, len(plantedCredential), scrubHold - 1, scrubHold, scrubHold + 1} {
+				if size < 17 && lead > 1 {
+					continue // the smallest pieces with the shortest texts only: each piece reads the whole hold again
+				}
 				var pieces []string
 				for i := 0; i < len(text); i += size {
 					pieces = append(pieces, text[i:min(i+size, len(text))])
@@ -314,8 +321,9 @@ func TestStreamScrubberMatchesTheWholeAnswerInARunLongerThanTheHold(t *testing.T
 					t.Fatalf("lead %d, copy %v, pieces of %d: found %v, %d bytes out of %d", lead, copied, size, hit, len(got), len(text))
 				}
 				if !copied {
+					held := 0
 					for i := range outs {
-						if held := len(strings.Join(pieces[:i+1], "")) - len(strings.Join(outs[:i+1], "")); held > scrubHold+len(plantedCredential) {
+						if held += len(pieces[i]) - len(outs[i]); held > scrubHold+len(plantedCredential) {
 							t.Fatalf("lead %d, pieces of %d: %d bytes waiting after piece %d", lead, size, held, i)
 						}
 					}
@@ -325,24 +333,21 @@ func TestStreamScrubberMatchesTheWholeAnswerInARunLongerThanTheHold(t *testing.T
 	}
 }
 
-// TestStreamScrubberFindsACredentialLongerThanTheHold (hunt-quality-18): a credential
-// longer than scrubHold (a large JWT can be) makes the scrubber hold up to its length less
-// one byte, so a copy split anywhere, or sent in pieces of any size, is found and no byte
-// of it reaches the guest: what is sent before the stream is cut is a prefix of what came
-// before the copy. With the hold left at scrubHold, a copy cut past its first scrubHold
-// bytes would go out in two parts, neither of them a whole copy.
-func TestStreamScrubberFindsACredentialLongerThanTheHold(t *testing.T) {
+// TestStreamScrubberFindsTheLongestCredential (hunt-quality-18): the scrubber holds up
+// to the length of the longest credential a run may have (a large JWT is far longer than
+// most words), so a copy of one split anywhere, or sent in pieces of any size, is found
+// and no byte of it reaches the guest: what is sent before the stream is cut is a prefix
+// of what came before the copy. With a shorter hold (it was 1024 bytes once), a copy cut
+// past its first bytes would go out in two parts, neither of them a whole copy.
+func TestStreamScrubberFindsTheLongestCredential(t *testing.T) {
 	t.Parallel()
 	var b strings.Builder
-	sum := sha256.Sum256([]byte("a credential longer than the hold"))
-	for b.Len() < 2000 {
+	sum := sha256.Sum256([]byte("the longest credential"))
+	for b.Len() < maxCredentialBytes {
 		b.WriteString(hex.EncodeToString(sum[:])) // hex digits only: no x or y, the padding below
 		sum = sha256.Sum256(sum[:])
 	}
-	credential := b.String()[:2000]
-	if len(credential) <= scrubHold {
-		t.Fatalf("the credential is %d bytes, not longer than the hold of %d", len(credential), scrubHold)
-	}
+	credential := b.String()[:maxCredentialBytes]
 	text := "data: " + strings.Repeat("x", 40) + credential + strings.Repeat("y", 30) + "\n\n"
 	start := strings.Index(text, credential)
 	check := func(how string, pieces []string) {
@@ -353,11 +358,11 @@ func TestStreamScrubberFindsACredentialLongerThanTheHold(t *testing.T) {
 			t.Fatalf("%s: found %v, sent %d bytes; want the copy found and at most the %d bytes before it sent", how, hit, len(sent), start)
 		}
 	}
-	for _, cut := range []int{0, 1, start, start + 1, start + scrubHold - 1, start + scrubHold, start + scrubHold + 1,
+	for _, cut := range []int{0, 1, start, start + 1, start + 1023, start + 1024, start + 1025,
 		start + 1500, start + len(credential) - 1, start + len(credential), len(text) - 1, len(text)} {
 		check(fmt.Sprintf("cut at %d", cut), []string{text[:cut], text[cut:]})
 	}
-	for _, size := range []int{1, 7, 100, scrubHold - 1, scrubHold, scrubHold + 1, len(credential) - 1, len(credential), len(credential) + 1} {
+	for _, size := range []int{1, 7, 100, 1023, 1024, 1025, len(credential) - 1, len(credential), len(credential) + 1} {
 		var pieces []string
 		for i := 0; i < len(text); i += size {
 			pieces = append(pieces, text[i:min(i+size, len(text))])

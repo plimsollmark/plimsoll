@@ -17,7 +17,7 @@
     // plimsoll.v1.FilesWriteMode's short names, by number.
     FILES_WRITE_MODE_NAMES: Object.freeze(["unspecified", "replace", "create_only", "append"]),
     // plimsoll.v1.FilesError's short names, by number.
-    FILES_ERROR_NAMES: Object.freeze(["none", "not_found", "is_dir", "not_dir", "exists", "symlink", "not_regular", "permission_denied", "too_large", "no_space", "read_only", "not_empty", "scan_limit", "other"]),
+    FILES_ERROR_NAMES: Object.freeze(["none", "not_found", "is_dir", "not_dir", "exists", "symlink", "not_regular", "permission_denied", "too_large", "no_space", "read_only", "not_empty", "scan_limit", "other", "changed"]),
     // plimsoll.v1.FilesEntryType's short names, by number.
     FILES_ENTRY_TYPE_NAMES: Object.freeze(["unspecified", "file", "dir", "link", "other", "unreadable"]),
     // plimsoll.v1.CapacityLimit's short names, by number.

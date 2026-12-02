@@ -182,7 +182,23 @@ queued commit must prove); and without `JUNIT_PATH` the job knows the exit codes
 many tests ran, so a test command that runs no test and exits 0 passes it (set
 `JUNIT_PATH`, above).
 
-One limit stands. On `pull_request`, GitHub runs the workflow file as the pull request has
+The tests are the pull request's own. The receipt runs the head commit as it is, test files
+included, so a change can edit, skip or delete the tests that judge it, and the receipt will say
+truthfully that those tests passed. Two steps close most of that:
+
+- Require a code owner's review for the test files, their configuration, fixtures and helpers
+  (`CODEOWNERS` and "Require review from Code Owners"). GitHub reads `CODEOWNERS` from the base
+  branch, so the pull request cannot change who must review it
+  ([EXTERNAL · official docs ↗](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)).
+- Add a second required job that fetches the base branch, puts the protected test files back from it
+  (`git restore --source=origin/main -- tests/`) and runs them, with those workflow files
+  reviewed as below. An approved change to those tests then merges first, on its own. Keep it a
+  job of its own: a receipt is made from the head commit's own files.
+
+Neither stops code that recognizes the test inputs and answers them specially, or code that
+takes over the process its tests run in and reports a pass.
+
+Another limit stands. On `pull_request`, GitHub runs the workflow file as the pull request has
 it, so a pull request can rewrite the receipt job to pass, and sign with any key the job can
 read. Three ways to keep the check out of its author's hands:
 

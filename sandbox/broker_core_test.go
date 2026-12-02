@@ -115,7 +115,7 @@ func TestBrokerCoreDoesNotFollowRedirects(t *testing.T) {
 	core, err := newBrokerSession(&HostAPIGrant{
 		BaseURL: "https://api.internal",
 		Allow:   []HostRoute{{Method: "GET", Path: "/v1/items"}},
-	}, "token", brokerRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	}, "token-123", brokerRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		upstreamCalls++
 		return &http.Response{
 			StatusCode: http.StatusFound,

@@ -7,19 +7,22 @@ from __future__ import annotations
 
 import base64
 import errno
+import hashlib
 import json
 import os
 import shlex
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from plimsoll_client import CancelHandle, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError
+from plimsoll_client import CancelHandle, ExecOutcome, Workspace, WorkspaceCallError, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError
 from plimsoll_client.errors import RequestCanceledError
 from plimsoll_client import files as fs
 from plimsoll_client import workspace as ws
 from plimsoll_client.types import Artifact, ProjectResult, SessionSummary, StepResult
+from tests import _local_helper
 from tests._files_fake import MemoryFiles, glob_match, glob_refused
 from tests._files_fake import result as files_result
 
@@ -71,7 +74,7 @@ def result(
 
 def run_argv(files: Dict[str, str]) -> List[str]:
     """The program a run call starts: the words after `exec` in its script."""
-    words = shlex.split(files[ws.STATE_DIR + "/run"], posix=True)
+    words = shlex.split(files[ws._RUN], posix=True)
     return words[words.index("exec") + 1 :]
 
 
@@ -124,7 +127,7 @@ class ExecTests(unittest.TestCase):
         s.replies.append(result(stdout=b"hi\n", artifacts={ws.STATE_DIR + "/cwd": b"/work/src\n"}))
         out = Workspace(s).exec("cd src && echo hi")
         files, steps, artifacts, timeout = s.last
-        self.assertEqual(files, {ws.STATE_DIR + "/cmd": "cd src && echo hi"})
+        self.assertEqual(files, {ws.STATE_DIR + ".cmd": "cd src && echo hi"})
         self.assertEqual(steps, [ws._EXEC_STEP])
         self.assertNotIn("echo hi", steps[0])
         self.assertEqual(artifacts, [ws.STATE_DIR + "/cwd"])
@@ -138,7 +141,28 @@ class ExecTests(unittest.TestCase):
 
     def test_the_exec_step_keeps_its_own_names_out_of_the_saved_environment(self) -> None:
         self.assertIn("grep -Ev '^export (PWD|OLDPWD|__plimsoll_)'", ws._EXEC_STEP)
-        self.assertTrue(ws._EXEC_STEP.startswith('__plimsoll_s="$PWD/.plimsoll-shell"'))
+        self.assertTrue(ws._EXEC_STEP.startswith('__plimsoll_w="$(pwd -P)"; __plimsoll_s="$__plimsoll_w/.plimsoll-shell"; '))
+
+    def test_the_exec_step_writes_its_state_only_inside_the_folder_it_checked(self) -> None:
+        # Finding release-139: code in the sandbox can make the state folder a link. The step
+        # removes a link there (the link alone), goes into the folder and checks it by its
+        # physical name and owner, before the command and again before saving, and writes
+        # only relative to the folder it entered, each new file made where nothing was.
+        step = ws._EXEC_STEP
+        enter = '{ cd "$__plimsoll_s" && [ "$(pwd -P)" = "$__plimsoll_s" ] && [ -O . ]; }'
+        self.assertEqual(step.count(enter), 2)
+        first, second = step.index(enter), step.rindex(enter)
+        self.assertLess(step.index('[ -L "$__plimsoll_s" ] && rm -f "$__plimsoll_s"'), first)
+        self.assertLess(first, step.index('mv -f "$__plimsoll_w/.plimsoll-shell.cmd" cmd'))
+        self.assertLess(step.index('. "$__plimsoll_s/cmd"'), second)
+        self.assertLess(second, step.index("rm -f env.new cwd.new && (set -C; "))
+        self.assertIn("> env.new && printf '%s\\n' \"$__plimsoll_d\" > cwd.new)", step)
+        self.assertIn("&& mv -f env.new env && mv -f cwd.new cwd; then", step)
+        self.assertIn("exit 125", step[:step.index('mv -f "$__plimsoll_w/')])
+        # Nothing after the first check names a file of the state by its full path but the
+        # reads (the saved exports and the command), so a swap after it changes no write.
+        for write in ('> "$__plimsoll_s', 'mv -f "$__plimsoll_s', '>> "$__plimsoll_s'):
+            self.assertNotIn(write, step)
 
     def test_nonzero_exit_and_timeout_are_outcomes(self) -> None:
         s = FakeSession()
@@ -205,6 +229,63 @@ class ExecTests(unittest.TestCase):
                 self.assertIs(caught.exception.result, answer)
                 self.assertIn(said, str(caught.exception))
 
+    def test_a_link_at_a_commands_own_name_is_removed_and_the_call_sent_once_more(self) -> None:
+        # Finding release-144: the daemon refuses to write a command's file through a link, so a
+        # link the guest left at one of those names failed every exec or run (setup_failed),
+        # and no file method may name them. The link is removed (never its target) and the call,
+        # which ran nothing, is sent once more.
+        for call, names in ((lambda w: w.exec("true"), [ws._CMD]), (lambda w: w.run(["true"]), [ws._IN_B64, ws._RUN])):
+            for name in names:
+                with self.subTest(name=name):
+                    s = FakeSession()
+                    s.mem.put("victim", b"keep")
+                    s.mem.link(name, "victim")
+                    s.replies.append(result(outcome="setup_failed", steps=[]))
+                    out = call(Workspace(s))
+                    self.assertEqual(out.exit_code, 0)
+                    self.assertEqual(len(s.calls), 2)
+                    self.assertEqual(s.calls[0], s.calls[1])  # the same call, sent once more
+                    self.assertNotIn(s.mem.abs(name), s.mem.links)
+                    self.assertEqual(s.mem.get("victim"), b"keep")
+                    removed = [o.path for o in s.ops if isinstance(o, fs.FilesRemove)]
+                    self.assertEqual(removed, [name.encode()])
+
+    def test_a_setup_failure_with_no_link_at_a_commands_own_names_is_sent_once(self) -> None:
+        for planted in (None, "file"):
+            with self.subTest(planted=planted):
+                s = FakeSession()
+                if planted:
+                    s.mem.put(ws._CMD, b"a regular file the call overwrites")
+                answer = result(outcome="setup_failed", steps=[])
+                s.replies.append(answer)
+                with self.assertRaises(ws.WorkspaceCallError) as caught:
+                    Workspace(s).exec("true")
+                self.assertIs(caught.exception.result, answer)
+                self.assertEqual(len(s.calls), 1)
+                self.assertFalse(any(isinstance(o, fs.FilesRemove) for o in s.ops))
+        # A link removed, and the call fails again: it is not sent a third time.
+        s = FakeSession()
+        s.mem.link(ws._CMD, "victim")
+        s.replies += [result(outcome="setup_failed", steps=[]), result(outcome="setup_failed", steps=[])]
+        with self.assertRaises(ws.WorkspaceCallError):
+            Workspace(s).exec("true")
+        self.assertEqual(len(s.calls), 2)
+
+    def test_anything_but_a_link_or_a_file_at_a_commands_own_name_is_refused_by_name(self) -> None:
+        for kind, put in (("a folder", lambda m: m.dirs.add(m.abs(ws._RUN))),):
+            s = FakeSession()
+            put(s.mem)
+            answer = result(outcome="setup_failed", steps=[])
+            s.replies.append(answer)
+            with self.assertRaises(ws.WorkspaceCallError) as caught:
+                Workspace(s).run(["true"])
+            self.assertIs(caught.exception.result, answer)
+            self.assertIn(ws._RUN, str(caught.exception))
+            self.assertIn(kind, str(caught.exception))
+            self.assertEqual(len(s.calls), 1)
+            self.assertIn(s.mem.abs(ws._RUN), s.mem.dirs)
+            self.assertFalse(any(isinstance(o, fs.FilesRemove) for o in s.ops))
+
 
 class PathTests(unittest.TestCase):
     def test_resolve(self) -> None:
@@ -227,6 +308,10 @@ class PathTests(unittest.TestCase):
             w.read(ws.STATE_DIR)
         with self.assertRaises(WorkspacePathError):
             w.remove(ws.STATE_DIR + "/env")
+        for mine in (ws._CMD, ws._RUN, ws._IN_B64, ws._IN, ws.STATE_DIR + ".persist-1.tar", ws.STATE_DIR + ".x/y"):
+            with self.assertRaises(WorkspacePathError, msg=mine):
+                w.write(mine, "x")
+        self.assertEqual(w._path(".plimsoll-shellx", folder=False), ".plimsoll-shellx")  # only the folder's name and a dot after it are plimsoll's
         self.assertEqual(s.ops, [])
 
     def test_a_double_slash_is_resolved_as_the_sandbox_reads_it(self) -> None:
@@ -335,25 +420,124 @@ class FileTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             w.write("x", 3)  # type: ignore[arg-type]
 
-    def test_a_write_past_4_mib_is_a_replace_then_appends(self) -> None:
+    def test_a_write_past_4_mib_is_pieces_then_one_join_never_an_append_or_a_shell(self) -> None:
+        # Finding release-143: an append follows a link at the name, so a later piece could
+        # reach a file of the guest's choosing. Each piece is a new file at a name of
+        # plimsoll's, and one join call, the helper's own, makes the file of them: no project
+        # call, so no shell text (D87 B).
         s = FakeSession()
+        s.mem.put("blob.bin", b"old")
         data = bytes(range(256)) * ((2 * ws.MAX_WRITE_BYTES + 5) // 256 + 1)  # three pieces
         Workspace(s).write("blob.bin", data)
-        self.assertEqual([(o.mode, o.make_parents) for o in s.ops], [("replace", True), ("append", False), ("append", False)])
-        self.assertTrue(all(len(o.content) <= ws.MAX_WRITE_BYTES for o in s.ops))
-        self.assertEqual(b"".join(o.content for o in s.ops), data)
+        writes = [o for o in s.ops if isinstance(o, fs.FilesWrite)]
+        # First the file there is opened for writing, by an append of nothing.
+        self.assertEqual((writes[0].path, writes[0].mode, bytes(writes[0].content)), (b"blob.bin", "append", b""))
+        pieces = writes[1:]
+        self.assertEqual([o.mode for o in pieces], ["create_only"] * 3)
+        self.assertTrue(all(ws._is_state_name(bytes(o.path).decode()) for o in pieces), [o.path for o in pieces])
+        self.assertEqual(len({o.path for o in pieces}), 3)
+        self.assertTrue(all(len(o.content) <= ws.MAX_WRITE_BYTES for o in pieces))
+        self.assertEqual(b"".join(o.content for o in pieces), data)
+        self.assertEqual(s.calls, [])
+        # The join is the last call: the file's name, the pieces in order, the digest of the
+        # whole content, a replace that makes the folders on the way.
+        join = s.ops[-1]
+        self.assertIsInstance(join, fs.FilesJoin)
+        self.assertEqual((join.path, list(join.pieces), join.mode, join.make_parents, join.scope),
+                         (b"blob.bin", [o.path for o in pieces], "replace", True, "work"))
+        self.assertEqual(join.sha256, hashlib.sha256(data).digest())
+        self.assertFalse(any(isinstance(o, fs.FilesRename) for o in s.ops))
         self.assertEqual(s.mem.get("blob.bin"), data)
+        self.assertEqual([p for p in s.mem.files if b".plimsoll-shell" in p], [])
 
-    def test_a_write_that_fails_partway_leaves_its_first_pieces_and_sends_nothing_after(self) -> None:
+    def test_a_write_past_4_mib_names_its_file_only_to_look_at_it_and_to_join_into_it(self) -> None:
+        # A new file: nothing to open; the join makes the folders on the way, as a write does.
         s = FakeSession()
+        data = b"n" * (ws.MAX_WRITE_BYTES + 1)
+        Workspace(s).write("deep/er/new.bin", data)
+        self.assertEqual(s.mem.get("deep/er/new.bin"), data)
+        self.assertEqual([o for o in s.ops if isinstance(o, fs.FilesMakeDir)], [])
+        named = [o for o in s.ops if getattr(o, "path", None) == b"deep/er/new.bin"]
+        self.assertEqual([type(o).__name__ for o in named], ["FilesStat", "FilesJoin"])
+        # A link at the name is replaced by the new file, its target untouched, as a replace does.
+        s = FakeSession()
+        s.mem.put("victim", b"keep")
+        s.mem.link("big", "victim")
+        Workspace(s).write("big", data)
+        self.assertEqual(s.mem.get("victim"), b"keep")
+        self.assertEqual(s.mem.get("big"), data)
+        self.assertNotIn(s.mem.abs("big"), s.mem.links)
+        self.assertFalse(any(isinstance(o, fs.FilesWrite) and o.mode == "append" for o in s.ops))
+        # Outside the work directory, in an unconfined workspace, the pieces sit beside the
+        # file, whose folder is made before them.
+        s = FakeSession()
+        Workspace(s, confined=False).write("/tmp/out/x.bin", data)
+        self.assertEqual(s.mem.get("/tmp/out/x.bin"), data)
+        made = [o for o in s.ops if isinstance(o, fs.FilesMakeDir)]
+        self.assertEqual([(o.path, o.parents, o.scope) for o in made], [(b"/tmp/out", True, "sandbox")])
+        pieces = [bytes(o.path) for o in s.ops if isinstance(o, fs.FilesWrite)]
+        self.assertTrue(all(p.startswith(b"/tmp/out/.plimsoll-shell.write-") for p in pieces), pieces)
+        join = s.ops[-1]
+        self.assertEqual((join.path, [bytes(p) for p in join.pieces], join.scope), (b"/tmp/out/x.bin", pieces, "sandbox"))
+        self.assertLess(s.ops.index(made[0]), min(i for i, o in enumerate(s.ops) if isinstance(o, fs.FilesWrite)))
+
+    def test_a_create_only_past_4_mib_is_refused_at_once_and_again_by_the_join(self) -> None:
+        # _write's create_only (hydrate's and persist's pieces are small; an adapter's upload
+        # may not be): a name already there is FileExistsError before any piece, and the join
+        # is sent in the same mode, so one made meanwhile is refused at the publish.
+        data = b"c" * (ws.MAX_WRITE_BYTES + 1)
+        s = FakeSession()
+        s.mem.put("there", b"old")
+        with self.assertRaises(FileExistsError):
+            Workspace(s)._write("there", "there", data, "create_only", None)
+        self.assertFalse(any(isinstance(o, (fs.FilesWrite, fs.FilesJoin)) for o in s.ops))
+        s = FakeSession()
+        Workspace(s)._write("fresh", "fresh", data, "create_only", None)
+        self.assertEqual(s.ops[-1].mode, "create_only")
+        self.assertEqual(s.mem.get("fresh"), data)
+        s = FakeSession()
+        s.mem.hook = lambda op: s.mem.put("late", b"planted") if isinstance(op, fs.FilesJoin) else None
+        with self.assertRaises(FileExistsError):
+            Workspace(s)._write("late", "late", data, "create_only", None)
+        self.assertEqual(s.mem.get("late"), b"planted")
+        self.assertEqual([p for p in s.mem.files if b".plimsoll-shell" in p], [])
+
+    def test_a_write_past_4_mib_refuses_what_a_replace_refuses_before_any_piece(self) -> None:
+        data = b"r" * (ws.MAX_WRITE_BYTES + 1)
+        for setup, name, error in (
+            (lambda m: m.dirs.add(m.abs("d")), "d", IsADirectoryError),
+            (lambda m: (m.put("ro", b"x"), m.unreadable.add(m.abs("ro"))), "ro", PermissionError),
+            (lambda m: m.put("f", b"x"), "f/x", NotADirectoryError),
+        ):
+            s = FakeSession()
+            setup(s.mem)
+            with self.subTest(error.__name__):
+                with self.assertRaises(error):
+                    Workspace(s).write(name, data)
+                self.assertEqual(s.calls, [])
+                self.assertFalse(any(isinstance(o, fs.FilesWrite) and o.content for o in s.ops))
+
+    def test_a_write_past_4_mib_refuses_a_pipe_or_a_device_at_its_name_before_any_piece(self) -> None:
+        s = FakeSession()
+        s.mem.fail["FilesStat"] = [files_result("stat", fs.FilesStatAnswer(type="other", size=0, mode=0o644))]
+        with self.assertRaises(OSError) as caught:
+            Workspace(s).write("pipe", b"p" * (ws.MAX_WRITE_BYTES + 1))
+        self.assertEqual(caught.exception.errno, errno.ENXIO)
+        self.assertEqual(s.calls, [])
+        self.assertFalse(any(isinstance(o, fs.FilesWrite) for o in s.ops))
+
+    def test_a_write_past_4_mib_that_fails_partway_leaves_the_file_as_it_was(self) -> None:
+        s = FakeSession()
+        s.mem.put("blob", b"old")
         data = b"a" * ws.MAX_WRITE_BYTES + b"b" * ws.MAX_WRITE_BYTES + b"c"
         real = s.mem.run_files
         sent: List[fs.FilesWrite] = []
 
         def second_fails(op, **kw):
-            sent.append(op)
-            if len(sent) == 2:
-                return files_result(error="no_space", errno="ENOSPC")
+            if isinstance(op, fs.FilesWrite) and op.content:
+                sent.append(op)
+                if len(sent) == 2:
+                    return files_result(error="no_space", errno="ENOSPC")
             return real(op)
 
         s.mem.run_files = second_fails  # type: ignore[method-assign]
@@ -361,7 +545,93 @@ class FileTests(unittest.TestCase):
             Workspace(s).write("blob", data)
         self.assertEqual(caught.exception.errno, errno.ENOSPC)
         self.assertEqual(len(sent), 2)  # the third piece is not sent
-        self.assertEqual(s.mem.get("blob"), b"a" * ws.MAX_WRITE_BYTES)
+        self.assertFalse(any(isinstance(o, fs.FilesJoin) for o in s.ops))  # nor the join
+        self.assertEqual(s.calls, [])
+        self.assertEqual(s.mem.get("blob"), b"old")
+        self.assertEqual([p for p in s.mem.files if b".plimsoll-shell" in p], [])  # the first piece removed
+
+    def test_a_write_past_4_mib_whose_join_fails_leaves_the_file_as_it_was(self) -> None:
+        data = b"j" * (ws.MAX_WRITE_BYTES + 1)
+        for reply, error, code in (
+            (files_result(error="changed"), WorkspaceChangedError, errno.EIO),
+            (files_result(error="no_space", errno="ENOSPC"), OSError, errno.ENOSPC),
+            (files_result(error="permission_denied", errno="EACCES"), PermissionError, errno.EACCES),
+            (files_result(error="other", errno="EMFILE"), OSError, errno.EMFILE),
+            (files_result("join", fs.FilesWriteAnswer(written=len(data) - 1)), OSError, errno.EIO),
+        ):
+            s = FakeSession()
+            s.mem.put("blob", b"old")
+            s.mem.fail["FilesJoin"] = [reply]
+            with self.subTest(error=reply.error, answer=reply.answer):
+                with self.assertRaises(error) as caught:
+                    Workspace(s).write("blob", data)
+                self.assertEqual(caught.exception.errno, code)
+                self.assertEqual(s.mem.get("blob"), b"old")
+                self.assertEqual([p for p in s.mem.files if b".plimsoll-shell" in p], [])
+                self.assertEqual(s.calls, [])
+        # A join that got no answer may have been made: the error says so, and the pieces go.
+        for outcome, error in (("timed_out", TimeoutError), ("runner_failed", WorkspaceCallError), ("protocol_error", WorkspaceCallError)):
+            s = FakeSession()
+            s.mem.fail["FilesJoin"] = [files_result(outcome=outcome)]
+            with self.subTest(outcome=outcome):
+                with self.assertRaises(error):
+                    Workspace(s).write("blob", data)
+                self.assertEqual([p for p in s.mem.files if b".plimsoll-shell" in p], [])
+
+    def test_pieces_changed_before_the_join_are_refused_and_the_file_is_as_it_was(self) -> None:
+        # Code in the sandbox can find the pieces by their names. One removed, replaced by a
+        # link (even to a file that holds the piece's own bytes) or rewritten in place before
+        # the join is WorkspaceChangedError, and nothing is written at the name.
+        data = b"p" * ws.MAX_WRITE_BYTES + b"q" * 7
+
+        def piece(s: FakeSession, i: int) -> bytes:
+            return sorted(p for p in s.mem.files if b".plimsoll-shell.write-" in p)[i]
+
+        def remove(s: FakeSession) -> None:
+            del s.mem.files[piece(s, 1)]
+
+        def link_to_the_same_bytes(s: FakeSession) -> None:
+            p = piece(s, 1)
+            s.mem.put("copy", s.mem.files.pop(p))
+            s.mem.links[p] = b"copy"
+
+        def rewrite(s: FakeSession) -> None:
+            s.mem.files[piece(s, 0)] = b"x" * ws.MAX_WRITE_BYTES
+
+        for change in (remove, link_to_the_same_bytes, rewrite):
+            s = FakeSession()
+            s.mem.put("blob", b"old")
+            s.mem.hook = lambda op, s=s, change=change: change(s) if isinstance(op, fs.FilesJoin) else None
+            with self.subTest(change.__name__):
+                with self.assertRaises(WorkspaceChangedError) as caught:
+                    Workspace(s).write("blob", data)
+                self.assertEqual(caught.exception.errno, errno.EIO)
+                self.assertEqual(s.mem.get("blob"), b"old")
+                self.assertEqual([p for p in list(s.mem.files) + list(s.mem.links) if b".plimsoll-shell" in p], [])
+
+    def test_a_write_past_what_one_join_takes_is_refused_before_anything_is_sent(self) -> None:
+        # One join takes 512 pieces (2 GiB): a longer write is refused at once, not after its
+        # pieces were sent. The bound is lowered here to two pieces, so the test holds 8 MiB.
+        s = FakeSession()
+        with unittest.mock.patch.object(fs, "MAX_JOIN_PIECES", 2):
+            Workspace(s).write("fits", b"f" * (2 * ws.MAX_WRITE_BYTES))
+            with self.assertRaises(WorkspaceTooLargeError):
+                Workspace(s).write("past", b"p" * (2 * ws.MAX_WRITE_BYTES + 1))
+        self.assertEqual(len(s.mem.get("fits") or b""), 2 * ws.MAX_WRITE_BYTES)
+        self.assertFalse(any(getattr(o, "path", None) == b"past" for o in s.ops))
+        self.assertEqual([p for p in s.mem.files if b".plimsoll-shell" in p], [])
+
+    def test_no_file_method_sends_a_project_call(self) -> None:
+        # D87 B: file methods go through file calls, a write past 4 MiB and the edit of one
+        # included: nothing they send is shell text.
+        for confined in (True, False):
+            s = FakeSession()
+            w = Workspace(s, confined=confined)
+            w.write("z.bin", b"a" + b"z" * ws.MAX_WRITE_BYTES)
+            w.edit("z.bin", "a", "aa")
+            self.assertEqual(w.read_whole("z.bin"), b"aa" + b"z" * ws.MAX_WRITE_BYTES)
+            self.assertEqual(s.calls, [])
+        self.assertFalse(hasattr(ws, "_JOIN"))
 
     def test_a_write_answered_with_another_count_is_an_error(self) -> None:
         s = FakeSession()
@@ -437,6 +707,12 @@ class FileTests(unittest.TestCase):
         self.assertEqual([e.path for e in Workspace(s).list(recursive=True)], [b"a", b"b", b"c", b"d", b"e"])
         lists = [o for o in s.ops if isinstance(o, fs.FilesList)]
         self.assertEqual([o.after for o in lists], [b"", b".plimsoll-shell/cmd", b"b", b"d"])
+
+    def test_a_listing_leaves_out_every_name_of_plimsolls_beside_the_state(self) -> None:
+        s = FakeSession()
+        for n in ("a", ws._CMD, ws.STATE_DIR + ".hydrate-1.0", ".plimsoll-shellx"):
+            s.mem.put(n)
+        self.assertEqual([e.path for e in Workspace(s).list()], [b".plimsoll-shellx", b"a"])
 
     def test_a_listing_page_with_more_and_no_entry_is_a_call_error(self) -> None:
         # Such a page names no cursor to ask again from: the workspace's own error, never an
@@ -620,7 +896,7 @@ class GlobTests(unittest.TestCase):
     def tree(self) -> FakeSession:
         s = FakeSession()
         for p in ("a.py", "b.py", ".env.py", "my file1.txt", "my", "src/x/a.ts", "src/x/y/b.ts", "src/lib.py",
-                  ws.STATE_DIR + "/cmd", ws.STATE_DIR + "/x.py"):
+                  ws.STATE_DIR + "/cmd", ws.STATE_DIR + "/x.py", ws.STATE_DIR + ".x.py"):
             s.mem.put(p)
         s.mem.link("link.py", "/etc/passwd")
         return s
@@ -693,7 +969,7 @@ class GrepTests(unittest.TestCase):
     def test_grep_is_one_program_with_an_argument_list(self) -> None:
         s = FakeSession()
         w = Workspace(s)
-        s.replies.append(result(stdout=b"./a.py:1:import os\n./.plimsoll-shell/cmd:1:import os\n"))
+        s.replies.append(result(stdout=b"./a.py:1:import os\n./.plimsoll-shell/cmd:1:import os\n./.plimsoll-shell.run:1:import os\n"))
         self.assertEqual(w.grep("import"), "a.py:1:import os")
         self.assertEqual(s.last[1], [ws._RUN_STEP])
         self.assertEqual(run_argv(s.last[0]), ["grep", "-rnHE", "-e", "import", "--", "."])
@@ -739,8 +1015,9 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(Workspace(s).persist(), archive)
         [argv] = s.ran  # type: ignore[attr-defined]
         name = argv[2]
-        self.assertTrue(name.startswith(ws.STATE_DIR + "/persist-") and name.endswith(".tar"), name)
-        self.assertEqual(argv, ["tar", "-cf", name, "--exclude=./.plimsoll-shell", "--exclude=./.plimsoll-shell/*", "-C", ".", "."])
+        self.assertTrue(name.startswith(ws.STATE_DIR + ".persist-") and name.endswith(".tar"), name)
+        self.assertEqual(argv, ["tar", "-cf", name, "--exclude=./.plimsoll-shell", "--exclude=./.plimsoll-shell/*",
+                                "--exclude=./.plimsoll-shell.*", "-C", ".", "."])
         reads = [o for o in s.ops if isinstance(o, fs.FilesRead)]
         self.assertEqual([(o.path, o.offset) for o in reads], [(name.encode(), 0), (name.encode(), MAX)])
         self.assertEqual(s.ops[-1], fs.FilesRemove(name.encode(), scope="work"))
@@ -762,11 +1039,16 @@ class TreeTests(unittest.TestCase):
         data = b"T" * (ws.MAX_WRITE_BYTES + 1)
         Workspace(s).hydrate(data)
         writes = [o for o in s.ops if isinstance(o, fs.FilesWrite)]
-        name = writes[0].path.decode()
-        self.assertTrue(name.startswith(ws.STATE_DIR + "/hydrate-"), name)
-        self.assertEqual([w.mode for w in writes], ["create_only", "append"])
-        self.assertEqual(s.ran, [["tar", "-xf", name, "-C", "."]])  # type: ignore[attr-defined]
-        self.assertEqual(s.ops[-1], fs.FilesRemove(name.encode(), scope="work"))
+        names = [w.path.decode() for w in writes]
+        base = names[0][: -len(".0")]
+        self.assertTrue(base.startswith(ws.STATE_DIR + ".hydrate-"), base)
+        # Each piece a file of its own, made where nothing was: never appended to, so a link
+        # left at a piece's name is refused, not written through (finding release-139).
+        self.assertEqual(names, [base + ".0", base + ".1"])
+        self.assertEqual([(w.mode, len(w.content)) for w in writes], [("create_only", ws.MAX_WRITE_BYTES), ("create_only", 1)])
+        self.assertEqual(s.ran, [["sh", "-c", ws._HYDRATE, "sh", *names]])  # type: ignore[attr-defined]
+        self.assertEqual(s.ops[-2:], [fs.FilesRemove(n.encode(), scope="work") for n in names])
+        self.assertTrue(ws._HYDRATE.endswith('cat -- "$@" | tar -xf - -C .'))
         with self.assertRaises(TypeError):
             Workspace(s).hydrate("TAR")  # type: ignore[arg-type]
         s = self.tar_session(exit_code=2)
@@ -871,7 +1153,6 @@ class NoProjectCallTests(unittest.TestCase):
             list(w.read_pieces("big"))
             w.read_head("big", MAX + 1)
             w.write("y.txt", "text")
-            w.write("z.bin", b"z" * (ws.MAX_WRITE_BYTES + 1))
             w.edit("x.txt", "a", "c")
             w.glob("*.txt")
             w.glob("**/*.bin")
@@ -946,6 +1227,110 @@ class ShellStepTests(unittest.TestCase):
         self.assertEqual(out.cwd, self.root + "/a")
 
 
+class _HelperSession:
+    """What a Workspace's file methods ask of a session, with no daemon: each file call carried
+    out by plimsoll's real helper, the committed build, over a folder on this machine
+    (tests/_local_helper.py). ``before`` is called with each operation first."""
+
+    file_scopes = ("work", "sandbox")
+
+    def __init__(self, root: str) -> None:
+        self.work_dir = root
+        self.ops: List[fs.FilesOperation] = []
+        self.before: Optional[Callable[[fs.FilesOperation], None]] = None
+
+    def run_files(self, op: fs.FilesOperation, **kw: Any) -> fs.FilesResult:
+        if self.before is not None:
+            self.before(op)
+        self.ops.append(op)
+        return _local_helper.run_files(self.work_dir, op)
+
+    def run_project(self, *a: Any, **kw: Any) -> ProjectResult:
+        raise AssertionError("a file method sent a project call")
+
+
+@unittest.skipIf(_local_helper.unavailable(), _local_helper.unavailable())
+class BigWriteOnTheRealHelperTests(unittest.TestCase):
+    """A write past 4 MiB (finding release-143) carried out by the real helper's join on a
+    real tree: what the fake tree cannot show (permission bits, a link on disk, a file
+    rewritten in place)."""
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self._dir.name)
+        self.s = _HelperSession(self.root)
+        self.w = Workspace(self.s)
+        self.data = bytes(i % 233 for i in range(2 * ws.MAX_WRITE_BYTES + 11))
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def path(self, name: str) -> str:
+        return os.path.join(self.root, name)
+
+    def put(self, name: str, content: bytes, mode: int = 0o644) -> None:
+        with open(self.path(name), "wb") as f:
+            f.write(content)
+        os.chmod(self.path(name), mode)
+
+    def get(self, name: str) -> bytes:
+        with open(self.path(name), "rb") as f:
+            return f.read()
+
+    def left(self) -> List[str]:
+        return sorted(n for n in os.listdir(self.root) if n.startswith(".plimsoll"))
+
+    def pieces(self) -> List[str]:
+        return sorted((n for n in os.listdir(self.root) if ".write-" in n), key=lambda n: int(n.rsplit(".", 1)[1]))
+
+    def test_the_pieces_are_joined_in_order_removed_and_the_bits_kept(self) -> None:
+        self.put("tool.sh", b"old", 0o750)
+        self.w.write("tool.sh", self.data)
+        self.assertEqual(self.get("tool.sh"), self.data)
+        self.assertEqual(os.stat(self.path("tool.sh")).st_mode & 0o7777, 0o750)
+        self.assertEqual(self.left(), [])
+        self.w.write("deep/er/new.bin", self.data)
+        self.assertEqual(self.get("deep/er/new.bin"), self.data)
+        self.assertEqual(self.left(), [])
+
+    def test_a_piece_made_a_link_or_rewritten_before_the_join_is_refused(self) -> None:
+        self.put("kept.bin", b"old")
+        self.put("victim", b"the guest's words")
+
+        def swap(op: fs.FilesOperation) -> None:
+            if isinstance(op, fs.FilesJoin):
+                last = self.path(self.pieces()[-1])
+                os.unlink(last)
+                os.symlink("victim", last)
+
+        def rewrite(op: fs.FilesOperation) -> None:
+            if isinstance(op, fs.FilesJoin):
+                with open(self.path(self.pieces()[0]), "r+b") as f:
+                    f.write(b"the guest's")
+
+        for before in (swap, rewrite):
+            self.s.before = before
+            with self.subTest(before.__name__):
+                with self.assertRaises(WorkspaceChangedError):
+                    self.w.write("kept.bin", self.data)
+                self.assertEqual(self.get("kept.bin"), b"old")
+                self.assertEqual(self.get("victim"), b"the guest's words")
+                self.assertEqual(self.left(), [])
+
+    def test_a_link_at_the_name_is_replaced_and_a_file_the_guest_may_not_write_refused(self) -> None:
+        self.put("victim", b"keep", 0o600)
+        os.symlink("victim", self.path("big"))
+        self.w.write("big", self.data)
+        self.assertFalse(os.path.islink(self.path("big")))
+        self.assertEqual(self.get("big"), self.data)
+        self.assertEqual((self.get("victim"), os.stat(self.path("victim")).st_mode & 0o7777), (b"keep", 0o600))
+        self.put("ro.bin", b"old", 0o444)
+        with self.assertRaises(PermissionError):
+            self.w.write("ro.bin", self.data)
+        self.assertEqual(self.get("ro.bin"), b"old")
+        self.assertEqual(self.left(), [])
+
+
 class RunTests(unittest.TestCase):
     def test_argv_env_and_stdin_travel_as_files_and_the_step_is_fixed(self) -> None:
         s = FakeSession()
@@ -954,9 +1339,10 @@ class RunTests(unittest.TestCase):
         out = Workspace(s).run(argv, env={"GREETING": "hi 'there'\n", "PATH": "/bin"}, stdin=b"\x00\xffin")
         files, steps, artifacts, timeout = s.last
         self.assertEqual(steps, [ws._RUN_STEP])
-        self.assertEqual(set(files), {ws.STATE_DIR + "/run", ws.STATE_DIR + "/in.b64"})
-        self.assertEqual(base64.b64decode(files[ws.STATE_DIR + "/in.b64"]), b"\x00\xffin")
-        words = shlex.split(files[ws.STATE_DIR + "/run"], posix=True)
+        # Beside the state folder, never in it (finding release-139), stdin written first.
+        self.assertEqual(list(files), [".plimsoll-shell.in.b64", ".plimsoll-shell.run"])
+        self.assertEqual(base64.b64decode(files[ws._IN_B64]), b"\x00\xffin")
+        words = shlex.split(files[ws._RUN], posix=True)
         self.assertEqual(words, ["export", "GREETING=hi 'there'\n", "export", "PATH=/bin", "exec", *argv])
         self.assertEqual(artifacts, [])
         self.assertEqual(timeout, 120.0)
@@ -967,16 +1353,20 @@ class RunTests(unittest.TestCase):
         w = Workspace(s)
         w.run(["cat"])
         files = s.last[0]
-        self.assertEqual(files[ws.STATE_DIR + "/in.b64"], "")
-        self.assertNotIn(ws.STATE_DIR + "/cmd", files)
-        self.assertNotIn(ws.STATE_DIR + "/env", ws._RUN_STEP)
-        self.assertNotIn(ws.STATE_DIR + "/cwd", ws._RUN_STEP)
-        self.assertIn('exec < "$__plimsoll_s/in"', ws._RUN_STEP)
+        self.assertEqual(files[ws._IN_B64], "")
+        self.assertNotIn(ws._CMD, files)
+        # The run step does not touch the state folder at all (finding release-139).
+        self.assertNotIn(ws.STATE_DIR + "/", ws._RUN_STEP)
+        self.assertIn("exec < .plimsoll-shell.in;", ws._RUN_STEP)
         # The script (the environment's values) and the stdin copy are gone before the
         # program starts, so nothing a later call runs can read them.
-        self.assertLess(ws._RUN_STEP.index("rm -f"), ws._RUN_STEP.index('eval "$__plimsoll_r"'))
-        for name in ("in", "in.b64", "run"):
-            self.assertIn(f'"$__plimsoll_s/{name}"', ws._RUN_STEP.split("rm -f", 1)[1])
+        gone = ws._RUN_STEP.index("rm -f .plimsoll-shell.in .plimsoll-shell.in.b64 .plimsoll-shell.run; eval")
+        self.assertLess(gone, ws._RUN_STEP.index('eval "$__plimsoll_r"'))
+        # A step that stops before the program removes them too.
+        self.assertEqual(ws._RUN_STEP.count("rm -f .plimsoll-shell.in .plimsoll-shell.in.b64 .plimsoll-shell.run; exit 125"), 2)
+        # The stdin copy is written at a name nothing holds, never through what code in the
+        # sandbox left there (finding release-138): removed first, then made with noclobber.
+        self.assertTrue(ws._RUN_STEP.startswith("rm -f .plimsoll-shell.in; (set -C; base64 -d .plimsoll-shell.in.b64 > .plimsoll-shell.in)"))
 
     def test_a_timeout_is_an_outcome(self) -> None:
         s = FakeSession()
@@ -1011,9 +1401,10 @@ class RunTests(unittest.TestCase):
         w.read("a", cancel=handle)  # type: ignore[arg-type]
         w.write("a", "text", cancel=handle)  # type: ignore[arg-type]
         w.write("/tmp/b", b"x" * (ws.MAX_WRITE_BYTES + 1), cancel=handle)  # type: ignore[arg-type]
-        self.assertEqual([k.get("cancel") for k in s.kwargs], [handle])
-        # read, write, and the two pieces of the bytes
-        self.assertEqual([k.get("cancel") for k in s.file_kwargs], [handle] * 4)
+        self.assertEqual([k.get("cancel") for k in s.kwargs], [handle])  # the run
+        # read, write, and for the bytes: stat, the folder, two pieces, the join
+        self.assertEqual([k.get("cancel") for k in s.file_kwargs], [handle] * 7)
+        self.assertIsInstance(s.ops[-1], fs.FilesJoin)
         Workspace(s).exec("true")
         self.assertIsNone(s.kwargs[-1].get("cancel"))
 
@@ -1048,7 +1439,7 @@ class UnconfinedTests(unittest.TestCase):
         self.assertEqual(w.read("out/y.txt"), b"text")  # links are followed: the sandbox is the boundary
         self.assertEqual(w.glob("*.txt"), ["rel.txt"])
         self.assertEqual((s.ops[-1].path, s.ops[-1].scope), (b"/work", "sandbox"))
-        for bad in ("/", "//", ROOT + "/" + ws.STATE_DIR + "/run", ws.STATE_DIR + "/cmd", "../x", "/tmp/a\nb", "/tmp/a\\b", ""):
+        for bad in ("/", "//", ROOT + "/" + ws.STATE_DIR + "/run", ws.STATE_DIR + "/cmd", ROOT + "/" + ws._RUN, "../x", "/tmp/a\nb", "/tmp/a\\b", ""):
             with self.assertRaises(WorkspacePathError, msg=bad):
                 w.write(bad, b"x")
         self.assertEqual(s.calls, [])
@@ -1190,7 +1581,7 @@ class InvariantTests(unittest.TestCase):
         self.assertFalse(hasattr(Workspace, "_put_bytes"))
         with open(ws.__file__, encoding="utf-8") as f:
             text = f.read()
-        for word in ("head -c", "tail -c", "base64 -d \"$__plimsoll_s/in.b64\" >>", "wc -c", "find .", '"-c", "wc"'):
+        for word in ("head -c", "tail -c", "base64 -d .plimsoll-shell.in.b64 >>", "wc -c", "find .", '"-c", "wc"'):
             self.assertNotIn(word, text)
 
     def test_every_step_sent_is_a_fixed_script(self) -> None:

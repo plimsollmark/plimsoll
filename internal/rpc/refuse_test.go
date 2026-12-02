@@ -1,12 +1,14 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +33,7 @@ func wantNotDispatched(t *testing.T, name string, err error, want plimsollv1.Not
 // Every refusal the handler raises before dispatch carries the detail with the
 // reason a caller acts on, and none of them reached the provider.
 func TestHandlerRefusalsCarryNotDispatched(t *testing.T) {
-	t.Setenv("HUE_TOKEN", "tok-xyz")
+	t.Setenv("HUE_TOKEN", "tok-xyz-1")
 	path := filepath.Join(t.TempDir(), "grants.json")
 	if err := os.WriteFile(path, []byte(`{"profiles":{"hue":{"base_url":"https://hue.internal","allow":["GET /v1/lights"],"allowed_callers":["mcp-a"],"token":{"type":"static","env":"HUE_TOKEN"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -333,5 +335,70 @@ func TestAnUnstatedCapacityRefusalForTheCallersDeadlineIsNotTheProviders(t *test
 	err := mapSandboxErr(sandbox.NotDispatched(sandbox.RefusalCapacity, errors.New("the provider's quota is spent")))
 	if got := wireenum.CapacityLimitFromWire(wireLimit(err)); got != sandbox.CapacityProvider {
 		t.Errorf("a provider's own refusal states %v, want provider", got)
+	}
+}
+
+// secretMinter fails as a minter of an operator's own can: its error holds what its
+// token service said and a secret it sent there.
+type secretMinter struct{ secret string }
+
+func (m secretMinter) Mint(context.Context, sandbox.MintScope) (sandbox.MintedToken, error) {
+	return sandbox.MintedToken{}, fmt.Errorf("the token service says: 401 for client secret %s", m.secret)
+}
+
+// mintFailingWasm is the in-process provider with the minter of each run's grant
+// replaced: the minters the daemon builds put no secret in an error, an embedder's may.
+type mintFailingWasm struct {
+	*sandbox.WasmSandbox
+	minter sandbox.TokenMinter
+}
+
+func (p mintFailingWasm) RunJavaScript(ctx context.Context, req sandbox.Request) (sandbox.Result, error) {
+	if req.Grant != nil {
+		req.Grant.Minter = p.minter
+	}
+	return p.WasmSandbox.RunJavaScript(ctx, req)
+}
+
+// A run whose credential could not be minted is refused before dispatch, reason
+// permission, and nothing the minter said goes further: not to the caller, who is told an
+// internal error and its ID, and not into the daemon's log, whose lines for the failed
+// run say where the credential would have gone and that it could not be minted, in the
+// broker's words. Until 2026-12-02 the log's lines held the minter's error whole. This
+// test is not parallel: it reads the default logger.
+func TestAFailedFirstMintTellsNeitherTheCallerNorTheLogWhatTheMinterSaid(t *testing.T) {
+	const secret = "SECRET-client-key-0123456789"
+	t.Setenv("HUE_TOKEN", "tok-xyz-12345")
+	path := filepath.Join(t.TempDir(), "grants.json")
+	if err := os.WriteFile(path, []byte(`{"profiles":{"hue":{"base_url":"https://hue.internal","allow":["GET /v1/lights"],"allowed_callers":["mcp-a"],"token":{"type":"static","env":"HUE_TOKEN"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := grants.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	svc := NewSandboxService(mintFailingWasm{WasmSandbox: sandbox.DefaultWasm(), minter: secretMinter{secret}})
+	svc.Grants = reg
+	svc.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+
+	_, err = svc.Run(authenticatedContext("mcp-a"), jsGrantReq("1", "hue"))
+	wantNotDispatched(t, "a run whose first mint failed", err, plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_PERMISSION)
+	told, log := fmt.Sprintf("%v %+v", err, err), logged.String()
+	for _, want := range []string{"code run failed", "bearer placement", "could not be minted"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log does not hold %q:\n%s", want, log)
+		}
+	}
+	for _, never := range []string{secret, "token service", "client secret"} {
+		if strings.Contains(told, never) {
+			t.Errorf("the caller is told %q, which the minter said: %s", never, told)
+		}
+		if strings.Contains(log, never) {
+			t.Errorf("the log holds %q, which the minter said:\n%s", never, log)
+		}
 	}
 }

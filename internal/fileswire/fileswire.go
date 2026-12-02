@@ -36,6 +36,9 @@ func Call(p *plimsollv1.FilesRun) sandbox.FilesCall {
 	case *plimsollv1.FilesRun_Rename:
 		r := op.Rename
 		c.Op, c.Path, c.To, c.Replace = sandbox.FilesRename, r.GetFromPath(), r.GetToPath(), r.GetReplace()
+	case *plimsollv1.FilesRun_Join:
+		j := op.Join
+		c.Op, c.Path, c.Paths, c.Mode, c.Parents, c.Sha256 = sandbox.FilesJoin, j.GetPath(), j.GetPieces(), sandbox.FilesWriteMode(j.GetMode()), j.GetMakeParents(), j.GetSha256()
 	}
 	return c
 }
@@ -64,6 +67,9 @@ func Run(c sandbox.FilesCall) *plimsollv1.FilesRun {
 		p.Op = &plimsollv1.FilesRun_Remove{Remove: &plimsollv1.FilesRemove{Path: c.Path, Dir: c.Dir}}
 	case sandbox.FilesRename:
 		p.Op = &plimsollv1.FilesRun_Rename{Rename: &plimsollv1.FilesRename{FromPath: c.Path, ToPath: c.To, Replace: c.Replace}}
+	case sandbox.FilesJoin:
+		p.Op = &plimsollv1.FilesRun_Join{Join: &plimsollv1.FilesJoin{Path: c.Path, Pieces: c.Paths,
+			Mode: plimsollv1.FilesWriteMode(c.Mode), MakeParents: c.Parents, Sha256: c.Sha256}}
 	default:
 		return nil
 	}
@@ -108,6 +114,8 @@ func Result(res sandbox.FilesResult) *plimsollv1.FilesResult {
 		out.Answer = &plimsollv1.FilesResult_Remove{Remove: &plimsollv1.FilesDone{}}
 	case sandbox.FilesRename:
 		out.Answer = &plimsollv1.FilesResult_Rename{Rename: &plimsollv1.FilesDone{}}
+	case sandbox.FilesJoin:
+		out.Answer = &plimsollv1.FilesResult_Join{Join: &plimsollv1.FilesWriteAnswer{Written: res.Written}}
 	}
 	return out
 }
@@ -140,6 +148,8 @@ func Answer(f *plimsollv1.FilesResult) (sandbox.ProjectOutcome, sandbox.FilesAns
 		a.Op = sandbox.FilesRemove
 	case *plimsollv1.FilesResult_Rename:
 		a.Op = sandbox.FilesRename
+	case *plimsollv1.FilesResult_Join:
+		a.Op, a.Written = sandbox.FilesJoin, ans.Join.GetWritten()
 	}
 	return wireenum.OutcomeFromWire(f.GetOutcome()), a
 }

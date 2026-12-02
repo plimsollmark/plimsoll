@@ -419,11 +419,10 @@ func guestGuardCheckFailed(goarch string, code int, stdout string) error {
 // does (same directory shape, same 0666 mode for the guest uid) and answers
 // each connection's first line with "pong". The returned function stops it.
 func startSmokeSocket() (path string, closeFn func(), err error) {
-	dir, err := os.MkdirTemp("", "crsbx-smoke-sock")
+	dir, path, err := makeHostSocketDir(smokeSocketDir)
 	if err != nil {
 		return "", nil, err
 	}
-	path = filepath.Join(dir, "host-api.sock")
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		_ = os.RemoveAll(dir)

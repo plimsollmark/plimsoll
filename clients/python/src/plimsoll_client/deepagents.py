@@ -55,6 +55,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import base64
 import functools
 import inspect
+import posixpath
 import threading
 
 try:
@@ -72,6 +73,7 @@ try:
         WriteResult,
     )
     from deepagents.backends.sandbox import BaseSandbox
+    from langchain_core.runnables.config import var_child_runnable_config
 except ImportError as e:  # pragma: no cover
     raise ImportError("plimsoll_client.deepagents needs Deep Agents: pip install 'plimsoll-client[deepagents]'") from e
 try:
@@ -89,10 +91,10 @@ from . import _validate as v
 from ._lost_call import lost_call_message
 from ._transport import CancelHandle, in_thread
 from .checkpoint import CheckpointStore
-from .client import Client, Session
+from .client import _UNRESOLVED, Client, Session
 from .errors import InsufficientIsolationError, PlimsollError, UnsupportedError
 from .types import meets
-from .workspace import Workspace, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError
+from .workspace import STATE_DIR, Workspace, _is_state_name, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError
 from .workspace import close_quietly as _close_quietly
 
 __all__ = ["PlimsollSandbox"]
@@ -131,11 +133,11 @@ _FILE_ERRORS: Tuple[Tuple[str, str], ...] = (
     ("Read-only file system", "permission_denied"),
 )
 
-
-# Run as `sh -c SCRIPT sh PATH`: the path is an argument, never part of the script.
-_WHY_UNREADABLE = (
-    'if [ -d "$1" ]; then echo is_directory; elif [ ! -e "$1" ]; then echo file_not_found; '
-    'elif [ ! -r "$1" ]; then echo permission_denied; fi'
+# deepagents' error words for a folder ls could not list (its own ls script's words).
+_LS_ERRORS: Tuple[Tuple[type, str], ...] = (
+    (FileNotFoundError, "path_not_found"),
+    (NotADirectoryError, "not_a_directory"),
+    (PermissionError, "permission_denied"),
 )
 
 
@@ -177,10 +179,35 @@ class PlimsollSandbox(BaseSandbox):
     call says (the record says whether the daemon answered the call) and the lost call's
     output when its answer came back, each stream cut at ``max_output_chars``, as an
     ``execute`` output or the file tool's error, so the model reads it; then it resolves the
-    session (``Session.resolve_lost_call``), and the next tool call runs. A lost command or
-    file operation is so never sent again before the model has been told. Use :meth:`open`
-    to open a session for it, or :meth:`attach` to carry on with one another process opened;
-    :meth:`close` (or the context manager) closes the session.
+    session (``Session.resolve_lost_call``). The agent's other tool calls of that turn get
+    the same answer, and its next turn's run. What Deep Agents' middleware does outside a
+    tool call (``memory=`` and ``skills=`` read at a run's start, the summarization's files
+    around a model call) does not count: its ``ls`` and ``download_files`` are answered
+    through plimsoll's file calls alone, with no command run, and leave the session
+    recovering; a read that would run a command (``read``, ``grep`` and ``glob``, which
+    Deep Agents runs as ``python3`` scripts, and a command starts with the shell's saved
+    exports, a file code in the sandbox can write) is not run, and its result's error says
+    so; and its changes are refused the same way. Deep Agents' own middleware (``memory=``,
+    ``skills=``, the summarization's files) reads with ``ls`` and ``download_files`` only
+    (deepagents 0.7.38). The session itself sends only file calls that read meanwhile, so
+    plimsoll starts nothing of the code in the sandbox before the model is told (on E2B
+    and OpenShell a fixed shell line that sources nothing of that code's starts the file
+    helper, and OpenShell's makes the work folder again if it is gone). That is a rule
+    about what is sent, not a pause: a cell interpreter the session keeps can still change
+    files from a thread or a timer, and the rule is this client's, which the daemon does
+    not enforce. So within this process the agent's model never
+    sends a lost command or file operation again before that answer is in its messages.
+    What this does not cover: a process that ends after the answer and before the model
+    read it leaves a resolved session, so the next one's model is not told; another caller
+    of the same session in that time (the application's own code, or another adapter
+    given the session) has its calls sent, since the session is resolved when the tool
+    call's answer is given, not when the model reads it; a sub-agent's
+    tool call tells the sub-agent's model, not the main one's, and a sub-agent running in
+    the same turn as the call that was told is not told; and a graph that calls the
+    backend from a node of its own (not ``create_agent``'s) has that call answered as a
+    tool call is, like an application's own. Use :meth:`open` to open a session for it, or
+    :meth:`attach` to carry on with one another process opened; :meth:`close` (or the
+    context manager) closes the session.
     """
 
     def __init__(
@@ -207,6 +234,7 @@ class PlimsollSandbox(BaseSandbox):
         self._workspace = Workspace(session, timeout=timeout, max_timeout=max_timeout, confined=False)
         self._max_output_chars = max_output_chars
         self._lost_lock = threading.Lock()
+        self._told: Optional[Tuple[str, str]] = None  # the turn (LangGraph step) told of the lost call, and what it was told
         if getattr(session, "lost_call", None) is not None:
             # The session is recovering from a call whose answer was lost (Session.lost_call):
             # it sends nothing until it is resolved, which the agent's first tool call does
@@ -342,16 +370,28 @@ class PlimsollSandbox(BaseSandbox):
 
     # ---- a call lost before a takeover ----
 
-    def _recovering(self) -> Optional[str]:
-        """When the session is recovering from a call whose answer was lost, what the model is told in place of the
-        tool call that asked (nothing of it is sent), after which the session is resolved; else None. Once: of tool
-        calls made at the same moment, the first gets it and the others run."""
+    def _recovering(self, reads: str) -> Tuple[Optional[str], bool]:
+        """What answers the call in its place, with nothing of it sent, when the session is recovering from a call whose
+        answer was lost (else None), and whether it is sent with the session left recovering. A tool call's answer is
+        what the model is told, after which the session is resolved; every other tool call of the same turn gets it too
+        (they run at once). Outside a tool call (:func:`_graph_place`) a read the backend makes with file calls alone
+        (``reads`` "files") is sent unresolved; a read that would run a command (``reads`` "command") and a change are
+        refused, since a command sources the shell's saved exports, which code in the sandbox can write."""
+        if _UNRESOLVED.get() is self._session:
+            return None, False  # a call of a read already sent so
+        place, step = _graph_place()
         with self._lost_lock:
             lost = getattr(self._session, "lost_call", None)
             if lost is None:
-                return None
+                return (self._told[1], False) if self._told is not None and step and self._told[0] == step else (None, False)
+            if place == "outside":
+                if reads == "files":
+                    return None, True
+                return (_NOT_READ if reads == "command" else _OUTSIDE), False
             self._session.resolve_lost_call()
-        return lost_call_message(lost, self._max_output_chars)
+            msg = lost_call_message(lost, self._max_output_chars)
+            self._told = (step, msg)
+        return msg, False
 
     # ---- commands ----
 
@@ -389,6 +429,51 @@ class PlimsollSandbox(BaseSandbox):
         """:meth:`execute` in a worker thread. Cancelling the await cancels the call: a
         command not yet sent is never sent, and the connection of one in flight is cut."""
         return await in_thread(self._execute, command, timeout)
+
+    # ---- listing ----
+
+    def _ls_files(self, path: str, cancel: Optional[CancelHandle] = None) -> LsResult:
+        """deepagents' ls through plimsoll's file calls (``Workspace.list``), with no command run: what answers a
+        middleware's ls while the session is recovering. The same entries as deepagents' own script gives (the folder's
+        own, a link not followed), in the same order and with plimsoll's state directory left out (:meth:`_listed`)."""
+        try:
+            entries = list(self._workspace.list(path, cancel=cancel))
+        except WorkspacePathError as e:
+            return LsResult(entries=None, error=f"Path '{path}': {e}")
+        except TimeoutError:
+            raise  # an OSError: the call ran past its budget, never the folder's error
+        except (FileNotFoundError, NotADirectoryError, PermissionError) as e:
+            word = next(w for cls, w in _LS_ERRORS if isinstance(e, cls))
+            return LsResult(entries=None, error=f"Path '{path}': {word}")
+        return self._listed(LsResult(entries=[{"path": posixpath.join(path, e.path_text), "is_dir": e.type == "dir"} for e in entries]))
+
+    def _listed(self, result: LsResult) -> LsResult:
+        """An ls answer as this backend gives it, whichever way it was made: plimsoll's state directory left out (it
+        is refused as a path), the entries in the order of their bytes (deepagents' script gives the folder's own
+        order, os.scandir's), so an ls answers the same through the script and through file calls."""
+        if result.entries is None:
+            return result
+        root = self._workspace.root
+
+        def plimsolls(path: str) -> bool:  # the state folder, or a name of plimsoll's beside it
+            head, name = posixpath.split(posixpath.normpath(path))
+            return head == root and _is_state_name(name)
+
+        kept = [e for e in result.entries if not plimsolls(e["path"])]
+        return LsResult(entries=sorted(kept, key=lambda e: e["path"].encode("utf-8", "surrogateescape")), error=result.error)
+
+    def ls(self, path: str) -> LsResult:
+        """deepagents' ls (its python3 script, through :meth:`execute`); while the session is recovering from a lost
+        call and the ls is a middleware's (outside a tool call), through plimsoll's file calls instead. Either way
+        plimsoll's state directory is left out and the entries come in the order of their bytes (:meth:`_listed`)."""
+        if _UNRESOLVED.get() is self._session:
+            return self._ls_files(path)
+        return self._listed(super().ls(path))
+
+    async def als(self, path: str) -> LsResult:
+        if _UNRESOLVED.get() is self._session:
+            return await in_thread(self._ls_files, path)
+        return self._listed(await super().als(path))
 
     # ---- search ----
 
@@ -484,9 +569,11 @@ class PlimsollSandbox(BaseSandbox):
                 out.append(FileDownloadResponse(path=path, error=f"plimsoll: {path}: {e.strerror}"))
             except TimeoutError:
                 raise  # as an upload's: never a file's error
-            except FileNotFoundError as e:
-                out.append(FileDownloadResponse(path=path, error=self._why_unreadable(path, str(e), cancel)))
-            # A file call's error comes typed (the workspace's read names a folder and a permission).
+            # A file call's error comes typed (the workspace's read names a missing file, a folder and a
+            # permission), so no command is run to ask what the path is: a download stays file calls alone, which a
+            # session recovering from a lost call sends.
+            except FileNotFoundError:
+                out.append(FileDownloadResponse(path=path, error="file_not_found"))
             except IsADirectoryError:
                 out.append(FileDownloadResponse(path=path, error="is_directory"))
             except PermissionError:
@@ -498,14 +585,6 @@ class PlimsollSandbox(BaseSandbox):
             else:
                 out.append(FileDownloadResponse(path=path, content=content, error=None))
         return out
-
-    def _why_unreadable(self, path: str, message: str, cancel: Optional[CancelHandle]) -> str:
-        """deepagents' word for a path the sandbox could not read, from the path itself
-        (one call): BusyBox head says "I/O error" of a directory, so the message alone
-        cannot tell."""
-        r = self._workspace.run(["sh", "-c", _WHY_UNREADABLE, "sh", path], cancel=cancel)
-        word = r.stdout_text.strip()
-        return word if word in ("is_directory", "file_not_found", "permission_denied") else _file_error(message)
 
     def download_files(self, paths: List[str]) -> List[FileDownloadResponse]:
         """Reads each path whole (``Workspace.read_whole``: 8 MiB per call, one call's
@@ -529,7 +608,7 @@ class PlimsollSandbox(BaseSandbox):
 # Each public method a Deep Agents tool calls, and what it answers, in place of running, on a session recovering from
 # a lost call: the explanation as the method's own error field (or as an ``execute`` output with a failing exit code),
 # so the model reads it and the run goes on. BaseSandbox's file tools call ``execute`` themselves; the outermost
-# method that runs first resolves the session, so the calls it makes after that run as usual.
+# method answers first, so the calls it makes run only when it does.
 
 
 def _not_run(msg: str) -> ExecuteResponse:
@@ -551,25 +630,78 @@ _LOST_CALL_ANSWERS: Dict[str, Callable[[str, Tuple[Any, ...], Dict[str, Any]], A
 }
 
 
-def _answering_a_lost_call_first(fn: Callable[..., Any], answer: Callable[[str, Tuple[Any, ...], Dict[str, Any]], Any]) -> Callable[..., Any]:
+# The methods above that change nothing in the sandbox: "files" for those the backend makes with plimsoll's file calls
+# alone while the session is recovering (ls, then, lists through the daemon's file calls, not deepagents' python3
+# script), "command" for those that run a command in the sandbox (deepagents' own python3 scripts, through execute).
+_READS: Dict[str, str] = {"ls": "files", "download_files": "files", "read": "command", "grep": "command", "glob": "command"}
+
+# What answers a change asked for outside a tool call on a recovering session.
+_OUTSIDE = (
+    "plimsoll: this operation was not run. The sandbox was taken over across a call whose answer was lost, and it changes "
+    "nothing until a tool call has told the model of that call, or the application has read it (Session.lost_call) and "
+    "called Session.resolve_lost_call(); this operation is not part of a tool call"
+)
+
+# What answers, outside a tool call on a recovering session, a read that would run a command in the sandbox: a command
+# starts with the shell's saved exports, which code in the sandbox can write, so it could run what that code left there.
+_NOT_READ = (
+    "plimsoll: this read was not run. The sandbox was taken over across a call whose answer was lost, and until a tool "
+    "call has told the model of that call, or the application has read it (Session.lost_call) and called "
+    "Session.resolve_lost_call(), it answers only reads that run no command in it (ls and download_files); this one "
+    "runs a command, and is not part of a tool call"
+)
+
+# The ends of the names langchain's create_agent gives the nodes of its graph that run no tool (beside "model", which
+# makes the model call): {middleware}.before_agent and the rest.
+_OUTSIDE_NODES = (".before_agent", ".before_model", ".after_model", ".after_agent")
+
+
+def _graph_place() -> Tuple[str, str]:
+    """Where in an agent's graph this call is made, as LangGraph's config of the running node says: "outside" for
+    create_agent's nodes that run no tool, "" for any other (its tools, a graph's own node, no graph at all). Beside it,
+    for a call in its tools, the checkpoint the graph's step started from (each step has one, with a checkpointer or
+    without), the same for every tool call of one turn and no other; "" elsewhere."""
+    config = var_child_runnable_config.get() or {}
+    node = (config.get("metadata") or {}).get("langgraph_node")
+    if not isinstance(node, str):
+        return "", ""
+    if node == "model" or node.endswith(_OUTSIDE_NODES):
+        return "outside", ""
+    started = (config.get("configurable") or {}).get("checkpoint_map")
+    return "", repr(sorted(started.items())) if node == "tools" and isinstance(started, dict) else ""
+
+
+def _answering_a_lost_call_first(
+    fn: Callable[..., Any], answer: Callable[[str, Tuple[Any, ...], Dict[str, Any]], Any], reads: str
+) -> Callable[..., Any]:
     if inspect.iscoroutinefunction(fn):
 
         @functools.wraps(fn)
         async def guarded_async(self: PlimsollSandbox, *a: Any, **k: Any) -> Any:
-            msg = self._recovering()
-            return answer(msg, a, k) if msg is not None else await fn(self, *a, **k)
+            msg, unresolved = self._recovering(reads)
+            if msg is not None:
+                return answer(msg, a, k)
+            if not unresolved:
+                return await fn(self, *a, **k)
+            with self._session._sending_unresolved():
+                return await fn(self, *a, **k)
 
         return guarded_async
 
     @functools.wraps(fn)
     def guarded(self: PlimsollSandbox, *a: Any, **k: Any) -> Any:
-        msg = self._recovering()
-        return answer(msg, a, k) if msg is not None else fn(self, *a, **k)
+        msg, unresolved = self._recovering(reads)
+        if msg is not None:
+            return answer(msg, a, k)
+        if not unresolved:
+            return fn(self, *a, **k)
+        with self._session._sending_unresolved():
+            return fn(self, *a, **k)
 
     return guarded
 
 
 for _name, _answer in _LOST_CALL_ANSWERS.items():
     for _method in (_name, "a" + _name):
-        setattr(PlimsollSandbox, _method, _answering_a_lost_call_first(getattr(PlimsollSandbox, _method), _answer))
+        setattr(PlimsollSandbox, _method, _answering_a_lost_call_first(getattr(PlimsollSandbox, _method), _answer, _READS.get(_name, "")))
 del _name, _answer, _method

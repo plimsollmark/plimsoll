@@ -87,7 +87,7 @@ type dockerHostFiles struct {
 // dockerProcessFiles makes dockerHostFiles once. A failure fails every docker command
 // (dockerCommand), so no container can start without its resolv.conf.
 var dockerProcessFiles = sync.OnceValues(func() (dockerHostFiles, error) {
-	dir, err := os.MkdirTemp("", "plimsoll-docker-config-")
+	dir, alive, err := makeHostSocketDir(processFilesDir)
 	if err != nil {
 		return dockerHostFiles{}, err
 	}
@@ -118,7 +118,7 @@ var dockerProcessFiles = sync.OnceValues(func() (dockerHostFiles, error) {
 	if err := writeGuestResolvConf(f.resolvConf); err != nil {
 		return fail("guest resolv.conf", err)
 	}
-	l, err := net.Listen("unix", filepath.Join(dir, dockerAliveSocket))
+	l, err := net.Listen("unix", alive)
 	if err != nil {
 		return fail("liveness socket", err)
 	}

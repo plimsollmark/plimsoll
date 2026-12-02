@@ -892,7 +892,10 @@ export class PlimsollClient {
    *
    * A session attached across a lost call, or from a checkpoint saved while recovering, is
    * recovering: session.lostCall says what it knows of the lost call, and every call is
-   * refused before it is sent (RecoveringError) until session.resolveLostCall().
+   * refused before it is sent (RecoveringError) until session.resolveLostCall(). From a
+   * checkpoint saved while recovering, across a later lost call (one sent while recovering),
+   * the session still recovers from the call the checkpoint names, and the later call's
+   * record, checked as above, is session.lostWhileRecovering.
    */
   async attachSession(cp: SessionCheckpoint, opts: { traceId?: string; signal?: AbortSignal; lostRequestSha256?: string } = {}): Promise<Session> {
     const problem = checkpointProblem(cp);
@@ -924,6 +927,7 @@ export class PlimsollClient {
     let problem: string | undefined;
     let recovering: LostCall | undefined = cp.recoveringRequestSha256 ? { requestSha256: cp.recoveringRequestSha256 } : undefined;
     let lostCall: RunRecord | undefined;
+    let lostWhileRecovering: RunRecord | undefined;
     if (m.lostAnswer !== undefined && m.lostAnswer !== null && !m.lostRecord) {
       problem = "carries a lost call's answer without the lost call's record";
     } else if (m.lostRecord) {
@@ -931,11 +935,21 @@ export class PlimsollClient {
       if ("problem" in checked) problem = checked.problem;
       else {
         lostCall = checked.record;
-        recovering = { requestSha256: lostCall.requestSha256, record: lostCall };
+        let answer: LostCall["answer"];
         if (m.lostAnswer !== undefined && m.lostAnswer !== null) {
-          const answer = checkLostAnswer(m.lostAnswer, lostCall);
-          if ("problem" in answer) problem = `carries a lost call's answer that does not check against its record (${answer.problem})`;
-          else recovering.answer = lostAnswerResult(m.lostAnswer, lostCall, answer.kind);
+          const kind = checkLostAnswer(m.lostAnswer, lostCall);
+          if ("problem" in kind) problem = `carries a lost call's answer that does not check against its record (${kind.problem})`;
+          else answer = lostAnswerResult(m.lostAnswer, lostCall, kind.kind);
+        }
+        if (recovering !== undefined) {
+          // The checkpoint was saved while recovering, so the call lost since was sent while
+          // recovering: the session still recovers from the call the checkpoint names, which
+          // may have changed files, and keeps the later one's record (release-135, as the
+          // Python client and docs/sessions.md do).
+          lostWhileRecovering = lostCall;
+        } else {
+          recovering = { requestSha256: lostCall.requestSha256, record: lostCall };
+          if (answer !== undefined) recovering.answer = answer;
         }
       }
     }
@@ -963,7 +977,7 @@ export class PlimsollClient {
     if (problem || !info) throw new PlimsollError("data_loss", `plimsoll: the daemon's answer to the attach ${problem}; the session was left as it is`);
     const rule = cp.openRule && info.softwareRule ? { mode: info.softwareRule.mode, identities: [...info.softwareRule.identities] } : undefined;
     const floor = cp.openFloor === "" ? undefined : (cp.openFloor as Exclude<Isolation, "none">);
-    return new Session(this, info, rule, floor, { generation: cp.generation + 1n, calls, last, recovering });
+    return new Session(this, info, rule, floor, { generation: cp.generation + 1n, calls, last, recovering, lostWhileRecovering });
   }
 
   /** @internal */
@@ -1138,6 +1152,9 @@ export class Session {
   // before anything is sent, until resolveLostCall(). And the request digest of the call
   // after which this session stopped with no answer it could check.
   #recovering: LostCall | undefined;
+  // The record of a call sent while the session was recovering and lost before this session
+  // was attached (lostWhileRecovering).
+  #lostWhileRecovering: RunRecord | undefined;
   #lostRequest = "";
   #queue: Promise<unknown> = Promise.resolve();
   #closing: Promise<SessionSummary> | undefined;
@@ -1148,7 +1165,7 @@ export class Session {
     m: WireOpenSessionResponse,
     rule: WireSoftwareRule | undefined,
     floor?: Exclude<Isolation, "none">,
-    attached?: { generation: bigint; calls: bigint; last: string; recovering: LostCall | undefined },
+    attached?: { generation: bigint; calls: bigint; last: string; recovering: LostCall | undefined; lostWhileRecovering?: RunRecord },
   ) {
     this.#client = client;
     this.#id = m.sessionId ?? "";
@@ -1160,6 +1177,7 @@ export class Session {
       this.#calls = attached.calls;
       this.#last = attached.last;
       this.#recovering = attached.recovering;
+      this.#lostWhileRecovering = attached.lostWhileRecovering;
     }
     this.#rule = rule;
     this.#floor = floor;
@@ -1203,6 +1221,21 @@ export class Session {
   get lostCall(): LostCall | undefined {
     const lc = this.#recovering;
     return lc === undefined ? undefined : { ...lc };
+  }
+
+  /**
+   * The record of a call sent while the session was recovering whose answer was lost too,
+   * as the attach that took the session over across it returned it and this client checked
+   * it, or undefined (Go: Session.LostWhileRecovering). A worker that sent calls while
+   * recovering (the Python client's framework adapters send reads so) can leave such a call
+   * after the checkpoint it saved; the session attached from that checkpoint still recovers
+   * from the call the checkpoint names (lostCall), which may have changed files, and the
+   * later call's record is kept here, so neither is forgotten. The session's chain follows
+   * it. Resolving the lost call does not clear it.
+   */
+  get lostWhileRecovering(): RunRecord | undefined {
+    const r = this.#lostWhileRecovering;
+    return r === undefined ? undefined : { ...r };
   }
 
   /**
@@ -1350,6 +1383,21 @@ export class Session {
   /** rename: fromPath to toPath, replacing a file there only with replace. */
   rename(fromPath: FilesPath, toPath: FilesPath, opts: RunOptions & { scope?: "work" | "sandbox"; replace?: boolean } = {}): Promise<FilesResult> {
     return this.runFiles({ op: "rename", fromPath, toPath, replace: opts.replace, scope: opts.scope }, opts);
+  }
+
+  /**
+   * join: one file at path made of pieces (files that create_only writes made, in order),
+   * which are then removed; how a write past 4 MiB ends. sha256 is the 32 bytes of the
+   * SHA-256 of the whole content: pieces that do not hold it are refused ("changed") and
+   * nothing is published.
+   */
+  joinFiles(
+    path: FilesPath,
+    pieces: FilesPath[],
+    sha256: Uint8Array,
+    opts: RunOptions & { scope?: "work" | "sandbox"; mode?: "replace" | "create_only"; makeParents?: boolean } = {},
+  ): Promise<FilesResult> {
+    return this.runFiles({ op: "join", path, pieces, sha256, mode: opts.mode, makeParents: opts.makeParents, scope: opts.scope }, opts);
   }
 
   // The call's options with the session's floor, unless the call asks for more.

@@ -115,7 +115,7 @@ var Daemons = []Daemon{
 	{"no-procedure", []string{"PLIMSOLL_NO_PROCEDURE_URL"},
 		"a daemon serving no procedure at all, behind the request ID echo", serveNoProcedure},
 	{"reattach", []string{"PLIMSOLL_REATTACH_URL", "PLIMSOLL_REATTACH_TOKEN"},
-		"the in-memory session provider behind the bearer token the second variable holds, for attach (open development mode refuses it): a SessionRun whose trace ID is drop-answer runs and its connection is cut before the answer; GET /test/calls answers {\"calls\": n}, the snippets and cells the provider ran; GET /test/checkpoint-vectors answers with the shared checkpoint vectors (reattach.go)", serveReattach},
+		"the in-memory session provider, its sessions taking file calls in an in-memory work folder, behind the bearer token the second variable holds, for attach (open development mode refuses it): a SessionRun whose trace ID is drop-answer runs and its connection is cut before the answer; GET /test/calls answers {\"calls\": n}, the snippets and cells the provider ran; GET /test/checkpoint-vectors answers with the shared checkpoint vectors (reattach.go)", serveReattach},
 	{"attach-liar", []string{"PLIMSOLL_ATTACH_LIAR_URL"},
 		"the reattach daemon, behind the same token, whose answer to an attach with trace ID forge-<name> is the honest one with one thing forged and the session left as it was (GET /test/forgeries lists the names; forge-none is the honest answer), and whose answer to an attach one call behind that names the lost call, with trace ID forge-lost-<name>, is the honest explained-gap answer with one thing forged (GET /test/lost-forgeries; forge-lost-none is honest); GET /test/closes?session=<fingerprint> answers {\"closes\": n}", serveAttachLiar},
 	{"files", []string{"PLIMSOLL_FILES_URL"},

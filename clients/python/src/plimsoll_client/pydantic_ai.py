@@ -1,6 +1,6 @@
 """PydanticAI: one plimsoll session as an agent run's workspace, plimsoll's shell tool over it, and the code tool.
 
-PydanticAI (``pydantic-ai-slim`` 2.70.0, read on 2026-11-18) gives an agent run a **workspace**: an object a
+PydanticAI (``pydantic-ai-slim`` 2.77.0, read on 2026-12-01) gives an agent run a **workspace**: an object a
 capability supplies (``get_workspace``) that every tool of the run reaches as ``ctx.workspace``, PydanticAI's own
 ``FileSystem`` file tools included. :class:`PlimsollWorkspace` is that capability, and
 :class:`PlimsollWorkspaceBackend` the workspace backend: one plimsoll session, opened on the run's first
@@ -43,17 +43,50 @@ What it is, and what it is not, stated here and in the docstrings:
   backend never opens a fresh session in place of the one a ref names. The ref is
   ``WorkspaceRef(provider="plimsoll", id="<daemon>/<fingerprint>")``: the daemon's name in this capability's
   configuration and the session's public fingerprint, never the session ID (a capability) or a URL.
+- **FileSystem opens the session at the start of a run.** PydanticAI's ``FileSystem`` (pydantic-ai-harness 0.77.0)
+  asks the workspace for its working directory before the run's first model request, to name it in the model's
+  instructions, so a run with it opens the session (or, with a ref and a checkpoint store, takes it over) whether or
+  not the model calls a tool. PydanticAI records the ref on the run's model responses only, so a run that fails or is
+  canceled before its first response leaves an open session that no message names, until its lifetime ends; an
+  application that wants to close it sooner passes its own ``workspace.backend()`` as the run's workspace and calls
+  ``workspace.destroy(backend.ref)``. ``FileSystem(defer_loading=True)`` does not ask.
 - **A call whose answer was lost.** With a checkpoint store, a call whose answer never reached its process leaves
   the store pending with that call, and the next process takes the session over across it; the takeover returns
   the lost call's record, which says whether the daemon answered the call (a result digest, which does not show
   that the command ran to its end) or the call ended without an answer (an unanswered code, which does not show that
   the command started: it may have done none, part or all of its work), and the call's answer when the daemon kept
-  it. The session is then recovering: plimsoll's client refuses every call until it is resolved. The model's next
-  tool call after the takeover, whichever it is (``plimsoll_shell`` or a file tool), is not run: the lost call's
-  record goes to the ``record_sink``, the model gets a failed tool result (PydanticAI's ``ToolFailed``) saying what
-  the record says, and the lost call's output when its answer came back, cut to ``max_output_chars``, and the backend
-  resolves the session; the run goes on, and the model's next call runs. So a lost command or file operation is
-  never sent again before the model has been told; the model may then send it again on purpose.
+  it. The session is then recovering, and no model has been told why. The model's next
+  tool call after the takeover, whichever it is (``plimsoll_shell`` or a file tool), is not run, and neither is any
+  other tool call that reaches the sandbox until a model has been told: the model gets a failed tool result
+  (PydanticAI's ``ToolFailed``) saying what the record says, and the lost call's output when its answer came back, cut
+  to ``max_output_chars``, and the run goes on. The session is resolved when the model has answered a request that
+  carried that message, and the tool calls it makes from then on run. So the model of the run that made the refused
+  call never sends a lost command or file operation again before it has been told; the model may then send it
+  again on purpose. The lost call's record goes to the ``record_sink`` before anything is sent.
+- **What reaches the workspace outside a tool call tells nobody.** PydanticAI's capabilities do (``FileSystem`` asks
+  for the working directory and ``RepoContext`` reads AGENTS.md at a run's start, ``ReportStaleFiles`` reads files
+  before a model request), and so does an application. While the model has not been told, such a read is answered and
+  leaves the session recovering, here and in the checkpoint store (the working directory is answered as the takeover
+  stated it, with nothing sent). It is answered through plimsoll's file calls alone, since a command could run what
+  code in the sandbox left for it, and the session itself refuses anything else then, so plimsoll starts nothing of
+  that code before the model is told (on E2B and OpenShell a fixed shell line that sources nothing of it starts the
+  file helper, and OpenShell's makes the work folder again if it is gone). That is a rule about what is sent, not a
+  pause: a cell interpreter the session keeps can still change files from a thread or a timer, and the rule is this
+  client's, which the daemon does not enforce. The answers are the ones the backend's commands give, but for three
+  cases: ``realpath`` of a path with a symbolic link on the way, which no file call can resolve, raises
+  :class:`PlimsollLostCallError` until the model has been told; ``stat`` of a link to a file the guest may not read
+  gives no size, which only a read could learn; and a path with a backslash or a control character other than a line
+  break is a ``ValueError``, as plimsoll's file calls refuse it. Plimsoll's own state directory is refused with
+  ``PermissionError`` by every operation (``exists`` and ``realpath`` included) at any time. A change is
+  refused with :class:`PlimsollLostCallError`, until the model has been told
+  or the application has read ``session.lost_call`` and called ``session.resolve_lost_call()``. An agent run needs this
+  capability among its own for its tool calls to be known as such: given a backend of it alone, its file tools read,
+  and their changes are refused, until the application resolves the session.
+- **What the telling does not cover.** A process that ends before a model answered leaves the session recovering, and
+  the next one's model is told; one that ends after that, and before the application kept the messages, leaves it
+  resolved, and a run continued from older messages is not told. A sub-agent with this capability that makes the first
+  tool call is the one told, not the agent that started it, and the session is resolved for both. A realtime session
+  (``Agent.realtime``) was never run here.
 - **Not for durable execution yet.** Under Temporal, DBOS or Prefect a workspace call may run again after its
   answer was lost, and every call rebuilds the backend in whichever worker runs it. The checkpoint store is what
   makes that safe (a lost call is either never run, or named, and no call is sent until the model was told of it),
@@ -63,7 +96,7 @@ What it is, and what it is not, stated here and in the docstrings:
   closes it (the contract leaves that to whoever holds the ref).
 - **A call that may have run is never reported as one that did not.** :func:`map_error` is the one mapping from
   plimsoll's errors to PydanticAI's. An error without plimsoll's not-dispatched mark raises
-  :class:`PlimsollOutcomeUnknownError`, a ``WorkspaceUnavailableError``, which no engine retries; the tool call
+  :class:`PlimsollOutcomeUnknownError`, a ``WorkspaceUnavailableError``, which no engine retries; a tool call
   refused for a lost call raises :class:`PlimsollLostCallError` (nothing of it was sent), a plain
   ``WorkspaceError``, which PydanticAI's file tools give the model as a failed tool result; a refusal that another
   try may pass raises :class:`PlimsollRetryableError`, a
@@ -71,8 +104,8 @@ What it is, and what it is not, stated here and in the docstrings:
   :class:`PlimsollWorkspaceGoneError`.
 - **Records are kept.** Every record the client checked goes to the capability's ``record_sink`` (by default a
   list on the session's backends, :attr:`PlimsollWorkspaceBackend.records`; :class:`JsonLinesRecordSink` writes a
-  file), the record of a call lost before a takeover included, once, before any call of the new worker's is sent
-  (a sink that fails is tried again on the next operation, and nothing is sent until it takes the record).
+  file), the record of a call lost before a takeover included, once, before any call of the new worker's is sent. A
+  sink that fails is offered the record again on the next operation, and nothing is sent until it takes it.
 
 :func:`plimsoll_code_tool` is plimsoll's stateless code tool (a fresh sandbox per call,
 :class:`~plimsoll_client.execution.CodeExecutor`) as a PydanticAI tool; it answers with the dict
@@ -86,6 +119,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import errno
 import json
 import logging
 import posixpath
@@ -94,6 +128,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from contextvars import ContextVar
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, TypeVar
 
@@ -103,17 +138,18 @@ try:
     from pydantic_ai import FunctionToolset, ModelRetry, RunContext, Tool, ToolReturn
     from pydantic_ai.capabilities import AbstractCapability
     from pydantic_ai.exceptions import ToolFailed, UserError
+    from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolReturnPart
     from pydantic_ai.workspaces import FileEntry, WorkspaceError, WorkspaceOutputLimitError, WorkspaceRef
     from pydantic_ai.workspaces import WorkspaceTimeoutError, WorkspaceUnavailableError
 except ImportError as e:  # pragma: no cover
     raise ImportError(
-        "plimsoll_client.pydantic_ai needs PydanticAI: pip install pydantic-ai-plimsoll (or pydantic-ai-slim==2.70.0)"
+        "plimsoll_client.pydantic_ai needs PydanticAI: pip install pydantic-ai-plimsoll (or pydantic-ai-slim==2.77.0)"
     ) from e
 
 from . import _code_tool as ct
 from . import _validate as v
 from ._langsmith import labels as _closed_set_labels
-from ._lost_call import lost_call_message
+from ._lost_call import TOLD_MARK, lost_call_message
 from ._transport import CancelHandle
 from .aio import AsyncClient
 from .checkpoint import CheckpointConflictError, CheckpointStore, CheckpointStoreError
@@ -130,7 +166,7 @@ from .errors import (
 )
 from .execution import CodeExecutor
 from .types import LostCall, ProjectResult, RunRecord, SessionSummary, meets
-from .workspace import MAX_WHOLE_BYTES, STATE_DIR, Workspace, WorkspaceCallError, WorkspacePathError, WorkspaceTooLargeError, _check_text
+from .workspace import MAX_WHOLE_BYTES, STATE_DIR, Workspace, WorkspaceCallError, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError, _check_text
 from .workspace import close_quietly as _close_quietly
 
 __all__ = [
@@ -187,14 +223,16 @@ class PlimsollOutcomeUnknownError(WorkspaceUnavailableError):
 
 
 class PlimsollLostCallError(ToolFailed, WorkspaceError):
-    """The operation was not run: it was the first after a takeover across a call whose answer was lost, and the
-    session was recovering (plimsoll's client refuses every call until the session is resolved). Its message is what
-    the model is told: what plimsoll's record of the lost call says (the record says whether the daemon answered the
-    call), and the lost call's output when its answer came back. The backend resolved the session before raising it,
-    so the next operation runs. PydanticAI's ``ToolFailed`` and a plain ``WorkspaceError`` (not
-    ``WorkspaceUnavailableError``): raised anywhere in a tool's body (a file tool reads the working directory before
-    its own error handling), PydanticAI gives it to the model as a failed tool result and the run goes on. ``lost`` is
-    the lost call (:class:`~plimsoll_client.types.LostCall`)."""
+    """The operation was not run: a takeover crossed a call whose answer was lost, and no model has been told of that
+    call yet. Raised inside a tool call for every operation (but asking for the working directory), with what the model
+    is told as its message: what plimsoll's record of the lost call says (the record says whether the daemon answered
+    the call), and the lost call's output when its answer came back. Raised outside a tool call for an operation that
+    can change something, saying that. The session stays recovering until a model has answered a request that carried
+    the message, or the application resolves it (``Session.resolve_lost_call``); operations run from then on.
+    PydanticAI's ``ToolFailed`` and a plain ``WorkspaceError`` (not ``WorkspaceUnavailableError``): raised anywhere in a
+    tool's body (a file tool reads the working directory before its own error handling), PydanticAI gives it to the
+    model as a failed tool result and the run goes on. ``lost`` is the lost call
+    (:class:`~plimsoll_client.types.LostCall`)."""
 
     def __init__(self, message: str, *, lost: Optional[LostCall] = None) -> None:
         super().__init__(message)
@@ -238,8 +276,8 @@ def map_error(e: BaseException) -> BaseException:
             )
         return PlimsollWorkspaceGoneError(f"plimsoll: the checkpoint store would not take the call ({e}); nothing was sent", reason="store")
     if isinstance(e, RecoveringError) and e.not_dispatched is not None:
-        # The backend resolves a recovering session before its first operation runs, so only a session handed to it
-        # recovering by another path reaches this.
+        # The backend never sends a change on a recovering session, so only a session handed to it recovering by
+        # another path reaches this.
         return PlimsollLostCallError(
             "plimsoll: this session is recovering from a call whose answer was lost, and the operation was not sent; "
             "read the lost call and resolve it (Session.resolve_lost_call) before sending another"
@@ -296,6 +334,28 @@ def map_error(e: BaseException) -> BaseException:
 
 # The pause between capacity retries; a test replaces it.
 _sleep = time.sleep
+
+
+# ---- the tool call an operation belongs to ----
+
+
+class _ToolCall:
+    """One tool call a model made, while it runs: its ID. ``open`` is false once it has answered, so a task it left
+    behind, which holds this object in its context, is outside it."""
+
+    __slots__ = ("tool_call_id", "open")
+
+    def __init__(self, tool_call_id: str) -> None:
+        self.tool_call_id, self.open = tool_call_id, True
+
+
+# Set by PlimsollWorkspace.wrap_tool_execute. A worker thread gets it too: anyio runs one in a copy of its caller's context.
+_TOOL_CALL: ContextVar[Optional[_ToolCall]] = ContextVar("plimsoll_tool_call", default=None)
+
+
+def _in_tool_call() -> Optional[_ToolCall]:
+    call = _TOOL_CALL.get()
+    return call if call is not None and call.open else None
 
 
 async def _to_its_end(fn: Callable[[], Any]) -> Any:
@@ -358,13 +418,19 @@ class JsonLinesRecordSink:
 
 class _RecordingSession:
     """The session a backend's :class:`Workspace` calls: the real one, with every record the client checked
-    handed to the sink, the record of a call left without an answer included."""
+    handed to the sink, the record of a call left without an answer included. A record the sink failed to take is
+    offered again, in order, before anything else is sent: PydanticAI does not raise every error that says so (its
+    FileSystem's question for the working directory at a run's start drops a ``WorkspaceUnavailableError``), and the
+    run would go on past a record no sink holds."""
 
     def __init__(self, session: Session, sink: Callable[[RunRecord], None]) -> None:
         self._session = session
         self._sink = sink
+        self._unkept: List[RunRecord] = []
+        self._unkept_lock = threading.Lock()
 
     def run_project(self, files: Any, steps: Sequence[str], artifacts: Sequence[str] = (), **kw: Any) -> ProjectResult:
+        self._offer_unkept()
         try:
             result = self._session.run_project(files, steps, artifacts, **kw)
         except PlimsollError as e:
@@ -377,6 +443,7 @@ class _RecordingSession:
 
     def run_files(self, op: Any, **kw: Any) -> Any:
         """A file call of the workspace's, its record kept as run_project's are."""
+        self._offer_unkept()
         try:
             result = self._session.run_files(op, **kw)
         except PlimsollError as e:
@@ -396,12 +463,31 @@ class _RecordingSession:
             self._sink(record)
         except Exception as e:
             # The call ran and answered; its evidence could not be kept. Never retried: running it again would
-            # repeat it.
+            # repeat it. The record is offered again before the next call is sent.
+            with self._unkept_lock:
+                self._unkept.append(record)
             raise PlimsollOutcomeUnknownError(
                 f"plimsoll: the call ran and its record could not be kept by the record sink ({type(e).__name__}: {e}); "
                 "it was not retried",
                 record=record, result=result,
             ) from e
+
+    def _offer_unkept(self) -> None:
+        """Offers the sink the records it failed to take, in order; the first it fails again raises, with nothing
+        sent."""
+        with self._unkept_lock:
+            while self._unkept:
+                record = self._unkept[0]
+                try:
+                    self._sink(record)
+                except Exception as e:
+                    raise PlimsollOutcomeUnknownError(
+                        "plimsoll: the record of an earlier call of this session could not be kept by the record sink "
+                        f"({type(e).__name__}: {e}); no call was sent, and none is until the sink takes it (the next operation "
+                        "offers it again)",
+                        record=record,
+                    ) from e
+                del self._unkept[0]
 
     def keep_lost(self, record: RunRecord) -> None:
         """Hands the sink the record of the call lost before a takeover, which the attach answer carried and the
@@ -543,6 +629,17 @@ def _path_error(code: int, path: str, stderr: str, what: str) -> BaseException:
     return WorkspaceError(f"plimsoll: {what} {path!r} failed (exit {code}){': ' + stderr.strip() if stderr.strip() else ''}")
 
 
+def _file_call_error(e: OSError, path: str) -> BaseException:
+    """The error :func:`_path_error` gives for the same case, from a file call's typed error on ``path`` (the
+    workspace raises the builtin each error names)."""
+    for cls in (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError, FileExistsError):
+        if isinstance(e, cls):
+            return cls(path)
+    if e.errno == errno.ENXIO:
+        return OSError(f"not a regular file: {path!r}")
+    return WorkspaceError(f"plimsoll: {path!r}: {e.strerror or e}")
+
+
 def _check_abs(path: Any) -> str:
     if not isinstance(path, str):
         raise TypeError("path must be a str")
@@ -551,6 +648,13 @@ def _check_abs(path: Any) -> str:
     if not path.startswith("/"):
         raise ValueError(f"path must be an absolute POSIX path, not {path!r}")
     return posixpath.normpath(path) if path != "/" else "/"
+
+
+def _in_state_dirs(states: Set[str], path: str) -> bool:
+    """Whether ``path`` is plimsoll's by one of the state folder's absolute names: the folder, a path in it, or a
+    name beside it that begins with its name and a dot (each command's own files, an archive of persist or hydrate;
+    workspace._is_state_name)."""
+    return any(path == s or path.startswith(s + "/") or path.startswith(s + ".") for s in states)
 
 
 # ---- one open session, shared by every backend that reaches it in this process ----
@@ -587,7 +691,12 @@ class _Environment:
         # held under lost_lock with the session's recovering state (finding release-83).
         lost = getattr(session, "lost_call", None)
         self.pending_lost: Optional[RunRecord] = lost.record if lost is not None else None
-        self.resolved_lost: Optional[LostCall] = None  # the lost call recover() told the model of and resolved
+        later = getattr(session, "lost_while_recovering", None)
+        if later is not None:
+            self.pending_lost = later
+        self.resolved_lost: Optional[LostCall] = None  # the lost call a model was told of, once the session is resolved
+        self.refused: Set[str] = set()  # the IDs of the model's tool calls refused with what the model is told
+        self.told = False  # whether a model has answered a request that carried one of those refusals
         self.lost_lock = threading.Lock()
         self.mutations = 0  # the file-changing calls (_MUTATING) that ran on this session from this process
         sink = capability.record_sink if capability.record_sink is not None else self.records.append
@@ -610,22 +719,96 @@ class _Environment:
                 reason="stopped",
             )
 
-    def recover(self, max_chars: int) -> None:
-        """When the session is recovering from a call lost before the takeover, before anything is sent: the lost
-        call's record goes to the sink (a sink that fails raises, and the session stays recovering, so the next
-        operation offers it again and nothing is sent until the sink takes it), the session is resolved, and
-        :class:`PlimsollLostCallError` is raised with what the model is told. Once per takeover: the first operation
-        of any backend of this process that reaches the session does it."""
+    def recovering(self) -> bool:
+        """Whether the session is recovering from a call lost before the takeover, and no model has been told of it."""
+        with self.lost_lock:
+            return getattr(self.session, "lost_call", None) is not None and not self.told
+
+    def stated_root(self) -> str:
+        """The working directory while the session is recovering: the work directory the takeover stated, its symlinks
+        not resolved, with nothing sent. PydanticAI asks for it outside any tool call too (its FileSystem names it in
+        the model's instructions before a run's first model request), where a :class:`PlimsollLostCallError` would end
+        the run with the session resolved and the model never told of the lost call."""
+        stated = self.session.work_dir
+        if not stated:
+            # A session that takes no file calls states none, and asking it is a call.
+            raise PlimsollWorkspaceGoneError(
+                "plimsoll: the session is recovering from a call whose answer was lost, and its working directory is not "
+                "known until a tool call has told the model of that call; nothing was sent",
+                reason="recovering",
+            )
+        return stated
+
+    def admit(self, max_chars: int, *, reads: bool) -> bool:
+        """What becomes of an operation, before anything of it is sent: whether it is sent with the session left
+        recovering, or :class:`PlimsollLostCallError`. First the record of the call lost before the takeover goes to the
+        sink (a sink that fails raises, so the next operation offers it again and nothing is sent until the sink takes
+        it). Then, on a session recovering from that call:
+
+        - Inside a tool call: the operation is refused with what the model is told. Every operation of every tool call
+          is, until a model has been told: tool calls of one turn run at once, and a tool can drop the error.
+        - Outside one (a capability at a run's start or before a model request, the application): an operation that
+          only reads is sent, through plimsoll's file calls alone (the backend's ``reads`` form of it, which runs no
+          command), and leaves the session recovering, here and in the checkpoint store; any other is refused.
+          Neither counts as telling the model.
+
+        A model that has been told (:meth:`heard`) resolved the session there, so it is not recovering here. When that
+        resolve failed (the checkpoint store refused its write, finding release-136), the session stopped
+        (``Session.stopped``), and :meth:`usable`, which runs before this, refuses it: the backend takes the session
+        back from the store, and while the store's record still names the lost call the next tool call tells the model
+        again, from the request digest that record keeps. Nothing resolves the session in this process's memory
+        alone."""
         with self.lost_lock:
             lost = getattr(self.session, "lost_call", None)
-            if lost is None:
-                return
             if self.pending_lost is not None:
                 self.recording.keep_lost(self.pending_lost)
                 self.pending_lost = None
-            self.session.resolve_lost_call()
-            self.resolved_lost = lost
-        raise PlimsollLostCallError(lost_call_message(lost, max_chars), lost=lost)
+            if lost is None:
+                return False
+            call = _in_tool_call()
+            if call is not None:
+                self.refused.add(call.tool_call_id)
+                raise PlimsollLostCallError(lost_call_message(lost, max_chars), lost=lost)
+        if reads:
+            return True
+        raise PlimsollLostCallError(
+            "plimsoll: this operation was not run. The session was taken over across a call whose answer was lost, and it "
+            "changes nothing until a tool call of a run with the PlimsollWorkspace capability has told the model of that "
+            "call, or the application has read it (Session.lost_call) and called Session.resolve_lost_call(); this "
+            "operation is not part of such a tool call",
+            lost=lost,
+        )
+
+    def _resolve(self, lost: LostCall) -> None:
+        self.session.resolve_lost_call()
+        self.resolved_lost = lost
+
+    def says(self, messages: Sequence[Any]) -> bool:
+        """Whether ``messages``, a request's, tell the model of the lost call: the answer to a tool call that was
+        refused is among what came after the model's last response, with the message still in it (a tool can drop it,
+        and a hook or a history processor can take it out)."""
+        for message in reversed(messages):
+            if isinstance(message, ModelResponse):
+                return False
+            for part in message.parts if isinstance(message, ModelRequest) else ():
+                if not isinstance(part, (ToolReturnPart, RetryPromptPart)) or part.tool_call_id not in self.refused:
+                    continue
+                if TOLD_MARK in (part.model_response_str() if isinstance(part, ToolReturnPart) else part.model_response()):
+                    return True
+        return False
+
+    def heard(self) -> None:
+        """A model has answered a request that :meth:`says` so: the session is resolved. A store that will not take
+        that write stops the session, as any write it refuses does, which the next operation finds."""
+        with self.lost_lock:
+            self.told = True
+            lost = getattr(self.session, "lost_call", None)
+            if lost is None:
+                return
+            try:
+                self._resolve(lost)
+            except (PlimsollError, CheckpointStoreError) as e:
+                log.warning("plimsoll: the session could not be resolved after the model was told of its lost call (%s)", type(e).__name__)
 
     def root(self) -> str:
         """The working directory, symlinks resolved (the contract asks for it canonical): the work directory the
@@ -715,14 +898,17 @@ class PlimsollWorkspaceBackend:
 
     @property
     def resolved_lost_call(self) -> Optional[LostCall]:
-        """The call lost before this backend's session was taken over, once an operation told the model of it and
-        resolved the session (the session's own ``lost_call`` is then ``None``), else ``None``: what the application
-        reads after the run of what the model was told. Its record says whether the daemon answered the call."""
+        """The call lost before this backend's session was taken over, once a model was told of it and the session
+        resolved (the session's own ``lost_call`` is then ``None``), else ``None``: what the application reads after
+        the run of what the model was told. Its record says whether the daemon answered the call. ``None`` too when the
+        application resolved the session itself."""
         env = self._env
         return env.resolved_lost if env is not None else None
 
     async def working_dir(self) -> str:
-        return await self._run(lambda env: env.root())
+        """The working directory, symlinks resolved. While the session is recovering from a call lost before a takeover
+        it is answered as the takeover stated it, with nothing sent, until the model has been told of that call."""
+        return await self._run(_Environment.root, recovering=_Environment.stated_root)
 
     # ---- SupportsFilesystem ----
 
@@ -730,7 +916,7 @@ class PlimsollWorkspaceBackend:
         """The whole file, at most 64 MiB (``workspace.MAX_WHOLE_BYTES``): a longer one is a ``WorkspaceError``,
         refused before any of it is read, since the file ends in this process's memory."""
         p = _check_abs(path)
-        return await self._run(partial(self._read, p))
+        return await self._run(partial(self._read, p), reads=partial(self._read_files, p))
 
     async def write_bytes(self, path: str, data: bytes) -> None:
         p = _check_abs(path)
@@ -740,11 +926,11 @@ class PlimsollWorkspaceBackend:
 
     async def stat(self, path: str) -> FileEntry:
         p = _check_abs(path)
-        return await self._run(partial(self._stat, p))
+        return await self._run(partial(self._stat, p), reads=partial(self._stat_files, p))
 
     async def list_dir(self, path: str) -> Sequence[FileEntry]:
         p = _check_abs(path)
-        return await self._run(partial(self._list_dir, p))
+        return await self._run(partial(self._list_dir, p), reads=partial(self._list_dir_files, p))
 
     async def make_dir(self, path: str) -> None:
         p = _check_abs(path)
@@ -756,33 +942,51 @@ class PlimsollWorkspaceBackend:
 
     async def exists(self, path: str) -> bool:
         p = _check_abs(path)
-        return await self._run(partial(self._exists, p))
+        return await self._run(partial(self._exists, p), reads=partial(self._exists_files, p))
 
     # ---- SupportsRealpath ----
 
     async def realpath(self, path: str) -> str:
         if not isinstance(path, str) or "\x00" in path or not path.startswith("/"):
             _check_abs(path)
-        return await self._run(partial(self._realpath, path))
+        return await self._run(partial(self._realpath, path), reads=partial(self._realpath_files, path))
 
     # ---- the session ----
 
-    async def _run(self, op: Callable[[_Environment], Any]) -> Any:
+    async def _run(
+        self, op: Callable[[_Environment], Any], *, reads: Optional[Callable[[_Environment], Any]] = None, recovering: Optional[Callable[[_Environment], Any]] = None
+    ) -> Any:
         # A backend handed to a run as is (Agent.run(workspace=backend)) never meets get_workspace's check, so every
         # operation makes the durable unit's half of it.
         if _in_durable_unit():
             raise UserError(_DURABLE_REFUSAL.format(what="a durable unit"))
         # Not abandoned on cancel: the thread's session call finishes, then the cancel is raised.
-        return await _to_its_end(partial(self._in_thread, op))
+        return await _to_its_end(partial(self._in_thread, op, reads, recovering))
 
-    def _in_thread(self, op: Callable[[_Environment], Any]) -> Any:
+    def _on(
+        self, env: _Environment, op: Callable[[_Environment], Any], reads: Optional[Callable[[_Environment], Any]], recovering: Optional[Callable[[_Environment], Any]]
+    ) -> Any:
+        """``op`` on ``env``. ``reads``, for an operation that changes nothing, is the same read made with
+        plimsoll's file calls alone (no command, so nothing code in the sandbox left for a shell runs): what is sent
+        while the session is recovering, which the session itself holds to file calls that read. On a session
+        recovering from a call no model has been told of, ``recovering`` instead when the operation has one (it sends
+        nothing), else what :meth:`_Environment.admit` says."""
+        env.usable()
+        if recovering is not None and env.recovering():
+            return recovering(env)
+        if env.admit(self._capability.max_output_chars, reads=reads is not None):
+            assert reads is not None
+            with env.session._sending_unresolved():
+                return reads(env)
+        return op(env)
+
+    def _in_thread(
+        self, op: Callable[[_Environment], Any], reads: Optional[Callable[[_Environment], Any]] = None, recovering: Optional[Callable[[_Environment], Any]] = None
+    ) -> Any:
         env = self._environment()
-        cap = self._capability
         mutations = env.mutations
         try:
-            env.usable()
-            env.recover(cap.max_output_chars)
-            return op(env)
+            return self._on(env, op, reads, recovering)
         except PlimsollWorkspaceGoneError as e:
             # The session stopped taking this process's calls: another process took it over, the store moved on,
             # or an earlier call's answer was lost. With a store, take it back once.
@@ -806,9 +1010,7 @@ class PlimsollWorkspaceBackend:
         # back from the store once and send the operation again, from its start; a second refusal gives up.
         env = self._reattach(env, first)
         try:
-            env.usable()
-            env.recover(cap.max_output_chars)
-            return op(env)
+            return self._on(env, op, reads, recovering)
         except PlimsollWorkspaceGoneError:
             raise
         except (PlimsollError, WorkspaceCallError, CheckpointStoreError) as e:
@@ -923,9 +1125,8 @@ class PlimsollWorkspaceBackend:
             ))
         # Registered after the floor check. The record of the call lost before the takeover goes to the record sink
         # before this process sends any call on the session, by whichever backend's operation reaches it first
-        # (_Environment.recover): the session is recovering, so the client sends nothing until it is resolved, and
-        # the environment resolves it only once the sink has taken the record. A sink that fails ends the run; the
-        # session stays registered and recovering, so the next operation offers the record again.
+        # (_Environment.admit). A sink that fails ends the run; the session stays registered and recovering, so the
+        # next operation offers the record again.
         cap._register(env)
         return env
 
@@ -990,9 +1191,8 @@ class PlimsollWorkspaceBackend:
         """Refuses plimsoll's own state directory in the work directory (each call's arguments, the shell tool's
         saved directory and exports), as :class:`~plimsoll_client.workspace.Workspace` does."""
         env.root()
-        for state in env.state_dirs:
-            if path == state or path.startswith(state + "/"):
-                raise PermissionError(f"{path}: plimsoll's own state directory")
+        if _in_state_dirs(env.state_dirs, path):
+            raise PermissionError(f"{path}: plimsoll's own state directory")
 
     def _read(self, path: str, env: _Environment) -> bytes:
         self._guard(env, path)
@@ -1071,7 +1271,7 @@ class PlimsollWorkspaceBackend:
             if len(item) < 2:
                 continue
             child = posixpath.join(path, item[1:])
-            if child in env.state_dirs:
+            if _in_state_dirs(env.state_dirs, child):
                 continue  # plimsoll's own state, never listed
             entries.append(FileEntry(name=item[1:], path=child, is_dir=item[0] == "d", size=None))
         return tuple(sorted(entries, key=lambda e: e.name))
@@ -1094,16 +1294,186 @@ class PlimsollWorkspaceBackend:
             raise _path_error(code, path, err, "removing")
 
     def _exists(self, path: str, env: _Environment) -> bool:
+        self._guard_files(env, path)
         code, _, err = self._script(env, _EXISTS, path)
         if code in (0, 1):
             return code == 0
         raise WorkspaceError(f"plimsoll: could not check whether {path!r} exists (exit {code}){': ' + err.strip() if err.strip() else ''}")
 
     def _realpath(self, path: str, env: _Environment) -> str:
+        """The path resolved by :data:`_REALPATH`. A path that names plimsoll's state directory on the way (each part
+        as ``..`` climbs what comes before it) or resolves into it is refused, as every other operation refuses it."""
+        resolved = ""
+        for part in path.split("/"):
+            if part in ("", ".", ".."):
+                resolved = resolved.rsplit("/", 1)[0] if part == ".." else resolved
+                continue
+            resolved += "/" + part
+            self._guard_files(env, resolved)
         code, out, err = self._script(env, _REALPATH, path)
         if code != 0:
             raise OSError(f"plimsoll: cannot resolve {path!r}{': ' + err.strip() if err.strip() else ''}")
-        return out.decode("utf-8", "surrogateescape")
+        answer = out.decode("utf-8", "surrogateescape")
+        self._guard_files(env, answer)
+        return answer
+
+    # ---- the same reads with file calls alone, while the session is recovering ----
+    #
+    # A session recovering from a lost call sends only file calls that read (Session._sending_unresolved): the fixed
+    # scripts above are commands, and a command could run what code in the sandbox left for a shell. These answer as
+    # the scripts do, from plimsoll's helper (stat, read, list, readmany), with what a file call cannot say stated on
+    # each.
+
+    @staticmethod
+    def _guard_files(env: _Environment, path: str) -> None:
+        """:meth:`_guard` with no command: plimsoll's state directory by the work directory the session stated (and
+        its resolved name, once :meth:`_Environment.root` ran); Workspace refuses it by its own name too. ``exists``
+        and ``realpath`` refuse it with this in both states, so they answer the same while recovering."""
+        if _in_state_dirs(env.state_dirs | {posixpath.join(env.workspace.root, STATE_DIR)}, path):
+            raise PermissionError(f"{path}: plimsoll's own state directory")
+
+    def _read_files(self, path: str, env: _Environment) -> bytes:
+        """:meth:`_read` by file calls: Workspace.read_whole, which follows a link, refuses a file past 64 MiB and one
+        that changed while it was read."""
+        self._guard_files(env, path)
+        if path in ("/", env.workspace.root):
+            raise IsADirectoryError(path)  # folders the workspace refuses by name as files
+        try:
+            return env.workspace.read_whole(path)
+        except PermissionError:
+            self._kind(env, path)  # FileNotFoundError when the guest cannot reach it, as the script finds it
+            raise PermissionError(path) from None
+        except WorkspaceTooLargeError as e:
+            raise WorkspaceError(f"plimsoll: {path!r} is past the {MAX_WHOLE_BYTES} bytes a whole read takes; nothing more of it was read") from e
+        except WorkspaceChangedError as e:
+            raise WorkspaceError(f"plimsoll: {path!r} changed while it was read") from e
+        except WorkspacePathError as e:
+            raise ValueError(str(e)) from e
+        except TimeoutError:
+            raise
+        except OSError as e:
+            raise _file_call_error(e, path) from None
+
+    def _stat_files(self, path: str, env: _Environment) -> FileEntry:
+        """:meth:`_stat` by file calls. A link at the last part, which the stat call reports as a link, is followed
+        by reading at most one byte of it: its target's type, and a regular file's size. A target the guest may not
+        read is a file of unknown size."""
+        self._guard_files(env, path)
+        name = posixpath.basename(path) if path != "/" else "/"
+        kind, size = self._kind(env, path)
+        if kind == "dir":
+            return FileEntry(name=name, path=path, is_dir=True, size=None)
+        return FileEntry(name=name, path=path, is_dir=False, size=size if kind == "file" else None)
+
+    def _list_dir_files(self, path: str, env: _Environment) -> Sequence[FileEntry]:
+        """:meth:`_list_dir` by file calls: the folder's entries (Workspace.list), each link's target asked in one
+        ``read_many`` for whether it is a folder."""
+        self._guard_files(env, path)
+        try:
+            listed = [(e.path.decode("utf-8", "surrogateescape"), e.type) for e in env.workspace.list(path)]
+        except PermissionError:
+            self._kind(env, path)  # FileNotFoundError when the guest cannot reach it, as the script finds it
+            raise PermissionError(path) from None
+        except WorkspacePathError as e:
+            raise ValueError(str(e)) from e
+        except TimeoutError:
+            raise
+        except OSError as e:
+            raise _file_call_error(e, path) from None
+        links = [posixpath.join(path, n) for n, t in listed if t == "link"]
+        folders = {p for p, item in zip(links, env.workspace.read_many(links, max_bytes_each=1) if links else ()) if item.error == "is_dir"}
+        entries = []
+        for item, kind in listed:
+            child = posixpath.join(path, item)
+            if _in_state_dirs(env.state_dirs, child):
+                continue  # plimsoll's own state by its resolved name (Workspace leaves it out by the stated one)
+            entries.append(FileEntry(name=item, path=child, is_dir=kind == "dir" or child in folders, size=None))
+        return tuple(sorted(entries, key=lambda e: e.name))
+
+    def _exists_files(self, path: str, env: _Environment) -> bool:
+        """:meth:`_exists` by file calls: a link counts when its target is there, as ``test -e`` says."""
+        self._guard_files(env, path)
+        try:
+            self._kind(env, path)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return True
+
+    def _realpath_files(self, path: str, env: _Environment) -> str:
+        """:meth:`_realpath` by file calls: each part stated in turn, ``..`` climbing what is resolved so far, a part
+        that is not there (or that the guest may not reach) kept as written, as the script does. A link cannot be
+        resolved with no command (no file call reads a link's target), so a path with a link on the way is refused
+        while the session is recovering."""
+        resolved = ""
+        for part in path.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                resolved = resolved.rsplit("/", 1)[0]
+                continue
+            here = resolved + "/" + part
+            self._guard_files(env, here)
+            try:
+                kind = env.workspace.stat(here).type
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                kind = ""
+            except WorkspacePathError as e:
+                raise ValueError(str(e)) from e  # a character the workspace refuses, as the script's arguments refuse a line break
+            if kind == "link":
+                raise PlimsollLostCallError(
+                    f"plimsoll: {here!r} is a symbolic link, which this backend resolves with a command, and the session is "
+                    "recovering from a call whose answer was lost: until a tool call has told the model of that call, or "
+                    "the application has resolved it, only reads that run no command are sent; nothing was sent"
+                )
+            resolved = here
+        return resolved or "/"
+
+    @staticmethod
+    def _kind(env: _Environment, path: str) -> Tuple[str, Optional[int]]:
+        """What ``path`` is with a link at its last part followed: ``dir``, ``file`` (with its size, or None when the
+        guest may not read it) or ``other``; the builtin error of a path that is not there. A path the guest cannot
+        reach (a folder on the way, the link's target's included, that it may not search) is not there, as the scripts'
+        ``test -e`` finds it (finding release-140): FileNotFoundError."""
+        try:
+            st = env.workspace.stat(path)
+        except WorkspacePathError as e:
+            raise ValueError(str(e)) from e
+        except TimeoutError:
+            raise
+        except PermissionError:
+            raise FileNotFoundError(path) from None  # a stat is refused only for a folder on the way not searched
+        except OSError as e:
+            raise _file_call_error(e, path) from None
+        if st.type != "link":
+            return st.type if st.type in ("dir", "file") else "other", st.size if st.type == "file" else None
+        # A read of one byte follows the link, and its answer states the target's size as its open saw it.
+        try:
+            answer = env.workspace._read(env.workspace._path(path, folder=False), path, 0, 1, None)
+        except IsADirectoryError:
+            return "dir", None
+        except (FileNotFoundError, NotADirectoryError):
+            raise FileNotFoundError(path) from None  # a link whose target is not there, as the script's test -e finds it
+        except PermissionError:
+            pass  # a target that is not a folder (a folder is IsADirectoryError first): one it may not read, or not reach
+        except TimeoutError:
+            raise
+        except OSError:
+            return "other", None  # a FIFO, a socket or a device, never opened
+        else:
+            return "file", answer.size_at_open
+        # Listing it tells them apart: a target it reaches that is not a folder is NotADirectoryError (the kernel checks
+        # the type before the permission); one in a folder it may not search is refused on the way.
+        try:
+            next(iter(env.workspace.list(path)), None)
+        except NotADirectoryError:
+            return "file", None
+        except (PermissionError, FileNotFoundError):
+            raise FileNotFoundError(path) from None
+        except TimeoutError:
+            raise
+        except OSError:
+            return "file", None
+        return "dir", None
 
     # ---- plimsoll's shell tool ----
 
@@ -1117,7 +1487,7 @@ class PlimsollWorkspaceBackend:
 def _in_durable_unit() -> bool:
     """Whether this task runs a durable unit's body (a tool or operation Temporal, DBOS or Prefect runs), as
     PydanticAI marks it (``pydantic_ai.durable_exec._operation_backend.in_durable_unit``, a private name read at the
-    pinned pydantic-ai-slim; a test checks it is there). A PydanticAI without the name is refused: read as "not
+    pinned pydantic-ai-slim, which re-exports it there from ``pydantic_ai._run_context``; a test checks it is there). A PydanticAI without the name is refused: read as "not
     durable" (as it was until 2026-11-20), a durable run would go on unrefused."""
     try:
         from pydantic_ai.durable_exec._operation_backend import in_durable_unit
@@ -1125,7 +1495,7 @@ def _in_durable_unit() -> bool:
         raise ImportError(
             "plimsoll_client.pydantic_ai: this pydantic-ai has no pydantic_ai.durable_exec._operation_backend."
             "in_durable_unit, the mark that says a run is a durable unit's body; without it a durable run could not "
-            "be refused, so no run is started. It was checked on pydantic-ai-slim 2.70.0"
+            "be refused, so no run is started. It was checked on pydantic-ai-slim 2.77.0"
         ) from e
     return bool(in_durable_unit())
 
@@ -1134,7 +1504,7 @@ def durable_run(ctx: Any) -> Optional[str]:
     """What makes this run a durable one, or ``None``: a durable unit's body, or a durability capability of
     PydanticAI's that says the run is inside its workflow or flow. Read from the run context only, without
     importing an engine: ``RunContext.in_durable_context`` asks the agent's durability capability
-    (pydantic_ai/_run_context.py:593 at pydantic-ai-slim 2.70.0). ``ctx.capabilities`` cannot answer this: it is
+    (pydantic_ai/_run_context.py at pydantic-ai-slim 2.77.0). ``ctx.capabilities`` cannot answer this: it is
     empty when PydanticAI asks ``get_workspace`` (measured on 2.70.0, finding release-96)."""
     if _in_durable_unit():
         return "a durable unit"
@@ -1316,6 +1686,30 @@ class PlimsollWorkspace(AbstractCapability[AgentDepsT]):
                 raise UserError("plimsoll: checkpoint_key(ctx) must return a non-empty str")
         return PlimsollWorkspaceBackend(self, ref=ref, owner=owner, key=key)
 
+    async def wrap_tool_execute(self, ctx: RunContext[AgentDepsT], *, call: Any, tool_def: Any, args: Any, handler: Any) -> Any:
+        """Marks what the tool call sends to the workspace as the model's own (:class:`_ToolCall`). A tool call another
+        one makes gets a mark of its own, and the outer one's is back when it returns: the model is told only by what
+        its own call answers, never by an answer it does not see."""
+        this = _ToolCall(call.tool_call_id)
+        token = _TOOL_CALL.set(this)
+        try:
+            return await handler(args)
+        finally:
+            this.open = False
+            _TOOL_CALL.reset(token)
+
+    async def after_model_request(self, ctx: RunContext[AgentDepsT], *, request_context: Any, response: Any) -> Any:
+        """Resolves a session whose lost call a model has now been told of: ``response`` answers a request that carried
+        the message (:meth:`_Environment.says`)."""
+        with self._open_lock:
+            waiting = any(env.refused and not env.told for env in self._open.values())
+        if waiting:
+            backend = ctx.workspace.backend
+            env = backend._env if isinstance(backend, PlimsollWorkspaceBackend) else None
+            if env is not None and not env.told and env.says(request_context.messages):
+                await _to_its_end(env.heard)
+        return response
+
     def get_toolset(self) -> Optional[FunctionToolset[AgentDepsT]]:
         if not self.shell_tool:
             return None
@@ -1359,10 +1753,9 @@ class PlimsollWorkspace(AbstractCapability[AgentDepsT]):
             handle.cancel()
             raise
         except PlimsollLostCallError as e:
-            # The first operation after a takeover across a lost call: the command was not sent, the backend resolved
-            # the session, and the model gets a failed tool result saying what plimsoll's record of the lost call says
-            # (and its output, when its answer came back); the run goes on. Every call that may have run still ends
-            # the run.
+            # The session was taken over across a lost call and no model has been told of it: the command was not
+            # sent, and the model gets a failed tool result saying what plimsoll's record of the lost call says (and
+            # its output, when its answer came back); the run goes on. Every call that may have run still ends the run.
             raise ToolFailed(str(e)) from e
         text, cut = _format(out, self.max_output_chars)
         metadata = {"exit_code": out.exit_code, "timed_out": out.timed_out, "truncated": cut, **_labels(out.result)}

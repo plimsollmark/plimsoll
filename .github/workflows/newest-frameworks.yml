@@ -1,0 +1,96 @@
+# Once a week, the CrewAI and LangChain add-on packages on the newest release of their
+# framework.
+#
+# crewai-plimsoll and langchain-plimsoll accept a range of their framework's versions: from
+# the one their suite is locked to, up to the next minor release. The gate (audit.yml) tests
+# the first of them, the locked one. Here each suite runs on the newest release inside the
+# range, installed from the package index into a fresh environment beside this checkout's own
+# client source, with whatever else pip resolves that day: what a user's `pip install` gets.
+# Each job fails when pip cannot install that release, when a case of the suite fails or is
+# skipped or no case runs, and when the newest release of all is outside the range, so a new
+# minor release is noticed (its steps are the Makefile's, and clients/python/frameworks/newest.py
+# says how the release is chosen). A failed run is the whole report: nothing here opens an issue
+# or writes anywhere, and GitHub mails a failed scheduled run to whoever last changed the
+# schedule line, if their notification settings say so.
+#
+# The risk. This installs, with no hashes, releases nobody here has read, and runs their code
+# on the runner, so the job holds nothing that code could use to change anything:
+#
+#   - no secret is named, and none of GitHub's own identities can write: the job's token is
+#     read-only for contents and has no other permission (no id-token, so it cannot publish),
+#     and checkout leaves it out of the checkout's git configuration;
+#   - cache-mode: none gives the job a cache token that can neither restore nor save. By
+#     default a scheduled run's could write caches that every later run of main restores,
+#     the gate's included, which is how a bad release would reach one that matters. Nothing
+#     here uses a cache either: setup-go's is off, and pip keeps none;
+#   - no artifact is uploaded, and no other job needs this one.
+#
+# A hostile release can still make its own run look green, or use the runner while the job
+# lasts. A green run says an honest release works; it is not a review of one.
+# internal/maketest checks each of these in this file.
+#
+# Same rules as audit.yml: no paid service, no AI key, actions pinned by commit SHA.
+name: newest-frameworks
+
+on:
+  schedule:
+    # Mondays, 06:23 UTC: off the hour, when GitHub's scheduled runs are least delayed.
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: newest-frameworks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_TEST_TIMEOUT: 15m
+
+jobs:
+  newest:
+    name: ${{ matrix.framework }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # Each framework reports: one's failure does not cancel the other's run.
+      fail-fast: false
+      matrix:
+        framework: [crewai, langchain]
+    env:
+      NEWEST_FRAMEWORKS: ${{ matrix.framework }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The daemons the suite calls are built from this checkout.
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: The Python the framework locks are for
+        id: locks
+        run: echo "python=$(make -s --no-print-directory py-frameworks-python)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.locks.outputs.python }}
+
+      - name: Install the newest release inside the range
+        run: make py-newest
+
+      - name: make py-newest-suite
+        run: make py-newest-suite
+
+      # Asked even when the suite failed: a newer minor release is its own news.
+      - name: The newest release of all is inside the range
+        if: ${{ !cancelled() }}
+        run: make py-newest-range

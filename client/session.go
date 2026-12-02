@@ -108,6 +108,9 @@ type Session struct {
 	// While it is set every call is refused before anything is sent (ErrRecovering), until
 	// ResolveLostCall.
 	recovering *LostCall
+	// lostWhileRecovering is the record of a call sent while the session was recovering
+	// and lost before this session was attached (LostWhileRecovering), nil otherwise.
+	lostWhileRecovering *sandbox.RunRecord
 	// unanswered is the first call that ended without an answer this client could
 	// check: an error without a not-dispatched mark and without the record the daemon
 	// chains for such a call (lost with the answer, or failing its check). That call
@@ -451,6 +454,24 @@ func (s *Session) LostCall() *LostCall {
 	}
 	lc := *s.recovering
 	return &lc
+}
+
+// LostWhileRecovering is the record of a call sent while the session was recovering whose
+// answer was lost too, as the attach that took the session over across it returned it and
+// this client checked it, or nil. A worker that sent calls while recovering (the Python
+// client's framework adapters send reads so) can leave such a call after the checkpoint it
+// saved; the session attached from that checkpoint still recovers from the call the
+// checkpoint names (LostCall), which may have changed files, and the later call's record
+// is kept here, so neither is forgotten. The session's head follows it. Resolving the lost
+// call does not clear it.
+func (s *Session) LostWhileRecovering() *sandbox.RunRecord {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.lostWhileRecovering == nil {
+		return nil
+	}
+	r := *s.lostWhileRecovering
+	return &r
 }
 
 // ResolveLostCall ends the recovering state: the application has read the lost call

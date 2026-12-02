@@ -3,6 +3,8 @@ package sessiontest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -38,6 +40,7 @@ var fileCases = []struct {
 	run  func(*testing.T, sandbox.SessionProvider, Config)
 }{
 	{"FileOperationsRoundTrip", false, fileRoundTrips},
+	{"FileJoinMakesOneFileOfItsPiecesOrNothing", false, fileJoin},
 	{"FileLinksInsideFollowedLeavingRefused", true, fileLinks},
 	{"FileSandboxScopeFollowsLinksOut", false, fileSandboxLinks},
 	{"FileScopeNotStatedIsRefusedUndispatched", false, fileScopeRefused},
@@ -304,6 +307,100 @@ func fileRoundTrips(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 	// The session goes on as before: a later call of another kind runs.
 	if got := js(t, s, `console.log("after")`, 10*time.Second); strings.TrimSpace(got.Stdout) != "after" {
 		t.Fatalf("a snippet after the file calls: %+v", got)
+	}
+}
+
+// join makes c's join of pieces into path: the digest is of content, which the pieces must hold.
+func join(path string, pieces []string, content []byte, mode sandbox.FilesWriteMode, parents bool) sandbox.FilesCall {
+	c := work(sandbox.FilesJoin, path)
+	sum := sha256.Sum256(content)
+	c.Mode, c.Parents, c.Sha256 = mode, parents, sum[:]
+	for _, p := range pieces {
+		c.Paths = append(c.Paths, []byte(p))
+	}
+	return c
+}
+
+// A write past one call's 4 MiB ends with a join (docs/session-files.md, "Joining pieces"): the
+// pieces, files earlier writes made, become one file published whole, and are removed; a
+// replace keeps the file's permission bits, a create-only join refuses a name already there,
+// and pieces that are not the content asked for (one made a link, even to the very bytes; one
+// gone; bytes with another digest) are refused as changed, with the file as it was and every
+// piece left.
+func fileJoin(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	s := open(t, p, cfg.Lifetime)
+	tok := token()
+	first := bytes.Repeat([]byte{0, 0xff, '\n', 'a'}, sessionkit.MaxFileWrite/4) // a whole piece, of bytes that are not text
+	pieces := []string{".w." + tok + ".0", ".w." + tok + ".1", ".w." + tok + ".2"}
+	parts := [][]byte{first, []byte("middle " + tok), {}}
+	var all []byte
+	for i, name := range pieces {
+		done(t, s, write(name, string(parts[i]), sandbox.FilesWriteCreateOnly, false), sandbox.FilesErrorNone)
+		all = append(all, parts[i]...)
+	}
+	done(t, s, join("big/out.bin", pieces, all, sandbox.FilesWriteCreateOnly, false), sandbox.FilesErrorNotFound)
+	if j := done(t, s, join("big/out.bin", pieces, all, sandbox.FilesWriteCreateOnly, true), sandbox.FilesErrorNone); j.Written != uint64(len(all)) {
+		t.Fatalf("a join answered %d bytes for %d", j.Written, len(all))
+	}
+	sum := sha256.Sum256(all)
+	hashed := `const h = require("crypto").createHash("sha256"); h.update(require("fs").readFileSync("big/out.bin")); process.stdout.write(h.digest("hex"))`
+	if got := js(t, s, hashed, 20*time.Second); got.Stdout != hex.EncodeToString(sum[:]) {
+		t.Fatalf("the joined file's sha256 is %q, want %x (%s)", got.Stdout, sum, got.Stderr)
+	}
+	for _, name := range pieces {
+		done(t, s, work(sandbox.FilesStat, name), sandbox.FilesErrorNotFound)
+	}
+
+	// A replace keeps the bits of the file it replaces; a create-only join refuses the name.
+	js(t, s, `require("fs").chmodSync("big/out.bin", 0o750)`, 10*time.Second)
+	done(t, s, write("q.0", "new ", sandbox.FilesWriteCreateOnly, false), sandbox.FilesErrorNone)
+	done(t, s, write("q.1", "content", sandbox.FilesWriteCreateOnly, false), sandbox.FilesErrorNone)
+	q := []string{"q.0", "q.1"}
+	done(t, s, join("big/out.bin", q, []byte("new content"), sandbox.FilesWriteCreateOnly, false), sandbox.FilesErrorExists)
+	// Pieces that are not the content asked for: other bytes, one that is not there, and one
+	// that is a link to a file holding exactly the bytes asked for.
+	done(t, s, join("big/out.bin", q, []byte("new CONTENT"), sandbox.FilesWriteReplace, false), sandbox.FilesErrorChanged)
+	done(t, s, join("big/out.bin", []string{"q.0", "q.gone"}, []byte("new "), sandbox.FilesWriteReplace, false), sandbox.FilesErrorChanged)
+	js(t, s, `require("fs").symlinkSync("q.1", "q.link")`, 10*time.Second)
+	done(t, s, join("big/out.bin", []string{"q.0", "q.link"}, []byte("new content"), sandbox.FilesWriteReplace, false), sandbox.FilesErrorChanged)
+	if st := done(t, s, work(sandbox.FilesStat, "big/out.bin"), sandbox.FilesErrorNone); st.Size != uint64(len(all)) || st.Mode != 0o750 {
+		t.Fatalf("after refused joins the file is %d bytes, mode %o; want %d, 750", st.Size, st.Mode, len(all))
+	}
+	for _, name := range q {
+		done(t, s, work(sandbox.FilesStat, name), sandbox.FilesErrorNone) // a refused join removes no piece
+	}
+	if j := done(t, s, join("big/out.bin", q, []byte("new content"), sandbox.FilesWriteReplace, false), sandbox.FilesErrorNone); j.Written != 11 {
+		t.Fatalf("a replace join answered %d bytes", j.Written)
+	}
+	if r := done(t, s, read("big/out.bin", 0, 64), sandbox.FilesErrorNone); string(r.Content) != "new content" {
+		t.Fatalf("after the replace join the file holds %q", r.Content)
+	}
+	if st := done(t, s, work(sandbox.FilesStat, "big/out.bin"), sandbox.FilesErrorNone); st.Mode != 0o750 {
+		t.Fatalf("a replace join left mode %o; want 750", st.Mode)
+	}
+	// A piece named as the joined file itself, by another path to its folder (a link on the
+	// way): it is read, and its name, which then holds the joined file, is not removed with the
+	// pieces. The helper keeps that name by where it is, its folder's device and inode and its
+	// last part, so this is also a check of what this runtime's file system states of a folder.
+	js(t, s, `require("fs").symlinkSync("big", "via")`, 10*time.Second)
+	done(t, s, write("tail", " and more", sandbox.FilesWriteCreateOnly, false), sandbox.FilesErrorNone)
+	self := join("big/out.bin", []string{"via/out.bin", "tail"}, []byte("new content and more"), sandbox.FilesWriteReplace, false)
+	if j := done(t, s, self, sandbox.FilesErrorNone); j.Written != 20 {
+		t.Fatalf("a join with a piece named as the joined file answered %d bytes", j.Written)
+	}
+	if r := done(t, s, read("big/out.bin", 0, 64), sandbox.FilesErrorNone); string(r.Content) != "new content and more" {
+		t.Fatalf("after a join with a piece named as the joined file, the file holds %q", r.Content)
+	}
+	done(t, s, work(sandbox.FilesStat, "tail"), sandbox.FilesErrorNotFound)
+	// Nothing of the joins is left in the work folder but what the test made.
+	list := work(sandbox.FilesList, ".")
+	list.Budget = 1 << 20
+	var names []string
+	for _, e := range done(t, s, list, sandbox.FilesErrorNone).Entries {
+		names = append(names, string(e.Path))
+	}
+	if want := []string{"big", "q.link", "via"}; !slices.Equal(names, want) {
+		t.Fatalf("the work folder holds %q; want %q", names, want)
 	}
 }
 

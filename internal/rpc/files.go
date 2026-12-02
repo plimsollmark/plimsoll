@@ -71,11 +71,14 @@ func (k *filesKind) requestAttrs() []slog.Attr {
 		scope = "sandbox"
 	}
 	paths := len(k.req.Paths)
-	if k.req.Op != sandbox.FilesReadMany {
+	switch k.req.Op {
+	case sandbox.FilesReadMany:
+	case sandbox.FilesJoin:
+		paths++ // the pieces and the file they make
+	case sandbox.FilesRename:
+		paths = 2
+	default:
 		paths = 1
-		if k.req.Op == sandbox.FilesRename {
-			paths = 2
-		}
 	}
 	return []slog.Attr{slog.String("files_op", k.opWord()), slog.String("files_scope", scope),
 		slog.Int("paths", paths), slog.Int("bytes_in", len(k.req.Content))}
@@ -153,7 +156,9 @@ func (k *filesKind) answer(resp *plimsollv1.RunResponse, _ []*plimsollv1.AdviceF
 
 // shipped is every path the call names, a write's content, and a listing's glob and cursor:
 // what the call carries into the sandbox, scanned as a project's files are (a path is a
-// part of its own, so a withheld digest of one is found, as a project file's path is).
+// part of its own, so a withheld digest of one is found, as a project file's path is). A
+// join carries its paths and a digest: its content went in with the writes that made its
+// pieces, each scanned as a write is.
 func (k *filesKind) shipped() func() []withheld.Part {
 	return func() []withheld.Part {
 		c := k.req.FilesCall
@@ -170,6 +175,11 @@ func (k *filesKind) shipped() func() []withheld.Part {
 		case sandbox.FilesReadMany:
 			for i, p := range c.Paths {
 				add(fmt.Sprintf("paths[%d]", i), p, false)
+			}
+		case sandbox.FilesJoin:
+			add("path", c.Path, false)
+			for i, p := range c.Paths {
+				add(fmt.Sprintf("pieces[%d]", i), p, false)
 			}
 		default:
 			add("path", c.Path, false)

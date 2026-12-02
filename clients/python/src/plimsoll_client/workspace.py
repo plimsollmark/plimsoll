@@ -12,7 +12,9 @@ Mechanism. **Every file operation is one file call of the session**
 (``Session.run_files``, :mod:`plimsoll_client.files`): plimsoll's own helper carries it
 out inside the sandbox as the guest's own user (docs/session-files.md), and its answer is
 typed, so a missing file, a folder where a file was meant or a refused link comes back as
-the Python error it names, never as a shell's words. No file method sends shell text.
+the Python error it names, never as a shell's words. No file method sends shell text: a
+write past 4 MiB is file calls too, its pieces joined by the helper's own ``join``
+(:meth:`Workspace.write`).
 A confined workspace names its paths in the ``work`` scope: relative to the work folder,
 resolved by the kernel beneath it, a link followed only while it stays inside (one that
 leaves is :class:`WorkspacePathError`). ``confined=False`` names every path in the
@@ -33,12 +35,20 @@ claims the work scope's confinement for such a call.
 Commands are project calls (``Session.run_project``: the call's files are written into
 the work directory, then its steps run through the runner). **A step is one of the
 fixed scripts in this module, never assembled from the text an agent supplied**: the
-command and every argument travel as files under ``.plimsoll-shell/`` in the work
-directory (``cmd``, ``run``, ``in.b64``), which the daemon writes before the step runs
-and the step reads back, so nothing an agent writes can change what a step is. The
+command and every argument travel as files in the work directory beside the state folder
+``.plimsoll-shell`` (``.plimsoll-shell.cmd``, ``.plimsoll-shell.run``,
+``.plimsoll-shell.in.b64``), which the daemon writes before the step runs and the step
+reads back and removes, so nothing an agent writes can change what a step is. A link
+the guest leaves at one of those names fails the call before any step (the daemon writes
+no command's file through a link); the workspace then removes the link, never what it points
+to, and sends the call once more, and anything else there is refused by name. The
 shell's working directory and its exported variables persist between commands through
-two files there, ``cwd`` and ``env``, which the exec script restores before the command
-and saves after it; a session that is suspended and resumed keeps them. ``grep``,
+two files in the state folder, ``cwd`` and ``env``, which the exec script restores before
+the command and saves after it; a session that is suspended and resumed keeps them. The
+script uses the folder only after going into it and checking that it is the guest's own
+folder, not a link: code in the sandbox that makes it a link gets the link removed and a
+fresh folder (its saved directory and exports lost), and one that makes it anything else
+gets the command refused (exit 125), so no call writes through it. ``grep``,
 ``persist`` and ``hydrate`` run one program each through :meth:`Workspace.run` (``grep``
 and ``tar``, every argument passed as given); ``persist`` and ``hydrate`` move the
 archive itself by file calls.
@@ -47,9 +57,16 @@ What a command gives up against a shell kept as a process: a process it leaves i
 background is killed when the call ends (the session's sweep), ``exit`` in a command
 ends the step before the state is saved (the state is then what it was), a syntax
 error fails the step, and the output limits are the daemon's, reported by the
-truncation flags on the outcome. Paths are resolved against the work directory, not
-the shell's current directory, as the agent tool sets of Anthropic and OpenAI do; an
-absolute path is accepted when it lies inside the work directory.
+truncation flags on the outcome. **On a docker session a command also ends the
+interpreters the session's cells keep** (``Session.run_cell``), as every project call does
+there: plimsoll kills the session's processes before the runner of a project call starts
+(docs/sessions.md, "What ends an interpreter"). A caller that runs cells and commands in
+one session loses its cell state at each command, and the next cell says so
+(``interpreter_started``). ``grep``, ``persist`` and ``hydrate`` run a command too; every
+other file method, a write past 4 MiB included, is file calls and ends nothing. Paths are
+resolved against the work directory, not the shell's current directory, as the agent tool
+sets of Anthropic and OpenAI do; an absolute path is accepted when it lies inside the work
+directory.
 
 Calls of one Workspace are serialized by the session; an operation made of several
 calls (``edit``, a write past 4 MiB, a read past 8 MiB, ``persist``, ``hydrate``) is not
@@ -58,7 +75,7 @@ atomic against another thread's, nor against the guest's own processes.
 Two uses that are not an agent's shell. :meth:`Workspace.run` runs one program, each
 argument passed as given and never parsed by a shell, with an environment and a stdin of
 its own and outside the shell's saved directory and exports (the script that starts it
-travels as a file too, ``run``, sets nothing a later ``exec`` sees, and is deleted, with
+travels as a file too, ``.plimsoll-shell.run``, sets nothing a later ``exec`` sees, and is deleted, with
 the stdin copy, before the program starts). And a Workspace
 made with ``confined=False`` lets the file methods take an absolute path anywhere in
 the sandbox, for a caller that is not an agent and needs a file outside the work directory
@@ -70,6 +87,7 @@ from __future__ import annotations
 
 import base64
 import errno
+import hashlib
 import heapq
 import os
 import posixpath
@@ -88,9 +106,10 @@ from .types import ProjectResult, SessionSummary
 __all__ = ["ExecOutcome", "Workspace", "WorkspaceCallError", "WorkspaceChangedError", "WorkspacePathError", "WorkspaceTooLargeError",
            "STATE_DIR", "MAX_READ_BYTES", "MAX_WHOLE_BYTES", "MAX_WRITE_BYTES", "STEP_KINDS", "close_quietly"]
 
-#: The directory in the work directory that carries each command's arguments and the
-#: shell's state. Never captured by ``persist``, never listed by ``glob`` or ``grep``, and
-#: refused as a path by every file method.
+#: The directory in the work directory that carries the shell's state. It and every name in
+#: the work directory that begins with it and a dot (each command's own files, an archive of
+#: ``persist`` or ``hydrate``) are plimsoll's: never captured by ``persist``, never listed by
+#: ``glob``, ``grep`` or ``list``, and refused as a path by every file method.
 STATE_DIR = ".plimsoll-shell"
 
 #: The most one file call reads: a ``read``'s ``max_bytes`` at most, and each piece of a
@@ -118,27 +137,59 @@ MAX_WHOLE_BYTES = 64 << 20
 _READ_MANY_PATHS = 16384
 _READ_MANY_PATH_BYTES = 4 << 20
 
-# The fixed scripts. Each begins by naming the state directory from the runner's
-# working directory, which is the work directory, and never from an agent's file. The
-# variable names are kept out of the saved environment, so a command that exports
+# A command's own files (its text, a program's script and stdin) sit beside the state
+# folder, at names that begin with it, never inside it: plimsoll's helper writes them, and it
+# refuses a link at the last part of a path but follows one before it, so a state folder that
+# code in the sandbox had made a link would take them wherever it points (finding
+# release-139). The work directory itself is the folder they are written in, and code in the
+# sandbox cannot replace it. Every step removes them before any of the guest's code runs.
+_CMD = STATE_DIR + ".cmd"
+_RUN = STATE_DIR + ".run"
+_IN_B64 = STATE_DIR + ".in.b64"
+_IN = STATE_DIR + ".in"
+_CWD = STATE_DIR + "/cwd"
+
+# The fixed scripts. The runner starts each in the work directory. Only exec keeps state, in
+# the state folder, and it uses the folder only from inside it: it goes in (cd), then checks
+# that where it went is the folder by its physical name and that the guest owns it, so a
+# link, or a folder another put there, is never written through; every write after that is
+# relative to the folder it entered, so a name swapped meanwhile changes nothing it writes. A
+# link at the folder's name is removed (the link alone, never what it points to) and a fresh
+# folder made; anything else there that is not the guest's folder refuses the command (exit
+# 125). After the command, which runs in this same shell and may have replaced the folder
+# itself, it goes in and checks again before saving, and saves nothing (saying so) when the
+# check fails. The variables are kept out of the saved environment, so a command that exports
 # them cannot change where a later step keeps its state.
-_PRELUDE = '__plimsoll_s="$PWD/' + STATE_DIR + '"; mkdir -p "$__plimsoll_s"; '
+_ENTER_STATE = '{ cd "$__plimsoll_s" && [ "$(pwd -P)" = "$__plimsoll_s" ] && [ -O . ]; } 2>/dev/null'
 _EXEC_STEP = (
-    _PRELUDE
+    '__plimsoll_w="$(pwd -P)"; __plimsoll_s="$__plimsoll_w/' + STATE_DIR + '"; '
+    + '[ -L "$__plimsoll_s" ] && rm -f "$__plimsoll_s"; [ -e "$__plimsoll_s" ] || mkdir "$__plimsoll_s" 2>/dev/null; '
+    + "if " + _ENTER_STATE + '; then :; else rm -f "$__plimsoll_w/' + _CMD + '"; '
+    + 'echo "plimsoll: $__plimsoll_s is not a folder of the guest\'s own, and it holds the shell\'s state; the command was not run" >&2; exit 125; fi; '
+    + 'mv -f "$__plimsoll_w/' + _CMD + '" cmd || { rm -f "$__plimsoll_w/' + _CMD + '"; exit 125; }; '
+    + '__plimsoll_c=""; [ -f cwd ] && __plimsoll_c="$(cat cwd)"; cd ..; '
     + '[ -f "$__plimsoll_s/env" ] && . "$__plimsoll_s/env"; '
-    + '[ -f "$__plimsoll_s/cwd" ] && cd "$(cat "$__plimsoll_s/cwd")" 2>/dev/null; '
-    + '. "$__plimsoll_s/cmd"; __plimsoll_rc=$?; '
-    + "export -p | grep -Ev '^export (PWD|OLDPWD|__plimsoll_)' > \"$__plimsoll_s/env.new\"; "
-    + 'mv "$__plimsoll_s/env.new" "$__plimsoll_s/env"; pwd > "$__plimsoll_s/cwd"; exit $__plimsoll_rc'
+    + '[ -n "$__plimsoll_c" ] && cd "$__plimsoll_c" 2>/dev/null; '
+    + '. "$__plimsoll_s/cmd"; __plimsoll_rc=$?; __plimsoll_d="$(pwd)"; '
+    + "if " + _ENTER_STATE + " && rm -f env.new cwd.new && "
+    + "(set -C; { export -p | grep -Ev '^export (PWD|OLDPWD|__plimsoll_)'; true; } > env.new && printf '%s\\n' \"$__plimsoll_d\" > cwd.new) 2>/dev/null "
+    + "&& mv -f env.new env && mv -f cwd.new cwd; then :; "
+    + 'else echo "plimsoll: $__plimsoll_s was no longer a folder of the guest\'s own after the command; the shell\'s directory and exports were not saved" >&2; fi; '
+    + "exit $__plimsoll_rc"
 )
 # The run script and the stdin copy are read, then deleted before the program starts: the
 # script holds the environment's values (a setup step's credential, say), and nothing a
-# later call runs may find them on disk. The open descriptor keeps stdin readable.
+# later call runs may find them on disk. The open descriptor keeps stdin readable. The
+# stdin copy is made at a name nothing holds: whatever code in the sandbox left at it is
+# removed first (a link removed is the link alone), and the copy is written with the
+# shell's noclobber set, so a name made again meanwhile (a link to a file included) fails
+# the step and nothing is written through it (finding release-138). Every name is relative
+# to the work directory, the runner's own, and none is in the state folder.
+_RUN_FILES = f"{_IN} {_IN_B64} {_RUN}"
 _RUN_STEP = (
-    _PRELUDE
-    + 'base64 -d "$__plimsoll_s/in.b64" > "$__plimsoll_s/in" || exit 125; '
-    + 'exec < "$__plimsoll_s/in"; __plimsoll_r="$(cat "$__plimsoll_s/run")" || exit 125; '
-    + 'rm -f "$__plimsoll_s/in" "$__plimsoll_s/in.b64" "$__plimsoll_s/run"; eval "$__plimsoll_r"'
+    f"rm -f {_IN}; (set -C; base64 -d {_IN_B64} > {_IN}) || {{ rm -f {_RUN_FILES}; exit 125; }}; "
+    + f'exec < {_IN}; __plimsoll_r="$(cat {_RUN})" || {{ rm -f {_RUN_FILES}; exit 125; }}; '
+    + f'rm -f {_RUN_FILES}; eval "$__plimsoll_r"'
 )
 
 #: What each fixed step does, by its text: a label for a log of a workspace's calls (a
@@ -154,11 +205,6 @@ FIXED_STEPS = frozenset(STEP_KINDS)
 
 # An environment variable `run` may set: a shell name, so `export NAME=...` sets exactly it.
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-_CMD = STATE_DIR + "/cmd"
-_RUN = STATE_DIR + "/run"
-_IN_B64 = STATE_DIR + "/in.b64"
-_CWD = STATE_DIR + "/cwd"
 
 GLOB_LIMIT = 200  # entries a glob returns at most: the first 200 in sorted order
 
@@ -181,7 +227,9 @@ class WorkspaceTooLargeError(RuntimeError):
 class WorkspaceChangedError(OSError):
     """A file read in pieces that changed size while it was read (another call of the
     session, or a process of the guest's, wrote it between two pieces): the pieces are not
-    the file, so they are not returned."""
+    the file, so they are not returned. Or a write past 4 MiB whose pieces were removed,
+    replaced or rewritten in the sandbox before they were joined: the pieces are not the
+    content, so nothing was written at the name."""
 
 
 class WorkspaceCallError(RuntimeError):
@@ -282,8 +330,14 @@ def _check_path(path) -> str:
     return path
 
 
+def _is_state_name(name: str) -> bool:
+    """Whether ``name``, one name in the work directory, is plimsoll's: the state folder, or
+    a name that begins with it and a dot (a command's own files sit there, beside it)."""
+    return name == STATE_DIR or name.startswith(STATE_DIR + ".")
+
+
 def _in_state(rel: str) -> bool:
-    return rel == STATE_DIR or rel.startswith(STATE_DIR + "/")
+    return _is_state_name(rel.split("/", 1)[0])
 
 
 def _argv_script(argv: Sequence[str], env: Mapping[str, str]) -> str:
@@ -328,6 +382,16 @@ _ERRORS = {
 _TAR_NO_SPACE = "No space left on device"
 
 
+# What persist leaves out of the archive: the state folder and every name of plimsoll's
+# beside it, the archive being written among them.
+_TAR_EXCLUDES = (f"--exclude=./{STATE_DIR}", f"--exclude=./{STATE_DIR}/*", f"--exclude=./{STATE_DIR}.*")
+
+# What hydrate runs on its pieces ($@, in order): one stream into tar. A piece that is not a
+# plain file of the guest's own (code in the sandbox removed or replaced it) stops it before
+# tar reads anything, since a pipe's status is tar's alone.
+_HYDRATE = 'for p in "$@"; do [ -f "$p" ] && [ ! -L "$p" ] || { echo "plimsoll: a piece of the archive is gone: $p" >&2; exit 125; }; done; cat -- "$@" | tar -xf - -C .'
+
+
 def _tar_out_of_room(out: "ExecOutcome") -> bool:
     return out.exit_code != 0 and _TAR_NO_SPACE in out.stderr_text
 
@@ -339,6 +403,8 @@ def _file_error(error: str, errno_name: str, path: str) -> Exception:
         return WorkspacePathError(f"{path!r} goes through a symbolic link the sandbox would not follow: one that leaves the work directory, or a loop")
     if error == "scan_limit":
         return WorkspaceTooLargeError(f"{path}: the listing passed one of its bounds inside the sandbox; list a folder further down")
+    if error == "changed":
+        return WorkspaceChangedError(errno.EIO, "a piece of the write was removed, replaced or rewritten in the sandbox before the pieces were joined; the file was not changed", path)
     # An errno the error has no word of its own for is read by its name, which the answer
     # carries: only a name the errno module holds as a number (never its errorcode table or
     # a dunder an answer could name), else EIO.
@@ -538,7 +604,7 @@ class Workspace:
         encoded = base64.b64encode(data).decode("ascii")
         if len(script.encode("utf-8")) + len(encoded) > v.MAX_PROJECT_BYTES - 1024:
             raise WorkspaceTooLargeError("the program's arguments, environment and stdin are past one call's files budget")
-        result = self._call({_RUN: script, _IN_B64: encoded}, [_RUN_STEP], [], timeout, tolerate_timeout=True, cancel=cancel)
+        result = self._call({_IN_B64: encoded, _RUN: script}, [_RUN_STEP], [], timeout, tolerate_timeout=True, cancel=cancel)
         step = result.steps[0]
         return ExecOutcome(
             stdout=step.stdout,
@@ -672,16 +738,42 @@ class Workspace:
         folders on the way.
 
         Up to :data:`MAX_WRITE_BYTES` (4 MiB) it is one file call that replaces the file
-        whole: the name then holds all of the new content or, after an answered error,
-        what it held before (docs/session-files.md, "Writes"). Past 4 MiB it is several
-        calls, and not atomic: the first replaces the file with the first 4 MiB, each
-        later one appends the next. A failure partway (an answered error, a timeout, a call
-        that got no answer) leaves the file holding the first pieces, the one that failed
-        possibly in part (an append that fails after adding some of its piece, at a full
-        disk say, keeps that part, since the helper never cuts an append back; one that timed
-        out or got no answer may have added any part of its piece), and nothing after it:
-        the file is not the content, and the call that failed is not retried, since it
-        may have changed the file. Write the content again from the start to repair it.
+        whole: the helper in the sandbox writes the content into a file of its own and puts
+        that file at the name in one step (docs/session-files.md, "Writes"). Past 4 MiB it
+        is several file calls, and the name is not touched until the last: each 4 MiB piece
+        is written as a new file under a fresh name of plimsoll's (in the work directory, or
+        beside the file when it lies outside it), made where nothing was, and one ``join``
+        call makes the file of them (docs/session-files.md, "Joining pieces"). The helper
+        opens each piece once and copies through those descriptors, checks what it copied
+        against the SHA-256 of ``content``, keeps a regular file's permission bits as a
+        replace does, puts the file at the name in one step and then removes the pieces. So
+        no piece is ever written through the name (finding release-143), and pieces that
+        code in the sandbox removed, replaced or rewrote meanwhile are refused,
+        :class:`WorkspaceChangedError`.
+
+        What a write of either size promises, and what it does not (docs/session-files.md,
+        "What a successful write proves" and the table after it):
+
+        - A write that returns: the helper wrote ``content`` (for a join, bytes with its
+          SHA-256, which is of what the helper copied) and found its own file at the name
+          right after. It is not a promise about what the name holds afterwards: the file
+          is the guest's, and code in the sandbox can write into the helper's file while it
+          is being put at the name, or at any time later, and the write still returns.
+        - A write that raises one of the errors below, or :class:`WorkspaceChangedError`:
+          the daemon answered with an error, raised before anything was put at the name, so
+          the name holds what it held before; the folders on the way that were made stay,
+          and the pieces are removed.
+        - A write that raises anything else got no answer it can use (TimeoutError,
+          :class:`WorkspaceCallError`, a lost connection). The name may hold
+          the new content, what it held before, or, when code in the sandbox swapped the
+          helper's file while it was being put at the name, a file of that code's own (the
+          helper reports that as a state it does not know, which reaches you as no answer).
+          It is never sent again for you: read the file, or write it again.
+
+        A write past 4 MiB needs room in the work directory for the content twice, beside
+        the file it replaces: the pieces and the joined file exist together until the join
+        is done. One write takes at most 2 GiB (512 pieces): :class:`WorkspaceTooLargeError`
+        past it, nothing sent.
 
         FileNotFoundError and NotADirectoryError for a folder on the way that is not one,
         IsADirectoryError when ``path`` is a folder, PermissionError, OSError with
@@ -695,15 +787,76 @@ class Workspace:
             raise TypeError("content must be str or bytes")
         self._write(self._path(path, folder=False), path, data, "replace", cancel)
 
-    def _write(self, rel: str, shown, data: bytes, first_mode: str, cancel: Optional[CancelHandle]) -> None:
+    def _write(self, rel: str, shown, data: bytes, mode: str, cancel: Optional[CancelHandle], *, parents: bool = True) -> None:
+        """Writes ``data`` at ``rel``: one file call up to 4 MiB, in ``mode``; past it, in
+        pieces (:meth:`_write_pieces`), a ``replace`` or a ``create_only``."""
+        if len(data) > MAX_WRITE_BYTES:
+            if mode not in ("replace", "create_only"):
+                raise ValueError(f"a write past {MAX_WRITE_BYTES} bytes is a replace or a create_only")
+            self._write_pieces(rel, shown, data, mode, cancel)
+            return
         name, scope = self._target(rel)
-        pieces = [data[i : i + MAX_WRITE_BYTES] for i in range(0, len(data), MAX_WRITE_BYTES)] or [b""]
-        for i, piece in enumerate(pieces):
-            op = fs.FilesWrite(name, piece, mode=first_mode if i == 0 else "append", make_parents=i == 0, scope=scope)
-            answer = self._files(op, shown, cancel).answer
+        answer = self._files(fs.FilesWrite(name, data, mode=mode, make_parents=parents, scope=scope), shown, cancel).answer
+        assert isinstance(answer, fs.FilesWriteAnswer)
+        if answer.written != len(data):
+            raise OSError(errno.EIO, f"the sandbox wrote {answer.written} of {len(data)} bytes", shown)
+
+    def _write_pieces(self, rel: str, shown, data: bytes, mode: str, cancel: Optional[CancelHandle]) -> None:
+        """A replace or a create_only past one call's 4 MiB (see :meth:`write`): never an
+        append, which follows a link at the name, so a process of the guest's that swapped the
+        file for a link between two pieces got the rest written to a file of its choosing
+        (finding release-143). Every piece is a new file at a name of plimsoll's, in the work
+        directory itself (or, for a file outside it, beside the file), and only the join names
+        the file: one file call, in which the helper checks the pieces, keeps a replaced
+        file's permission bits, refuses a file the guest may not write and, for a create_only,
+        anything at the name, atomically at its publish."""
+        most = fs.MAX_JOIN_PIECES * MAX_WRITE_BYTES
+        if len(data) > most:
+            # One join takes 512 pieces: said before any piece is sent, not after all of them.
+            raise WorkspaceTooLargeError(f"{_as_text(shown)}: {len(data)} bytes, past the {most} one write takes ({fs.MAX_JOIN_PIECES} pieces of {MAX_WRITE_BYTES})")
+        name, scope = self._target(rel)
+        folder = posixpath.dirname(rel)
+        try:
+            at = self._files(fs.FilesStat(name, scope=scope), shown, cancel).answer
+        except FileNotFoundError:
+            at = None
+        # What the join itself would refuse, said before the pieces are sent rather than after.
+        if isinstance(at, fs.FilesStatAnswer) and mode == "create_only":
+            raise _file_error("exists", "", str(_as_text(shown)))
+        if isinstance(at, fs.FilesStatAnswer) and at.type == "dir":
+            raise _file_error("is_dir", "", str(_as_text(shown)))
+        if isinstance(at, fs.FilesStatAnswer) and at.type == "other":
+            raise _file_error("not_regular", "", str(_as_text(shown)))
+        if isinstance(at, fs.FilesStatAnswer) and at.type == "file":
+            # A file the guest may not write: the file is opened for writing by an append of
+            # nothing, PermissionError before any piece, and no byte written anywhere, even if
+            # the name became a link meanwhile.
+            self._files(fs.FilesWrite(name, b"", mode="append", make_parents=False, scope=scope), shown, cancel)
+        base = f"{STATE_DIR}.write-{secrets.token_hex(8)}"
+        if rel.startswith("/"):
+            # Outside the work directory the pieces go beside the file, so its folder is made
+            # before them; inside it they sit in the work directory, and the join makes the
+            # folders on the way.
+            base = posixpath.join(folder, base)
+            if at is None and folder != "/":
+                make, mscope = self._target(folder)
+                self._files(fs.FilesMakeDir(make, parents=True, scope=mscope), shown, cancel)
+        names = [f"{base}.{i}" for i in range(-(-len(data) // MAX_WRITE_BYTES))]
+        done = False
+        try:
+            for i, piece in enumerate(names):
+                self._write(piece, shown, data[i * MAX_WRITE_BYTES : (i + 1) * MAX_WRITE_BYTES], "create_only", cancel, parents=False)
+            pieces = [self._target(piece)[0] for piece in names]
+            join = fs.FilesJoin(name, pieces, hashlib.sha256(data).digest(), mode=mode, make_parents=True, scope=scope)
+            answer = self._files(join, shown, cancel).answer
             assert isinstance(answer, fs.FilesWriteAnswer)
-            if answer.written != len(piece):
-                raise OSError(errno.EIO, f"the sandbox wrote {answer.written} of {len(piece)} bytes", shown)
+            if answer.written != len(data):
+                raise OSError(errno.EIO, f"the sandbox joined {answer.written} of {len(data)} bytes", shown)
+            done = True
+        finally:
+            if not done:
+                for left in names:
+                    self._tidy(left)
 
     def edit(self, path: str, old: str, new: str, *, replace_all: bool = False) -> int:
         """Replaces ``old`` with ``new`` in the text file at ``path``: once, when ``old``
@@ -967,7 +1120,7 @@ class Workspace:
     def persist(self, *, limit: Optional[int] = MAX_WHOLE_BYTES, cancel: Optional[CancelHandle] = None) -> bytes:
         """The work directory as a tar stream with relative member names, the
         workspace's own state left out. ``tar`` writes it inside the sandbox (through
-        :meth:`run`, under a fresh name in the state directory), then it is read back in
+        :meth:`run`, under a fresh name beside the state folder), then it is read back in
         pieces by file calls, as :meth:`read_pieces` reads, and the archive removed.
         ``limit`` (bytes, :data:`MAX_WHOLE_BYTES` by default, None for none) is the
         longest archive it takes: :class:`WorkspaceTooLargeError` past it. The archive is
@@ -979,9 +1132,9 @@ class Workspace:
         directory's room cannot be saved this way (on docker, whose work directory is a
         128 MiB tmpfs by default, 51 MiB of files persisted and 64 MiB did not).
         :class:`WorkspaceTooLargeError` says so when ``tar`` runs out of room."""
-        name = f"{STATE_DIR}/persist-{secrets.token_hex(8)}.tar"
+        name = f"{STATE_DIR}.persist-{secrets.token_hex(8)}.tar"
         try:
-            out = self.run(["tar", "-cf", name, f"--exclude=./{STATE_DIR}", f"--exclude=./{STATE_DIR}/*", "-C", ".", "."], cancel=cancel)
+            out = self.run(["tar", "-cf", name, *_TAR_EXCLUDES, "-C", ".", "."], cancel=cancel)
             if out.timed_out:
                 raise TimeoutError("plimsoll: persist's tar ran past its budget")
             if out.exit_code != 0:
@@ -997,8 +1150,11 @@ class Workspace:
 
     def hydrate(self, data: bytes, *, cancel: Optional[CancelHandle] = None) -> None:
         """Extracts a stream ``persist`` produced into the work directory: the stream is
-        written by file calls, 4 MiB a call, under a fresh name in the state directory,
-        then ``tar`` extracts it (through :meth:`run`) and the archive is removed.
+        written by file calls, 4 MiB a call, each piece a new file under a fresh name beside
+        the state folder, then ``tar`` extracts the pieces in order (through :meth:`run`) and
+        they are removed. Each piece is made where nothing was (a link there refused), never
+        appended to, so code in the sandbox cannot turn a later piece's write into a write
+        to a file of its choosing.
 
         The archive is staged in the work directory, beside the tree it unpacks, so it needs
         room there for the archive and the tree at once: a tree past about half of the work
@@ -1006,19 +1162,24 @@ class Workspace:
         so when the archive's write or ``tar`` runs out of room."""
         if not isinstance(data, (bytes, bytearray)):
             raise TypeError("data must be bytes")
-        name = f"{STATE_DIR}/hydrate-{secrets.token_hex(8)}.tar"
+        base = f"{STATE_DIR}.hydrate-{secrets.token_hex(8)}"
+        data = bytes(data)
+        names = [f"{base}.{i}" for i in range(max(1, -(-len(data) // MAX_WRITE_BYTES)))]
         too_large = WorkspaceTooLargeError(
             "plimsoll: hydrate stages its archive in the work directory, beside the tree it unpacks, and the work directory "
             "ran out of room: a tree past about half of the work folder's room cannot be hydrated"
         )
+        written: List[str] = []
         try:
             try:
-                self._write(name, "hydrate", bytes(data), "create_only", cancel)
+                for i, name in enumerate(names):
+                    written.append(name)
+                    self._write(name, "hydrate", data[i * MAX_WRITE_BYTES : (i + 1) * MAX_WRITE_BYTES], "create_only", cancel)
             except OSError as e:
                 if e.errno == errno.ENOSPC:
                     raise too_large from e
                 raise
-            out = self.run(["tar", "-xf", name, "-C", "."], cancel=cancel)
+            out = self.run(["sh", "-c", _HYDRATE, "sh", *names], cancel=cancel)
             if out.timed_out:
                 raise TimeoutError("plimsoll: hydrate's tar ran past its budget")
             if out.exit_code != 0:
@@ -1026,13 +1187,14 @@ class Workspace:
                     raise too_large
                 raise RuntimeError(f"hydrate: {out.stderr_text.strip() or 'tar failed'}")
         finally:
-            self._tidy(name)
+            for name in written:
+                self._tidy(name)
 
     def _tidy(self, rel: str) -> None:
         """Removes an archive of the workspace's own, best effort: one left behind (a call
-        that failed, a session that stopped) sits in the state directory, which persist,
-        glob and grep leave out, under a name no later call reuses; it costs its disk until
-        the session ends. The remove is sent without the caller's cancel handle, under the
+        that failed, a session that stopped) sits beside the state folder under a name of
+        plimsoll's, which persist, glob, grep and list leave out, and no later call reuses; it
+        costs its disk until the session ends. The remove is sent without the caller's cancel handle, under the
         workspace's own call budget (``timeout``): a cancel ends the operation, and the
         archive it was making or reading must still go, since it takes the work directory's
         room from every later call (finding release-128: a cancelled persist of 20 MiB left
@@ -1081,6 +1243,9 @@ class Workspace:
     ) -> ProjectResult:
         budget = self._budget(timeout)
         result = self._session.run_project(files, list(steps), list(artifacts), timeout=budget, cancel=cancel)
+        if result.outcome == "setup_failed" and self._clear_own_names(files, result, cancel):
+            # No step began, so nothing ran: the same call once more, now that the link is gone.
+            result = self._session.run_project(files, list(steps), list(artifacts), timeout=budget, cancel=cancel)
         if result.outcome == "setup_failed":
             raise WorkspaceCallError(f"plimsoll: the call did not run: {result.outcome}: {result.detail}", result)
         if result.outcome in ("protocol_error", "runner_failed") or not result.steps:
@@ -1088,6 +1253,40 @@ class Workspace:
         if result.outcome == "timed_out" and not tolerate_timeout:
             raise TimeoutError(f"plimsoll: the call ran past its budget of {budget} s")
         return result
+
+    def _clear_own_names(self, files, failed: ProjectResult, cancel: Optional[CancelHandle]) -> bool:
+        """After a command call that ended ``setup_failed``: whether a link stood at one of the
+        names of plimsoll's the call writes its own files at (``.plimsoll-shell.cmd``, ``.run``,
+        ``.in.b64``) and was removed, so the call may be sent once more. The daemon writes a
+        call's files without following a link at the last part, so a link the guest left there
+        failed every exec or run, and the file methods refuse those names, so no call could
+        remove it (finding release-144). A link is removed itself, never what it points to; a
+        regular file there is overwritten by the call, as ever. Anything else there (a folder, a
+        pipe) is the guest's, not plimsoll's to remove: :class:`WorkspaceCallError` names it."""
+        if not callable(getattr(self._session, "run_files", None)):
+            return False  # a session object that takes no file calls: the call's own failure stands
+        cleared = False
+        for own in files:
+            name, scope = self._target(own)
+            try:
+                answer = self._files(fs.FilesStat(name, scope=scope), own, cancel).answer
+            except FileNotFoundError:
+                continue
+            except (OSError, TimeoutError, WorkspaceCallError, PlimsollError):
+                return False  # the names cannot be looked at (a session that refuses file calls): the call's own failure stands
+            kind = getattr(answer, "type", "")
+            if kind == "link":
+                self._files(fs.FilesRemove(name, scope=scope), own, cancel)
+                cleared = True
+            elif kind != "file":
+                what = "a folder" if kind == "dir" else "neither a file nor a folder (a pipe, a socket or a device)"
+                raise WorkspaceCallError(
+                    f"plimsoll: the call did not run: {own} in the work directory is {what}, where plimsoll writes a command's "
+                    "own file; it is not plimsoll's to remove: remove it with a command that does not need that name "
+                    "(exec writes .plimsoll-shell.cmd, run writes .plimsoll-shell.run and .plimsoll-shell.in.b64)",
+                    failed,
+                )
+        return cleared
 
     @staticmethod
     def _artifact_text(result: ProjectResult, path: str) -> Optional[str]:

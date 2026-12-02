@@ -177,7 +177,15 @@ kind:
   - make_dir: `path`, `parents`
   - remove: `path`, `dir`
   - rename: `from_path`, `to_path`, `replace`
+  - join (from v0.31.0: one file made of the pieces of a write past 4 MiB,
+    [session-files.md](session-files.md#writes-how-they-publish-what-a-success-proves-what-a-failure-leaves)):
+    `path`, `pieces` (count), then each `piece`; `write_mode`, `make_parents`, `sha256`
+    (the 32 bytes of the SHA-256 the pieces' bytes must have, as raw bytes)
   - none (an empty operation, which no daemon runs): `op` empty and nothing after it
+
+A daemon from before an operation was added reads a call of it as one with no operation and
+refuses it before anything runs; a verifier from before it computes another digest than the
+record states. So neither takes it for a call it knows.
 
 `plimsoll.run-request.v2` (protocols 2 to 8) is the same encoding without the `files`
 kind.
@@ -198,8 +206,8 @@ From record version 6. `kind`, then by kind:
 - cell: `exit_code`, `timed_out`, `stdout`, `stderr`, `stdout_truncated`,
   `stderr_truncated`, `interpreter_started`, `interpreter_ended`
 - files: `outcome` (the `ProjectOutcome` number), `error` (the `FilesError` number, 0 for
-  none: one of a closed set, such as 1 not found or 5 a link where the work folder's scope
-  follows none), `errno` (the name of the system error it came from, such as `ENOENT`, or
+  none: one of a closed set, such as 1 not found, 5 a link where the work folder's scope
+  follows none, or 14 a join whose pieces are not the content asked for), `errno` (the name of the system error it came from, such as `ENOENT`, or
   empty), then `op`, the word of the operation the answer names (empty when there is no
   answer: an error, a timeout), then the answer's fields. Contents and paths are raw
   bytes.
@@ -213,6 +221,7 @@ From record version 6. `kind`, then by kind:
   - read_many: `items` (count), then per item `item_error`, `item_errno`,
     `item_content`, `item_size_at_open`; `more`
   - make_dir, remove, rename: nothing after `op`
+  - join: `written` (the joined file's length)
 
 ### A file call's answer
 

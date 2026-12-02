@@ -155,8 +155,8 @@ sanitize_messages, which strips refs).
 
 Limits, plainly:
 
-- The model is told once, on its first tool call after the takeover, whichever it is; a command it sends after that
-  runs, the lost one included. With StepPersistence's default snapshot (the last complete one) the model is asked
+- The model is told on its first tool call after the takeover, whichever it is (on every one of them, when it makes
+  several in one turn); a command it sends in a later turn runs, the lost one included. With StepPersistence's default snapshot (the last complete one) the model is asked
   again from before the command, so its first tool call may be another; it is told all the same.
 - What plimsoll knows about the lost call is what its record says: whether the daemon answered it, and the two times
   the daemon put on the call, and its output when the daemon answered and kept the answer. A call that ended without

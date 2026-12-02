@@ -168,7 +168,7 @@ func randomBytes(t *testing.T, n int) []byte {
 func TestBrokerPassesAnUploadThroughWithinTheRouteLimit(t *testing.T) {
 	t.Parallel()
 	upstream, seen := newUploadUpstream(t)
-	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestBrokerPassesAnUploadThroughWithinTheRouteLimit(t *testing.T) {
 func TestBrokerRefusesADeclaredUploadOverTheRouteLimit(t *testing.T) {
 	t.Parallel()
 	upstream, seen := newUploadUpstream(t)
-	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestBrokerCutsAnUndeclaredUploadAtTheRouteLimit(t *testing.T) {
 	t.Parallel()
 	upstream, seen := newUploadUpstream(t)
 	const limit = 2 << 20
-	b, err := startDockerBroker(uploadGrant(upstream.URL, limit, 64<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, limit, 64<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestBrokerCutsAnUndeclaredUploadAtTheRouteLimit(t *testing.T) {
 func TestBrokerRefusesABodyTypeTheRouteDoesNotTake(t *testing.T) {
 	t.Parallel()
 	upstream, seen := newUploadUpstream(t)
-	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestBrokerRefusesABodyTypeTheRouteDoesNotTake(t *testing.T) {
 func TestBrokerRefusalReachesAConnectionCloseClient(t *testing.T) {
 	t.Parallel()
 	upstream, seen := newUploadUpstream(t)
-	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestBrokerRefusalReachesAConnectionCloseClient(t *testing.T) {
 func TestBrokerDrainGivesUpOnAStalledSmallBody(t *testing.T) {
 	t.Parallel()
 	upstream, seen := newUploadUpstream(t)
-	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, 8<<20, 64<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +485,7 @@ func TestEgressGuardRawRefusalReadsASmallBodyFirst(t *testing.T) {
 	upstream, seen := newUploadUpstream(t)
 	reg := &guardRegistry{}
 	grant := uploadGrant(upstream.URL, 8<<20, 64<<20)
-	grant.Minter = StaticToken("minted")
+	grant.Minter = StaticToken("minted-token")
 	token, _, cleanup, err := reg.open(context.Background(), grant, 0, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -643,7 +643,7 @@ func TestHoldsJSONMark(t *testing.T) {
 func TestBrokerChargesEveryBodyToTheRunsRequestBudget(t *testing.T) {
 	t.Parallel()
 	upstream, seen := newUploadUpstream(t)
-	b, err := startDockerBroker(uploadGrant(upstream.URL, 2<<20, 5<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, 2<<20, 5<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,7 +702,7 @@ func TestBrokerChargesEveryBodyToTheRunsRequestBudget(t *testing.T) {
 func TestBrokerSettlesAnUndeclaredUploadToWhatWasSent(t *testing.T) {
 	t.Parallel()
 	upstream, _ := newUploadUpstream(t)
-	b, err := startDockerBroker(uploadGrant(upstream.URL, 2<<20, 3<<20), "tok")
+	b, err := startDockerBroker(uploadGrant(upstream.URL, 2<<20, 3<<20), "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +779,7 @@ func TestBrokerChargesEveryByteAnEarlyAnswerLetsThrough(t *testing.T) {
 		return answer(), nil
 	})
 	grant := uploadGrant("https://api.internal", limit, budget)
-	core, err := newBrokerSession(grant, "tok", transport)
+	core, err := newBrokerSession(grant, "tok-12345", transport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,7 +829,7 @@ func TestBrokerChargesEveryByteAnEarlyAnswerLetsThrough(t *testing.T) {
 	// A call refused after its bytes were held (here by the route's call cap) gives them back.
 	capped := uploadGrant("https://api.internal", limit, budget)
 	capped.RouteMaxCalls = map[HostRoute]int{{Method: "POST", Path: "/v1/files"}: 1}
-	core2, err := newBrokerSession(capped, "tok", transport)
+	core2, err := newBrokerSession(capped, "tok-12345", transport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -864,7 +864,7 @@ func TestBrokerBuffersAJSONRouteWithinTheDefaultLimit(t *testing.T) {
 	small := HostRoute{Method: "POST", Path: "/v1/small"}
 	grant.Allow = append(grant.Allow, small)
 	grant.RouteMaxRequestBytes[small] = 64 << 10
-	b, err := startDockerBroker(grant, "tok")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,7 +985,7 @@ func TestEgressGuardRawRouteStreamsAnUpload(t *testing.T) {
 	upstream, seen := newUploadUpstream(t)
 	reg := &guardRegistry{}
 	grant := uploadGrant(upstream.URL, 8<<20, 64<<20)
-	grant.Minter = StaticToken("minted")
+	grant.Minter = StaticToken("minted-token")
 	token, _, cleanup, err := reg.open(context.Background(), grant, 0, nil)
 	if err != nil {
 		t.Fatal(err)

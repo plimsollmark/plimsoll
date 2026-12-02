@@ -76,8 +76,8 @@ type Run struct {
 	WithheldFound      []string `json:"withheld_found"`
 	WithheldIncomplete []string `json:"withheld_incomplete"`
 	// A file call's, and nothing of its paths or content: the operation (stat, read, write,
-	// list, read_many, make_dir, remove, rename), the scope (work, sandbox), how many paths it
-	// named, the bytes of content it carried in (a write's) and returned (a read's, or
+	// list, read_many, make_dir, remove, rename, join), the scope (work, sandbox), how many
+	// paths it named (a join's pieces and the file they make), the bytes of content it carried in (a write's) and returned (a read's, or
 	// read_many's), the entries it answered (a listing's, or read_many's items), whether the
 	// budget ended the page, and its error (none, not_found, ...; Outcome is its outcome).
 	FilesOp    string `json:"files_op"`

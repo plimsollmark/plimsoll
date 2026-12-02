@@ -15,8 +15,9 @@
 // The account covers every shared file, old and new, by id, without copying any:
 // record/testdata/golden.json and record/testdata/published (the digest vectors and the
 // records every reader must refuse), internal/clientsuite/testdata/checkpoint-vectors.json,
-// protocol/testdata/answers.json, the attach liar's forgeries (internal/clientsuite), and
-// this package's own testdata/records.json. testdata/differences.json names every place a
+// protocol/testdata/answers.json, the attach liar's forgeries (internal/clientsuite),
+// this package's own testdata/records.json and testdata/files-calls.json, and the takeover
+// case written in this file (RecoveringAcrossLostCall). testdata/differences.json names every place a
 // client may answer otherwise, and why; the judge fails a difference the client no longer
 // shows.
 package clientcases
@@ -56,6 +57,7 @@ const (
 	PathAnswer            = "answer"             // an answered session call's response checked against the request sent
 	PathLostAnswer        = "lost-answer"        // the answer an attach returns for a lost call checked against that call's record
 	PathFilesCall         = "files-call"         // a session's file calls through the client's own checked call, against clientsuite's files daemon
+	PathAttachRecovering  = "attach-recovering"  // a whole attach from a checkpoint saved while recovering, across a later lost call, against the reattach daemon
 )
 
 // Client is one client's paths, each with the test file that runs it.
@@ -87,6 +89,7 @@ var Clients = map[string]Client{
 		PathAttachLost:        "client/shared_cases_test.go",
 		PathSessionHead:       "client/shared_cases_test.go",
 		PathFilesCall:         "client/shared_cases_test.go",
+		PathAttachRecovering:  "client/shared_cases_test.go",
 	}},
 	"python": {Name: "python", Checks: true, Paths: map[string]string{
 		PathDigest:            "clients/python/tests/test_record.py",
@@ -103,6 +106,7 @@ var Clients = map[string]Client{
 		PathLostAnswer:        "clients/python/tests/test_shared_cases.py",
 		PathSessionHead:       "clients/python/tests/test_reattach.py",
 		PathFilesCall:         "clients/python/tests/test_shared_cases.py",
+		PathAttachRecovering:  "clients/python/tests/test_reattach.py",
 	}},
 	// The TypeScript client's errors carry no kind of rule yet (PlimsollError has a code
 	// and flags; the rule is only in the message), so its verdicts state the outcome alone.
@@ -121,6 +125,7 @@ var Clients = map[string]Client{
 		PathLostAnswer:        "clients/typescript/test/shared-cases.test.ts",
 		PathSessionHead:       "clients/typescript/test/reattach.test.ts",
 		PathFilesCall:         "clients/typescript/test/shared-cases.test.ts",
+		PathAttachRecovering:  "clients/typescript/test/reattach.test.ts",
 	}},
 }
 
@@ -439,7 +444,30 @@ func (a *Account) addForgeries() {
 	// daemon refuses it before it runs, and the client stops the session, so the call after
 	// it is refused before it is sent (the liar counts no second call).
 	_ = a.add(one("session/head-mismatch", "session/head", forgeriesFile, map[string]any{"call": "not_dispatched:request", "next": "not_dispatched:request", "nextSent": false}, false, PathSessionHead))
+	_ = a.add(one(RecoveringAcrossLostCall, "attach/recovering", takeoverFile, RecoveringAcrossLostCallSays, false, PathAttachRecovering))
 }
+
+// takeoverFile holds the takeover cases written here, in code.
+const takeoverFile = "internal/clientcases/clientcases.go"
+
+// RecoveringAcrossLostCall is the case of a worker taking a session over from a store
+// record saved while recovering from one lost call (the first), pending on a later call
+// whose answer was lost too, as a worker that sent that call while recovering leaves it
+// (release-135). Each client's runner builds the record
+// against the reattach daemon (a lost call, an attach across it, the checkpoint saved
+// then, the session resolved and a later call's answer dropped), attaches from it, and
+// says which lost call the attached session recovers from, which one it keeps on its own
+// field (Go Session.LostWhileRecovering, Python Session.lost_while_recovering, TypeScript
+// session.lostWhileRecovering), where its head is ("saved", "later" one call past the
+// checkpoint, or "other") and which lost call the checkpoint it saves names. A lost call
+// is named "first", "later", "other" or "none".
+const RecoveringAcrossLostCall = "attach/recovering-across-lost-call"
+
+// RecoveringAcrossLostCallSays is what every client must say of RecoveringAcrossLostCall:
+// the session recovers from the first lost call, the one that may have changed files, as
+// the checkpoint says and docs/sessions.md states; the later call's record is kept beside
+// it, the head follows the later call, and the checkpoint it saves still names the first.
+var RecoveringAcrossLostCallSays = map[string]string{"recoveringFrom": "first", "lostWhileRecovering": "later", "head": "later", "saves": "first"}
 
 // RecordsFile is this package's own cases, written by hand until a generator writes them.
 const RecordsFile = "internal/clientcases/testdata/records.json"

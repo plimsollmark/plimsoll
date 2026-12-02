@@ -24,7 +24,9 @@ never name a profile: the application chose it when it built the executor.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import _validate as v
@@ -221,6 +223,106 @@ async def arun(
     return await in_thread(run, executor, languages, max_output_chars, code, language, input_files, trace_id=trace_id)
 
 
+# The characters answer_json still escapes, each for a stated reason. DEL and the C1 controls: some terminals act on
+# U+009B, and U+0085 ends a line. U+2028 and U+2029 end a line too, so one line of JSON would be read as several.
+# Bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) change what a person reading
+# the raw text sees. A lone surrogate cannot be encoded as UTF-8 at all. Joiners (U+200C, U+200D), variation selectors
+# and the like are left as they are, since emoji, Persian and Hindi text are written with them.
+_ESCAPED = re.compile(r"[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+
+
+def answer_json(answer: Mapping[str, Any]) -> str:
+    """The answer as one line of JSON for a model: other scripts as they are written, since escaping
+    each character costs a model about six times the tokens, and a short list of characters (``_ESCAPED``)
+    still escaped. Any JSON parser reads the same values either way."""
+    return _dumps(answer)
+
+
+def _dumps(value: Any) -> str:
+    text = json.dumps(value, ensure_ascii=False)
+    # Keys and punctuation are ASCII, so a match is always inside a string, where an escape means the same character.
+    return _ESCAPED.sub(lambda m: "\\u%04x" % ord(m.group()), text)
+
+
+def _json_len(text: str) -> int:
+    """The characters text takes inside answer_json's line, its quotes left out. JSON escapes each character on its
+    own, so the length of a joined string is the sum of its parts'."""
+    return len(_dumps(text)) - 2
+
+
+def _largest(n: int, fits: Any) -> int:
+    """The largest k in 0..n with fits(k), for a fits that holds at 0 and stops holding at most once."""
+    lo, hi = 0, n
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(mid):
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _ends(text: str, max_chars: int, room: Optional[int]) -> Tuple[str, Optional[Dict[str, int]]]:
+    """The start and the end of text, joined, in at most max_chars characters and, when room is given, at most room
+    characters of answer_json's line; and where the left-out middle was, or None when nothing was left out."""
+    if len(text) <= max_chars and (room is None or _json_len(text) <= room):
+        return text, None
+    head_room = None if room is None else room - room // 2
+    tail_room = None if room is None else room // 2
+    head = _largest(min(len(text), max_chars - max_chars // 2),
+                    lambda k: head_room is None or _json_len(text[:k]) <= head_room)
+    tail = _largest(min(len(text) - head, max_chars // 2),
+                    lambda k: tail_room is None or _json_len(text[len(text) - k:]) <= tail_room)
+    return text[:head] + text[len(text) - tail:], {"at": head, "chars": len(text) - head - tail}
+
+
+STREAMS = ("stdout", "stderr")
+
+
+def _with_streams(answer: Mapping[str, Any], shown: Mapping[str, str], cuts: Mapping[str, Optional[Dict[str, int]]]) -> Dict[str, Any]:
+    out = {k: v for k, v in answer.items() if k not in STREAMS}
+    out["truncated"] = bool(answer["truncated"]) or any(cuts.values())
+    for s in STREAMS:
+        if cuts[s] is not None:
+            out[s + "_cut"] = cuts[s]
+    for s in STREAMS:
+        out[s] = shown[s]
+    return out
+
+
+def fit_ends(answer: Dict[str, Any], max_chars: int, limit: Optional[int] = None) -> Dict[str, Any]:
+    """A ran answer whose stdout and stderr are whole, cut to keep each one's start and end: each stream to at most
+    max_chars characters, and with limit, the whole answer to at most limit characters of answer_json's line. A cut
+    stream has a field beside the facts, ``stdout_cut`` or ``stderr_cut``, of ``at`` (where in the text shown the
+    middle was left out) and ``chars`` (how many characters were), and ``truncated`` is true; the text itself carries
+    no mark. Any other answer is returned as it is. The facts are never cut: an answer whose facts alone pass limit
+    keeps no output and is still over it."""
+    if not all(isinstance(answer.get(s), str) for s in STREAMS):
+        return answer
+    whole = {s: answer[s] for s in STREAMS}
+    shown, cuts = {}, {}
+    for s in STREAMS:
+        shown[s], cuts[s] = _ends(whole[s], max_chars, None)
+    fitted = _with_streams(answer, shown, cuts)
+    if limit is None or len(answer_json(fitted)) <= limit:
+        return fitted
+    # The room for the output: the limit less every other character, with both cut fields at their widest.
+    widest = {s: {"at": len(whole[s]), "chars": len(whole[s])} for s in STREAMS}
+    room = max(0, limit - len(answer_json(_with_streams(answer, {s: "" for s in STREAMS}, widest))))
+    # Each stream gets half, and one that needs less gives the rest to the other.
+    need = {s: _json_len(shown[s]) for s in STREAMS}
+    half = room // 2
+    if need["stdout"] <= half:
+        budget = {"stdout": need["stdout"], "stderr": room - need["stdout"]}
+    elif need["stderr"] <= half:
+        budget = {"stdout": room - need["stderr"], "stderr": need["stderr"]}
+    else:
+        budget = {"stdout": room - half, "stderr": half}
+    for s in STREAMS:
+        shown[s], cuts[s] = _ends(whole[s], max_chars, budget[s])
+    return _with_streams(answer, shown, cuts)
+
+
 def _refusal(reason: str, message: str) -> Dict[str, Any]:
     return {"ran": False, "refused": reason, "error": message}
 
@@ -268,10 +370,12 @@ def _result(language: str, r: ProjectResult, max_chars: int, grant: Optional[Gra
         "language": language,
         "exit_code": step.exit_code,
         "timed_out": step.timed_out or r.outcome == "timed_out",
-        "stdout": stdout[:max_chars],
-        "stderr": stderr[:max_chars],
         "truncated": step.stdout_truncated or step.stderr_truncated or len(stdout) > max_chars or len(stderr) > max_chars,
+        # plimsoll's own facts come before the code's output: a framework may show the model only
+        # the start of a long answer (CrewAI 1.15.47 does, its first 2,000 characters).
         "isolation": r.isolation,
         **_qualification(r),
         "record_sha256": record,
+        "stdout": stdout[:max_chars],
+        "stderr": stderr[:max_chars],
     }

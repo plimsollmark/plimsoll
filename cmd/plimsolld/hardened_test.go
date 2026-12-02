@@ -226,6 +226,10 @@ func TestLoopbackAddr(t *testing.T) {
 	for addr, want := range map[string]bool{
 		"127.0.0.1:8746": true,
 		"[::1]:8746":     true,
+		// The IPv4-mapped spelling of a loopback address is loopback, and of any other
+		// address is not (sandbox-runtime issue 494 is a loopback rule that missed it).
+		"[::ffff:127.0.0.1]:8746": true,
+		"[::ffff:10.0.0.5]:8746":  false,
 		// Callers pass bound addresses, which never name a host: a name is never
 		// loopback, since it can resolve to an address other hosts reach.
 		"localhost:8746": false,

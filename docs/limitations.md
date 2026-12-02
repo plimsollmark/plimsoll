@@ -205,6 +205,12 @@ Part of the [plimsoll README](../README.md).
   before it starts as unsupported, and a work-scope call that reaches the helper anyway answers a
   file error whose errno is `ENOSYS`, never an answer
   ([session-files.md](session-files.md#scopes)).
+- **The docker provider needs a temporary directory (`TMPDIR`) of at most 62 bytes on Linux.**
+  It makes its host Unix sockets (a run's and a session's broker, the startup check's, its
+  own liveness socket) under `TMPDIR`, and Linux binds a socket path of at most 107 bytes;
+  the longest of plimsoll's adds 45 to the directory. The daemon refuses at startup a longer
+  `TMPDIR`, in a sentence that names the limit and the variable, rather than starting and then
+  failing some runs and sessions.
 - **The `wslc` provider is not a security sandbox by its own vendor's account.** Microsoft
   states that WSL, the Windows Subsystem for Linux that the provider's WSL containers run
   in, is "not a security sandbox for running untrusted code". The per-run mode gives each

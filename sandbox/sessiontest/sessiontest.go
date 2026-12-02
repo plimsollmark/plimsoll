@@ -36,6 +36,12 @@ type Config struct {
 	// The forged-identity case then requires its open to be refused; on a provider
 	// without the wall (docker) that case races the relay's start and only logs.
 	ExecsWalledOff bool
+	// ProjectCallEndsInterpreters says the provider kills a session's interpreters before a
+	// project call: its runner starts as the user the session's code runs as, where a kept
+	// interpreter could read the plan the runner is sent (docker; docs/sessions.md, "A
+	// project call in a session starts with nothing of the session's running"). Unset, a
+	// project call must leave an interpreter as it was (openshell, e2b).
+	ProjectCallEndsInterpreters bool
 	// Teardown is the longest the provider's delete of a session's sandbox takes,
 	// retries included: Done closes once the sandbox is gone, so it can trail the end
 	// by this much.
@@ -96,6 +102,7 @@ func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 		{"CellFilesDoNotFollowLinksOutOfTheWorkDirectory", cellFilesStayInWork},
 		{"FifoLeftInTheWorkDirectoryDoesNotHoldACall", fifoDoesNotHold},
 		{"KilledInterpreterIsStartedAgain", cellInterpreterKilled},
+		{"ProjectCallKeepsOrEndsTheInterpreterAsStated", projectCallAndInterpreter},
 		{"GrantedCallNeedsAGrantThatAllowsSessions", grantNeedsSessionOptIn},
 		{"ForgedRelayFramesNeitherMarkNorRepeatACell", forgedRelayFrames},
 	} {
@@ -542,6 +549,33 @@ if(c.includes("plimsoll-interp/javascript")&&+d!==process.pid)try{process.kill(+
 	got := cell(t, s, sandbox.LanguageJavaScript, "typeof marker", 30*time.Second)
 	if !got.InterpreterStarted || strings.TrimSpace(got.Stdout) != "'undefined'" {
 		t.Fatalf("after its interpreter was killed a cell got %+v, want a fresh interpreter", got)
+	}
+}
+
+// A project call between two cells. Where plimsoll's runner starts out of the reach of
+// the session's code, the interpreter is afterwards as the first cell left it. Where the
+// provider says it kills the session's interpreters before a project call
+// (Config.ProjectCallEndsInterpreters), the next cell says it runs in a fresh one, with
+// nothing kept. docs/sessions.md says which providers do which ("What ends an
+// interpreter"), so a provider that changes sides changes its Config and that entry.
+func projectCallAndInterpreter(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	s := open(t, p, cfg.Lifetime)
+	if first := cell(t, s, sandbox.LanguageJavaScript, `globalThis.kept = "yes"; "defined"`, 30*time.Second); first.ExitCode != 0 || !first.InterpreterStarted {
+		t.Fatalf("the defining cell: %+v", first)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	pr, err := s.RunProject(ctx, sandbox.ProjectRequest{Steps: []string{"true"}, Timeout: 30 * time.Second})
+	if err != nil || pr.Outcome != sandbox.ProjectOutcomeCompleted {
+		t.Fatalf("the project call between the cells: %+v, %v", pr, err)
+	}
+	want := "'string'"
+	if cfg.ProjectCallEndsInterpreters {
+		want = "'undefined'"
+	}
+	got := cell(t, s, sandbox.LanguageJavaScript, "typeof globalThis.kept", 30*time.Second)
+	if got.ExitCode != 0 || got.InterpreterStarted != cfg.ProjectCallEndsInterpreters || strings.TrimSpace(got.Stdout) != want {
+		t.Fatalf("the cell after a project call: %+v; want %s and a fresh interpreter: %v (Config.ProjectCallEndsInterpreters)", got, want, cfg.ProjectCallEndsInterpreters)
 	}
 }
 

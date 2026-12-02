@@ -39,6 +39,7 @@ from plimsoll_client import (
     StoredCheckpoint,
 )
 
+from plimsoll_client import files as fs
 from plimsoll_client._tables import RECOVERING_TEXT
 
 from ._cases import says_of, verdict
@@ -698,6 +699,77 @@ class ExplainedGap(Base):
         b.resolve_lost_call()
         self.assertEqual(b.checkpoint().recovering_request_sha256, "")
 
+    def test_a_call_sent_unresolved_leaves_the_session_recovering(self) -> None:
+        # What a framework adapter's reads use while the model has not been told of the lost call: the call runs in its
+        # chain, and the session and the store's record stay recovering, so the next worker's are too. Only the calls of
+        # the context that asked are sent, and of those only file calls that read (finding release-137): a cell, a
+        # snippet, a project's command or a file call that changes something is refused there as it is outside, with
+        # nothing sent, whatever the adapter meant by it.
+        store = self.lost("unresolved")
+        b = self.client().attach_session("unresolved", store=store)
+        lost = b.lost_call
+        assert lost is not None
+        other: List[BaseException] = []
+
+        def call() -> None:
+            try:
+                b.run_files(fs.FilesStat("."))
+            except PlimsollError as e:
+                other.append(e)
+
+        ran = self.provider_calls()
+        with b._sending_unresolved():
+            t = threading.Thread(target=call)
+            t.start()
+            t.join()
+            self.assertEqual(b.run_files(fs.FilesStat(".")).answer.type, "dir")
+            for refused in (lambda: b.run_cell("z = 3"), lambda: b.run_javascript("1"),
+                            lambda: b.run_project({"a.txt": "a"}, ["cat a.txt"]),
+                            lambda: b.run_files(fs.FilesWrite("a.txt", b"a")), lambda: b.run_files(fs.FilesMakeDir("d")),
+                            lambda: b.run_files(fs.FilesRemove("a.txt")), lambda: b.run_files(fs.FilesRename("a.txt", "b.txt"))):
+                with self.assertRaises(RecoveringError) as cm:
+                    refused()
+                self.assertEqual(cm.exception.not_dispatched, "request")
+                self.assertIn("only as a file call that reads", cm.exception.message)
+        self.assertEqual(self.provider_calls(), ran, "a cell or a snippet ran while the session was recovering")
+        self.assertEqual([type(e) for e in other], [RecoveringError])
+        self.assertIs(b.lost_call, lost)
+        with self.assertRaises(RecoveringError):
+            b.run_files(fs.FilesStat("."))
+        stored = store.load("unresolved")
+        assert stored is not None
+        self.assertEqual((stored.state, stored.checkpoint.calls, stored.checkpoint.recovering_request_sha256), ("ready", 3, lost.request_sha256))
+        c = self.client().attach_session("unresolved", store=store)
+        self.assertEqual(c.lost_call, LostCall(request_sha256=lost.request_sha256))
+        self.assertIsNone(c._lost_while_recovering)
+        c.resolve_lost_call()
+        self.assertEqual(c.close().calls, 3)
+
+    def test_a_call_sent_unresolved_whose_answer_is_lost_leaves_the_earlier_lost_call(self) -> None:
+        # The worker's read gets no answer either. The next worker still recovers from the call the model has not been
+        # told of, never from the read in its place, and has the read's record for its log.
+        store = self.lost("unresolved-lost")
+        b = self.client().attach_session("unresolved-lost", store=store)
+        lost = b.lost_call
+        assert lost is not None and lost.record is not None
+        with b._sending_unresolved(), self.assertRaises(PlimsollError):
+            b.run_files(fs.FilesStat("."), trace_id="drop-answer")
+        pending = store.load("unresolved-lost")
+        assert pending is not None
+        self.assertEqual((pending.state, pending.checkpoint.recovering_request_sha256), ("pending", lost.request_sha256))
+        c = self.client().attach_session("unresolved-lost", store=store)
+        self.assertEqual(c.lost_call, LostCall(request_sha256=lost.request_sha256))
+        read = c._lost_while_recovering
+        assert read is not None
+        self.assertEqual((read.request_sha256, read.sequence, read.previous_sha256), (pending.request_sha256, 3, lost.record.sha256))
+        ready = store.load("unresolved-lost")
+        assert ready is not None
+        self.assertEqual((ready.checkpoint.calls, ready.checkpoint.recovering_request_sha256), (3, lost.request_sha256))
+        c.resolve_lost_call()
+        # The interpreter's third cell (the read was a file call, not a cell), the chain's fourth call.
+        self.assertEqual(c.run_cell("w = 4").stdout_text, "python 3: w = 4")
+        self.assertEqual(c.close().calls, 4)
+
     def test_a_resolve_the_store_will_not_take_stops_the_session(self) -> None:
         # The record changed under this worker (another worker took the session over): the resolve writes nothing over
         # it, raises with nothing sent, and the session stops; the store still says recovering, so the next worker is
@@ -744,6 +816,52 @@ class ExplainedGap(Base):
         assert lc is not None
         self.assertIsNotNone(lc.answer, "the honest answer carries the lost call's answer, checked")
         verdict("attach/lost-forgeries/lost-none", "attach-live", "accept")
+
+    def test_a_recovering_record_across_a_later_lost_call_keeps_its_lost_call(self) -> None:
+        # The shared case attach/recovering-across-lost-call (release-135), built as the Go and TypeScript runners
+        # build it: a checkpoint saved while recovering from the first lost call, and a later call whose answer was
+        # lost too, sent by a worker that resolved first; the store's record is that checkpoint, pending on the later
+        # call, as a worker that sent the later call while recovering leaves it.
+        store = self.lost("across")
+        b = self.client().attach_session("across", store=store)
+        first = b.lost_call
+        assert first is not None
+        saved = b.checkpoint()
+        self.assertEqual(saved.recovering_request_sha256, first.request_sha256)
+        b.resolve_lost_call()
+        with self.assertRaises(PlimsollError):
+            b.run_cell("z = 3", trace_id="drop-answer")
+        pending = store.load("across")
+        assert pending is not None and pending.state == "pending"
+        later = pending.request_sha256
+        self.assertNotEqual(later, first.request_sha256)
+        self.assertEqual(replace(pending.checkpoint, recovering_request_sha256=first.request_sha256), saved)
+        record = replace(pending, revision=pending.revision + 1, checkpoint=saved)
+        self.assertTrue(store.compare_and_set("across", pending, record))
+        c = self.client().attach_session("across", store=store)
+        lw = c.lost_while_recovering
+        cp = c.checkpoint()
+
+        def which(digest: Optional[str]) -> str:
+            return "none" if not digest else {first.request_sha256: "first", later: "later"}.get(digest, "other")
+
+        recovering = c.lost_call
+        got = {
+            "recoveringFrom": which(recovering.request_sha256 if recovering is not None else None),
+            "lostWhileRecovering": which(lw.request_sha256 if lw is not None else None),
+            "head": "saved" if (cp.calls, cp.last_record_sha256) == (saved.calls, saved.last_record_sha256) else "later" if cp.calls == saved.calls + 1 else "other",
+            "saves": which(cp.recovering_request_sha256),
+        }
+        verdict("attach/recovering-across-lost-call", "attach-recovering", got)
+        self.assertEqual(got, {"recoveringFrom": "first", "lostWhileRecovering": "later", "head": "later", "saves": "first"})
+        assert lw is not None
+        self.assertEqual((lw.sequence, lw.previous_sha256, cp.last_record_sha256), (saved.calls + 1, saved.last_record_sha256, lw.sha256))
+        c.resolve_lost_call()
+        self.assertIs(c.lost_while_recovering, lw, "resolving dropped the later record")
+        r = c.run_cell("w = 4")
+        assert r.record is not None
+        self.assertEqual(r.record.previous_sha256, lw.sha256)
+        c.close()
 
 
 class HeadOnEveryCall(Base):

@@ -67,8 +67,11 @@ func TestLoadClientsRejectsBadConfig(t *testing.T) {
 		"non-hex hash":  `{"clients":[{"id":"a","token_sha256":"` + strings.Repeat("z", 64) + `"}]}`,
 		"empty list":    `{"clients":[]}`,
 		"unknown field": `{"clients":[{"id":"a","token_sha256":"` + sha256hex("x") + `","oops":1}]}`,
-		"reserved id":   `{"clients":[{"id":"*","token_sha256":"` + sha256hex("x") + `"}]}`,
-		"trailing data": `{"clients":[{"id":"a","token_sha256":"` + sha256hex("x") + `"}]} garbage`,
+		// A safety setting misspelled is refused, not read as absent (an unbounded caller).
+		"misspelled known field": `{"clients":[{"id":"a","token_sha256":"` + sha256hex("x") + `","paid_seconds_perday":60}]}`,
+		"unknown top-level key":  `{"client":[{"id":"a","token_sha256":"` + sha256hex("x") + `"}]}`,
+		"reserved id":            `{"clients":[{"id":"*","token_sha256":"` + sha256hex("x") + `"}]}`,
+		"trailing data":          `{"clients":[{"id":"a","token_sha256":"` + sha256hex("x") + `"}]} garbage`,
 	}
 	for name, body := range cases {
 		if _, err := LoadClients(writeClients(t, body)); err == nil {

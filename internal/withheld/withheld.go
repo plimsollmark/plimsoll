@@ -12,16 +12,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/plimsollmark/plimsoll/internal/printable"
 	"github.com/plimsollmark/plimsoll/internal/settings/configfile"
+	"github.com/plimsollmark/plimsoll/internal/strictjson"
 )
 
 // Mode is what a found entry does to the call.
@@ -151,14 +150,9 @@ func Load(path string) (*Set, error) {
 // Parse validates a set file's bytes. Anything it does not understand is an error:
 // a set that loads with a typo in it scans for less than the operator believes.
 func Parse(raw []byte) (*Set, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	var cfg fileConfig
-	if err := dec.Decode(&cfg); err != nil {
+	if err := strictjson.Decode(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("parse: data after the set")
 	}
 	if cfg.Version != Version {
 		return nil, fmt.Errorf("version must be %d", Version)

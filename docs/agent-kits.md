@@ -146,5 +146,5 @@ kills the process running an agent while its command runs and has a second proce
 in the same sandbox: plimsoll's record of the lost call says it ended without an answer, the call
 that PydanticAI's resume sends is not sent, the model is told so, and the two processes' run
 records form one chain the daemon's count at close matches. The model is told on its first tool
-call after the takeover, whichever it is, and a command it sends again after that runs; its header
+call after the takeover, whichever it is, and a command it sends again in a later turn runs; its header
 says so first, with every other limit.

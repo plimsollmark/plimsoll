@@ -8,12 +8,11 @@
 package grants
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/plimsollmark/plimsoll/internal/settings"
 	"github.com/plimsollmark/plimsoll/internal/settings/configfile"
+	"github.com/plimsollmark/plimsoll/internal/strictjson"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
@@ -402,6 +402,11 @@ func buildMinter(profile string, tc *tokenConfig) (sandbox.TokenMinter, string, 
 		if v == "" {
 			return nil, "", fmt.Errorf("grants: profile %q: token env %q is empty or unset", profile, tc.Env)
 		}
+		// The rule every run applies, applied now: otherwise the daemon would report
+		// ready with a profile whose every run is refused.
+		if err := sandbox.CheckCredential(v); err != nil {
+			return nil, "", fmt.Errorf("grants: profile %q: the value of token env %q cannot be sent as a credential: %w", profile, tc.Env, err)
+		}
 		return sandbox.StaticToken(v), v, nil
 	case "jwt":
 		if tc.SecretEnv == "" {
@@ -422,35 +427,53 @@ func buildMinter(profile string, tc *tokenConfig) (sandbox.TokenMinter, string, 
 		if strings.TrimSpace(tc.Audience) == "" {
 			return nil, "", fmt.Errorf("grants: profile %q: token.audience is required for a jwt token (binds it to one service; the target MUST reject a mismatched aud)", profile)
 		}
+		// 0 is the default (60 seconds). A negative value used to be taken as the
+		// default without a word, and one past what a duration holds wraps negative.
+		if tc.TTLSec < 0 || int64(tc.TTLSec) > int64(math.MaxInt64/time.Second) {
+			return nil, "", fmt.Errorf("grants: profile %q: token.ttl_sec must be 0 (the default, 60 seconds) or a positive number of seconds, not %d", profile, tc.TTLSec)
+		}
 		return newJWTMinter([]byte(secret), time.Duration(tc.TTLSec)*time.Second, tc.Issuer, tc.Audience, tc.KeyID), secret, nil
 	default:
 		return nil, "", fmt.Errorf("grants: profile %q: unknown token.type %q (want static|jwt)", profile, tc.Type)
 	}
 }
 
-// minSecretMatchBytes is the shortest secret looked for inside a longer value. A token
-// shorter than this is matched only as a whole value: a two-letter placeholder token
-// would otherwise refuse every preamble that holds those two letters.
-const minSecretMatchBytes = 8
-
-// secretInGuestFields names the first field of a profile whose value holds secret: an
-// sdk_env value or the preamble (both reach the guest as written), the global's name, or
-// a set_headers value (it goes to the API, but a credential belongs in token, never as a
-// value in the grants file, and an API that echoes headers would hand it back). It
-// returns "" when none does. It never returns the value.
-func secretInGuestFields(secret string, sdkEnv map[string]string, preamble, global string, setHeaders map[string]string) string {
+// secretForms lists the spellings of a profile's secret that secretInGuestFields looks
+// for: the secret, and where the profile uses HTTP basic authentication the base64 of
+// username:secret, which is what the broker puts on the wire for a static token. No other
+// encoding is looked for. Each form is looked for inside a longer value too. None is so
+// short that it would be found in every preamble by accident: a static token is at
+// least 8 bytes (sandbox.CheckCredential, applied in buildMinter) and a jwt secret 32.
+func secretForms(secret string, placement sandbox.CredentialPlacement) []string {
 	if secret == "" {
-		return ""
+		return nil
 	}
+	forms := []string{secret}
+	if placement.Kind == sandbox.CredentialBasic {
+		forms = append(forms, base64.StdEncoding.EncodeToString([]byte(placement.Username+":"+secret)))
+	}
+	return forms
+}
+
+// secretInGuestFields names the first field of a profile whose value holds one of forms:
+// an sdk_env value or the preamble (both reach the guest as written), the global's name,
+// or a set_headers value (it goes to the API, but a credential belongs in token, never as
+// a value in the grants file, and an API that echoes headers would hand it back). It
+// returns "" when none does. What it returns never holds the secret: a variable or header
+// name that does is left out.
+func secretInGuestFields(forms []string, sdkEnv map[string]string, preamble, global string, setHeaders map[string]string) string {
 	holds := func(v string) bool {
-		if len(secret) < minSecretMatchBytes {
-			return v == secret
+		return slices.ContainsFunc(forms, func(form string) bool { return strings.Contains(v, form) })
+	}
+	label := func(field, name string) string {
+		if holds(name) {
+			return field
 		}
-		return strings.Contains(v, secret)
+		return fmt.Sprintf("%s %q", field, name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(sdkEnv)) {
 		if holds(sdkEnv[name]) {
-			return fmt.Sprintf("sdk_env %q", name)
+			return label("sdk_env", name)
 		}
 	}
 	if holds(preamble) {
@@ -461,7 +484,7 @@ func secretInGuestFields(secret string, sdkEnv map[string]string, preamble, glob
 	}
 	for _, name := range slices.Sorted(maps.Keys(setHeaders)) {
 		if holds(setHeaders[name]) {
-			return fmt.Sprintf("set_headers %q", name)
+			return label("set_headers", name)
 		}
 	}
 	return ""
@@ -516,13 +539,10 @@ func Load(path string) (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("grants: read %s: %w", path, err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields() // catch config typos rather than silently ignoring them
+	// A typo, a key in another letter case or a key given twice is refused, rather than
+	// read one way by the daemon and another by the file's reviewer.
 	var cfg fileConfig
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("grants: parse %s: %w", path, err)
-	}
-	if err := requireJSONEOF(dec); err != nil {
+	if err := strictjson.Decode(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("grants: parse %s: %w", path, err)
 	}
 
@@ -604,14 +624,14 @@ func Load(path string) (*Registry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if field := secretInGuestFields(secret, pc.SDKEnv, preamble, pc.Global, pc.SetHeaders); field != "" {
-			return nil, fmt.Errorf("grants: profile %q: %s holds the profile's token secret; the guest would receive it "+
-				"(sdk_env and the preamble reach the sandbox as written), which is what the broker exists to prevent: "+
-				"put a placeholder there, the broker never forwards it", name, field)
-		}
 		placement, err := parsePlacement(pc.Token)
 		if err != nil {
 			return nil, fmt.Errorf("grants: profile %q: %w", name, err)
+		}
+		if field := secretInGuestFields(secretForms(secret, placement), pc.SDKEnv, preamble, pc.Global, pc.SetHeaders); field != "" {
+			return nil, fmt.Errorf("grants: profile %q: %s holds the profile's token secret; the guest would receive it "+
+				"(sdk_env and the preamble reach the sandbox as written), which is what the broker exists to prevent: "+
+				"put a placeholder there, the broker never forwards it", name, field)
 		}
 		health, err := parseHealthCheck(pc.HealthCheck)
 		if err != nil {
@@ -654,17 +674,6 @@ func Load(path string) (*Registry, error) {
 		r.profiles[name] = &Profile{grant: grant, allowedCallers: callers, advice: advice, adviceRetention: retention, catalog: catalog, batchOf: batchOf}
 	}
 	return r, nil
-}
-
-func requireJSONEOF(dec *json.Decoder) error {
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("unexpected trailing JSON value")
-		}
-		return fmt.Errorf("trailing data: %w", err)
-	}
-	return nil
 }
 
 func validateProfileName(name string) error {
@@ -727,18 +736,25 @@ func parseHealthCheck(line string) (*sandbox.HostRoute, error) {
 
 // parseRouteKeyed turns a profile object keyed by "METHOD /path" lines (route_max_calls,
 // route_max_request_bytes, route_content_types) into the grant's map keyed by route;
-// the grant's Validate checks that each key is an allow entry.
+// the grant's Validate checks that each key is an allow entry. Two keys that spell one
+// route differently ("POST /v1/run", "post  /v1/run") are refused: one would overwrite
+// the other, in the map's random order.
 func parseRouteKeyed[T any](field string, m map[string]T) (map[sandbox.HostRoute]T, error) {
 	if len(m) == 0 {
 		return nil, nil
 	}
 	out := make(map[sandbox.HostRoute]T, len(m))
-	for line, v := range m {
+	spelled := make(map[sandbox.HostRoute]string, len(m))
+	for _, line := range slices.Sorted(maps.Keys(m)) { // sorted: a deterministic first error
 		route, err := parseRoute(line)
 		if err != nil {
 			return nil, fmt.Errorf("%s entry %w", field, err)
 		}
-		out[route] = v
+		if prior, dup := spelled[route]; dup {
+			return nil, fmt.Errorf("%s names the route %s %s twice, as %q and as %q: keep one", field, route.Method, route.Path, prior, line)
+		}
+		spelled[route] = line
+		out[route] = m[line]
 	}
 	return out, nil
 }

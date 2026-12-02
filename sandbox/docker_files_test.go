@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"strings"
@@ -309,7 +310,33 @@ func TestDockerSessionHelperFileCommands(t *testing.T) {
 	if out, code := c.run(filesCmd + " read shadow 0 100"); (code != 81 && code != 86) || out != "" {
 		t.Fatalf("a hard link to /etc/shadow: exit %d, %q", code, out)
 	}
-	// A replace leaves no temporary file behind.
+	// join (docs/session-files.md, "Joining pieces"): one file of the pieces, in order, published
+	// as a write's is (the bits of the file it replaces kept, a name already there refused for a
+	// create-only), the pieces removed once it is done. Whatever is wrong with the pieces is 93
+	// and nothing is published: one not there, a link (to the very bytes asked for), a FIFO
+	// (answered at once, never opened), bytes with another digest.
+	digest := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	c.run("printf 'one ' > j0 && printf two > j1 && printf old > joined && chmod 750 joined && ln -s j1 jl && mkfifo jp")
+	pieces := sandbox.File{Path: "in", Content: "j0\x00j1\x00"}
+	c.code("join joined create-only 0 "+digest("one two")+" < in", 84, pieces)
+	joinStart := time.Now()
+	for _, bad := range []string{"j0\x00gone\x00", "j0\x00jl\x00", "j0\x00jp\x00", "j1\x00j0\x00", "j0\x00"} {
+		c.code("join joined replace 0 "+digest("one two")+" < in", 93, sandbox.File{Path: "in", Content: bad})
+	}
+	if took := time.Since(joinStart); took > 20*time.Second {
+		t.Fatalf("joins of pieces that are not the content took %v to answer", took)
+	}
+	if out, _ := c.run("cat joined; ls j0 j1"); out != "oldj0\nj1\n" {
+		t.Fatalf("after refused joins: %q", out)
+	}
+	e, _ = parseFrames(t, c.code("join joined replace 0 "+digest("one two")+" < in", 0, pieces), 1)
+	if e[0][0] != (frame{'n', "7"}) {
+		t.Fatalf("join: %v", e)
+	}
+	if out, _ := c.run("cat joined; stat -c ' %a' joined; ls j0 j1 2>/dev/null | wc -l"); out != "one two 750\n0\n" {
+		t.Fatalf("after the join: %q", out)
+	}
+	// A replace leaves no temporary file behind, and nor does a join, done or refused.
 	if out, _ := c.run("ls -A | grep -c '^.plimsoll-write-' || true"); strings.TrimSpace(out) != "0" {
 		t.Fatalf("a temporary file was left: %q", out)
 	}

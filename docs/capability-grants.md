@@ -19,7 +19,27 @@ through a generic client that plimsoll places in the sandbox
 `TokenMinter`, which plimsoll calls to <dfn>*mint*</dfn> the run's credential, that is, to
 create it fresh for that run. With the `jwt` token type it issues fresh, expiring tokens
 with the caller's identity and any declared scopes; with the `static` type it reuses one
-configured bearer token. See the
+configured bearer token. A run that lasts longer than its token gets a fresh one: plimsoll
+mints again when the token it holds is within 30 seconds of expiring (or half
+the token's life, for a token that lives less than a minute). If a fresh token cannot be
+had, the one held is used until it has 5 seconds left by plimsoll's clock, and from then
+on a call is refused rather than sent with a token that is about to expire. The guest sees
+neither token. A run may renew its token 256 times; the call that would need one more is
+refused and the run's grant ends. Only a long run of short-lived tokens gets there: about 2
+hours of calls at the default token life of 60 seconds, about 21 minutes at 10
+seconds. Give a profile for longer runs a longer `ttl_sec`.
+
+A credential must be 8 to 8192 bytes long; a shorter or longer one is refused when it
+is loaded or minted: a static token when the daemon starts, in an error that names the
+profile and the variable and never the value, and a minted token before the run and at
+each renewal. Why 8: plimsoll keeps a credential from the code by looking for its
+copies in every answer (the point "An allowed route whose answer contains the
+credential", further down), and it cannot
+look for a value shorter than that, because a short value (`dev`, `1234567`) turns up in
+ordinary answers by accident and each time would end the run's grant. A credential under
+8 bytes was therefore never protected: an API that echoed it handed it to the code
+whole. Such a credential is now refused. The length says nothing of strength: a
+credential must also be random (below). See the
 [INTERNAL · credential-minting diagram and enhancement notes →](architecture/credential-minting.md).
 
 The checks happen in the <dfn>*broker*</dfn>, the part of plimsoll outside the sandbox
@@ -64,7 +84,10 @@ that named no profile ([the property taxonomy](cyclonedx-properties.md)), so the
 refuses to load a profile of that name.
 
 The profiles live in the grants file, named by `PLIMSOLL_GRANTS_FILE`, which the daemon
-reads at startup. It judges the file's permissions as it reads it, and those of each
+reads at startup. It refuses a file with a key it does not know, a key given twice in one
+object (a profile named twice, `allow` twice) or a key in another letter case (`"Allow"`
+is not `allow`), naming the key and where it is, so the file means to the daemon what it
+says to its reviewer. It judges the file's permissions as it reads it, and those of each
 `preamble_file` a profile names (code placed in every sandbox the profile grants): a file
 that its group or every other user can write, or that sits in a directory they can write,
 could be changed by another user of the machine to open a profile to themselves. In
@@ -215,10 +238,21 @@ ADK's code executor and the workspace adapters take no grant at all.
   credential (`host_credential_alert`), so the operator learns which grant has such a route.
   Exact means byte for byte: the credential itself and, for basic authentication, the
   header's base64 value. A copy the API re-encoded, split or cut short passes
-  as the API sent it, and so does a credential shorter than 8 bytes (a placeholder that
-  short would match ordinary words in every answer). In a streamed answer the
-  unfinished last word of each piece waits for the next piece; a stream cut at a limit
-  loses that word.
+  as the API sent it. A credential shorter than 8 bytes cannot be looked for at all (a
+  value that short would match ordinary words in every answer), so one was never
+  protected, and a grant does not take one: it is refused when it is loaded or
+  minted. Every token a run has held is looked for, an earlier one as much as the
+  current one, and none is dropped while the run lasts; that list is why a run may
+  renew its token only 256 times. In a streamed answer the
+  unfinished last word of each piece (its last run of bytes with no space or line end,
+  up to 11,608 of them) waits for the next piece; a stream cut at a limit loses that
+  word. This holds for every run that sends a credential, from the stream's first byte.
+  11,608 bytes is the longest value a credential can be sent as: the 8192-byte limit on
+  a credential, as basic authentication encodes it with the longest user name. Holding
+  that much is what keeps a token minted while an answer streams from reaching the code
+  in two parts, its start (which code can often predict, for a signed token) before it
+  was minted and the rest after. An answer made of events, each ended by a blank line,
+  is not delayed by this: a piece that ends where an event ends holds nothing back.
 - **A credential used with a grant must be random**: a key the API generated, or 16 random
   bytes or more (2^128 possible values, beyond any number of guesses), never a password a
   person chose or a short fixed value. Code under a
@@ -259,7 +293,10 @@ Recovery depends on which of the two your API sent, because they answer differen
 questions. A **503** means the service is degraded, and the grant's declared
 `health_check` route can speak to that: while shedding, once a second one waiting call is
 picked to request that route, and a 2xx closes the breaker early, so recovery does not
-wait out the full cooldown or spend an expensive call to discover it. A **429** means
+wait out the full cooldown or spend an expensive call to discover it. The health request
+carries the run's credential, renewed first when it is due as for any call; if the run has
+already renewed its token 256 times, its grant ends there and the waiting call is told
+so, not shed. A **429** means
 *this caller* has used up its allowance, which a healthy service says nothing about, so
 that window is never probed and is simply waited out. Reopening it on a cheerful 200
 would push the run's traffic straight back into the rate limiter that just asked it to
@@ -301,7 +338,10 @@ they are written, so a capped `POST /v2/*/run` also charges the calls an exact
 path segments as written, while a server may serve `abc123.json` (Rails reads `.json` as a
 response format), `abc123.` or, for a numeric ID, `0123` for `123` as the capped route, so
 a call only the wildcard matched would reach it uncounted. Move the cap to the wider route,
-or list the routes it should reach in place of the `*`. The run's trace, and the advice and
+or list the routes it should reach in place of the `*`. Two keys that spell one route
+differently (`POST /v1/run` and `post /v1/run`) are refused at load too, here and in
+`route_max_request_bytes` and `route_content_types`, since only one of the two values could
+hold (`TestLoadRefusesTwoSpellingsOfOneRoute`). The run's trace, and the advice and
 metrics built from it, name each call by the first `allow` entry it matches; list the
 capped route first to see it by name. A capped route is compared without regard to letter
 case, so a call to `/v2/ABC123/run`, allowed by an entry spelled that way, also counts
@@ -338,10 +378,12 @@ job), and the job's status was polled to completion.
 The injected `host.*` client is JavaScript. A granted run on the docker provider also gets a
 **local web address** that any HTTP client can use: inside the sandbox, a process of
 plimsoll's own listens on `127.0.0.1:8471` and passes each connection, byte for byte, to the
-broker's Unix socket. For a project run that process is the container's command itself,
-delivered with the daemon (it starts the runner as its child, so the image needs no change);
-for a snippet it is a listener the injected client opens in the guest's own node process. The
-container still has no network (`--network none` leaves only the loopback interface), the
+broker's Unix socket. That process is the container's command itself, delivered with the
+daemon, so the image needs no change: it starts the runner of a project, or the node of a
+snippet, as its child. An end of stream from either side is passed on to the other as an
+end of stream (a half-close), never as a cut, so a client that reads slower than the broker
+answers still gets every byte of an answer the broker closed right after sending
+(`TestDockerForwarderPassesTheWholeAnswerToASlowReader`). The container still has no network (`--network none` leaves only the loopback interface), the
 forwarder checks nothing and adds nothing, and every request on it is checked by the same
 broker as before: the route, the budgets, the credential it adds. A Python step that calls
 `urllib`, `httpx` or the OpenAI and Anthropic client libraries works unchanged, because both
@@ -397,9 +439,15 @@ put the real key there; the `token` field is where it lives, in the daemon. A pr
 its token's secret fails to load, naming the field and never the value: the static token
 itself, or for a `jwt` token the signing secret (with it the code could sign any token it
 liked; the tokens minted from it are made per run and appear in no profile field). The
-secret is found inside a longer value too, unless it is shorter than 8 bytes, when only a
-value equal to it is refused, so that a short placeholder token does not refuse every
-preamble that happens to contain its letters
+secret is found inside a longer value too. A token cannot be a short placeholder: a static
+token under 8 bytes (`EMPTY`, say) fails the load, since the broker could not keep it from
+the code (see the top of this page). An API that needs no credential, a local one for
+example, takes a profile with no `token` at all, and the key in `sdk_env` stays a
+placeholder of any length. With `"place": "basic"` the base64 of
+`username:token`, which is what the broker sends, is looked for the same way. Nothing else
+is: not another encoding of the secret (plain base64, hexadecimal, percent-encoding,
+`\x41` for `A` in JavaScript, a value joined from pieces), not another profile's token, not a field
+outside these four, and not a token a `jwt` profile mints
 (`TestLoadRefusesTheTokenSecretInWhatTheGuestReceives`). A variable name
 plimsoll itself sets in the guest environment or the dynamic loader reads (`PATH`, `HOME`,
 `HOSTNAME`, `NODE_OPTIONS`, `HOST_API_SOCKET`, `HOST_API_LISTEN`, `LD_*`, `PLIMSOLL_*`) is
@@ -780,7 +828,11 @@ authentication. A profile's `token` says where, with `place`:
   not covered yet.
 
 The value still comes only from the daemon's environment through the token minter (`static`
-or `jwt`); no key is ever written in the profile file. It applies to the host-side health
+or `jwt`); no key is ever written in the profile file. A static token that is not all visible
+ASCII, such as one read from a file with its final newline, fails at load in every placement,
+naming the profile and the variable and never the value: it is the check each run makes on
+the credential minted for it, so no run could have used the token
+(`TestLoadRefusesAStaticTokenNoRunCouldUse`). The placement applies to the host-side health
 probe too, so both places the broker sets the credential agree. A bad setting fails at load: an unknown
 `place`, `header` with no name or with a name the broker or the transport owns (`Authorization`
 has its own two places; `Host`, `Content-Type`, `Content-Length`, `Cookie`, `Transfer-Encoding`,
@@ -817,7 +869,8 @@ Checked September 2026 against their current documentation, four things differ h
   that refusal is built into the component rather than left for you to integrate.
 - **JWT profiles mint a fresh credential per run.** Their documented examples insert a
   long-lived token from the operator's environment. A grant here carries a `TokenMinter`
-  called once per run with that run's scopes and the calling principal as the subject;
+  called before each run, and again during it when the token nears its expiry, with that
+  run's scopes and the calling principal as the subject;
   static profiles deliberately reuse their bearer token.
 - **No parallel path to bypass.** Vercel documents that traffic permitted by
   `subnets.allow` "bypasses SNI filtering, credentials brokering, and requests

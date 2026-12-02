@@ -7,7 +7,7 @@ files. It is the in-sandbox half of the daemon's file calls for a
 [session](trainers/glossary.html#session) (one sandbox kept for many calls): the daemon starts a
 command as the guest, writes its input, and reads its answer by the contract on this page. No
 client sees this wire; the daemon parses it strictly and answers in its own terms. This page is
-that contract, version 8 (`nativehelper.FilesVersion`); the implementation is
+that contract, version 9 (`nativehelper.FilesVersion`); the implementation is
 [sandbox/internal/nativehelper/program/src/files.rs](../sandbox/internal/nativehelper/program/src/files.rs).
 
 ## Where the commands run, and what they can reach
@@ -150,6 +150,8 @@ The sandbox scope follows as the kernel does. The root is the work folder (`.`) 
 | `write replace` | followed | replaced by the new file, its target untouched | replaced by the new file | 2 |
 | `write create-only` | followed | 84 | 84 | 2 |
 | `write append` | followed | followed (its target is appended to) | 81, never made through | 2 |
+| `join`, PATH | followed | as `write` in its mode: replaced by the new file, or 84 | replaced, or 84 | 2 |
+| `join`, a piece | followed | not followed: 93, in both scopes | 93 | 2 |
 | `mkdir` | followed | a link to a folder is a folder already there (done); to anything else 84 | 84 | 2 |
 | `remove` | followed | the link itself is removed (FOLDER `1`: 83) | the link itself is removed | 2 |
 | `rename` | followed | the link itself is moved, or replaced at TO | the same | 2 |
@@ -157,7 +159,8 @@ The sandbox scope follows as the kernel does. The root is the work folder (`.`) 
 | `readmany` | followed | followed | 81 for that item | 2 for the whole call |
 
 Both scopes keep this table, but a link that leaves the work folder is 80 in the work scope
-only.
+only; a link at the last part of a `join`'s piece is not followed in either, and is 93 as
+everything else wrong with a piece is.
 
 ## The words on stdin: `files SCOPE -`
 
@@ -182,7 +185,8 @@ Numbers are plain decimal (no sign, no leading zero). Each answer is framed (nex
 |---|---|---|
 | `stat PATH` | nothing | `k` the kind (`f` a regular file, `d` a folder, `l` a link, `o` anything else), `s` the size, `m` the permission bits (`st_mode & 07777`, in decimal), `t` the modification time in whole seconds since 1970 (0 for one before) |
 | `read PATH OFFSET LENGTH` | nothing | `s` size_at_open, the file's size as its open saw it, `b` up to LENGTH bytes from OFFSET (fewer at its end, none past it); LENGTH is 1 to 8,388,608. The bytes are read to LENGTH or the end whatever size_at_open says: a file of the kernel's (`/proc`, `/sys`) states size 0 and has content, which `read` answers as `readmany` does. size_at_open promises nothing about the bytes read, since the file can change while it is read: a reader of many pieces checks each piece against its own answer, and `stat` gives the current length |
-| `write PATH MODE PARENTS` | the content, at most 4,194,304 bytes (87 past it) | `n` the bytes written. MODE `replace` and `create-only` stage the content in a file of the helper's own and publish it whole (next section): the file at the name is all of the new content or as it was. `replace` keeps a regular file's permission bits and refuses one the guest may not write (86). `append` adds to the end in place. PARENTS `1` makes the folders on the way |
+| `write PATH MODE PARENTS` | the content, at most 4,194,304 bytes (87 past it) | `n` the bytes written. MODE `replace` and `create-only` stage the content in a file of the helper's own and publish it whole ("Writes", below, says what a success proves and what each failure leaves): after an answered error the file at the name is as it was. `replace` keeps a regular file's permission bits and refuses one the guest may not write (86). `append` adds to the end in place. PARENTS `1` makes the folders on the way |
+| `join PATH MODE PARENTS SHA256` | 1 to 512 paths, the pieces in order, each ended by a NUL | `n` the bytes joined. Makes one file at PATH of the pieces' bytes and removes the pieces: how a write past 4 MiB ends ("Joining pieces", below). MODE is `replace` or `create-only` and PARENTS as `write`'s; SHA256 is the SHA-256 the pieces' bytes must have, 64 hex digits in lower case |
 | `mkdir PATH PARENTS` | nothing | nothing; a folder already there is done, anything else there is 84; PARENTS `1` makes the folders on the way |
 | `remove PATH FOLDER` | nothing | nothing; FOLDER `0` removes anything but a folder (82), `1` an empty folder (83 for anything else, 88 when it is not empty) |
 | `rename FROM TO REPLACE` | nothing | nothing; REPLACE `0` refuses a TO already there (84), atomically (`renameat2` with `RENAME_NOREPLACE`) |
@@ -212,17 +216,63 @@ them later: the guest owns the file and may change it at any time, between calls
 In particular a guest process can, in the moment between the link and the rename (and, where the
 file system has no `O_TMPFILE`, for the whole write), open the staging name and write into the
 file the helper is about to publish; a guest process that swaps the staging name for a file of
-its own is caught by the check, and the answer is then 92, never a count. A write's run record
+its own is caught by the check, and the answer is then 92, never a count: caught after the
+rename, so the name then holds that process's file and what it held before is gone. A rename
+between two names of one file does nothing, so where a guest process linked the staged file at
+the name itself first, the helper removes its staging name after the rename. A write's run record
 states what the helper was sent and what it answered, as every record does
 ([run-records.md](run-records.md)).
 
+**Joining pieces (`join`).** One `write` carries at most 4 MiB, so a longer file is written
+in pieces, each a file of its own made by a `create-only` write, and one `join` makes the file
+of them. The join is a write whose content comes from the pieces: the same staging, the same
+publish, the same check after it, the permission bits a `replace` keeps set on the staged
+file's own descriptor, and a `create-only` that refuses a name already there at the publish
+itself. What it adds is how the pieces are read:
+
+- **Each piece is opened once, before anything is made.** Its name is pinned without following
+  a link at its last part, in either scope, classified by `fstat` on that descriptor, and
+  opened for reading through that descriptor only when it is a regular file of at most a
+  write's 4 MiB. The bytes are copied through the descriptors: no piece's name is looked up
+  again, so a name swapped after its check changes nothing that is copied.
+- **The bytes copied must have the SHA-256 asked for.** A piece is the guest's own file, which
+  code in the sandbox can rewrite in place between the write that made it and the join, with
+  no name or kind changing; the digest is what catches that. A join that answers `n` copied,
+  through descriptors of its own, bytes with the digest its caller gave. The digest is of
+  those copied bytes and of nothing later: what a join's answer proves of the file at the
+  name is what a write's success proves (above), so a guest process that writes into the
+  staged file through its staging name before the rename changes what is published, and the
+  join still answers `n`.
+- **Whatever is wrong with the pieces is one answer, 93, and nothing is published**: a piece
+  that is not there, is a link, a folder, a FIFO or a device, is past 4 MiB, or that the scope
+  or the guest's permissions refuse, and pieces whose bytes have another SHA-256. Every other
+  code a join answers says what is at PATH, as a write's does, so a caller can tell the two
+  apart.
+- **The pieces' names are removed only after the publish**: each name as it then is (a link
+  left there is removed itself, never its target), but never a folder, and never PATH's own
+  name when a piece was named as PATH. That name is kept by where it is (the folder the
+  publish went through, by its device and inode, so a piece's path that reaches it through a
+  link counts, and the same last part), never by what it holds at one look, since another
+  process could change that between the look and the removal: whatever is at PATH then
+  stays. A name that cannot be removed stays, and the join is done all the same. A join that
+  answers an error removes no piece.
+
+Until the publish the pieces and the staged file exist together, so a join needs room for the
+content twice, beside the file it replaces. It takes at most 512 pieces: each holds a
+descriptor from its check to the join's end, and 512 is half of the 1,024 open files a process
+gets where nothing raises the limit (as a listing's depth, below); 512 pieces of 4 MiB are
+2 GiB. Measured 2026-12-02 in plimsoll's sandbox image, in a tmpfs work folder: a join of 64 pieces
+(256 MiB), its digest included, took 0.8 s under runc and 1.1 s under gVisor, so a join that fits
+a work folder is answered well inside the 30 s a docker file call gets by default.
+
 **What a failed or unanswered call may have left.** No client of plimsoll's retries a call that
-may have changed something (`write`, `mkdir`, `remove`, `rename`) after it gave no answer: a
-request ID makes an answer trustworthy, not a call repeatable.
+may have changed something (`write`, `join`, `mkdir`, `remove`, `rename`) after it gave no
+answer: a request ID makes an answer trustworthy, not a call repeatable.
 
 | Command | An answered error (an exit of the table below) | 92, or no answer (a deadline, a killed helper) |
 |---|---|---|
 | `write replace`, `create-only` | the file at the name as it was; no staging name (the helper removes its own); folders PARENTS made stay | the name may hold the new file, or (92) another process's file; a staging name a killed helper left is removed by the next `replace` or `create-only` write into that folder (its process gone), among the first 65,536 entries; folders PARENTS made stay |
+| `join` | as `write replace`: the file at the name as it was, no staging name, every piece still there; folders PARENTS made stay | as `write replace`; each piece may have been removed or not (93 is an answered error) |
 | `write append` | nothing added: the write failed before its first byte; folders PARENTS made stay | any part may have been added, and stays (92: cut short after a part was added). It is never cut back: the length the file had says nothing of whose bytes follow it, since another process of the guest's may append between the part and any cut, which a cut would take too |
 | `mkdir` | folders PARENTS made before the error stay | the folder and those on the way may have been made |
 | `remove`, `rename` | nothing changed | the change may have been made |
@@ -238,8 +288,8 @@ is the number of frames it read, and that each entry's tags are the command's, a
 anything else. A name may hold any byte but `/` and NUL, a newline included, so no answer is a
 line format.
 
-Frames per entry: `stat` 4 (one entry), `read` 2 (one entry), `write` 1 (one entry), `list` 3,
-`readmany` 3. `mkdir`, `remove` and `rename` answer nothing on success.
+Frames per entry: `stat` 4 (one entry), `read` 2 (one entry), `write` 1 (one entry), `join` 1
+(one entry), `list` 3, `readmany` 3. `mkdir`, `remove` and `rename` answer nothing on success.
 
 Example: `list . 1 8192` over a folder `x` holding a file `f` of 5 bytes answers
 `p1:xk1:ds1:0p3:x/fk1:fs1:5.1:2`.
@@ -318,12 +368,18 @@ Nothing is written to stdout unless the exit is 0.
 | 90 | a read-only file system | `EROFS` |
 | 91 | a `list` call past one of its bounds (entries read, names held, depth, a path's length) | none of its own |
 | 92 | a write that failed after a change it could not undo, so what the file holds is unknown; the daemon reads it as a call that gave no answer | none of its own |
-| 2 | a malformed command (a path out of its scope, a bad number, flag, mode or glob); stderr says what | `EINVAL` |
+| 93 | a `join` whose pieces are not the content asked for: one is not there or is not a regular file of at most 4 MiB (a link at its last part is not followed), or their bytes have another SHA-256; nothing was published | none of its own |
+| 2 | a malformed command (a path out of its scope, a bad number, flag, mode, digest or glob); stderr says what | `EINVAL` |
 | 1 | any other failure; stderr is `CODE: description, call 'path'` (a work folder that is not a mount of its own: `EXDEV`; in the work scope, a kernel that states no mount id or has no `openat2`, before Linux 5.8: `ENOSYS`) | the errno named first on stderr |
 
 stderr names the path, so the daemon keeps it to itself: it is the guest's text.
 
 ## Versions
+
+Version 9 (2026-12-02) adds `join` and exit 93, so a file longer than one `write` carries is
+published whole or not at all. With version 8 a client wrote such a file's first 4 MiB in place
+and appended the rest: a failure partway left the first pieces at the name, and an append
+follows a link left at the name between two pieces.
 
 Version 8 (2026-11-27) needs a kernel that states mount ids and has `openat2` (Linux 5.8 or
 later, or gVisor) for the work scope, and refuses every work-scope command on any other (exit 1,
@@ -367,7 +423,9 @@ of 60,000 names, a walk past each of its bounds, a folder far larger than a boun
 an adversarial glob, the glob against the shared vectors, a FIFO never opened (inotify sees no
 open), the helper non-dumpable while it runs, a replace that is whole or nothing and leaves no
 temporary file, a staging name swapped before the rename (92), a killed replace's staging name
-removed by the next write, an append out of space answering 92 with its part kept (and 89, nothing
+removed by the next write, a join of pieces (its codes, a piece swapped or rewritten after it was
+opened, the staging name swapped before the bits are set and before the rename, a name planted at
+the joined file before the publish), an append out of space answering 92 with its part kept (and 89, nothing
 added, when not a byte fits), every command refused across a mount below the work folder (a folder
 and a file bind-mounted there, through `openat2`; listed `u` and never
 entered), every work-scope command refused on a kernel that states no mount id or has no `openat2`

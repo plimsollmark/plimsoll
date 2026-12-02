@@ -162,7 +162,9 @@ func runGrantedExamples(t *testing.T, d *sandbox.DockerSandbox, floor string) {
 	}{
 		{"crewai_grant", []string{python("crewai"), "-B", "examples/crewai_grant.py"}, "", append(js, "doors refused", "'id': 'hall'", "doors refused 403")},
 		{"agno_grant", []string{python("agno"), "-B", "examples/agno_grant.py"}, "", append(js, "doors refused", "'id': 'hall'", "doors refused 403")},
-		{"langchain_grant", []string{python("deepagents"), "-B", "examples/langchain_grant.py"}, "", append(js, "doors refused", "'id': 'hall'", "doors refused 403")},
+		// In the langchain environment, at the langchain-core that langchain-plimsoll pins; the other LangChain
+		// examples need langchain itself and run in the deepagents environment, at the one Deep Agents' lock holds.
+		{"langchain_grant", []string{python("langchain"), "-B", "examples/langchain_grant.py"}, "", append(js, "doors refused", "'id': 'hall'", "doors refused 403")},
 		{"agent_framework_grant", []string{python("agent_framework"), "-B", "examples/agent_framework_grant.py"}, "",
 			append(js, "doors refused", "'id': 'hall'", "doors refused 403", "labels {'plimsoll_dispatched': 'yes'")},
 		{"pydantic_ai_grant", []string{python("pydantic_ai"), "-B", "examples/pydantic_ai_grant.py"}, "",

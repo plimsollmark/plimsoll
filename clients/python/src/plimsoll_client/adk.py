@@ -1569,8 +1569,9 @@ class PlimsollEnvironment(BaseEnvironment):
     async def write_file(self, path: Any, content: Any, *, ctx: Any = None) -> None:
         """Writes ``content`` (str, as UTF-8, or bytes) to ``path``, creating its parent
         directories (``Workspace.write``: one file call that replaces the file whole up to 4
-        MiB; past that, the first 4 MiB replace it and each later call appends the next, so
-        a failure partway leaves the first pieces). Its errors are those the file call's
+        MiB; past that, the pieces are written as new files of plimsoll's, joined, and
+        published by one rename, so a failure before the rename leaves the file as it was).
+        Its errors are those the file call's
         answer names, with the errno and ``path`` as given and no text from the sandbox:
         FileNotFoundError or NotADirectoryError for a folder on the way that is not one,
         IsADirectoryError for a folder at ``path``, PermissionError, OSError with ``ENOSPC``

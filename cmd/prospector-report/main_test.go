@@ -14,8 +14,8 @@ import (
 // collection sibling, inventory exposes only a per-item orders route.
 func testRegistry(t *testing.T) *grants.Registry {
 	t.Helper()
-	t.Setenv("HUE_TOKEN", "x")
-	t.Setenv("INV_TOKEN", "y")
+	t.Setenv("HUE_TOKEN", "x-token-1")
+	t.Setenv("INV_TOKEN", "y-token-1")
 	body := `{"profiles":{
 	  "hue":{"base_url":"https://hue.local","allow":["GET /v1/lights/*","GET /v1/lights","GET /v1/sensors/*"],"allowed_callers":["*"],"token":{"type":"static","env":"HUE_TOKEN"}},
 	  "inventory":{"base_url":"https://inv.local","allow":["GET /api/orders/*"],"allowed_callers":["*"],"token":{"type":"static","env":"INV_TOKEN"}}

@@ -24,7 +24,10 @@ func ReadRegular(path string) (File, fs.FileMode, error) {
 		return File{}, 0, err
 	}
 	f, err := Parse(raw)
-	return f, info.Mode().Perm(), err
+	if err != nil {
+		return f, info.Mode().Perm(), fmt.Errorf("%s: %w", path, err)
+	}
+	return f, info.Mode().Perm(), nil
 }
 
 // Update serializes cooperative local edits with an exclusive directory lock.

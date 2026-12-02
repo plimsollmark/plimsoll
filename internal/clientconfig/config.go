@@ -3,16 +3,15 @@
 package clientconfig
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/plimsollmark/plimsoll/internal/strictjson"
 )
 
 type Caller struct {
@@ -55,14 +54,11 @@ func Fingerprint(token string) string {
 // daemon separately refuses to start without at least one configured caller.
 func Parse(raw []byte) (File, error) {
 	var f File
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
-		return f, fmt.Errorf("clients: invalid JSON: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return f, errors.New("clients: unexpected trailing data")
+	// A key given twice, in another letter case or unknown is refused: encoding/json would
+	// keep the last or fold the case, and the file would read one way to its reviewer and
+	// another to the daemon.
+	if err := strictjson.Decode(raw, &f); err != nil {
+		return File{}, fmt.Errorf("clients: invalid JSON: %w", err)
 	}
 	if f.Clients == nil {
 		return f, errors.New("clients: clients must be an array")

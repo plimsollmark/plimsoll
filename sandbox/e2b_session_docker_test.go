@@ -827,7 +827,7 @@ func TestE2BSessionDockerRefusesGrants(t *testing.T) {
 	f := newE2BFake(t)
 	s := openE2B(t, f.provider())
 	grant := &sandbox.HostAPIGrant{BaseURL: "https://api.example.com", Allow: []sandbox.HostRoute{{Method: "GET", Path: "/v1/items"}},
-		Minter: sandbox.StaticToken("t"), AllowInSessions: true}
+		Minter: sandbox.StaticToken("test-token"), AllowInSessions: true}
 	_, err := s.RunJavaScript(context.Background(), sandbox.Request{Code: `1`, Timeout: 5 * time.Second, Grant: grant})
 	if reason, ok := sandbox.NotDispatchedReason(err); !ok || reason != sandbox.RefusalUnsupported || !errors.Is(err, sandbox.ErrUnsupported) {
 		t.Fatalf("a granted call that allows sessions: %v (marked %v, reason %v); want refused, unsupported", err, ok, reason)

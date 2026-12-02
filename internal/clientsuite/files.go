@@ -3,6 +3,7 @@ package clientsuite
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"sort"
@@ -265,6 +266,38 @@ func (s *filesSession) RunFiles(_ context.Context, req sandbox.FilesRequest) (sa
 		delete(s.files, p)
 		s.files[to] = b
 		res.Op = sandbox.FilesRename
+	case sandbox.FilesJoin:
+		var joined []byte
+		for _, q := range req.Paths {
+			b, ok := s.files[string(q)]
+			if !ok {
+				// Whatever is wrong with a piece is one answer, as the helper gives it.
+				return fail(sandbox.FilesErrorChanged, "")
+			}
+			joined = append(joined, b...)
+		}
+		if sum := sha256.Sum256(joined); !bytes.Equal(sum[:], req.Sha256) {
+			return fail(sandbox.FilesErrorChanged, "")
+		}
+		if s.dirs[p] {
+			return fail(sandbox.FilesErrorIsDir, "EISDIR")
+		}
+		if _, there := s.files[p]; there && req.Mode == sandbox.FilesWriteCreateOnly {
+			return fail(sandbox.FilesErrorExists, "EEXIST")
+		}
+		if !s.dirs[parent(p)] {
+			if !req.Parents {
+				return fail(sandbox.FilesErrorNotFound, "ENOENT")
+			}
+			for d := parent(p); d != "."; d = parent(d) {
+				s.dirs[d] = true
+			}
+		}
+		for _, q := range req.Paths {
+			delete(s.files, string(q))
+		}
+		s.files[p] = joined
+		res.Op, res.Written = sandbox.FilesJoin, uint64(len(joined))
 	}
 	return res, nil
 }

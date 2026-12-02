@@ -32,7 +32,7 @@ func grantUpstream(t *testing.T) *sandbox.HostAPIGrant {
 	}))
 	t.Cleanup(up.Close)
 	return &sandbox.HostAPIGrant{BaseURL: up.URL, Allow: []sandbox.HostRoute{{Method: "GET", Path: "/v1/items"}},
-		Minter: sandbox.StaticToken("t"), AllowInSessions: true}
+		Minter: sandbox.StaticToken("test-token"), AllowInSessions: true}
 }
 
 // guardToken is the credential the sandbox's network rule gives the guard's host, ""

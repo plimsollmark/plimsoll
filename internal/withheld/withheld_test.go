@@ -208,6 +208,10 @@ func TestParseRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		{"warn", set(func(m map[string]any) { m["mode"] = "warn" })},
 		{"no entries", set(func(m map[string]any) { m["entries"] = []any{} })},
 		{"unknown field", set(func(m map[string]any) { m["exempt"] = []string{"judge"} })},
+		// encoding/json would keep the last mode, match "Mode" to mode, and keep the last label.
+		{"mode twice", strings.Replace(set(func(map[string]any) {}), `"mode":"refuse"`, `"mode":"audit","mode":"refuse"`, 1)},
+		{"Mode", strings.Replace(set(func(map[string]any) {}), `"mode":"refuse"`, `"Mode":"refuse"`, 1)},
+		{"a label twice", strings.Replace(set(func(map[string]any) {}), `"label":"a"`, `"label":"a","label":"b"`, 1)},
 		{"trailing data", set(func(map[string]any) {}) + "{}"},
 		{"exempt star", set(func(m map[string]any) { m["exempt_callers"] = []string{"*"} })},
 		{"exempt empty", set(func(m map[string]any) { m["exempt_callers"] = []string{""} })},

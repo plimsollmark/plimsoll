@@ -33,7 +33,8 @@ SOURCE = os.path.join(HERE, "..", "..", "..", "sandbox", "internal", "nativehelp
 # The helper's exit codes that name an error (sessionkit.HelperExits): the error and its errno.
 EXITS = {80: ("symlink", "ELOOP"), 81: ("not_found", "ENOENT"), 82: ("is_dir", "EISDIR"), 83: ("not_dir", "ENOTDIR"),
          84: ("exists", "EEXIST"), 85: ("not_regular", ""), 86: ("permission_denied", "EACCES"), 87: ("too_large", "EFBIG"),
-         88: ("not_empty", "ENOTEMPTY"), 89: ("no_space", "ENOSPC"), 90: ("read_only", "EROFS"), 91: ("scan_limit", "")}
+         88: ("not_empty", "ENOTEMPTY"), 89: ("no_space", "ENOSPC"), 90: ("read_only", "EROFS"), 91: ("scan_limit", ""),
+         93: ("changed", "")}
 KINDS = {b"f": "file", b"d": "dir", b"l": "link", b"o": "other", b"u": "unreadable"}
 MODES = {"replace": b"replace", "create_only": b"create-only", "append": b"append"}
 
@@ -108,6 +109,8 @@ def _words(op: fs.FilesOperation) -> Tuple[List[bytes], bytes]:
         return [b"remove", p(op.path), b(op.dir)], b""
     if isinstance(op, fs.FilesRename):
         return [b"rename", p(op.from_path), p(op.to_path), b(op.replace)], b""
+    if isinstance(op, fs.FilesJoin):
+        return [b"join", p(op.path), MODES[op.mode], b(op.make_parents), bytes(op.sha256).hex().encode()], b"".join(p(x) + b"\0" for x in op.pieces)
     raise AssertionError(f"no such operation {op!r}")
 
 
@@ -131,8 +134,8 @@ def _frames(out: bytes, group: int) -> Tuple[List[List[Tuple[bytes, bytes]]], bo
 
 
 _OPS = {fs.FilesStat: "stat", fs.FilesRead: "read", fs.FilesWrite: "write", fs.FilesList: "list", fs.FilesReadMany: "read_many",
-        fs.FilesMakeDir: "make_dir", fs.FilesRemove: "remove", fs.FilesRename: "rename"}
-_GROUP = {"stat": 4, "read": 2, "write": 1, "list": 3, "read_many": 3}
+        fs.FilesMakeDir: "make_dir", fs.FilesRemove: "remove", fs.FilesRename: "rename", fs.FilesJoin: "join"}
+_GROUP = {"stat": 4, "read": 2, "write": 1, "join": 1, "list": 3, "read_many": 3}
 
 
 def _answer(name: str, op: fs.FilesOperation, out: bytes):
@@ -147,7 +150,7 @@ def _answer(name: str, op: fs.FilesOperation, out: bytes):
     if name == "read":
         (s, body), = entries
         return fs.FilesReadAnswer(content=body[1], size_at_open=int(s[1]))
-    if name == "write":
+    if name in ("write", "join"):
         (count,), = entries
         return fs.FilesWriteAnswer(written=int(count[1]))
     if name == "list":

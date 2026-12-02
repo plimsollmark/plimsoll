@@ -1,7 +1,7 @@
 """What a framework adapter tells a model about a call whose answer was lost before a takeover.
 
 A session taken over across a lost call is recovering (``Session.lost_call``): the client refuses every call until
-the application resolves it. The PydanticAI and Deep Agents adapters resolve it on the model's next tool call: that
+the application resolves it. The PydanticAI and Deep Agents adapters tell the model on its next tool call: that
 tool call is not run, and the model is told, in this module's words, what plimsoll's record of the lost call says,
 and the lost call's output when the daemon kept its answer, cut to the adapter's output limit. The words come from
 values the client checked only: whether the record states a result digest (the daemon answered the call, which does
@@ -18,7 +18,7 @@ from typing import Any, Optional, Tuple
 from ._tables import UNANSWERED_CODES
 from .types import LostCall, ProjectResult, RunRecord
 
-__all__ = ["lost_call_message"]
+__all__ = ["TOLD_MARK", "lost_call_message"]
 
 # How a call whose record states an unanswered code ended, for the codes plimsoll can say something plain about;
 # every other code of the closed set gets _ENDED_OTHER.
@@ -34,6 +34,9 @@ _HEAD = (
     "plimsoll: this tool call was not run. Before it, plimsoll found that the last call sent to this sandbox (sent "
     "before this agent's process took the sandbox over) never got its answer back to the agent."
 )
+#: The part of every message here that says a call's answer was lost, with nothing in it a quoting of the text (as JSON,
+#: or as a string's repr) would change: what an adapter looks for in what a model was sent.
+TOLD_MARK = "plimsoll found that the last call sent to this sandbox"
 _TAIL = (
     "Anything that call wrote to files is still in the sandbox: look there before you repeat it. Then send this tool "
     "call again if you still want it; it will be run."

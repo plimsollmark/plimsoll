@@ -151,7 +151,7 @@ from .errors import InsufficientIsolationError, InvalidRequestError, PlimsollErr
 from .execution import CodeExecutor
 from .files import FilesStatAnswer
 from .types import ProjectResult, RunRecord, meets
-from .workspace import MAX_READ_BYTES, STATE_DIR, Workspace, WorkspaceCallError, WorkspacePathError, WorkspaceTooLargeError, _check_text
+from .workspace import MAX_READ_BYTES, STATE_DIR, Workspace, _is_state_name, WorkspaceCallError, WorkspacePathError, WorkspaceTooLargeError, _check_text
 from .workspace import close_quietly as _close_quietly
 
 __all__ = ["PlimsollShellTool", "PlimsollShellResult", "PlimsollFileStore", "harness_options", "plimsoll_code_tool", "call_labels",
@@ -596,7 +596,7 @@ def _store_path(path: Any, *, directory: bool = False) -> str:
     segments = [seg for seg in path.split("/") if seg]
     if any(seg in (".", "..") for seg in segments):
         raise ValueError(f"Invalid path: {path!r}. Paths must not contain '.' or '..' segments.")
-    if segments and segments[0] == STATE_DIR:
+    if segments and _is_state_name(segments[0]):
         raise ValueError(f"Invalid path: {path!r}. {STATE_DIR} is the workspace's own state.")
     rel = "/".join(segments)
     if not rel and not directory:
@@ -668,8 +668,9 @@ class PlimsollFileStore(AgentFileStore):
       file call's read): ``OSError`` with ``errno.EFBIG``; a search skips such a file. A file is
       sized by its ``stat`` before any of it is read, so a sparse one past the cap is never read.
 
-    A write up to 4 MiB is one call that publishes the whole file at once; past 4 MiB it is
-    several (the first 4 MiB, then appends), and a failure partway leaves the first pieces.
+    A write up to 4 MiB is one call that publishes the whole file at once; past 4 MiB the pieces
+    are written as new files of plimsoll's, joined, and published by one rename, so a failure
+    before the rename leaves the file as it was (``Workspace.write``).
 
     Errors reach the framework as its own stores raise them, so its file tools tell the model what
     went wrong: ``FileExistsError``, ``IsADirectoryError``, ``NotADirectoryError``,
@@ -683,6 +684,14 @@ class PlimsollFileStore(AgentFileStore):
     Every call runs in a worker thread and is not cut by a cancel of its await (a search past the
     framework's 10-second bound, say): the call finishes, so the session stays in step with the
     daemon, and a search stops before its next call."""
+
+    # Agent Framework prints its ExperimentalWarning for AgentFileStore when a class outside its own
+    # packages (a module named agent_framework or agent_framework_*) subclasses it, so importing this
+    # module printed it for everyone, the store used or not. While the class is being created it is
+    # the add-on package's, agent_framework_plimsoll; its module is set right after it. Nothing is
+    # silenced and the warning is not marked as given: the framework still prints it when its own
+    # experimental classes are used, which its file tools, and this store's listing and search, do.
+    __module__ = "agent_framework_plimsoll"
 
     def __init__(self, shell: PlimsollShellTool, *, max_file_bytes: int = MAX_FILE_BYTES) -> None:
         if not isinstance(shell, PlimsollShellTool):
@@ -1038,6 +1047,10 @@ class PlimsollFileStore(AgentFileStore):
             if result is not None:
                 found.append(result)
         return found
+
+
+# Where the class is, for pickling, pydoc and everything else that reads it (see the class's first lines).
+PlimsollFileStore.__module__ = __name__
 
 
 def harness_options(

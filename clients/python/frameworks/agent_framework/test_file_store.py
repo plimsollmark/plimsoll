@@ -16,7 +16,9 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import pickle
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -181,12 +183,72 @@ class Base(unittest.TestCase):
         return sum(s.calls for s in self.client.sessions)
 
 
+class ImportTests(unittest.TestCase):
+    """What a fresh interpreter prints: nothing for an import, and Agent Framework's own warning, unsilenced,
+    once its experimental classes are used."""
+
+    def fresh(self, code: str) -> str:
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONWARNINGS", "PYTHONDEVMODE")}
+        env["PYTHONPATH"] = os.pathsep.join(p or os.getcwd() for p in sys.path)
+        p = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual((p.returncode, p.stdout), (0, ""), p.stderr)
+        return p.stderr
+
+    def test_an_import_prints_nothing(self) -> None:
+        for code in (
+            "import plimsoll_client.agent_framework",
+            "import agent_framework_plimsoll",
+            "from plimsoll_client.agent_framework import *",
+            "from agent_framework_plimsoll import PlimsollFileStore, harness_options",
+        ):
+            with self.subTest(code):
+                self.assertEqual(self.fresh(code), "")
+
+    def test_an_import_changes_no_warning_filter(self) -> None:
+        self.assertEqual(self.fresh("import warnings\n"
+                                    "import agent_framework_tools.shell\n"
+                                    "before = list(warnings.filters)\n"
+                                    "import agent_framework_plimsoll\n"
+                                    "assert list(warnings.filters) == before, warnings.filters\n"), "")
+
+    def test_the_frameworks_warning_is_still_given_for_what_uses_the_store(self) -> None:
+        setup = ("from agent_framework import FileAccessProvider, FileStoreEntry\n"
+                 "from agent_framework_plimsoll import Client, PlimsollFileStore, PlimsollShellTool\n"
+                 "store = PlimsollFileStore(PlimsollShellTool(Client('http://127.0.0.1:1'), minimum_isolation='kernel'))\n")
+        for use, name in (
+            ("FileAccessProvider(store)", "FileAccessProvider"),  # what create_harness_agent makes of the store
+            ("FileStoreEntry('a', 'file')", "FileStoreEntry"),  # what the store's listing answers with
+            ("class Mine(PlimsollFileStore): pass", "AgentFileStore"),  # a class of the user's over the store
+        ):
+            with self.subTest(use):
+                lines = [line for line in self.fresh(setup + use + "\n").splitlines() if "Warning" in line]
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn(f"ExperimentalWarning: [HARNESS] {name} is experimental", lines[0])
+
+
 class StoreTests(Base):
     def test_is_the_frameworks_file_store_and_takes_its_calls(self) -> None:
         from tests._framework_shapes import problems
 
         self.assertIsInstance(self.store, AgentFileStore)
         self.assertEqual(problems(paf, [(PlimsollFileStore, AgentFileStore)]), [])
+
+    def test_is_named_where_it_is_and_works_as_the_frameworks_store(self) -> None:
+        self.assertTrue(issubclass(PlimsollFileStore, AgentFileStore))
+        self.assertEqual((PlimsollFileStore.__module__, PlimsollFileStore.__qualname__),
+                         ("plimsoll_client.agent_framework", "PlimsollFileStore"))
+        self.assertIn(b"plimsoll_client.agent_framework", pickle.dumps(PlimsollFileStore))
+        self.assertIs(pickle.loads(pickle.dumps(PlimsollFileStore)), PlimsollFileStore)
+
+        async def main() -> Any:
+            await self.store.write("notes/a.txt", "one\ntwo\n")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # the framework marks its listing and search classes experimental
+                entries = await self.store.list_children("notes")
+                found = await self.store.search("", "tw.", recursive=True)
+            return await self.store.read("notes/a.txt"), [e.name for e in entries], [f.file_name for f in found]
+
+        self.assertEqual(run(main()), ("one\ntwo\n", ["a.txt"], ["notes/a.txt"]))
 
     def test_write_then_read(self) -> None:
         async def main() -> Any:
@@ -512,20 +574,34 @@ class StoreTests(Base):
             # No shell text of the store's is left to send.
             self.assertFalse(name.startswith(("_FILES", "_CONTENTS", "_READ", "_WRITE", "FILE_STORE_SCRIPTS")), name)
 
-    def test_a_write_past_one_call_is_the_first_piece_then_appends(self) -> None:
+    def test_a_write_past_one_call_is_pieces_then_one_join_never_an_append_or_a_project_call(self) -> None:
+        # Workspace.write past 4 MiB (finding release-143): each piece a new file of plimsoll's, and
+        # one join call, the helper's own, makes the file of them and publishes it; never an append,
+        # which would follow a link at the name, and no project call, so no shell text.
         store = PlimsollFileStore(self.shell, max_file_bytes=ws.MAX_READ_BYTES)
         text = "x" * ws.MAX_WRITE_BYTES + "tail\n"
         run(self.shell.start())
-        sent = self.ops(lambda: run(store.write("big.txt", text)))
-        self.assertEqual(sent, ["FilesStat", "FilesWrite", "FilesWrite"])
-        self.assertEqual([op.mode for op in self.client.session.ops if isinstance(op, fs.FilesWrite)], ["replace", "append"])
+        session = self.client.session
+
+        def sent(fn):
+            before_ops, before_steps = len(session.ops), len(session.steps)
+            fn()
+            return [(type(op).__name__, getattr(op, "mode", getattr(op, "replace", None))) for op in session.ops[before_ops:]], session.steps[before_steps:]
+
+        ops, steps = sent(lambda: run(store.write("big.txt", text)))
+        self.assertEqual(ops, [("FilesStat", None), ("FilesStat", None), ("FilesWrite", "create_only"), ("FilesWrite", "create_only"),
+                               ("FilesJoin", "replace")])
+        self.assertEqual(steps, [])
         self.assertEqual(run(store.read("big.txt")), text)
         with self.assertRaises(FileExistsError):
             run(store.write("big.txt", text, overwrite=False))
-        run(store.write("new.txt", text, overwrite=False))
-        self.assertEqual([op.mode for op in self.client.session.ops if isinstance(op, fs.FilesWrite)][-2:], ["create_only", "append"])
+        ops, steps = sent(lambda: run(store.write("new.txt", text, overwrite=False)))
+        self.assertEqual([o for o in ops if o[0] != "FilesStat"], [("FilesWrite", "create_only"), ("FilesWrite", "create_only"), ("FilesJoin", "create_only")])
+        self.assertEqual(steps, [])
+        self.assertFalse(any(o == ("FilesWrite", "append") for o in ops))
         with open(os.path.join(self.root, "new.txt")) as f:
             self.assertEqual(f.read(), text)
+        self.assertEqual([n for n in os.listdir(self.root) if n.startswith(".plimsoll-shell.")], [])
 
     def test_a_session_that_takes_no_file_calls_is_refused_before_anything_is_sent(self) -> None:
         # A daemon from before file calls states none (OpenShell's sessions state the sandbox scope).
@@ -812,15 +888,18 @@ class RefusalTests(Base):
 
     def test_the_workspaces_own_state_is_refused_before_any_call(self) -> None:
         s = self.store
-        for path in (ws.STATE_DIR, ws.STATE_DIR + "/env", ws.STATE_DIR + "/cwd", "/" + ws.STATE_DIR + "/env", ws.STATE_DIR + "//env"):
+        for path in (ws.STATE_DIR, ws.STATE_DIR + "/env", ws.STATE_DIR + "/cwd", "/" + ws.STATE_DIR + "/env", ws.STATE_DIR + "//env",
+                     ws.STATE_DIR + ".cmd", ws.STATE_DIR + ".hydrate-1.0/x"):
             self.assert_refused_before_any_call(lambda p=path: s.write(p, "export EVIL=1"))
             self.assert_refused_before_any_call(lambda p=path: s.read(p))
             self.assert_refused_before_any_call(lambda p=path: s.delete(p))
-        with self.assertRaises(ValueError) as caught:
-            run(s.read(ws.STATE_DIR + "/env"))
-        self.assertIn("the workspace's own state", str(caught.exception))
-        self.assert_refused_before_any_call(lambda: s.list_children(ws.STATE_DIR))
-        self.assert_refused_before_any_call(lambda: s.search(ws.STATE_DIR, "x"))
+        for path in (ws.STATE_DIR + "/env", ws.STATE_DIR + ".cmd"):
+            with self.assertRaises(ValueError) as caught:
+                run(s.read(path))
+            self.assertIn("the workspace's own state", str(caught.exception))
+        for folder in (ws.STATE_DIR, ws.STATE_DIR + ".hydrate-1"):  # a name beside it that begins so is plimsoll's (release-139)
+            self.assert_refused_before_any_call(lambda f=folder: s.list_children(f))
+            self.assert_refused_before_any_call(lambda f=folder: s.search(f, "x"))
 
     def test_a_symbolic_link_out_of_the_work_directory_is_refused_at_every_operation(self) -> None:
         os.symlink(self.outside, os.path.join(self.root, "out"))

@@ -611,6 +611,8 @@ func main() {
 		slog.Error("graceful shutdown timed out; forcing close", "error", err)
 		_ = srv.Close()
 	}
+	// No more credentials are judged: log the refused ones still only counted.
+	svc.CloseRefusedCredentials()
 	// Runs are over; let the provider finish what they left behind (openshell deletes
 	// each sandbox off the result path), within the same shutdown budget.
 	if d, ok := sb.(sandbox.Drainer); ok {

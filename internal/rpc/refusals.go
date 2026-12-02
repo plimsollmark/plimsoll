@@ -54,9 +54,13 @@ const (
 )
 
 // RefusalNoter is told of a call refused before anything ran. A SandboxService is one;
-// AuthenticateHTTP takes one for the scope refusal it answers before Connect.
+// AuthenticateHTTP takes one for the refusals it answers before Connect.
 type RefusalNoter interface {
+	// NoteRefusal is told of a refused call of a known caller's.
 	NoteRefusal(caller, procedure string, err error)
+	// NoteRefusedCredential is told that a request's credential was refused: no caller is
+	// known, and nothing of the attempt is passed on.
+	NoteRefusedCredential()
 }
 
 // NoteRefusal puts a refusal of caller's on the service's refusal log. err is the
@@ -64,6 +68,13 @@ type RefusalNoter interface {
 func (s *SandboxService) NoteRefusal(caller, procedure string, err error) {
 	s.refusals.note(s.logger(), caller, procedure, err, "")
 }
+
+// NoteRefusedCredential counts a refused credential on the service's log (authFailureLog).
+func (s *SandboxService) NoteRefusedCredential() { s.authFailures.note(s.logger()) }
+
+// CloseRefusedCredentials logs the refused credentials counted but not yet logged and
+// stops the timer that would have, once the server has stopped answering requests.
+func (s *SandboxService) CloseRefusedCredentials() { s.authFailures.close() }
 
 type refusalEntry struct {
 	logged                  time.Time // when this caller's last line was written

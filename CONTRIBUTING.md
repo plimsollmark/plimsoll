@@ -58,6 +58,10 @@ gate is the project's full check, `make audit`. In CI:
 - The same suite also runs under <dfn>*runsc*</dfn>, the runtime of
   <dfn>*gVisor*</dfn> (a stand-in kernel that runs as an ordinary program), in the
   [gvisor workflow](.github/workflows/gvisor.yml), through the same job definition.
+- Once a week, on no pull request, the
+  [newest-frameworks workflow](.github/workflows/newest-frameworks.yml) runs the CrewAI and LangChain suites on each
+  framework's newest release inside the range its package accepts
+  ([docs/releasing.md](docs/releasing.md#the-client-packages)).
 
 Race tests run in the plain audit job, and the `docker-go-suite` jobs run their
 isolation tests under the race detector too. The `clients` and `docker-py-suite`

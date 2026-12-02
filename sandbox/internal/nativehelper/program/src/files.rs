@@ -1,14 +1,15 @@
 //! The file commands, `plimsoll-helper files SCOPE COMMAND ARG...` (or `files SCOPE -`, the same
 //! words read from stdin, the form a daemon uses: see words_from_stdin): one generic interface to a
-//! sandbox's files (stat, read, write, list with a glob, read a batch, make a folder, remove,
-//! rename), the in-sandbox half of the daemon's file calls. The contract (scopes, commands,
+//! sandbox's files (stat, read, write, join pieces into one file, list with a glob, read a batch,
+//! make a folder, remove, rename), the in-sandbox half of the daemon's file calls. The contract (scopes, commands,
 //! framing, exit codes) is docs/session-files.md; this is its implementation, and a change to
 //! anything a caller sees raises nativehelper.FilesVersion.
 //!
 //! What a command can reach. It runs as the guest's own user, started as the guest's own
 //! process, and is a program of its own: it reads no plan, key, report or descriptor of the
-//! project runner, and this module uses sys.rs's calls, errno.rs's error text and the glob
-//! matcher below, nothing of the runner's report, its frame or its signing. Every open is the
+//! project runner, and this module uses sys.rs's calls, errno.rs's error text, sha256.rs's digest
+//! (a join checks its pieces against the digest it was asked for; no key goes through it here)
+//! and the glob matcher below, nothing of the runner's report, its frame or its signing. Every open is the
 //! kernel's check of the guest's own permissions, so a guest that starts the helper itself gets
 //! nothing its own shell does not have. It makes itself non-dumpable before it opens anything,
 //! so another process of the same user (a session's interpreter, which lives between calls)
@@ -49,7 +50,10 @@
 //! work folder; 87 past a size cap, the helper's or the kernel's (EFBIG); 88 a folder that is not
 //! empty (ENOTEMPTY); 89 no space left (ENOSPC, EDQUOT); 90 a read-only file system (EROFS); 91
 //! a listing past one of its bounds (LIST_BOUNDS); 92 a write that failed after a change it
-//! could not undo, so what the file holds is unknown; 2 a malformed command (stderr says what);
+//! could not undo, so what the file holds is unknown; 93 a join whose pieces are not the
+//! content asked for (one is not a regular file of a write's size, or their bytes have another
+//! SHA-256), so nothing was published; 2 a malformed command (stderr
+//! says what);
 //! 1 any other failure (stderr: `CODE: description, call 'path'`). Nothing is written to stdout
 //! unless the exit is 0.
 //!
@@ -59,6 +63,7 @@
 //! again for the rest), and its payload is the decimal count of entries before it.
 
 use crate::errno;
+use crate::sha256::Sha256;
 use crate::sys;
 use std::ffi::{CStr, CString, OsStr, c_int};
 use std::fs::File;
@@ -81,6 +86,7 @@ pub const NOSPC: i32 = 89;
 pub const ROFS: i32 = 90;
 pub const TOOMANY: i32 = 91;
 pub const UNKNOWN: i32 = 92;
+pub const CHANGED: i32 = 93;
 const USAGE: i32 = 2;
 const FAILED: i32 = 1;
 
@@ -96,6 +102,13 @@ const MAX_BUDGET: usize = 8 << 20;
 const MIN_BUDGET: usize = 8192;
 /// The most bytes one write carries.
 const MAX_WRITE: usize = 4 << 20;
+/// The most pieces one join takes. Each holds a descriptor from its check to the join's end (a
+/// piece is opened once, and what was checked is what is copied), and 512 is half of the 1,024
+/// open files a process gets where nothing raises the limit, the reasoning of a listing's depth
+/// (LIST_BOUNDS). With each piece at a write's most, that is 2 GiB in one file.
+const MAX_PIECES: usize = 512;
+/// The bytes a join copies at a time.
+const COPY_BUF: usize = 64 << 10;
 /// The most paths one readmany asks: enough for a store's search to read a large tree in few calls (each
 /// call costs a process start); the budget, at most MAX_BUDGET, bounds what one answer carries.
 const MAX_PATHS: usize = 16_384;
@@ -199,7 +212,8 @@ pub fn main(args: &[&OsStr]) -> ! {
 }
 
 const USAGE_TEXT: &str = "usage: files work|sandbox - (the words below on stdin) | files work|sandbox stat PATH | read PATH OFFSET LENGTH | \
-                          write PATH replace|create-only|append 0|1 | mkdir PATH 0|1 | remove PATH 0|1 | \
+                          write PATH replace|create-only|append 0|1 | join PATH replace|create-only 0|1 SHA256 | \
+                          mkdir PATH 0|1 | remove PATH 0|1 | \
                           rename FROM TO 0|1 | list DIR 0|1 BUDGET [MATCH] | readmany MAX BUDGET";
 
 /// The most words `files SCOPE -` reads from stdin: a command and its arguments (`list` has
@@ -265,6 +279,13 @@ fn command(rest: &[&[u8]], out: &mut Vec<u8>) -> R<()> {
             read(path, number(offset, i64::MAX as u64)?, length, out)
         }
         [b"write", path, mode, parents] => write(path, write_mode(mode)?, flag01(parents)?, out),
+        [b"join", path, mode, parents, sha256] => {
+            let mode = write_mode(mode)?;
+            if mode == WriteMode::Append {
+                return Err(usage("a join's mode is replace or create-only"));
+            }
+            join(path, mode, flag01(parents)?, digest_of(sha256)?, out)
+        }
         [b"mkdir", path, parents] => mkdir(path, flag01(parents)?),
         [b"remove", path, folder] => remove(path, flag01(folder)?),
         [b"rename", from, to, replace] => rename(from, to, flag01(replace)?),
@@ -299,6 +320,26 @@ fn budget_of(s: &[u8]) -> R<usize> {
         return Err(usage(&format!("a budget is {MIN_BUDGET} to {MAX_BUDGET} bytes")));
     }
     Ok(n)
+}
+
+/// A SHA-256 as a join names it: 64 hex digits, a to f in lower case.
+fn digest_of(s: &[u8]) -> R<[u8; 32]> {
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    if s.len() != 64 {
+        return Err(usage("a join's SHA256 is 64 hex digits, a to f in lower case"));
+    }
+    for (i, pair) in s.chunks(2).enumerate() {
+        match (nibble(pair[0]), nibble(pair[1])) {
+            (Some(hi), Some(lo)) => out[i] = hi << 4 | lo,
+            _ => return Err(usage("a join's SHA256 is 64 hex digits, a to f in lower case")),
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -870,10 +911,173 @@ fn write(path: &[u8], mode: WriteMode, make_parents: bool, out: &mut Vec<u8>) ->
         all.push(leaf.clone());
         append(&root, &all, &dir, &leaf, &content, path)?;
     } else {
-        stage_and_publish(&dir, &leaf, mode, &content, path)?;
+        stage_and_publish(&dir, &leaf, mode, &Content::Bytes(&content), path)?;
     }
     one(out, &[(b'n', content.len().to_string().as_bytes())]);
     Ok(())
+}
+
+/// What a staged file is filled with: a write's bytes, or a join's pieces, each an open regular
+/// file, with the SHA-256 their bytes in order must have.
+enum Content<'a> {
+    Bytes(&'a [u8]),
+    Pieces { files: &'a [File], sha256: [u8; 32] },
+}
+
+impl Content<'_> {
+    /// Writes the content into `to`, a staged file that holds nothing yet, and answers its
+    /// length. A join's pieces are read from their start through the descriptors their check
+    /// opened, each to its end and at most MAX_WRITE bytes (a piece is one write's file), and
+    /// what was read must have the digest asked for. Otherwise the answer is 93, before
+    /// anything is published: a piece another process changed or grew after it was written is
+    /// never taken for the content.
+    fn fill(&self, to: &mut File, path: &[u8]) -> R<u64> {
+        match self {
+            Content::Bytes(bytes) => {
+                to.write_all(bytes).map_err(|e| failed(&e, "write", path))?;
+                Ok(bytes.len() as u64)
+            }
+            Content::Pieces { files, sha256 } => {
+                let mut hash = Sha256::new();
+                let mut buf = vec![0u8; COPY_BUF];
+                let mut total = 0u64;
+                for piece in *files {
+                    let mut piece: &File = piece;
+                    piece.seek(SeekFrom::Start(0)).map_err(|e| failed(&e, "lseek", path))?;
+                    let mut size = 0usize;
+                    loop {
+                        let n = match piece.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => n,
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            // Never a code of the contract: those say what is at PATH.
+                            Err(e) => return Err(End::Failed(errno::describe(&e, "read", "a piece"))),
+                        };
+                        size += n;
+                        if size > MAX_WRITE {
+                            return Err(End::Code(CHANGED));
+                        }
+                        hash.update(&buf[..n]);
+                        to.write_all(&buf[..n]).map_err(|e| failed(&e, "write", path))?;
+                    }
+                    total += size as u64;
+                }
+                if hash.finish() != *sha256 {
+                    return Err(End::Code(CHANGED));
+                }
+                Ok(total)
+            }
+        }
+    }
+}
+
+/// `join PATH replace|create-only 0|1 SHA256`: makes one file at PATH of the pieces named on
+/// stdin (each path ended by a NUL, 1 to MAX_PIECES of them, in order), as a write of their
+/// bytes would: staged in a file of the helper's own and published whole (stage_and_publish).
+/// It is how a write past one call's 4 MiB ends: the pieces are files earlier writes made.
+/// Answers "n", the bytes joined, which proves what a write's answer does and no more: the
+/// digest is of the bytes copied, not of what the name holds afterwards.
+///
+/// Every piece is opened once, before anything is made: pinned without following a link at its
+/// last part, classified by fstat on that descriptor and opened for reading through it only
+/// when it is a regular file of at most a write's 4 MiB (open_piece). The bytes are copied
+/// through those descriptors and never through a name looked up again, so a piece's name
+/// swapped after its check changes nothing that is copied; and they must have the SHA-256 asked
+/// for, so pieces whose bytes another process changed in place are refused. Whatever is wrong
+/// with the pieces is one answer, 93, with nothing published: every other code of the
+/// contract says what is at PATH, as a write's does. The permission bits a replace keeps are
+/// set on the staged file's descriptor, and the publish is the write's.
+///
+/// After the publish each piece's name is removed: the name, whatever it then holds, but never
+/// a folder and never PATH's own name (a piece named as PATH; remove_pieces). A name that could
+/// not be removed stays, and the join is done all the same. A join that answers an error
+/// removes no piece, and leaves PATH as it was unless the error is 92, which is a write's:
+/// what PATH then holds is unknown.
+fn join(path: &[u8], mode: WriteMode, make_parents: bool, sha256: [u8; 32], out: &mut Vec<u8>) -> R<()> {
+    let (parents, leaf) = split_leaf(path)?;
+    let input = read_stdin(MAX_PIECES * (MAX_PATH + 1))?;
+    if input.last() != Some(&0) {
+        return Err(usage("join: at least one piece on stdin, each path ended by a NUL"));
+    }
+    let names: Vec<&[u8]> = input[..input.len() - 1].split(|&c| c == 0).collect();
+    if names.len() > MAX_PIECES {
+        return Err(usage(&format!("join: at most {MAX_PIECES} pieces")));
+    }
+    let mut split = Vec::with_capacity(names.len());
+    for name in &names {
+        split.push(parts(name, false)?);
+    }
+    let root = root()?;
+    let mut files = Vec::with_capacity(names.len());
+    for (name, all) in names.iter().zip(&split) {
+        files.push(open_piece(&root, all, name)?);
+    }
+    hooks::pause("pieces", b"");
+    let dir = if make_parents { make_folders(&root, &parents) } else { folder_at(&root, &parents) }
+        .map_err(|e| failed(&e, "open", path))?;
+    hooks::pause("parent", b"");
+    let len = stage_and_publish(&dir, &leaf, mode, &Content::Pieces { files: &files, sha256 }, path)?;
+    drop(files);
+    remove_pieces(&root, &split, &dir, &leaf);
+    one(out, &[(b'n', len.to_string().as_bytes())]);
+    Ok(())
+}
+
+/// One piece of a join, open for reading: the object at `parts`, a link at the last part never
+/// followed (O_NOFOLLOW; links before it by the scope's rule), classified on its O_PATH
+/// descriptor and opened only when it is a regular file of at most MAX_WRITE bytes, through that
+/// descriptor (reopen), so a FIFO or a device left at a piece's name is never opened. A piece
+/// that is anything else, or is not there, or that the scope or the guest's permissions refuse,
+/// is 93 (join): only a failure the contract has no code for keeps its own text.
+fn open_piece(root: &OwnedFd, parts: &[CString], path: &[u8]) -> R<File> {
+    let open = || -> R<File> {
+        let pin = resolve(root, parts, sys::O_PATH | sys::O_NOFOLLOW).map_err(|e| failed(&e, "open", path))?;
+        let m = File::from(pin.try_clone().map_err(|e| failed(&e, "dup", path))?)
+            .metadata()
+            .map_err(|e| failed(&e, "fstat", path))?;
+        if kind_of(&m) != Kind::File || m.len() > MAX_WRITE as u64 {
+            return Err(End::Code(CHANGED));
+        }
+        reopen(&pin, sys::O_RDONLY, path)
+    };
+    match open() {
+        Err(End::Code(_)) => Err(End::Code(CHANGED)),
+        r => r,
+    }
+}
+
+/// Removes each piece's name after a join published its file at `leaf` in `dir` (the folder
+/// the publish itself went through, still held): whatever the name then holds, but never the
+/// joined file's own name, and a folder there stays, since an unlink removes none.
+///
+/// The joined file's name is known by where it is, never by what it holds: a piece's folder,
+/// resolved here and held, is `dir` (the same device and inode, so a path that reaches the
+/// folder through a link counts too), and the piece's last part is `leaf`. A look at what the
+/// name holds decides nothing: an unlink removes whatever the name holds when it runs, so
+/// another process could put a file of its own there for the look and the joined file back
+/// before the unlink (release-152). Errors are ignored: the join is done, and a name that could
+/// not be removed, or whose folder's device and inode could not be read, stays.
+fn remove_pieces(root: &OwnedFd, pieces: &[Vec<CString>], dir: &OwnedFd, leaf: &CStr) {
+    let Ok(joined_in) = folder_id(dir) else { return };
+    for parts in pieces {
+        let Some((last, parents)) = parts.split_last() else { continue };
+        hooks::pause("cleanup", b"decide");
+        let Ok(folder) = folder_at(root, parents) else { continue };
+        match folder_id(&folder) {
+            Ok(id) if id != joined_in || last.as_c_str() != leaf => {
+                hooks::pause("cleanup", b"unlink");
+                let _ = sys::unlink_at(folder.as_raw_fd(), last, 0);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The device and inode of a folder this process holds open, which no other folder has while
+/// it is held.
+fn folder_id(folder: &OwnedFd) -> io::Result<(u64, u64)> {
+    let m = File::from(folder.try_clone()?).metadata()?;
+    Ok((m.dev(), m.ino()))
 }
 
 /// `write PATH append`: opens the regular file at the path (a final link followed by the
@@ -956,7 +1160,7 @@ struct Staged {
 /// not known to be the content. A failed write removes its staging name; one a killed helper
 /// left is removed by the next replace or create-only write into that folder
 /// (remove_left_staging).
-fn stage_and_publish(dir: &OwnedFd, leaf: &CStr, mode: WriteMode, content: &[u8], path: &[u8]) -> R<()> {
+fn stage_and_publish(dir: &OwnedFd, leaf: &CStr, mode: WriteMode, content: &Content, path: &[u8]) -> R<u64> {
     // What is at the name now, pinned and classified without opening it: replace keeps a
     // regular file's permission bits and refuses one the guest may not write (the reopen for
     // writing is the kernel's check, as the shell's); a link at the name is replaced, never
@@ -978,6 +1182,9 @@ fn stage_and_publish(dir: &OwnedFd, leaf: &CStr, mode: WriteMode, content: &[u8]
     let mut named = hooks::no_tmpfile();
     loop {
         let mut staged = stage(dir, named, path)?;
+        if let Some(name) = &staged.name {
+            hooks::pause("staging", name.to_bytes());
+        }
         let done = fill_and_publish(dir, leaf, mode, &mut staged, keep_mode, content, path);
         if done.is_err()
             && let Some(name) = &staged.name
@@ -1078,24 +1285,25 @@ fn remove_left_staging(dir: &OwnedFd) {
 }
 
 /// Fills the staged file (permission bits, content, fsync), publishes it at `leaf`, and checks
-/// that the name holds it (stage_and_publish).
+/// that the name holds it (stage_and_publish). Answers the content's length.
 fn fill_and_publish(
     dir: &OwnedFd,
     leaf: &CStr,
     mode: WriteMode,
     staged: &mut Staged,
     keep_mode: Option<u32>,
-    content: &[u8],
+    content: &Content,
     path: &[u8],
-) -> R<()> {
+) -> R<u64> {
     if let Some(bits) = keep_mode {
         staged
             .file
             .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(bits))
             .map_err(|e| failed(&e, "fchmod", path))?;
     }
-    staged.file.write_all(content).map_err(|e| failed(&e, "write", path))?;
+    let len = content.fill(&mut staged.file, path)?;
     staged.file.sync_all().map_err(|e| failed(&e, "fsync", path))?;
+    hooks::pause("filled", b"");
     let ours = staged.file.metadata().map_err(|e| failed(&e, "fstat", path))?;
     let d = dir.as_raw_fd();
     if staged.name.is_none() {
@@ -1123,10 +1331,18 @@ fn fill_and_publish(
         hooks::pause("staged", name.to_bytes());
         let flags = if mode == WriteMode::CreateOnly { sys::RENAME_NOREPLACE } else { 0 };
         sys::rename_at(d, name, d, leaf, flags).map_err(|e| failed(&e, "rename", path))?;
+        // A rename that succeeded has not always taken the staging name away: between two
+        // names of one file it does nothing and succeeds (rename(2)), which is what a replace
+        // meets when another process linked the staged file at the name first (release-153).
+        // The staging name is the helper's own, so it is removed whatever it holds, with no
+        // look first; after a rename that moved it, nothing is there to remove.
+        if mode != WriteMode::CreateOnly {
+            let _ = sys::unlink_at(d, name, 0);
+        }
         staged.name = None;
     }
     match look_at(d, leaf, false) {
-        Ok(Some(m)) if (m.dev(), m.ino()) == (ours.dev(), ours.ino()) => Ok(()),
+        Ok(Some(m)) if (m.dev(), m.ino()) == (ours.dev(), ours.ino()) => Ok(len),
         _ => Err(End::Code(UNKNOWN)),
     }
 }
@@ -1668,7 +1884,27 @@ pub mod glob {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frames, glob, number, parts, sys};
+    use super::{Frames, digest_of, glob, number, parts, sys};
+
+    /// A join's digest is 64 hex digits, a to f in lower case, and nothing else.
+    #[test]
+    fn a_digest_is_64_lower_case_hex_digits() {
+        let zero = "00".repeat(32);
+        assert_eq!(digest_of(zero.as_bytes()).unwrap(), [0u8; 32]);
+        let mixed = format!("{}0f", "a9".repeat(31));
+        let got = digest_of(mixed.as_bytes()).unwrap();
+        assert_eq!((got[0], got[30], got[31]), (0xa9, 0xa9, 0x0f));
+        for bad in [
+            "",
+            &zero[..63],
+            &format!("{zero}0"),
+            &"0F".repeat(32),
+            &format!("{}g0", &zero[..62]),
+            &format!(" {}", &zero[..63]),
+        ] {
+            assert!(digest_of(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn numbers_are_plain_decimal() {

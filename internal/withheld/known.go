@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/plimsollmark/plimsoll/internal/strictjson"
 )
 
 // The known-unreadable list: for each image, the files its scan could not read whole,
@@ -241,8 +243,13 @@ func LoadKnown(path string) (*Known, error) {
 // ParseKnown reads a list strictly: the version, every field of every image and file
 // present and of its type, no field it does not define (matched exactly, case included),
 // no field twice, no image ID malformed or twice, no path twice with the same reason, no
-// reason it does not know, and nothing after the JSON value.
+// reason it does not know, and nothing after the JSON value. The keys are judged first,
+// by the rule every operator file is read by (strictjson); the rest checks presence and
+// values.
 func ParseKnown(raw []byte) (*Known, error) {
+	if err := strictjson.Check(raw, knownShape{}); err != nil {
+		return nil, err
+	}
 	top, err := knownObject(raw, "version", "images")
 	if err != nil {
 		return nil, err
@@ -308,8 +315,22 @@ func ParseKnown(raw []byte) (*Known, error) {
 	return k, nil
 }
 
-// knownObject splits one JSON object into its fields, requiring every one of want, no
-// other, none twice (in any letter case), and no data after the object.
+// knownShape is the list's keys, for strictjson.Check.
+type knownShape struct {
+	Version int `json:"version"`
+	Images  []struct {
+		ImageID string `json:"image_id"`
+		Files   []struct {
+			Path   string `json:"path"`
+			Reason string `json:"reason"`
+			Size   int64  `json:"size"`
+		} `json:"files"`
+	} `json:"images"`
+}
+
+// knownObject splits one JSON object into its fields, requiring every one of want and no
+// data after the object. Which keys may appear, and how often, ParseKnown has already
+// judged with strictjson.Check.
 func knownObject(raw []byte, want ...string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
@@ -320,20 +341,12 @@ func knownObject(raw []byte, want ...string) (map[string]json.RawMessage, error)
 		return nil, errors.New("not an object")
 	}
 	out := map[string]json.RawMessage{}
-	folded := map[string]bool{}
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
 			return nil, err
 		}
 		key, _ := keyTok.(string)
-		if folded[strings.ToLower(key)] {
-			return nil, fmt.Errorf("field %q appears twice", CleanWhere(key))
-		}
-		folded[strings.ToLower(key)] = true
-		if !slices.Contains(want, key) {
-			return nil, fmt.Errorf("unknown field %q", CleanWhere(key))
-		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
 			return nil, err

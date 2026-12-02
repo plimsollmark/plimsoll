@@ -39,11 +39,12 @@ DOCKER_TESTS := Docker|RunProject|Broker|Smoke|OracleAttack|Installer|TestSessio
 # them in required mode; clients-suite excludes them by these names, since CI's clients
 # job builds no images and a check there would skip, which fails that suite. One list for
 # both targets, so each of these checks runs in exactly one of them.
-DOCKER_PY_TESTS := TestPythonWorkspaceDocker|TestPythonReattachDocker|TestVerifiersRuntimeDocker|TestDeepAgentsDocker|TestAgentFrameworkDocker|TestSmolagentsDocker|TestPydanticAIDocker|TestPydanticAICrashDocker|TestADKEnvironmentDocker|TestPythonExamplesDocker
+DOCKER_PY_TESTS := TestPythonWorkspaceDocker|TestPythonReattachDocker|TestVerifiersRuntimeDocker|TestDeepAgentsDocker|TestAgentFrameworkDocker|TestSmolagentsDocker|TestPydanticAIDocker|TestPydanticAICrashDocker|TestADKEnvironmentDocker|TestCrewAIDocker|TestPythonExamplesDocker
 # The ADK environment's check runs in the adk environment; the example programs run in the agno,
 # crewai, adk, openai_agents, agent_framework, smolagents and pydantic_ai environments, and the
-# LangChain one in deepagents (clients/python/examples_docker_test.go).
-DOCKER_PY_FRAMEWORKS := verifiers deepagents agent_framework smolagents pydantic_ai agno crewai adk openai_agents
+# LangChain ones in deepagents, or in langchain where langchain-core is all they need
+# (clients/python/examples_docker_test.go, examples_granted_docker_test.go).
+DOCKER_PY_FRAMEWORKS := verifiers deepagents langchain agent_framework smolagents pydantic_ai agno crewai adk openai_agents
 
 # The tests in dockercloud-suite's selection, by top-level name, that skip on purpose there
 # for want of settings of their own and belong to another target: the guarded-egress test,
@@ -52,7 +53,7 @@ DOCKERCLOUD_SUITE_SKIP := TestDockerCloudGuardLive
 
 GATE_TOOLS := gate-tools.versions
 
-.PHONY: nemotron-verifier audit build vet modules test race lint generate buf vuln docker-images docker-suite docker-go-suite docker-py-suite docker-faults docker-suite-parts py-frameworks py-frameworks-key py-frameworks-python py-frameworks-lock clients-suite mcp-suite e2b-suite e2b-guard-live e2b-session-live dockercloud-guard-live dockercloud-suite openshell-suite agentsandbox-suite wslc-suite wslc-gvisor-suite wslc-docker-check tools tools-check help
+.PHONY: nemotron-verifier audit build vet modules test race lint generate buf vuln docker-images docker-suite docker-go-suite docker-py-suite docker-faults docker-suite-parts py-frameworks py-frameworks-key py-frameworks-python py-frameworks-lock py-newest py-newest-suite py-newest-range clients-suite mcp-suite e2b-suite e2b-guard-live e2b-session-live dockercloud-guard-live dockercloud-suite openshell-suite agentsandbox-suite wslc-suite wslc-gvisor-suite wslc-docker-check tools tools-check help
 
 ## audit: the full local gate (pinned-tool check, build, vet, race tests, lint, buf, govulncheck, plus the opt-in docker, e2b, dockercloud and openshell suites)
 ## audit prerequisites: node and cc on PATH, and a non-root user; runnerwire's
@@ -77,6 +78,7 @@ audit: $(EXTRA_AUDIT)
 build:
 	go build ./...
 	GOOS=js GOARCH=wasm go build -o /dev/null ./examples/nemotron-agent/verifier
+	GOOS=darwin GOARCH=arm64 go build ./...
 
 ## nemotron-verifier: build the browser verifier (plimsoll's bundle verification compiled to WebAssembly) into docs/examples/nemotron-agent, gzip-compressed, with the Go toolchain's wasm_exec.js beside it
 nemotron-verifier:
@@ -88,8 +90,12 @@ nemotron-verifier:
 	@ls -la docs/examples/nemotron-agent/verify.wasm.gz
 
 ## vet: go vet
+# The second line reads every package, tests included, as a Mac compiles it: the gate runs on
+# Linux, where a Linux-only call in an untagged file builds, and docs/getting-started.md's
+# first step (go build ./...) is for a Mac too.
 vet:
 	go vet ./...
+	GOOS=darwin GOARCH=arm64 go vet ./...
 
 # The nested modules replace the root module with ../, so a breaking change to the root
 # (routine under the no-backward-compatibility rule) breaks them with no error from
@@ -440,6 +446,24 @@ py-frameworks-lock:
 	   (cd $$dir && ../../../../tmp/piptools/bin/pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url -o requirements.txt requirements.in) || exit 1; \
 	 done
 
+# The frameworks whose package accepts a range of versions (crewai-plimsoll and
+# langchain-plimsoll; rangedAdapters in clients/python/frameworks_test.go), run weekly at the
+# newest release inside it by .github/workflows/newest-frameworks.yml. Not part of the gate:
+# each needs the network, installs packages with no hashes and runs their code, and what it
+# finds is that someone else released something (clients/python/frameworks/newest.py).
+NEWEST_FRAMEWORKS ?= crewai langchain
+## py-newest: build tmp/py-frameworks-newest/<name> for each NEWEST_FRAMEWORKS name with the newest release inside the range its package accepts, unpinned and without hashes: run it where there is nothing to take
+py-newest:
+	$(NO_PAID_KEYS) python3 -I clients/python/frameworks/newest.py install $(NEWEST_FRAMEWORKS)
+
+## py-newest-suite: run the framework suites the gate runs on what make py-newest installed; a missing environment, a skipped case or a suite of none FAILS
+py-newest-suite:
+	@$(SUITE_BEGIN) PLIMSOLL_FRAMEWORKS_NEWEST="$(NEWEST_FRAMEWORKS)" $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python/ -run '^TestPythonFrameworksAtNewest$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
+
+## py-newest-range: fail when the newest release of a NEWEST_FRAMEWORKS framework is outside the range its package accepts (reads the package index; installs nothing)
+py-newest-range:
+	python3 -I clients/python/frameworks/newest.py range $(NEWEST_FRAMEWORKS)
+
 # Install the TypeScript client's lockfile and the Python framework environments, then
 # require the Python, Python framework adapter, TypeScript client and add-on suites.
 # The runner fails on any Go test skip in case a future test bypasses
@@ -453,12 +477,12 @@ py-frameworks-lock:
 # GO_TEST_TIMEOUT (see above). The checks on real docker sessions (the framework ones, the example
 # programs) have since moved to docker-suite, and TestPython's growth was a working copy's own
 # test modules, which it has run apart since 2026-11-18.
-## clients-suite: install the TypeScript client's npm dependencies, build its dist, install the Python framework environments, then run the Python, framework adapter, TypeScript and add-on suites; missing prerequisites or a skipped Go test FAILS (the Python client's checks on real docker sessions, DOCKER_PY_TESTS, are docker-suite's, so they are excluded here rather than skipped)
+## clients-suite: install the TypeScript client's npm dependencies, build its dist, install the Python framework environments, then run the Python, framework adapter, TypeScript and add-on suites; missing prerequisites or a skipped Go test FAILS (the Python client's checks on real docker sessions, DOCKER_PY_TESTS, are docker-suite's, and the frameworks' newest releases are py-newest-suite's, so they are excluded here rather than skipped)
 clients-suite:
 	@$(MAKE) --no-print-directory py-frameworks
 	@$(SUITE_BEGIN) (cd clients/typescript && $(NO_PAID_KEYS) npm ci --ignore-scripts --userconfig=/dev/null && \
 	    rm -rf dist && $(NO_PAID_KEYS) npm run build --userconfig=/dev/null) && \
-	   PLIMSOLL_REQUIRE_CLIENTS=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python/ ./clients/typescript/ -skip '^($(DOCKER_PY_TESTS))$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
+	   PLIMSOLL_REQUIRE_CLIENTS=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python/ ./clients/typescript/ -skip '^($(DOCKER_PY_TESTS)|TestPythonFrameworksAtNewest)$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
 
 # The capsule example is its own Go module (Go 1.27 and the capsule emitter's COSE
 # and CBOR dependencies), outside `go build ./...` at the root, so nothing else

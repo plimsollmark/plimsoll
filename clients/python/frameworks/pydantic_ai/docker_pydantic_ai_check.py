@@ -16,15 +16,17 @@ Not a test_*.py, so the framework suite in make clients-suite, which has no dock
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import threading
 import uuid
-from typing import Any, Callable, Iterator, List, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.workspaces import Workspace, WorkspaceBackend, WorkspaceRef
+from pydantic_ai.workspaces import FileEntry, Workspace, WorkspaceBackend, WorkspaceRef
 from pydantic_ai.workspaces.conformance import WorkspaceBackendSuite
+from pydantic_ai_harness.repo_context import RepoContext
 from pydantic_ai_harness import Coder, FileSystem, Shell
 
 from frameworks.pydantic_ai._scripted import Scripted
@@ -346,8 +348,8 @@ def test_another_process_takes_the_session_over_and_the_first_takes_it_back() ->
 
 def test_a_lost_command_is_not_run_again_by_the_next_process() -> None:
     # A command whose answer is cut leaves the store pending with its call. The next process takes the session over
-    # across that call (the explained gap) and is recovering: its first operation is not sent, whatever it is, and says
-    # what the lost call's record says; the session is then resolved, and the next command runs.
+    # across that call (the explained gap) and is recovering: outside a tool call the application's reads are answered
+    # and leave it so, and a command is refused, until the application has read the lost call and resolved the session.
     store = MemoryCheckpointStore()
     caps = [stored(store), stored(store)]
     command = "sleep 2; echo ran >> lost.log"
@@ -363,12 +365,98 @@ def test_a_lost_command_is_not_run_again_by_the_next_process() -> None:
         record = store.load("user-1/conv-2")
         assert record is not None and record.state == "pending" and record.request_sha256
         second = caps[1].backend(ref, key="user-1/conv-2")
-        with pytest.raises(PlimsollLostCallError, match="this tool call was not run"):
-            second._shell(command, 30.0, CancelHandle())
-        assert second.session is not None and second.session.lost_call is None, "the first operation resolved it"
-        assert second.resolved_lost_call is not None and second.resolved_lost_call.record is not None
+        for _ in range(2):
+            assert run(Workspace(second).read_text("start.txt")) == "x"
+            with pytest.raises(PlimsollLostCallError, match="this operation was not run"):
+                second._shell(command, 30.0, CancelHandle())
+        assert second.session is not None and second.session.lost_call is not None, "an operation resolved it"
+        assert second.session.lost_call.record is not None and second.resolved_lost_call is None
+        held = store.load("user-1/conv-2")
+        assert held is not None and held.checkpoint.recovering_request_sha256 == record.request_sha256, "a read cleared the store's mark"
+        second.session.resolve_lost_call()
         out = second._shell("cat lost.log 2>/dev/null; echo next", 30.0, CancelHandle())
         assert out.stdout_text.count("ran") <= 1 and out.stdout_text.endswith("next\n"), out.stdout_text
+    finally:
+        close_everywhere(caps)
+
+
+def test_reads_while_recovering_are_file_calls_and_write_nothing_through_a_link_in_the_shells_state() -> None:
+    # Findings release-137 and release-138 on this backend. Code in the sandbox can leave a link where the run step
+    # writes its stdin copy (.plimsoll-shell.in, beside the state folder since release-139); before release-138's fix
+    # every command of the backend's (its reads are fixed scripts, through Workspace.run, which sources nothing the guest saved) wrote through it. The lost call
+    # leaves one, and the next process takes the session over across it. The application's reads while the session is
+    # recovering are plimsoll's file calls, so they write nothing, and they answer as they do once it is resolved, but
+    # for what the package's README states (realpath through a link; the size of a file behind a link that the guest
+    # may not read). Resolved, the backend's commands write nothing through the link either (release-138).
+    store = MemoryCheckpointStore()
+    caps = [stored(store), stored(store)]
+    key = "user-1/conv-planted"
+    plant = "ln -sf /work/victim.txt /work/.plimsoll-shell.in; sleep 3; exit 0"
+    try:
+        first = caps[0].backend(key=key)
+        run(Workspace(first).write_text("victim.txt", "keep"))
+        out = first._shell("mkdir -p d && ln -s d ln && printf s > secret && chmod 000 secret && ln -s secret tosecret"
+                           " && mkdir -p far/locked far/shut && printf t > far/locked/t && chmod 000 far/locked far/shut"
+                           " && ln -s locked/t far/tolocked && ln -s shut far/toshut", 30.0, CancelHandle())
+        assert out.exit_code == 0, out.stderr_text
+        ref = first.ref
+        assert ref is not None
+        handle = CancelHandle()
+        threading.Timer(0.7, handle.cancel).start()
+        with pytest.raises(PlimsollOutcomeUnknownError):
+            first._shell(plant, 30.0, handle)
+        second = caps[1].backend(ref, key=key)
+        root = run(second.working_dir())
+
+        def answer(op: Any) -> Any:
+            try:
+                return run(op)
+            except Exception as e:
+                return type(e).__name__
+
+        def reads() -> Dict[str, Any]:
+            return {
+                "read": answer(second.read_bytes(root + "/victim.txt")),
+                "exists": (answer(second.exists(root + "/victim.txt")), answer(second.exists(root + "/none"))),
+                "stat": answer(second.stat(root + "/victim.txt")),
+                "stat ln": answer(second.stat(root + "/ln")),
+                "stat tosecret": answer(second.stat(root + "/tosecret")),
+                "list": sorted((e.name, e.is_dir) for e in run(second.list_dir(root))),
+                "realpath": answer(second.realpath(root + "/victim.txt")),
+                "state": (answer(second.exists(root + "/.plimsoll-shell")), answer(second.realpath(root + "/.plimsoll-shell"))),
+                # A link to a file in a folder the guest may not search, a file there named directly, and a link to a
+                # folder it may not read (finding release-140).
+                "far": (answer(second.exists(root + "/far/tolocked")), answer(second.exists(root + "/far/locked/t")),
+                        answer(second.stat(root + "/far/tolocked")), answer(second.read_bytes(root + "/far/tolocked")),
+                        answer(second.list_dir(root + "/far/tolocked")), answer(second.read_bytes(root + "/far/locked/t")),
+                        answer(second.exists(root + "/far/toshut")), answer(second.stat(root + "/far/toshut")),
+                        answer(second.list_dir(root + "/far/locked"))),
+            }
+
+        recovering = reads()
+        with pytest.raises(PlimsollLostCallError, match="symbolic link"):
+            run(second.realpath(root + "/ln/x"))
+        assert recovering["read"] == b"keep", "a read while recovering wrote through the planted link"
+        assert recovering["stat"].size == 4 and recovering["stat ln"].is_dir, recovering
+        # What the guest cannot reach is not there, as test -e finds it (release-140: exists answered True while
+        # recovering); the folder it may not read is there.
+        assert recovering["far"][:6] == (False, False) + ("FileNotFoundError",) * 4, recovering["far"]
+        assert recovering["far"][6:] == (True, FileEntry(name="toshut", path=root + "/far/toshut", is_dir=True, size=None),
+                                         "PermissionError"), recovering["far"]
+        assert recovering["list"] == [("d", True), ("far", True), ("ln", True), ("secret", False), ("tosecret", False), ("victim.txt", False)]
+        assert recovering["state"] == ("PermissionError", "PermissionError"), "plimsoll's state directory is refused"
+        assert second.session is not None and second.session.lost_call is not None, "a read resolved the session"
+        held = store.load(key)
+        assert held is not None and held.checkpoint.recovering_request_sha256, "a read cleared the store's mark"
+        second.session.resolve_lost_call()
+        resolved = reads()
+        assert run(second.realpath(root + "/ln/x")) == root + "/d/x"
+        assert run(second.read_bytes(root + "/victim.txt")) == b"keep", "a command of the backend's wrote through the link (release-138)"
+        # The same answers, but for the size of a file behind a link that the guest may not read, which only a read
+        # could learn while recovering.
+        secret = resolved.pop("stat tosecret")
+        assert (secret.size, recovering.pop("stat tosecret")) == (1, dataclasses.replace(secret, size=None))
+        assert resolved == recovering
     finally:
         close_everywhere(caps)
 
@@ -385,7 +473,7 @@ def test_the_next_processs_agent_is_told_a_canceled_lost_command_may_have_done_p
     command = "echo start >> starts.log; sleep 3; echo end >> ends.log"
     try:
         first = caps[0].backend(key="user-1/conv-3")
-        run(Workspace(first).write_text("start.txt", "x"))
+        run(Workspace(first).write_text("AGENTS.md", "Use four spaces."))
         ref = first.ref
         assert ref is not None
         handle = CancelHandle()
@@ -396,7 +484,11 @@ def test_the_next_processs_agent_is_told_a_canceled_lost_command_may_have_done_p
         second = caps[1].backend(ref, key="user-1/conv-3")
         script = Scripted(("plimsoll_shell", {"command": command}),
                           ("plimsoll_shell", {"command": "cat starts.log; test -e ends.log && echo ended || echo not ended"}))
-        result = run(Agent(script.model, capabilities=[caps[1]]).run("go", workspace=second))
+        # With FileSystem, which asks for the working directory before the first model request (answered with nothing
+        # sent), and RepoContext, which reads AGENTS.md there (answered with the session left recovering): the lost call
+        # is still told by the first tool call.
+        result = run(Agent(script.model, capabilities=[caps[1], FileSystem(), RepoContext()]).run("go", workspace=second))
+        assert "Use four spaces." in str(result.all_messages()[0].instructions), "RepoContext read nothing"
         told, files = (str(a) for a in script.returned("plimsoll_shell"))
         print("the model was told:", told)
         print("the sandbox's files:", files)

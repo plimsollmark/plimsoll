@@ -4,8 +4,9 @@ For each run that may call an API, plimsoll does three things. It authenticates 
 caller; it checks that the caller may use the requested <dfn>*grant*</dfn> (a permission
 for one run to call listed routes of one API, kept on the server as a profile with a
 name); and it gets the credential the run's API calls will carry. Getting that credential
-is called <dfn>*minting*</dfn>: plimsoll asks for it once per run. The built-in JWT mode
-creates a fresh token; static mode returns the configured bearer token unchanged.
+is called <dfn>*minting*</dfn>: plimsoll asks for it before the run, and again during the
+run when the token it holds nears its expiry. The built-in JWT mode creates a fresh token;
+static mode returns the configured bearer token unchanged.
 
 The caller is the program that holds a plimsolld client token, never the model: for
 example an <dfn>*MCP*</dfn> server (MCP is the standard protocol an AI application uses
@@ -28,8 +29,9 @@ makes each API call for the guest, holds it.
   there is no authenticated identity to name. The caller can select a profile name, but
   cannot replace its routes, scopes, audience (the API the token is meant for), or
   the secret it is signed with.
-- **Mint once, use throughout the run.** `TokenMinter.Mint` receives the caller's
-  identity, the allowed routes, the declared scopes, and the run's time budget. JWT mode
+- **Mint for the run, and again before the token expires.** `TokenMinter.Mint` receives
+  the caller's identity, the allowed routes, the declared scopes, and the run's time
+  budget: the whole budget before the run, what is left of it on a later mint. JWT mode
   signs with HS256, meaning HMAC-SHA256 with a secret shared by the issuer and the target
   API. The token carries the caller's identity (`sub`), the audience (`aud`), optional
   scopes, validity times, and a random token ID (`jti`). Issuer (`iss`) and key
@@ -45,11 +47,140 @@ makes each API call for the guest, holds it.
 - **Expiry limits how long the token is valid; it is not tied to the run ending.** For
   a run with a positive time budget, the JWT's lifetime is the smaller of the configured
   token lifetime and the run's time budget plus the implementation's five-second grace
-  margin. The configured lifetime defaults to 60 seconds, a fallback ceiling on how long a
-  token is valid; neither number was measured as the best one for a customer's API. The
-  broker rejects a minted token that has already expired when the run is set up; the API
-  must enforce expiry on later calls. Ending the run does not revoke a JWT. Static mode
-  adds no expiry of its own.
+  margin. The configured lifetime (`ttl_sec`) defaults to 60 seconds, a fallback ceiling
+  on how long a token is valid; neither number was measured as the best one for a
+  customer's API. A `ttl_sec` below zero, or one too large to count in seconds, is
+  refused when the profiles load. The broker
+  rejects a minted token that has already expired; the API must enforce expiry itself.
+  Ending the run does not revoke a JWT. Static mode adds no expiry of its own.
+- **A run longer than its token gets a fresh one.** Before each call the broker looks at
+  how long the token it holds has left. Within 30 seconds of its expiry (or within half
+  its life, for a token that lives less than a minute, so a fresh token is never already
+  due) it mints a new one for the same caller with what is left of the run's budget, and
+  sends that. The 30 seconds allow for a target API whose clock runs ahead of plimsoll's,
+  which sees the token as older than it is, and for the moment a request takes to arrive.
+  Every token the run has used stays on the broker's list of values no answer may carry
+  to the guest, since an earlier token can still be valid for those 30 seconds.
+- **A run renews its token at most 256 times.** That list is never shortened during a
+  run: an API can echo an earlier token at any time, and a token dropped from the list
+  would then reach the guest. So the list grows with every renewal, and so does the work
+  of checking each answer, which is read once for every value on the list (measured at
+  about 1 millisecond a value for the largest answer, 4 MiB, when it is token-like
+  text). The bound keeps both finite. The call that would need renewal number 257 is
+  refused with status 503 and "host api credential of this run was renewed 256 times,
+  the most a run may; the run's grant has ended", no mint is made for it, and the run's
+  grant ends: every later call of the run gets the same answer, and a call in flight
+  loses its request to the API, an answer still streaming included. The health request
+  a `health_check` route gets carries the run's token too, so it is one more place that
+  can find the token due past the bound: the grant ends there the same way, no health
+  request is sent, and the call that waited on it is told the words above, not that the
+  API is overloaded. Why 256: it is the number of calls a run may make when
+  its profile sets no `max_calls`, and only a call starts a renewal, so a run on that
+  default could never renew more often; a profile that raises `max_calls` (up to
+  100,000) does not raise the bound with it. At the bound, checking the largest answer
+  was measured at 0.23 seconds (0.46 with basic authentication, which sends each token
+  in a second form), and the list holds at most 5 MiB. Only a long run with short-lived
+  tokens reaches the bound, since a token is renewed once in its life: with the default
+  `ttl_sec` of 60, after about 2 hours of a run that keeps calling; with a `ttl_sec`
+  of 300, after 19 hours; with a `ttl_sec` of 10 (renewed at half its life, every 5
+  seconds), after about 21 minutes. For runs longer than that, give the profile a longer
+  `ttl_sec`. Where one sandbox is kept for many calls, each call has its own grant and
+  its own count.
+- **One renewal at a time, with a time limit.** Calls that arrive together when the token
+  is due wait for one new token rather than each minting their own, and each stops
+  waiting when its own time is up. A renewal has 10 seconds: a minter signs locally or
+  asks a token service that answers within a second when it is up, so one silent for 10
+  seconds is down, not slow. A custom `TokenMinter` must return when the context it is
+  given ends; if it does not, the calls go on without it all the same, no second mint is
+  started beside the one still running, and that run gets no fresh token until the minter
+  returns.
+- **A minter that never returns costs one stuck call for each run, and no more.** Go
+  has no way to stop a function from outside, so a `Mint` that ignores its context
+  stays where it is. plimsoll bounds what that costs: for each run, at most one `Mint`
+  call is outstanding, holding one goroutine (one of the daemon's lightweight threads)
+  and whatever the minter itself holds, until it returns, which can be after the run
+  has ended. No call of the run waits for it past the 10 seconds. Across many runs
+  that is one stuck goroutine for each run whose renewal hung, released only as those
+  `Mint` calls return, so a minter that can block for good must watch its context; the
+  built-in JWT minter signs locally and cannot block. A test runs 40 runs at once
+  against a minter that never returns and counts one outstanding `Mint` call and one
+  goroutine for each, with every call of every run answered.
+- **A late token is checked again when it is taken.** A `Mint` call that outlasted its
+  10 seconds can still return a token. It becomes the run's token only if it can still
+  be sent: it must pass the rule for a credential's bytes and have more than its
+  last-use margin left (5 seconds, or a twelfth of its life for a token that lives less
+  than a minute). Otherwise it is refused and the token the run holds stays in place: a
+  late token in its last moments would have replaced a held token that could still be
+  sent. The same check applies to a token that returned in time. The daemon's log gets
+  one line for a run whose renewed token was refused, with where the credential goes
+  and the rule it broke, never the token and nothing the minter said.
+- **A token about to expire is not sent.** When a renewal fails or runs out of time, the
+  token held is used only while it has more than 5 seconds left by plimsoll's clock (a
+  twelfth of its life, for a token that lives less than a minute); with less, the call is
+  refused by the broker ("host api credential could not be renewed", status 503). Such a
+  call never reached the API, so it does not count against the route's call limit; it
+  does count against the run's overall call budget, as every attempt does. The 5
+  seconds cover two clocks kept by NTP and the time a request takes to arrive, so a token
+  is not sent to die on the way. They do not cover an API whose clock is further ahead
+  than that, nor one that reads a long upload before it checks the token: such an API
+  can still refuse a call for an expired token. A token's life is counted from when
+  plimsoll asked for it, so one that took most of its life to arrive is treated as the
+  nearly expired token it is.
+- **The minter is called more than once in a long run.** Before the run, then once for
+  each renewal: with the default `ttl_sec` of 60 that is about every 30 seconds of a run
+  that keeps calling, and each JWT has a new token ID (`jti`) and new times. A run that
+  makes no call near a token's end mints nothing then. A token service behind a custom
+  minter sees those extra requests.
+- **What a minter says when it fails goes no further.** A custom `TokenMinter` can put
+  anything in its error: the answer of its token service, a secret it sent there. So
+  plimsoll passes none of it on. When `Mint` fails before the run, the run is refused
+  before any of its code runs with "host-api grant: the credential for bearer placement
+  could not be minted" (the placement is the profile's), and that sentence is what a Go
+  caller gets and what the daemon's log holds; the minter's error is neither in it nor
+  wrapped by it. A failed renewal already said only "host api credential could not be
+  renewed". A minter whose failure should be seen writes its own log line.
+- **A credential is at least 8 bytes.** A shorter one is refused: a static token when
+  the profiles load (the error names the profile and the variable, never the value), a
+  minted one before the run (the run is refused before any of its code runs; the error
+  says where the credential would have gone, never the value) or at a renewal (which
+  then counts as failed). Why 8: the broker keeps a credential from the guest by
+  looking for its copies in every answer
+  ([INTERNAL · capability grants →](../capability-grants.md)), and it cannot look for a
+  value shorter than that. A short value (`dev`, `1234567`) turns up in ordinary answers
+  by accident, and each time it did the answer would be withheld and the run's grant
+  ended, so the check has always skipped values under 8 bytes. A credential that short
+  was therefore never protected: an API that echoed it handed it to the guest whole.
+  Refusing it is the honest form of that limit. 8 is where the check starts, not a
+  measure of strength: an 8-byte credential is accepted and is still far too short to
+  be a secret (a credential used with a grant must be random, 16 random bytes or more).
+  An API that needs no credential takes a profile with no `token` at all; a
+  placeholder such as `EMPTY` is no longer accepted as one.
+- **A credential is at most 8192 bytes.** A longer one is refused: a static token when
+  the profiles load, a minted one before the run (the run is refused before any of its
+  code runs) or at a renewal (which then counts as failed). A JWT from the built-in
+  minter is a few hundred bytes plus its scopes. The limit exists because a streamed
+  answer is checked for the credential by holding back as many bytes as the longest
+  credential can have, which needs that length to have a bound
+  ([INTERNAL · capability grants →](../capability-grants.md)). 8192 because the
+  credential travels as one header line, and common servers as shipped refuse a line
+  much longer than 8 KiB: Apache httpd's `LimitRequestFieldSize` is 8190 bytes
+  ([EXTERNAL · official docs ↗](https://httpd.apache.org/docs/2.4/mod/core.html#limitrequestfieldsize))
+  and nginx's `large_client_header_buffers` 8k a line
+  ([EXTERNAL · official docs ↗](https://nginx.org/en/docs/http/ngx_http_core_module.html#large_client_header_buffers)).
+- **The token is valid from 30 seconds before it was minted.** JWT mode states the
+  not-before time (`nbf`) and the issued-at time (`iat`) 30 seconds early. A verifier
+  refuses a token whose `nbf` is later than its own clock, and some refuse one whose `iat`
+  is (PyJWT does both, and by default allows no difference at all), so a token stated as
+  issued in the very second it was minted is refused by an API whose clock is a fraction
+  of a second behind plimsoll's. Stating those times earlier lengthens no one's use of the
+  token, which did not exist before it was minted, and the expiry is unchanged. Clocks kept
+  by NTP (the standard network time service) agree within a second, so 30 seconds is many
+  times that, and still covers a host whose time sync has been off for days, while
+  staying small beside the token's life for an API that refuses tokens older than some
+  age it reads from `iat`. An API that does limit a token's age by `iat`, or that
+  requires a token issued after some moment (after its user last signed in, say), sees
+  every token as 30 seconds older than it is: give that check 30 seconds
+  of leeway, or it can refuse a token minted just after the moment it compares with.
 
 The random token ID gives an API something to key replay checks on (refusing a token
 it has seen before), but plimsoll does not implement those checks. A run legitimately

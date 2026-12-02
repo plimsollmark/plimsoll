@@ -36,7 +36,8 @@ with the entry's other mistakes, beside the squeeze test and the canary run, whi
 
 The operator declares a <dfn>*withheld set*</dfn>: a JSON file of SHA-256 digests,
 named by `PLIMSOLL_WITHHELD_FILE`. plimsolld loads it at startup and refuses to start if
-the file is malformed (an unknown field, a bad digest, an unknown mode), since a set that
+the file is malformed (an unknown field, a key given twice or in another letter case, a
+bad digest, an unknown mode), since a set that
 loads with a typo scans for less than its author believes. It is read before the startup
 smoke test, and its permissions are judged as it is read: a set file that its group or
 every other user can write, or that sits in a directory they can write, could be emptied
@@ -528,10 +529,12 @@ it holds: `seeds.txt:3`, never `seed-731904`.
 The scan reads everything a call carries into its sandbox: a snippet's code; a project's
 file paths, file contents, steps and artifact paths; a session cell's code, file paths
 and contents; a session's [file call](sessions.md#files) (one operation on the session's
-files): every path it names (each of a `read_many`'s paths, a `rename`'s target too), a
-listing's glob and cursor, and a write's content, the content as a whole file; and the
-archives any of them hold ("Archives" above). A file call's parts are named `path`,
-`paths[3]`, `from_path`, `to_path`, `match`, `after` and `content` in a refusal. Session
+files): every path it names (each of a `read_many`'s paths, a `rename`'s target and each of
+a `join`'s pieces too), a listing's glob and cursor, and a write's content, the content as a
+whole file; and the archives any of them hold ("Archives" above). A file call's parts are
+named `path`, `paths[3]`, `pieces[3]`, `from_path`, `to_path`, `match`, `after` and `content`
+in a refusal. A `join` carries no content: its pieces' bytes went in with the writes that
+made them, each scanned then. Session
 calls are scanned one by one like runs, and a refused one is not chained into the
 session's records.
 

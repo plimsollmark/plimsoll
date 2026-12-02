@@ -24,6 +24,7 @@ import plimsoll_client.workspace as pw
 from plimsoll_client import files as fs
 from plimsoll_client import Client, PlimsollError, RecoveringError, Session, SessionEndedError
 from plimsoll_client._tables import RECOVERING_TEXT
+from plimsoll_client.client import _UNRESOLVED
 from plimsoll_client._wire import Msg
 from plimsoll_client.types import Artifact, LostCall, ProjectResult, RunRecord, SessionEnded, SessionSummary, StepResult
 
@@ -40,28 +41,71 @@ def record(sequence: int, previous: str, *, isolation: str = "kernel") -> RunRec
 
 @dataclass
 class Tree:
-    """A POSIX tree in memory: directories, files, and the paths the sandbox user may not read or write."""
+    """A POSIX tree in memory: directories, files, symbolic links (``links``: a link's path and the target it names,
+    followed as the kernel follows it), and the paths the sandbox user may not read or write (by the path a link
+    resolves to)."""
 
     dirs: Set[str] = field(default_factory=lambda: {"/", ROOT, STATE, "/tmp"})
     files: Dict[str, bytes] = field(default_factory=dict)
+    links: Dict[str, str] = field(default_factory=dict)
     unreadable: Set[str] = field(default_factory=set)
     unwritable: Set[str] = field(default_factory=set)
+    unsearchable: Set[str] = field(default_factory=set)  # folders the sandbox user may not look a name up in
+
+    def follow(self, p: str, last: bool = True) -> str:
+        """``p`` with every link on the way followed (the last part's too when ``last``), as the kernel resolves a
+        path: a link's target walked in its place, ``..`` climbing what is resolved so far. A part that is not there
+        is kept as written."""
+        return self.walk(p, last)[0]
+
+    def blocked(self, p: str, last: bool = True) -> bool:
+        """Whether resolving ``p`` looks a name up in a folder the sandbox user may not search (EACCES)."""
+        return self.walk(p, last)[1]
+
+    def walk(self, p: str, last: bool = True) -> Tuple[str, bool]:
+        rest = [x for x in p.split("/") if x not in ("", ".")]
+        out, hops, blocked = "/", 0, False
+        while rest:
+            part = rest.pop(0)
+            if part == "..":
+                out = posixpath.dirname(out) or "/"
+                continue
+            blocked = blocked or out in self.unsearchable
+            here = posixpath.join(out, part)
+            if here in self.links and (rest or last) and hops < 40:
+                hops += 1
+                target = self.links[here]
+                if target.startswith("/"):
+                    out = "/"
+                rest = [x for x in target.split("/") if x not in ("", ".")] + rest
+                continue
+            out = here
+        return out, blocked
 
     def exists(self, p: str) -> bool:
-        return p in self.dirs or p in self.files
+        q, blocked = self.walk(p)
+        return not blocked and (q in self.dirs or q in self.files)
 
     def ancestors_code(self, p: str, write: bool) -> Optional[int]:
         """The fixed scripts' _ANCESTORS: _ENOTDIR for an ancestor that is a file, _EACCES for an unwritable nearest
-        directory when writing."""
+        directory when writing (each ancestor tested as ``test`` does, a link followed)."""
         a = posixpath.dirname(p) or "/"
         while True:
-            if a in self.files:
+            fa = self.follow(a)
+            if fa in self.files:
                 return pa._ENOTDIR
-            if a in self.dirs:
-                return pa._EACCES if write and a in self.unwritable else None
+            if fa in self.dirs:
+                return pa._EACCES if write and fa in self.unwritable else None
             if a == "/":
                 return None
             a = posixpath.dirname(a) or "/"
+
+    def entries(self, p: str) -> List[Tuple[str, str]]:
+        """The folder's own entries, each with its kind (``dir``, ``file`` or ``link``), a link not followed."""
+        prefix = p.rstrip("/") + "/"
+        out = [(n, "dir" if d else "file") for n, d in self.children(p)]
+        out += [(q[len(prefix):], "link") for q in self.links if q.startswith(prefix) and "/" not in q[len(prefix):]]
+        return out
 
     def mkdirs(self, p: str) -> None:
         while p not in self.dirs:
@@ -98,7 +142,8 @@ class FakeSession:
 
     A session taken over across a lost call carries it in ``lost_call`` (a :class:`LostCall`), as the real one does,
     and is recovering: every call is refused with nothing sent (``RecoveringError``) until ``resolve_lost_call()``,
-    which ``resolves`` counts."""
+    which ``resolves`` counts, but for the file calls that read sent under ``_sending_unresolved``, which leave it
+    recovering (a command is refused there too, as the real session refuses it)."""
 
     def __init__(self, *, isolation: str = "kernel", tree: Optional[Tree] = None) -> None:
         self.fingerprint = "f" * 64
@@ -117,6 +162,7 @@ class FakeSession:
         self.lost_call: Optional[LostCall] = None
         self.resolves = 0
         self.refused_recovering = 0  # the calls refused while recovering
+        self.lost_while_recovering: Optional[RunRecord] = None
         self._ended: Optional[SessionEnded] = None
         self._stopped: Optional[str] = None
         self._calls = 0
@@ -142,6 +188,8 @@ class FakeSession:
         self.resolves += 1
         self.lost_call = None
 
+    _sending_unresolved = Session._sending_unresolved
+
     def end(self, reason: str = "expired") -> None:
         self._ended = SessionEnded(reason=reason, detail="")
 
@@ -154,7 +202,7 @@ class FakeSession:
     def run_project(self, files: Any, steps: Sequence[str], artifacts: Sequence[str] = (), *, timeout: Optional[float] = None,
                     minimum_isolation: Optional[str] = None, software: Any = None, grant_profile: Optional[str] = None,
                     trace_id: Optional[str] = None, cancel: Any = None) -> ProjectResult:
-        planned = self._admit(timeout)
+        planned = self._admit(timeout, file_read=False)
         files = dict(files)
         if planned is not None:
             return planned(self, files, list(steps))
@@ -162,39 +210,90 @@ class FakeSession:
 
     def run_files(self, op: Any, *, timeout: Optional[float] = None, minimum_isolation: Optional[str] = None, software: Any = None,
                   trace_id: Optional[str] = None, cancel: Any = None) -> fs.FilesResult:
-        """A file call: a read, answered from the tree as the helper answers it (the backend's own file code runs
-        scripts; the workspace's whole read is a file call)."""
-        planned = self._admit(timeout)
+        """A file call that reads (stat, read, a flat list, readmany), answered from the tree as the helper answers
+        it: the backend's own file code runs scripts, but the workspace's whole read is a file call, and so is every
+        read the backend makes while the session is recovering."""
+        planned = self._admit(timeout, file_read=isinstance(op, (fs.FilesStat, fs.FilesRead, fs.FilesList, fs.FilesReadMany)))
         if planned is not None:
             return planned(self, op, ["files"])
-        assert isinstance(op, fs.FilesRead) and op.scope == "sandbox", op
-        path = fs.path_bytes(op.path).decode("utf-8", "surrogateescape")
+        assert op.scope == "sandbox", op
         t = self.tree
+
+        def missing(p: str) -> str:
+            return "not_dir" if t.ancestors_code(p, False) == pa._ENOTDIR else "not_found"
+
+        # The helper's sandbox scope (docs/session-files.md, "Links, per operation"): a link before the last part is
+        # followed; at the last part stat reports the link itself, read and readmany follow it, list follows the
+        # folder and lists the links in it as links.
+        if isinstance(op, fs.FilesStat):
+            raw = fs.path_bytes(op.path).decode("utf-8", "surrogateescape")
+            if t.blocked(raw, last=False):
+                return self._files_result(error="permission_denied")
+            path = t.follow(raw, last=False)
+            if path in t.links:
+                return self._files_result(fs.FilesStatAnswer(type="link", size=len(t.links[path]), mode=0o777), op="stat")
+            if path in t.dirs:
+                return self._files_result(fs.FilesStatAnswer(type="dir", size=0, mode=0o755), op="stat")
+            if path in t.files:
+                return self._files_result(fs.FilesStatAnswer(type="file", size=len(t.files[path]), mode=0o644), op="stat")
+            return self._files_result(error=missing(path))
+        if isinstance(op, fs.FilesList):
+            assert not op.recursive and not op.match and not op.after, op
+            raw = fs.path_bytes(op.path).decode("utf-8", "surrogateescape")
+            if t.blocked(raw):
+                return self._files_result(error="permission_denied")
+            path = t.follow(raw)
+            if path in t.files:
+                return self._files_result(error="not_dir")
+            if path not in t.dirs:
+                return self._files_result(error=missing(path))
+            if path in t.unreadable:
+                return self._files_result(error="permission_denied")
+            sizes = {"dir": lambda q: 0, "link": lambda q: len(t.links[q]), "file": lambda q: len(t.files[q])}
+            entries = tuple(sorted((fs.FilesEntry(path=n.encode("utf-8", "surrogateescape"), type=k, size=sizes[k](posixpath.join(path, n)))
+                                    for n, k in t.entries(path)), key=lambda e: e.path))
+            return self._files_result(fs.FilesListAnswer(entries=entries, more=False), op="list")
+        if isinstance(op, fs.FilesReadMany):
+            items = []
+            for raw in op.paths:
+                text = fs.path_bytes(raw).decode("utf-8", "surrogateescape")
+                q = t.follow(text)
+                error = ("permission_denied" if t.blocked(text) else "is_dir" if q in t.dirs else missing(q) if q not in t.files else "permission_denied" if q in t.unreadable
+                         else "too_large" if len(t.files[q]) > op.max_bytes_each else "none")
+                content = t.files[q] if error == "none" else b""
+                items.append(fs.FilesItem(error=error, errno="", content=content, size_at_open=len(content)))
+            return self._files_result(fs.FilesReadManyAnswer(items=tuple(items), more=False), op="readmany")
+        assert isinstance(op, fs.FilesRead), op
+        if t.blocked(fs.path_bytes(op.path).decode("utf-8", "surrogateescape")):
+            return self._files_result(error="permission_denied")
+        path = t.follow(fs.path_bytes(op.path).decode("utf-8", "surrogateescape"))
         if path in t.dirs:
             return self._files_result(error="is_dir")
         if path not in t.files:
-            return self._files_result(error="not_found")
+            return self._files_result(error=missing(path))
         if path in t.unreadable:
             return self._files_result(error="permission_denied")
         data = t.files[path]
         return self._files_result(fs.FilesReadAnswer(content=data[op.offset : op.offset + op.max_bytes], size_at_open=len(data)))
 
-    def _files_result(self, answer: Any = None, *, error: str = "none", outcome: str = "completed") -> fs.FilesResult:
+    def _files_result(self, answer: Any = None, *, error: str = "none", outcome: str = "completed", op: str = "read") -> fs.FilesResult:
         self._calls += 1
         rec = record(self._calls, self._last, isolation=self.isolation)
         self._last = rec.sha256
         return fs.FilesResult(provider="fake", isolation=self.isolation, environment="", software_identity="", duration_ms=1,
-                              record=rec, outcome=outcome, error=error, errno="", op="read" if answer is not None else "",
+                              record=rec, outcome=outcome, error=error, errno="", op=op if answer is not None else "",
                               answer=answer)
 
-    def _admit(self, timeout: Optional[float]) -> Optional[Callable[..., Any]]:
-        """Refuses a call as the real session would, raises a planned error, or hands back a planned answer."""
+    def _admit(self, timeout: Optional[float], *, file_read: bool) -> Optional[Callable[..., Any]]:
+        """Refuses a call as the real session would (while recovering, every call but a file call that reads, the
+        ``file_read`` ones, sent under ``_sending_unresolved``), raises a planned error, or hands back a planned
+        answer."""
         if self._ended is not None:
             raise SessionEndedError(f"plimsoll: the session has ended ({self._ended.reason})", reason=self._ended.reason,
                                     not_dispatched="request")
         if self._stopped is not None:
             raise PlimsollError("plimsoll: an earlier call ... sends nothing more", code="failed_precondition", not_dispatched="request")
-        if self.lost_call is not None:
+        if self.lost_call is not None and (_UNRESOLVED.get() is not self or not file_read):
             self.refused_recovering += 1
             raise RecoveringError(f"plimsoll: {RECOVERING_TEXT}; nothing was sent", not_dispatched="request")
         self.budgets.append(timeout or 0.0)
@@ -248,26 +347,33 @@ class FakeSession:
     def script(self, script: str, args: List[str], stdin: bytes) -> Tuple[int, bytes]:
         t = self.tree
         p = args[0] if args else ""
+        q = t.follow(p) if args else ""  # what `test` and `stat -L` see of $1: every link followed
+        if args and t.blocked(p):
+            q = ""  # a folder on the way not searchable: `test -e` is false, as for a path not there
         if script == pa._EXISTS:
             return (0 if t.exists(p) else 1), b""
         if script == pa._STAT:
-            if p in t.dirs:
+            if q in t.dirs:
                 return 0, b"d\n"
-            if p in t.files:
-                return 0, f"f{len(t.files[p])}\n".encode()  # stat reads no file, so an unreadable one has a size
+            if q in t.files:
+                return 0, f"f{len(t.files[q])}\n".encode()  # stat reads no file, so an unreadable one has a size
             return t.ancestors_code(p, False) or pa._ENOENT, b""
         if script == pa._READ_CHECK:
-            if p in t.dirs:
+            if q in t.dirs:
                 return pa._EISDIR, b""
-            if p not in t.files:
+            if q not in t.files:
                 return t.ancestors_code(p, False) or pa._ENOENT, b""
-            if p in t.unreadable:
+            if q in t.unreadable:
                 return pa._EACCES, b""
-            return 0, f"{len(t.files[p])}\n".encode()
+            return 0, f"{len(t.files[q])}\n".encode()
         if script == pa._LIST:
-            if p not in t.dirs:
-                return (pa._ENOTDIR if p in t.files else (t.ancestors_code(p, False) or pa._ENOENT)), b""
-            return 0, b"".join((b"d" if d else b"-") + name.encode() + b"\0" for name, d in t.children(p))
+            if q not in t.dirs:
+                return (pa._ENOTDIR if q in t.files else (t.ancestors_code(p, False) or pa._ENOENT)), b""
+            if q in t.unreadable:
+                return pa._EACCES, b""  # the script's [ -r ] && [ -x ] test
+            # [ -e ] || [ -L ] lists a dangling link too; [ -d ] follows a link.
+            return 0, b"".join((b"d" if t.follow(posixpath.join(q, name)) in t.dirs else b"-") + name.encode() + b"\0"
+                               for name, _ in t.entries(q))
         if script == pa._WRITE_BEGIN:
             stage = args[2]
             if p in t.dirs:
@@ -308,8 +414,32 @@ class FakeSession:
             t.remove(p)
             return 0, b""
         if script == pa._REALPATH:
-            return 0, posixpath.normpath(p).encode()
+            return 0, self._realpath(p).encode("utf-8", "surrogateescape")
         raise AssertionError(f"a script the backend does not have: {script[:60]!r}")
+
+
+    def _realpath(self, p: str) -> str:
+        """What the _REALPATH script prints: each link followed one level with readlink, its target walked in its
+        place, ``..`` climbing what is resolved so far, a part that is not there kept as written, past 40 links the
+        rest kept as written."""
+        t = self.tree
+        rest = [x for x in p.split("/") if x not in ("", ".")]
+        out, hops = "", 0
+        while rest:
+            part = rest.pop(0)
+            if part == "..":
+                out = out.rsplit("/", 1)[0]
+                continue
+            here = out + "/" + part
+            if hops < 40 and here in t.links:
+                hops += 1
+                target = t.links[here]
+                if target.startswith("/"):
+                    out = ""
+                rest = [x for x in target.split("/") if x not in ("", ".")] + rest
+                continue
+            out = here
+        return out or "/"
 
 
 class FakeClient(Client):

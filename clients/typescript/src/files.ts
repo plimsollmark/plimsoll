@@ -39,7 +39,22 @@ export type FilesOperation =
   | { op: "make_dir"; path: FilesPath; parents?: boolean; scope?: FilesScope }
   /** One file, or with dir one empty folder. */
   | { op: "remove"; path: FilesPath; dir?: boolean; scope?: FilesScope }
-  | { op: "rename"; fromPath: FilesPath; toPath: FilesPath; replace?: boolean; scope?: FilesScope };
+  | { op: "rename"; fromPath: FilesPath; toPath: FilesPath; replace?: boolean; scope?: FilesScope }
+  /**
+   * One file at path made of pieces (1 to 512 paths, in order), which are then removed: how a
+   * write past 4 MiB ends, its pieces files that create_only writes made. Published as a
+   * write's is (a file of the helper's own, put at the name in one step), in mode "replace"
+   * (the default) or "create_only". Each piece is opened once (a link at its last part is not
+   * followed) and must be a regular file of at most 4 MiB, and the bytes copied must have the
+   * SHA-256 sha256 (its 32 bytes); otherwise nothing is published and the error is "changed".
+   * A join answered with an error removed no piece and left path as it was. One that got no
+   * answer may have left the joined file there, or a file that code in the sandbox swapped in
+   * while the helper's was being published, and may have removed pieces. The SHA-256 is of the
+   * bytes the helper copied: code in the sandbox can still write into the helper's file while
+   * it is being published, and the join answers all the same (docs/session-files.md, "What a
+   * successful write proves"). The answer's written is the joined file's length.
+   */
+  | { op: "join"; path: FilesPath; pieces: FilesPath[]; sha256: Uint8Array; mode?: "replace" | "create_only"; makeParents?: boolean; scope?: FilesScope };
 
 export type FilesOp = FilesOperation["op"];
 export type FilesError = (typeof FILES_ERROR_NAMES)[number] | "unknown";
@@ -55,7 +70,7 @@ export type FilesItem = { error: FilesError; errno: string; content: Uint8Array;
 export type FilesAnswer =
   | { op: "stat"; type: FilesEntryType; size: bigint; mode: number }
   | { op: "read"; content: Uint8Array; sizeAtOpen: bigint }
-  | { op: "write"; written: bigint }
+  | { op: "write" | "join"; written: bigint }
   | { op: "list"; entries: FilesEntry[]; more: boolean }
   | { op: "read_many"; items: FilesItem[]; more: boolean }
   | { op: "make_dir" | "remove" | "rename" };
@@ -76,6 +91,8 @@ export type FilesOutcome = {
 };
 
 const MAX_READ = 8 << 20;
+/** The most pieces one join takes, each at most 4 MiB. */
+const MAX_JOIN_PIECES = 512;
 
 const refuse = (why: string): PlimsollError => new PlimsollError("invalid_argument", `plimsoll: invalid file call: ${why}`, { notDispatched: "request" });
 
@@ -170,6 +187,18 @@ export function filesPayload(o: FilesOperation): WireFilesRun {
       return { scope, remove: { path: b64(pathBytes(o.path)), dir: flag(o.dir, "dir") } };
     case "rename":
       return { scope, rename: { fromPath: b64(pathBytes(o.fromPath, "fromPath")), toPath: b64(pathBytes(o.toPath, "toPath")), replace: flag(o.replace, "replace") } };
+    case "join": {
+      const modeName = o.mode ?? "replace";
+      // A join is a replace or a create_only: an append is a mode of write's alone.
+      const mode = (modeName as string) !== "append" && Object.hasOwn(MODES, modeName) ? MODES[modeName as keyof typeof MODES] : undefined;
+      if (mode === undefined) throw refuse('the join mode is "replace" or "create_only"');
+      if (!Array.isArray(o.pieces) || o.pieces.length < 1 || o.pieces.length > MAX_JOIN_PIECES) throw refuse(`pieces is an array of 1 to ${MAX_JOIN_PIECES} paths`);
+      if (!(o.sha256 instanceof Uint8Array) || o.sha256.length !== 32) throw refuse("sha256 is the 32 bytes of a SHA-256");
+      return {
+        scope,
+        join: { path: b64(pathBytes(o.path)), pieces: o.pieces.map((p) => b64(pathBytes(p, "pieces"))), mode, makeParents: flag(o.makeParents, "makeParents"), sha256: b64(o.sha256) },
+      };
+    }
     default:
       throw refuse(`unknown op ${JSON.stringify((o as { op?: unknown }).op)}`);
   }
@@ -199,7 +228,8 @@ export function filesOutcome(f: WireFilesResult): FilesOutcome {
       answer = { op: "read", content: bytesOf(a.content), sizeAtOpen: a.sizeAtOpen };
       break;
     case "write":
-      answer = { op: "write", written: a.written };
+    case "join":
+      answer = { op: a.op, written: a.written };
       break;
     case "list":
       answer = {

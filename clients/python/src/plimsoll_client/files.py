@@ -18,7 +18,8 @@ refused, ``symlink``), or ``"sandbox"``, an absolute path resolved as the guest 
 resolve it, links followed; docs/session-files.md, "Links, per operation"):
 
 - :class:`FilesStat`, :class:`FilesRead`, :class:`FilesWrite`, :class:`FilesList`,
-  :class:`FilesReadMany`, :class:`FilesMakeDir`, :class:`FilesRemove`, :class:`FilesRename`.
+  :class:`FilesReadMany`, :class:`FilesMakeDir`, :class:`FilesRemove`, :class:`FilesRename`,
+  :class:`FilesJoin`.
 
 The result is a :class:`FilesResult`: ``outcome`` (``completed`` when the helper answered,
 else ``timed_out``, ``protocol_error`` or ``runner_failed``), ``error`` (``none``, or the
@@ -43,6 +44,7 @@ __all__ = [
     "FilesMakeDir",
     "FilesRemove",
     "FilesRename",
+    "FilesJoin",
     "FilesOperation",
     "FilesEntry",
     "FilesItem",
@@ -63,6 +65,8 @@ MAX_READ = 8 << 20
 """The most one read, and one read_many item, may return: 8 MiB."""
 MAX_WRITE = 4 << 20
 """The most one write may carry: 4 MiB."""
+MAX_JOIN_PIECES = 512
+"""The most pieces one join takes, each at most :data:`MAX_WRITE` bytes."""
 
 
 def path_bytes(p: FilesPath) -> bytes:
@@ -169,7 +173,33 @@ class FilesRename:
     scope: str = "work"
 
 
-FilesOperation = Union[FilesStat, FilesRead, FilesWrite, FilesList, FilesReadMany, FilesMakeDir, FilesRemove, FilesRename]
+@dataclass(frozen=True)
+class FilesJoin:
+    """One file at ``path`` made of ``pieces`` (1 to 512 paths, in order), which are then
+    removed: how a write past 4 MiB ends, its pieces files that ``create_only`` writes made.
+    The file is published as a write's is (a file of the helper's own, put at the name in
+    one step), in ``mode`` ``replace`` or ``create_only``. Each piece is opened once (a link
+    at its last part is not followed) and must be a regular file of at most 4 MiB, and the
+    bytes copied must have the SHA-256 ``sha256`` (its 32 bytes); otherwise nothing is
+    published and the error is ``changed``: pieces that code in the sandbox removed,
+    replaced or rewrote are never taken for the content. Every other error says what is at
+    ``path``, as a write's does. A join answered with an error removed no piece and left
+    ``path`` as it was. One that got no answer may have left the joined file there, or a
+    file that code in the sandbox swapped in while the helper's was being published, and
+    may have removed pieces. The SHA-256 is of the bytes the helper copied: code in the
+    sandbox can still write into the helper's file while it is being published, and the
+    join answers all the same (docs/session-files.md, "What a successful write proves").
+    The answer is a :class:`FilesWriteAnswer`, ``written`` the joined file's length."""
+
+    path: FilesPath
+    pieces: Sequence[FilesPath]
+    sha256: bytes
+    mode: str = "replace"
+    make_parents: bool = False
+    scope: str = "work"
+
+
+FilesOperation = Union[FilesStat, FilesRead, FilesWrite, FilesList, FilesReadMany, FilesMakeDir, FilesRemove, FilesRename, FilesJoin]
 
 
 @dataclass(frozen=True)
@@ -242,13 +272,14 @@ class FilesResult(RunEvidence):
     """A file call's result. ``outcome`` is ``completed`` when the helper answered (then
     ``error`` says whether the operation succeeded: ``none``, or ``not_found``, ``is_dir``,
     ``not_dir``, ``exists``, ``symlink``, ``not_regular``, ``permission_denied``,
-    ``too_large``, ``no_space``, ``read_only``, ``not_empty``, ``scan_limit``, ``other``),
+    ``too_large``, ``no_space``, ``read_only``, ``not_empty``, ``scan_limit``, ``other``,
+    ``changed``: a join's pieces are not the content asked for),
     ``timed_out`` when the call's deadline passed, ``protocol_error`` when the helper's
     answer could not be read, ``runner_failed`` when it ended without one. A file that is
     not there is an answered ``not_found``, as a nonzero exit is, not an exception.
 
     ``op`` is the operation the answer names (``stat``, ``read``, ``write``, ``list``,
-    ``read_many``, ``make_dir``, ``remove``, ``rename``), "" when there is no answer;
+    ``read_many``, ``make_dir``, ``remove``, ``rename``, ``join``), "" when there is no answer;
     ``answer`` is its answer, None for make_dir, remove and rename, which answer nothing,
     and whenever ``op`` is ""."""
 

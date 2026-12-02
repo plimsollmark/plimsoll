@@ -381,14 +381,48 @@ recovering) and then resolves it (`Session.ResolveLostCall()` in Go,
 writes that record ready without the lost call before it resolves, so a worker that
 attaches from the store later is not recovering. Carrying on the head does not resolve it,
 and neither does any call an adapter or a framework sends of its own, a stat or a
-working-directory check included: the recovering state refuses those too. A checkpoint
+working-directory check included. A checkpoint
 saved while recovering carries the lost call's request digest (`recovering_request_sha256`),
 so a worker that takes the session over from it is recovering as well, with the digest but
 not the record or the answer; all three clients save and read it so. The PydanticAI and
-Deep Agents adapters resolve on the model's next tool call, whichever tool it is: that call
-is not run, and its result tells the model what the lost call's record says and the lost
-call's output when the daemon kept its answer (cut to the adapter's output limit); the
-tool call after it runs, the lost command sent again on purpose included.
+Deep Agents adapters tell the model on its next tool call, whichever tool it is: that call
+is not run, nor is any other of the same turn, and its result tells the model what the lost
+call's record says and the lost call's output when the daemon kept its answer (cut to the
+adapter's output limit); the tool calls of its next turn run, the lost command sent again on
+purpose included. PydanticAI's adapter resolves the session once the model has answered a
+request that carried the message, Deep Agents' when it gives the tool call that answer, before
+the model has read it, so another caller of the same session meanwhile (the application's own
+code, or another adapter given that session) has its calls sent. What
+their frameworks read outside a tool call (an AGENTS.md when a run starts, for example) is
+the one thing these two adapters send while a session is recovering: those reads run, leave
+it recovering, and never count as telling the model, and a change asked for there is refused.
+They are sent only as file calls that read (stat, read, list, readmany), and the Python
+session refuses any other call meanwhile, whatever the adapter meant by it: a command starts a
+shell, which sources the shell's saved exports, a file code in the sandbox can write, so it
+could run that code before the model was told. So while a session recovers, plimsoll starts
+nothing of the code in the sandbox. On docker plimsoll's helper answers those file calls with no
+shell; on E2B and
+[OpenShell (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#openshell)
+a fixed shell line starts the helper, with nothing that code wrote sourced, and OpenShell's line
+makes the work folder again if it is gone. This is a rule about what the client
+sends, not a pause of the sandbox: a kept interpreter's threads and timers keep running and can
+change files meanwhile ("What survives", under "Interpreters: state between calls" below),
+and the daemon enforces none of it, since the recovering state is the client's. A read an
+adapter makes only with a command is not answered then (Deep Agents' `read`, `grep` and
+`glob`; PydanticAI's `realpath` of a path through a symbolic link). Each adapter's own page
+says what its telling does not cover.
+
+Such a read can lose its answer too, and the store's record then names two lost calls: the
+one its checkpoint is recovering from (perhaps a command that changed files) and the read
+after it. A worker that takes the session over from that record keeps recovering from the
+first, the one the checkpoint names, and keeps the read's record, checked like any lost
+call's, on a field of its own (Go `Session.LostWhileRecovering()`, Python
+`Session.lost_while_recovering`, TypeScript `session.lostWhileRecovering`; nothing when there
+is none); the session's head follows the read, and resolving the lost call does not clear
+the field. All three clients answer the same shared case for this
+(`attach/recovering-across-lost-call` in internal/clientcases). The field is an addition to
+the Go client's API and the TypeScript client's exports: nothing in either was removed or
+changed.
 
 What the recovering state does not stop: an application that resolves and then sends the
 lost call again. That is its choice, made after it has seen the outcome; plimsoll does not
@@ -449,7 +483,14 @@ label sent with the request so the service does the work only once for that labe
 code or its arguments, chosen by your application for that one operation, for example the
 order's ID. A repeat of the call is then byte for byte the same request, and the outside
 service does the work once: a granted call that sends a payment provider
-`Idempotency-Key: charge-<order ID>` charges once however many times it runs.
+`Idempotency-Key: charge-<order ID>` charges once however many times it runs, as long as
+the header reaches the provider. On a [grant](capability-grants.md) it does only when the
+profile's `pass_headers` names `Idempotency-Key`, since plimsoll drops every header the sandboxed
+code sends that is not listed, and only from a client that sends headers: `host.post` and
+`plimsoll_host.post` take a path and a body and send none, so use a
+[standard client library](capability-grants.md#standard-client-libraries-in-any-language),
+or an API that reads the key from the body. Without both, the provider never sees the key,
+and a repeated call charges twice.
 
 Do not pass the key through an environment variable: environment variables are a channel
 into the sandbox that plimsoll keeps closed.
@@ -523,7 +564,14 @@ interpreter per language, a Python or Node.js process that stays alive between c
 - **What ends an interpreter.** The call's deadline (the interpreter is killed, since a
   cell stuck in a loop cannot be trusted to stop), code that exits it or kills it, and
   anything that stops the sandbox: an `openshell` suspend or recovery, or an `e2b`
-  suspend (its pause cuts the relays). A docker pause keeps it. The next cell then starts a fresh one and says so.
+  suspend (its pause cuts the relays). A docker pause keeps it. On `docker`, a project call
+  in the same session also ends every interpreter the session keeps, before the call's own
+  code starts, so a session that mixes cells with project calls loses its cell state at each
+  project call ([why, under Docker](#docker)). A command of the Python client's `Workspace`
+  is a project call: `exec`, `run`, and what is built on `run` (`grep`, `persist` and
+  `hydrate`). A snippet call, another cell and a file call (every other `Workspace` file
+  method, a `write` past 4 MiB included) are not, and keep it. On `e2b` and
+  `openshell` a project call ends no interpreter. The next cell then starts a fresh one and says so.
 - **No API access.** A cell carries no grant: the interpreter outlives the call, and its
   code with it. A snippet or project call in the same session can carry one if the grant
   allows sessions ([above](#what-a-session-gives-up)).
@@ -599,7 +647,8 @@ costs a new relay, not the interpreter's state. Python starts in isolated mode (
 module file an earlier call left in the work directory (a `json.py`) does not run as the
 interpreter starts; a cell's own `import` still finds the work directory.
 The conformance suite checks state surviving calls, an error keeping the state, a deadline ending the interpreter, the interpreter's children dying with the call,
-files landing in the work directory, a killed interpreter being started again, forged relay
+files landing in the work directory, a killed interpreter being started again, a project call
+between two cells keeping the interpreter or ending it as stated above for the provider, forged relay
 lines neither marking a cell that ran nor running it twice, a forged relay identity not being
 kept, and modules in the work directory not running as Python starts.
 
@@ -619,18 +668,19 @@ error code), never text written inside the sandbox, so a client never parses a s
 learn that a file is missing. The helper's side of it (its commands, how it opens each path, its
 exit codes) is [session-files.md](session-files.md).
 
-### The eight operations
+### The nine operations
 
 | Operation | What it does | What it answers |
 |---|---|---|
 | `stat` | looks at one path; a link at the path is reported as a link, not followed | the kind (`file`, `dir`, `link`, `other`), the size, the permission bits |
 | `read` | reads up to `max_bytes` (1 byte to 8 MiB) from `offset` | the bytes, and the file's size as its open saw it, so a reader of many pieces checks each piece against it with no extra call |
-| `write` | writes `content` (at most 4 MiB): `replace` (the file at the name is then all of the new content, or as it was), `create_only` (refuses a name already there) or `append`; `make_parents` makes the folders on the way | the bytes written |
+| `write` | writes `content` (at most 4 MiB): `replace` (the helper's own file, put at the name in one step: a write answered with an error leaves the name as it was; [what a success proves, and what a call with no answer may leave](session-files.md#writes-how-they-publish-what-a-success-proves-what-a-failure-leaves)), `create_only` (refuses a name already there) or `append`; `make_parents` makes the folders on the way | the bytes written |
 | `list` | a folder's entries, or with `recursive` every entry below it, only those matching the glob `match` when one is given; one page per call | per entry its path from the folder, its kind and its size (a folder a recursive listing could not enter is listed with the kind `unreadable`, and the walk goes on); `more` when the page ended at its budget |
 | `read_many` | up to 16,384 files in order, each up to `max_bytes_each` | per path its bytes and size at open, or its own error code (one file's error does not fail the call); `more` when the next did not fit |
 | `make_dir` | makes a folder; with `parents`, the folders on the way too | nothing |
 | `remove` | removes a file or a link (never its target), or with `dir` an empty folder | nothing |
 | `rename` | moves `from` to `to` in one step; without `replace`, a name already at `to` is refused by the rename itself | nothing |
+| `join` | makes one file of `pieces`, files that `create_only` writes made, in order, and removes them: how a write past 4 MiB ends. `replace` or `create_only`, as `write`; `sha256` is the SHA-256 the pieces' bytes must have. Each piece is opened once and copied through what was opened; pieces that are not the content asked for (one gone, a link, not a regular file of at most 4 MiB, or bytes with another digest) are refused with the error `changed`, and nothing is written. The digest is of the bytes the helper copied, not of what the name holds afterwards, and a join with no answer may have left a changed name ([how](session-files.md#writes-how-they-publish-what-a-success-proves-what-a-failure-leaves)) | the bytes joined |
 
 There is no recursive remove, copy, change of owner or mode, watch, or search of contents: a
 session's shell has `rm -r`, `cp` and `grep` for those. A listing's next page is asked for with
@@ -712,14 +762,15 @@ the connection went), may each have left a change behind, which differs by opera
 contract has the table ([what a success proves, what a failure leaves](session-files.md#writes-how-they-publish-what-a-success-proves-what-a-failure-leaves)).
 A call with no answer gets a record with no result, and the session goes on
 ([run-records.md](run-records.md#a-session-call-that-may-have-run-but-got-no-result)). No
-official client repeats a `write`, `make_dir`, `remove` or `rename` after it got no answer: a
+official client repeats a `write`, `join`, `make_dir`, `remove` or `rename` after it got no answer: a
 request ID makes an answer trustworthy, not a call repeatable.
 
 ### Limits
 
 | Limit | Value | Why |
 |---|---|---|
-| One write's content | 4 MiB | the files a project call may carry, and well inside the daemon's 8 MiB request cap once base64 makes it a third larger on the wire. `Workspace.write` of more writes the first 4 MiB in place of the file, then appends the rest, so it is not atomic: a failure partway leaves the first pieces |
+| One write's content | 4 MiB | the files a project call may carry, and well inside the daemon's 8 MiB request cap once base64 makes it a third larger on the wire. `Workspace.write` of more writes each 4 MiB piece as a file of its own and ends with one `join`, which publishes the whole file or, when it answers an error, leaves the name as it was. The pieces are removed only after the file is published, so until then the work folder holds the content twice: on docker's default 128 MiB work folder a write of about 60 MiB or more fails with no space left, the name as it was |
+| Pieces in one `join` | 512 | each piece holds an open file in the helper from its check to the join's end, and 512 is half of the 1,024 open files a process gets by default; at 4 MiB a piece that is 2 GiB. The work folder must hold the content twice until the join is done |
 | One read, and one `read_many` file | 8 MiB | the most one answer takes; a longer file is read in pieces, each checked against the size its open stated |
 | Paths in one `read_many` | 16,384 | the helper's own bound. The 8 MiB request cap bounds the paths' bytes too, since they travel in base64, so `Workspace.read_many` and the Agent Framework file store send at most 4 MiB of path bytes a call |
 | A `list` or `read_many` page (`budget_bytes`) | 8 KiB to 8 MiB | the least page (8,192 bytes) holds the largest entry a listing can answer, a path of 4,096 bytes with its kind and size, so a page that ends with `more` always holds at least one entry and asking again always makes progress |
@@ -743,13 +794,14 @@ only the helper, which has exited), and runs after any other call: after an answ
 
 - **Python**: `Session.run_files(op)`, `op` one of the classes of `plimsoll_client.files`
   (`FilesStat`, `FilesRead`, `FilesWrite`, `FilesList`, `FilesReadMany`, `FilesMakeDir`,
-  `FilesRemove`, `FilesRename`, each with a `scope` of `"work"` or `"sandbox"`), answering a
+  `FilesRemove`, `FilesRename`, `FilesJoin`, each with a `scope` of `"work"` or `"sandbox"`), answering a
   `FilesResult` (`outcome`, `error`, `answer`); `AsyncSession.run_files` for the async client;
   `Session.file_scopes` and `Session.work_dir` as the open stated them. `Workspace`
   (`plimsoll_client.workspace`) builds an agent's file tools on them and raises Python's own
   errors (`FileNotFoundError`, `IsADirectoryError`, `PermissionError` and so on): `stat`, `read`,
   `read_pieces`, `read_whole`, `read_head`, `write`, `edit`, `list`, `glob`, `read_many`,
-  `make_dir`, `remove` and `rename`, each a file call or a few, never shell text.
+  `make_dir`, `remove` and `rename`, each a file call or a few, never shell text (a `write`
+  past 4 MiB is its pieces and one `join`).
 
   ```python
   from plimsoll_client import files as fs
@@ -761,7 +813,7 @@ only the helper, which has exited), and runs after any other call: after an answ
 - **Go**: `(*client.Session).RunFiles(ctx, sandbox.FilesRequest{FilesCall: sandbox.FilesCall{Op: sandbox.FilesRead, Scope: sandbox.FilesScopeWork, Path: []byte("notes.txt"), MaxBytes: 1 << 20}})`,
   answering a `sandbox.FilesResult`; `Session.FileScopes()` and `Session.WorkDir()`.
 - **TypeScript**: `session.runFiles(op)`, and one method per operation: `stat`, `readFile`,
-  `writeFile`, `list`, `readMany`, `makeDir`, `removeFile` and `rename`; `session.fileScopes` and
+  `writeFile`, `list`, `readMany`, `makeDir`, `removeFile`, `rename` and `joinFiles`; `session.fileScopes` and
   `session.workDir`.
 
 Each client recomputes a file call's record like any other call's, follows the chain, checks the

@@ -2,14 +2,18 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"connectrpc.com/connect"
@@ -340,5 +344,196 @@ func TestOpenModeAnswersOnlyLoopbackHosts(t *testing.T) {
 				t.Errorf("Host %q: the refusal carries no not-dispatched mark: %s", tc.host, recorder.Body.String())
 			}
 		}
+	}
+}
+
+// credentialLine is one line of authFailureLog's, as the JSON handler writes it.
+type credentialLine struct {
+	Time  time.Time `json:"time"`
+	Msg   string    `json:"msg"`
+	Count int       `json:"count"`
+}
+
+func credentialLines(t *testing.T, logs *syncBuffer) (lines []credentialLine, total int) {
+	t.Helper()
+	for _, raw := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if raw == "" {
+			continue
+		}
+		var l credentialLine
+		if err := json.Unmarshal([]byte(raw), &l); err != nil {
+			t.Fatalf("%v in %q", err, raw)
+		}
+		if l.Msg != "refused requests with an unknown or malformed credential" {
+			t.Fatalf("an unexpected line: %s", raw)
+		}
+		lines = append(lines, l)
+		total += l.Count
+	}
+	return lines, total
+}
+
+// credentialServer is AuthenticateHTTP in front of nothing, told of refusals, with the
+// service's log captured; refused sends it one request with a credential it does not know.
+func credentialServer(t *testing.T) (logs *syncBuffer, svc *SandboxService, refused func()) {
+	logs = &syncBuffer{}
+	svc = NewSandboxService(&fakeSandbox{})
+	svc.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	h := AuthenticateHTTP(fakeVerifier{token: "good", scopes: []string{ScopeCodeRun}}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a refused request reached the handler")
+	}), svc)
+	return logs, svc, func() {
+		r := httptest.NewRequest(http.MethodPost, plimsollv1connect.SandboxServiceRunProcedure, http.NoBody)
+		r.Header.Set("Authorization", "Bearer guessed-secret")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("status %d, want 401", w.Code)
+		}
+	}
+}
+
+// armedTimer is the log's timer, read under its lock.
+func (a *authFailureLog) armedTimer() *time.Timer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.timer
+}
+
+// A guesser who sends 1,000 bad tokens in 20 seconds and stops used to appear as count 1
+// for as long as nothing else was refused. The count is in the log by the end of the
+// window, from one timer for the whole burst, and nothing of the attempts is.
+func TestRefusedCredentialBurstThenSilenceIsCountedWithinOneWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs, svc, refused := credentialServer(t)
+		refused()
+		if lines, _ := credentialLines(t, logs); len(lines) != 1 || lines[0].Count != 1 {
+			t.Fatalf("the first refusal is not on a line at once: %v", lines)
+		}
+		refused()
+		timer := svc.authFailures.armedTimer()
+		if timer == nil {
+			t.Fatal("no timer is armed for a refusal within the window")
+		}
+		var wg sync.WaitGroup
+		for range 499 {
+			wg.Go(func() {
+				refused()
+				time.Sleep(20 * time.Second)
+				refused()
+			})
+		}
+		wg.Wait()
+		if svc.authFailures.armedTimer() != timer {
+			t.Error("the burst armed more than one timer")
+		}
+		if lines, _ := credentialLines(t, logs); len(lines) != 1 {
+			t.Errorf("%d lines within the window, want 1", len(lines))
+		}
+		// fixed-wait: synctest's clock, so the time is exact and is the thing under test
+		time.Sleep(authFailureLogEvery - 20*time.Second) // silence, to the window's end
+		synctest.Wait()
+		lines, total := credentialLines(t, logs)
+		if len(lines) != 2 || total != 1000 {
+			t.Errorf("%d lines counting %d refusals at the window's end, want 2 counting 1000", len(lines), total)
+		}
+		if svc.authFailures.armedTimer() != nil {
+			t.Error("a timer is armed with nothing left to count")
+		}
+		// fixed-wait: synctest's clock, so the time is exact and is the thing under test
+		time.Sleep(10 * authFailureLogEvery)
+		synctest.Wait()
+		if lines, _ := credentialLines(t, logs); len(lines) != 2 {
+			t.Errorf("silence wrote %d more lines", len(lines)-2)
+		}
+		if strings.Contains(logs.String(), "guessed") {
+			t.Errorf("the log holds something of the attempt:\n%s", logs.String())
+		}
+	})
+}
+
+// Guessing that never stops gets one line per window, and every refusal is on one.
+func TestRefusedCredentialLogStaysRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs, _, refused := credentialServer(t)
+		const n = 1000 // one each 100 ms: 100 seconds
+		for range n {
+			refused()
+			time.Sleep(100 * time.Millisecond)
+		}
+		// fixed-wait: synctest's clock, so the time is exact and is the thing under test
+		time.Sleep(authFailureLogEvery)
+		synctest.Wait()
+		lines, total := credentialLines(t, logs)
+		if total != n {
+			t.Errorf("%d refusals counted, want %d", total, n)
+		}
+		// At 0, 30, 60 and 90 seconds, and one for the rest.
+		if len(lines) != 5 {
+			t.Errorf("%d lines in 130 seconds, want 5", len(lines))
+		}
+		for i := 1; i < len(lines); i++ {
+			if d := lines[i].Time.Sub(lines[i-1].Time); d < authFailureLogEvery {
+				t.Errorf("lines %d and %d are %v apart, want at least %v", i-1, i, d, authFailureLogEvery)
+			}
+		}
+	})
+}
+
+// Closing writes the count owed and leaves no timer; a refusal after it arms none.
+func TestClosingTheRefusedCredentialLogLeavesNoTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs, svc, refused := credentialServer(t)
+		for range 7 {
+			refused()
+		}
+		timer := svc.authFailures.armedTimer()
+		svc.CloseRefusedCredentials()
+		if lines, total := credentialLines(t, logs); len(lines) != 2 || total != 7 {
+			t.Errorf("after close: %d lines counting %d, want 2 counting 7", len(lines), total)
+		}
+		if timer.Stop() {
+			t.Error("the timer was still pending after close")
+		}
+		refused()
+		if svc.authFailures.armedTimer() != nil {
+			t.Error("a refusal after close armed a timer")
+		}
+		// The timer's call, had it already been waiting for the lock when close took it.
+		svc.authFailures.windowEnded()
+		svc.CloseRefusedCredentials()
+		// fixed-wait: synctest's clock, so the time is exact and is the thing under test
+		time.Sleep(2 * authFailureLogEvery)
+		synctest.Wait()
+		if lines, _ := credentialLines(t, logs); len(lines) != 2 {
+			t.Errorf("%d lines after close, want 2", len(lines))
+		}
+		refused() // the window has passed: a line of its own, as before close
+		if lines, total := credentialLines(t, logs); len(lines) != 3 || total != 9 {
+			t.Errorf("%d lines counting %d, want 3 counting 9", len(lines), total)
+		}
+	})
+}
+
+// Refusals racing close, for the race detector: none is lost and none is counted twice.
+func TestRefusedCredentialsRacingClose(t *testing.T) {
+	logs, svc, refused := credentialServer(t)
+	const callers, each = 16, 100
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Go(func() {
+			for range each {
+				refused()
+			}
+		})
+	}
+	wg.Go(svc.CloseRefusedCredentials)
+	wg.Wait()
+	_, total := credentialLines(t, logs)
+	if owed := svc.authFailures.count; total+owed != callers*each {
+		t.Errorf("%d logged and %d owed, want %d in all", total, owed, callers*each)
+	}
+	if svc.authFailures.timer != nil {
+		t.Error("a timer outlives close")
 	}
 }

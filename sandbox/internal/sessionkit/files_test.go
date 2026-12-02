@@ -265,6 +265,13 @@ func TestFileCallWordsTravelOnStdin(t *testing.T) {
 	if got, want := r.Stdin(), []byte("3:readmany\x0010\x008192\x00a\x00b\n\x00"); !bytes.Equal(got, want) {
 		t.Fatalf("read_many stdin %q", got)
 	}
+	// A join's words are its path, mode, flag and the digest in lower-case hex; its pieces
+	// follow them, each ended by a NUL, as read_many's paths do.
+	sum := append(bytes.Repeat([]byte{0xab}, 31), 0x0f)
+	j := FileCall{Scope: FileScopeWork, Op: FileJoin, Path: []byte("d\xff/out"), Paths: [][]byte{[]byte("p.0"), []byte("p\n.1")}, Mode: FileWriteReplace, Sha256: sum}
+	if got, want := j.Stdin(), []byte("5:join\x00d\xff/out\x00replace\x000\x00"+strings.Repeat("ab", 31)+"0f\x00p.0\x00p\n.1\x00"); !bytes.Equal(got, want) {
+		t.Fatalf("join stdin %q, want %q", got, want)
+	}
 }
 
 // Check refuses what the helper would refuse as malformed.
@@ -280,6 +287,8 @@ func TestFileCallCheck(t *testing.T) {
 		{Scope: FileScopeWork, Op: FileReadMany, Paths: manyPaths(MaxFileReadMany), MaxBytes: 1, Budget: MinFileBudget},
 		{Scope: FileScopeSandbox, Op: FileRename, Path: []byte("/a"), To: []byte("/b")},
 		{Scope: FileScopeWork, Op: FileMakeDir, Path: []byte(strings.Repeat("a", MaxFilePath))},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: manyPaths(MaxFileJoin), Mode: FileWriteReplace, Sha256: make([]byte, 32)},
+		{Scope: FileScopeSandbox, Op: FileJoin, Path: []byte("/a"), Paths: [][]byte{[]byte("/p\xff")}, Mode: FileWriteCreateOnly, Parents: true, Sha256: make([]byte, 32)},
 	}
 	for _, c := range ok {
 		if err := c.Check(); err != nil {
@@ -314,6 +323,18 @@ func TestFileCallCheck(t *testing.T) {
 		{Scope: FileScopeWork, Op: FileReadMany, Paths: manyPaths(MaxFileReadMany + 1), MaxBytes: 1, Budget: MinFileBudget},
 		{Scope: FileScopeWork, Op: FileReadMany, Paths: [][]byte{[]byte("a"), []byte("/b")}, MaxBytes: 1, Budget: 100},
 		{Scope: FileScopeWork, Op: FileRename, Path: []byte("a"), To: []byte("")},
+		// A join: no piece, one piece too many, an append, no mode, a digest that is not 32
+		// bytes, a path or a piece out of its scope.
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Mode: FileWriteReplace, Sha256: make([]byte, 32)},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: manyPaths(MaxFileJoin + 1), Mode: FileWriteReplace, Sha256: make([]byte, 32)},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: manyPaths(1), Mode: FileWriteAppend, Sha256: make([]byte, 32)},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: manyPaths(1), Sha256: make([]byte, 32)},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: manyPaths(1), Mode: FileWriteReplace, Sha256: make([]byte, 31)},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: manyPaths(1), Mode: FileWriteReplace, Sha256: make([]byte, 33)},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: manyPaths(1), Mode: FileWriteReplace},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("."), Paths: manyPaths(1), Mode: FileWriteReplace, Sha256: make([]byte, 32)},
+		{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: [][]byte{[]byte("p"), []byte("../q")}, Mode: FileWriteReplace, Sha256: make([]byte, 32)},
+		{Scope: FileScopeSandbox, Op: FileJoin, Path: []byte("/a"), Paths: [][]byte{[]byte("p")}, Mode: FileWriteReplace, Sha256: make([]byte, 32)},
 	}
 	for _, c := range bad {
 		if err := c.Check(); err == nil {
@@ -408,6 +429,15 @@ func TestReadFileAnswer(t *testing.T) {
 	if a, end := answer(t, done, 0, "", ""); end != FileAnswered || a.Op != FileMakeDir {
 		t.Fatalf("make_dir: %+v %v", a, end)
 	}
+	// A join answers the bytes it joined, at most its pieces at a write's most each; its
+	// pieces not holding the content asked for is the helper's exit 93.
+	join := FileCall{Scope: FileScopeWork, Op: FileJoin, Path: []byte("a"), Paths: [][]byte{[]byte("p0"), []byte("p1")}, Mode: FileWriteReplace, Sha256: make([]byte, 32)}
+	if a, end := answer(t, join, 0, "n7:8388608.1:1", ""); end != FileAnswered || a.Written != 2*MaxFileWrite || a.Op != FileJoin {
+		t.Fatalf("join: %+v %v", a, end)
+	}
+	if a, end := answer(t, join, 93, "", ""); end != FileAnswered || a.Error != FileErrorChanged || a.Errno != "" || a.Op != "" {
+		t.Fatalf("join, exit 93: %+v %v", a, end)
+	}
 	for _, c := range []struct {
 		call FileCall
 		out  string
@@ -423,6 +453,10 @@ func TestReadFileAnswer(t *testing.T) {
 		{read, "s1:9b4:ab\ncd.1:1"},
 		{read, "s1:9b9999999999999999999:ab.1:1"},
 		{write, "n1:2.1:1"},
+		{join, "n7:8388609.1:1"},
+		{join, "n1:3+1:1"},
+		{join, ""},
+		{join, "s1:3.1:1"},
 		{list, "p0:k1:fs1:0.1:1"},
 		{list, "p1:xk1:fs1:0.1:2"},
 		{list, "p1:x.1:0k1:fs1:0.1:1"},

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/plimsollmark/plimsoll/internal/strictjson"
 )
 
 // The docker provider applies one of two seccomp profiles to a run (docs/seccomp.md),
@@ -134,9 +136,9 @@ func verifySeccomp(defaultSetting, sdkSetting, dir string) (dockerSeccomp, error
 // every run whose grant sets sdk_env (release review, 2026-10-29). What a variant allows
 // beyond that is the operator's choice, and its digest is in every record.
 func checkSDKSeccompShape(raw []byte) error {
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("not valid JSON: %w", err)
+	doc, err := seccompDoc(raw)
+	if err != nil {
+		return err
 	}
 	if doc["defaultAction"] != "SCMP_ACT_ERRNO" {
 		return errors.New("not deny-by-default (defaultAction SCMP_ACT_ERRNO)")
@@ -197,9 +199,9 @@ var (
 // refused here rather than applied with a rule that does not hold. docs/seccomp.md,
 // "Architectures".
 func checkSeccompEntries(raw []byte) error {
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("not valid JSON: %w", err)
+	doc, err := seccompDoc(raw)
+	if err != nil {
+		return err
 	}
 	var listed []string
 	add := func(v any) {
@@ -309,9 +311,9 @@ var (
 // default of another shape is refused: the operator then supplies the variant as a file.
 // The output is deterministic for a given input, so its digest names it.
 func deriveSDKSeccomp(raw []byte) ([]byte, error) {
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("the default profile is not valid JSON: %w", err)
+	doc, err := seccompDoc(raw)
+	if err != nil {
+		return nil, fmt.Errorf("the default profile: %w", err)
 	}
 	if doc["defaultAction"] != "SCMP_ACT_ERRNO" {
 		return nil, errors.New("the default profile is not deny-by-default (defaultAction SCMP_ACT_ERRNO), so no variant is derived from it")
@@ -554,4 +556,44 @@ func (s dockerSeccomp) describe(runtime string) string {
 		return s.defaultID
 	}
 	return s.defaultID + " sdk_env:" + s.sdkID
+}
+
+// seccompShape names the keys of a seccomp profile that plimsoll's checks read. Docker
+// decodes a profile with encoding/json into a struct of its own (LoadProfile in
+// github.com/moby/profiles/seccomp, a plain json.Unmarshal, read 2026-11-28), which matches a key in any letter case and keeps the last of a key
+// given twice, while these checks read it as a map, exactly. So a profile holding
+// "Architectures":["SCMP_ARCH_X86"] would pass checkSeccompEntries, which sees no
+// "architectures", and be applied with the multiplexer the check exists to refuse.
+// seccompDoc refuses such a profile instead.
+type seccompShape struct {
+	DefaultAction string   `json:"defaultAction"`
+	Architectures []string `json:"architectures"`
+	ArchMap       []struct {
+		Architecture     string   `json:"architecture"`
+		SubArchitectures []string `json:"subArchitectures"`
+	} `json:"archMap"`
+	Syscalls []struct {
+		Names  []string `json:"names"`
+		Name   string   `json:"name"`
+		Action string   `json:"action"`
+		Args   []struct {
+			Index any `json:"index"`
+			Value any `json:"value"`
+			Op    any `json:"op"`
+		} `json:"args"`
+	} `json:"syscalls"`
+}
+
+// seccompDoc reads a profile for the checks above: a key twice in one object, or one of
+// seccompShape's keys in another letter case, is refused (strictjson.CheckOpen); other
+// keys pass to docker as they are.
+func seccompDoc(raw []byte) (map[string]any, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("not valid JSON: %w", err)
+	}
+	if err := strictjson.CheckOpen(raw, seccompShape{}); err != nil {
+		return nil, fmt.Errorf("not a profile docker and plimsoll read alike: %w", err)
+	}
+	return doc, nil
 }

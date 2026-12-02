@@ -17,7 +17,6 @@ calls. Needs ``agno`` (``pip install 'plimsoll-client[agno]'``).
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, Literal, Optional, Sequence
 
 try:
@@ -99,12 +98,12 @@ class PlimsollTools(Toolkit):
         if sync:
 
             def run_code(code: str, language: Optional[str] = None, input_files: Optional[List[InputFile]] = None) -> str:
-                return json.dumps(self.run_code(code, language, input_files))
+                return ct.answer_json(self.run_code(code, language, input_files))
 
         else:
 
             async def run_code(code: str, language: Optional[str] = None, input_files: Optional[List[InputFile]] = None) -> str:  # type: ignore[misc]
-                return json.dumps(await ct.arun(self.executor, self.languages, self.max_output_chars, code, language, input_files))
+                return ct.answer_json(await ct.arun(self.executor, self.languages, self.max_output_chars, code, language, input_files))
 
         run_code.__doc__ = doc
         run_code.__annotations__["language"] = Optional[Literal[self.languages]]  # type: ignore[valid-type]

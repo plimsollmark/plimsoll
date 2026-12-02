@@ -71,7 +71,7 @@ func TestGrantGPUJobRouteCap(t *testing.T) {
 	grant := &HostAPIGrant{
 		BaseURL:       upstream.URL,
 		Allow:         []HostRoute{submit, {Method: "GET", Path: "/v2/ep1/status/*"}},
-		Minter:        StaticToken("gpu-key"),
+		Minter:        StaticToken("gpu-key-12345"),
 		RouteMaxCalls: map[HostRoute]int{submit: 2},
 	}
 	code := `(async () => {
@@ -105,7 +105,7 @@ func TestGrantGPUJobRouteCap(t *testing.T) {
 func TestGrantRouteMaxCallsValidation(t *testing.T) {
 	submit := HostRoute{Method: "POST", Path: "/v2/ep1/run"}
 	grant := func(caps map[HostRoute]int) *HostAPIGrant {
-		return &HostAPIGrant{BaseURL: "https://api.example.com", Allow: []HostRoute{submit}, Minter: StaticToken("t"), RouteMaxCalls: caps}
+		return &HostAPIGrant{BaseURL: "https://api.example.com", Allow: []HostRoute{submit}, Minter: StaticToken("test-token"), RouteMaxCalls: caps}
 	}
 	if err := grant(map[HostRoute]int{submit: 1}).Validate(); err != nil {
 		t.Fatalf("a cap on an allowed route: %v", err)
@@ -155,7 +155,7 @@ func TestGrantRefusesAWildcardAroundACap(t *testing.T) {
 		{"a case variant of the capped route", []HostRoute{ep1, r("POST", "/v2/EP1/run")}, map[HostRoute]int{ep1: 2}, false},
 	}
 	for _, tc := range cases {
-		g := &HostAPIGrant{BaseURL: "https://api.example.com", Allow: tc.allow, Minter: StaticToken("t"), RouteMaxCalls: tc.caps}
+		g := &HostAPIGrant{BaseURL: "https://api.example.com", Allow: tc.allow, Minter: StaticToken("test-token"), RouteMaxCalls: tc.caps}
 		err := g.Validate()
 		if tc.refuse && err == nil {
 			t.Errorf("%s: accepted", tc.name)

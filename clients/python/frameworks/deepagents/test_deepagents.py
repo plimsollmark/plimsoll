@@ -7,6 +7,7 @@ here use the echo daemon and the in-memory session daemon client_test.go serves.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import unittest
 from types import SimpleNamespace
@@ -15,16 +16,18 @@ from unittest.mock import patch
 
 from deepagents import create_deep_agent
 from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol, execute_accepts_timeout
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 
 import plimsoll_client.deepagents as pd
 from plimsoll_client import (AtCapacityError, Client, InsufficientIsolationError, IsolationEvidenceMismatchError, PlimsollError, retry_on,
-                             RecordMismatchError, UnsupportedError)
+                             RecordMismatchError, RecoveringError, Session, UnsupportedError)
 from plimsoll_client.checkpoint import MemoryCheckpointStore
+from plimsoll_client.client import _UNRESOLVED
 from plimsoll_client.deepagents import PlimsollSandbox
 from plimsoll_client.types import LostCall, RunRecord, StepResult
-from plimsoll_client.files import FilesReadAnswer
+from plimsoll_client.files import FilesEntry, FilesReadAnswer
 from plimsoll_client.workspace import MAX_READ_BYTES, MAX_WHOLE_BYTES, ExecOutcome, Workspace, WorkspaceCallError, WorkspacePathError
 from tests._env import setting
 
@@ -37,7 +40,9 @@ def outcome(stdout: bytes = b"", stderr: bytes = b"", exit_code: int = 0, timed_
 
 class FakeSession:
     """What the backend reads of a Session: its tier, its close, and the lost call it is recovering from
-    (``lost_call``, None when not recovering) with ``resolve_lost_call``, which ``resolves`` counts."""
+    (``lost_call``, None when not recovering) with ``resolve_lost_call``, which ``resolves`` counts. While it is
+    recovering the workspace's calls are refused, as the real one refuses them, but for the file calls that read sent
+    under ``_sending_unresolved`` (``refused`` counts the rest)."""
 
     fingerprint = "fp-fake"
 
@@ -46,10 +51,20 @@ class FakeSession:
         self.closed = False
         self.lost_call: Optional[LostCall] = None
         self.resolves = 0
+        self.refused = 0
 
     def resolve_lost_call(self) -> None:
         self.resolves += 1
         self.lost_call = None
+
+    _sending_unresolved = Session._sending_unresolved
+
+    def _admit(self, *, file_read: bool = False) -> None:
+        """Refuses a call as Session does while recovering: every call, but under ``_sending_unresolved`` a file call
+        that reads (``file_read``), and no command."""
+        if self.lost_call is not None and (_UNRESOLVED.get() is not self or not file_read):
+            self.refused += 1
+            raise RecoveringError("plimsoll: recovering; nothing was sent", not_dispatched="request")
 
     def close(self) -> None:
         self.closed = True
@@ -74,12 +89,13 @@ class FakeWorkspace:
         self.files: Dict[str, bytes] = {}
         self.errors: Dict[str, BaseException] = {}
         self.sizes: Dict[str, int] = {}
-        self.kinds: Dict[str, str] = {}
         self.reads: List[Any] = []
+        self.lists: List[str] = []
         self.cancels: List[Any] = []
         self.hold: Optional[threading.Event] = None
 
     def exec(self, command: str, *, timeout: Optional[float] = None, cancel: Any = None) -> ExecOutcome:
+        self.session._admit()
         if command == pd._PROBE:
             self.probes += 1
             return outcome(stdout=self.probe_grep.encode() + b"\n" if self.python == 0 else b"", exit_code=self.python)
@@ -96,11 +112,13 @@ class FakeWorkspace:
         return answer
 
     def write(self, path: str, content: bytes, *, cancel: Any = None) -> None:
+        self.session._admit()
         if path in self.errors:
             raise self.errors[path]
         self.files[path] = content
 
     def read(self, path: str, *, max_bytes: int, offset: int = 0, cancel: Any = None) -> bytes:
+        self.session._admit(file_read=True)
         self.reads.append((path, offset))
         if path in self.errors:
             raise self.errors[path]
@@ -108,9 +126,21 @@ class FakeWorkspace:
             raise FileNotFoundError(f"{path}: head: {path}: No such file or directory")
         return self.files[path][offset : offset + max_bytes]
 
+    def list(self, path: str, *, cancel: Any = None) -> Any:
+        """A folder's entries from ``files`` (the folders a file's path names, then the files), as Workspace.list
+        gives them: a file call that reads."""
+        self.session._admit(file_read=True)
+        self.lists.append(path)
+        if path in self.errors:
+            raise self.errors[path]
+        prefix = path.rstrip("/") + "/"
+        names = {f[len(prefix):].split("/", 1)[0]: "/" in f[len(prefix):] for f in self.files if f.startswith(prefix)}
+        if not names:
+            raise FileNotFoundError(f"{path}: not there")
+        return iter([FilesEntry(path=n.encode(), type="dir" if d else "file", size=0) for n, d in sorted(names.items())])
+
     def run(self, argv: List[str], *, cancel: Any = None) -> ExecOutcome:
-        if argv[0] == "sh":  # the backend's check of an unreadable path, the path as $1
-            return outcome(stdout=(self.kinds.get(argv[-1], "") + "\n").encode())
+        self.session._admit()
         assert argv[:3] == ["wc", "-c", "--"], argv
         return outcome(stdout=f"{self.sizes[argv[-1]]} {argv[-1]}\n".encode())
 
@@ -239,6 +269,27 @@ class BackendTests(unittest.TestCase):
         with self.assertRaises(AtCapacityError):
             b.backend.ls("/work")
 
+    def test_ls_answers_the_same_through_its_script_and_through_file_calls(self) -> None:
+        # deepagents' script lists the folder in os.scandir's order, plimsoll's state directory included; the file
+        # calls that answer a middleware's ls while the session is recovering list in the order of the names' bytes.
+        # Both are given as the backend gives an ls: the state directory left out (it is refused as a path), the
+        # entries in the order of their bytes.
+        b = Backend()
+        lines = [{"path": "/work/z.txt", "is_dir": False}, {"path": "/work/.plimsoll-shell", "is_dir": True},
+                 {"path": "/work/.plimsoll-shell.persist-1.tar", "is_dir": False}, {"path": "/work/.plimsoll-shellx", "is_dir": False},
+                 {"path": "/work/a", "is_dir": True}, {"path": "/work/B.txt", "is_dir": False}]
+        b.ws.answers.append(outcome(stdout="\n".join(json.dumps(x) for x in lines).encode() + b"\n"))
+        scripted = b.backend.ls("/work")
+        want = [{"path": "/work/.plimsoll-shellx", "is_dir": False}, {"path": "/work/B.txt", "is_dir": False}, {"path": "/work/a", "is_dir": True},
+                {"path": "/work/z.txt", "is_dir": False}]
+        self.assertEqual((scripted.error, scripted.entries), (None, want))
+        b.ws.files.update({"/work/z.txt": b"", "/work/.plimsoll-shell/env": b"", "/work/a/x": b"", "/work/B.txt": b"",
+                           "/work/.plimsoll-shell.persist-1.tar": b"", "/work/.plimsoll-shellx": b""})
+        with b.session._sending_unresolved():
+            listed = b.backend.ls("/work")
+        self.assertEqual(listed, scripted)
+        self.assertEqual(b.ws.lists, ["/work"])
+
     def test_grep_takes_the_python_route_unless_the_sandbox_has_gnu_grep(self) -> None:
         # deepagents' grep route sends GNU options with its errors discarded, which BusyBox
         # grep refuses: every search would answer "no matches".
@@ -289,15 +340,16 @@ class BackendTests(unittest.TestCase):
                     asyncio.run(b.backend.aupload_files([("/work/lost", b"L")]))
 
     def test_downloads_answer_per_path_in_order(self) -> None:
+        # The workspace's read is file calls, whose errors come typed: each path's word comes from its error, and no
+        # command is run to ask what the path is (the fake's run refuses one), so a download stays file calls alone.
+        import errno
         b = Backend()
         b.ws.files = {"/work/a.txt": b"A"}
-        # BusyBox head says "I/O error" of a directory: the word comes from the path itself.
         b.ws.errors = {
-            "/work/dir": FileNotFoundError("/work/dir: head: /work/dir: I/O error"),
-            "/root/secret": FileNotFoundError("/root/secret: head: /root/secret: Permission denied"),
-            "/work/odd": FileNotFoundError("/work/odd: head: something else"),
+            "/work/dir": IsADirectoryError(errno.EISDIR, "Is a directory", "/work/dir"),
+            "/root/secret": PermissionError(errno.EACCES, "Permission denied", "/root/secret"),
+            "/work/odd": OSError("/work/odd: something else"),
         }
-        b.ws.kinds = {"/work/none": "file_not_found", "/work/dir": "is_directory", "/root/secret": "permission_denied"}
         r = b.backend.download_files(["/work/a.txt", "/work/none", "/work/dir", "/root/secret", "rel", "/work/odd"])
         self.assertEqual([(x.path, x.content, x.error) for x in r], [
             ("/work/a.txt", b"A", None),
@@ -305,7 +357,7 @@ class BackendTests(unittest.TestCase):
             ("/work/dir", None, "is_directory"),
             ("/root/secret", None, "permission_denied"),
             ("rel", None, "invalid_path"),
-            ("/work/odd", None, "/work/odd: head: something else"),
+            ("/work/odd", None, "/work/odd: something else"),
         ])
 
     def test_a_typed_read_error_is_its_word_with_no_more_calls(self) -> None:
@@ -546,6 +598,104 @@ class LostCallTests(unittest.TestCase):
                 self.assertEqual(b.ws.commands, ["python3 triage.py"], "only the call after the one told ran")
                 self.assertEqual(b.ws.files, {}, "the told call wrote a file")
                 self.assertEqual(b.session.resolves, 1)
+
+
+    CHARGE = {"command": "python3 charge.py"}
+
+    def run_agent(self, b: Backend, *turns: AIMessage, way: str = "invoke", **opts: Any) -> List[ToolMessage]:
+        agent = create_deep_agent(model=Scripted(messages=iter([*turns, AIMessage(content="done")])), backend=b.backend, **opts)
+        ask = {"messages": [{"role": "user", "content": "go"}]}
+        out = agent.invoke(ask) if way == "invoke" else asyncio.run(agent.ainvoke(ask))
+        self.assertEqual(out["messages"][-1].content, "done")
+        return [m for m in out["messages"] if isinstance(m, ToolMessage)]
+
+    def assert_told_then_sent_once(self, b: Backend, answers: List[ToolMessage]) -> None:
+        self.assertIn("this tool call was not run", str(answers[0].content), "the lost command was sent before the model was told")
+        self.assertNotIn("this tool call was not run", str(answers[1].content))
+        self.assertEqual(b.ws.commands.count("python3 charge.py"), 1)
+        self.assertEqual(b.session.resolves, 1)
+
+    def test_what_middleware_reads_at_a_runs_start_leaves_the_lost_call_to_the_model(self) -> None:
+        # Finding hunt-quality-113's question for Deep Agents, measured 2026-12-01 before the fix: memory= ended the run
+        # with the session resolved, and skills= resolved it with the run going on, so its model sent the lost command
+        # untold.
+        lost = LostCall(request_sha256="3" * 64, record=lost_record())
+        for way in ("invoke", "ainvoke"):
+            for opts in ({"memory": ["/work/AGENTS.md"]}, {"skills": ["/work/skills/"]}):
+                with self.subTest(way, **opts):
+                    b = self.recovering(lost)
+                    b.ws.files["/work/AGENTS.md"] = b"Use four spaces."
+                    answers = self.run_agent(b, call("execute", self.CHARGE, id="c1"), call("execute", self.CHARGE, id="c2"), way=way, **opts)
+                    self.assert_told_then_sent_once(b, answers)
+                    self.assertTrue(b.ws.reads or b.ws.lists, "the middleware read nothing, so this shows nothing")
+                    # Its reads were file calls alone (finding release-137): the session refused nothing it sent.
+                    self.assertEqual(b.session.refused, 0)
+
+    def test_a_middlewares_read_that_runs_a_command_is_not_run(self) -> None:
+        # Finding release-137: deepagents runs read, grep and glob as python3 scripts through execute, and a command
+        # starts by sourcing the shell's saved exports, which code in the sandbox can write. Outside a tool call on a
+        # recovering session they are answered as not run, with nothing sent; ls and download_files go through the file
+        # calls; the session stays recovering, and no command reaches the workspace.
+        reads: List[Any] = []
+
+        class Reads(AgentMiddleware[Any, Any]):
+            def before_agent(self, state: Any, runtime: Any) -> None:
+                reads.extend([backend.read("/work/AGENTS.md"), backend.grep("four", "/work"), backend.glob("*.md", "/work"),
+                              backend.ls("/work"), backend.download_files(["/work/AGENTS.md"])[0]])
+                reads.append(asyncio.run(backend.aread("/work/AGENTS.md")))
+
+        b = self.recovering(LostCall(request_sha256="3" * 64, record=lost_record()))
+        b.ws.files["/work/AGENTS.md"] = b"Use four spaces."
+        backend = b.backend
+        answers = self.run_agent(b, call("execute", self.CHARGE, id="c1"), call("execute", self.CHARGE, id="c2"), middleware=[Reads()])
+        self.assert_told_then_sent_once(b, answers)
+        read, grep, glob, listed, down, aread = reads
+        for r in (read, grep, glob, aread):
+            self.assertIn("this read was not run", r.error or "")
+        self.assertEqual((listed.error, listed.entries), (None, [{"path": "/work/AGENTS.md", "is_dir": False}]))
+        self.assertEqual((down.content, down.error), (b"Use four spaces.", None))
+        self.assertEqual(b.ws.lists, ["/work"])
+        self.assertEqual(b.ws.commands, ["python3 charge.py"])
+        self.assertEqual(b.session.refused, 0)
+
+    def test_a_change_outside_a_tool_call_is_refused_and_tells_nobody(self) -> None:
+        wrote: List[Any] = []
+
+        class Writes(AgentMiddleware[Any, Any]):
+            def before_model(self, state: Any, runtime: Any) -> None:
+                wrote.append(backend.write("/work/x.txt", "x").error)
+
+            def wrap_model_call(self, request: Any, handler: Any) -> Any:
+                wrote.append(backend.execute("rm -r /work").output)
+                return handler(request)
+
+        b = self.recovering(LostCall(request_sha256="3" * 64, record=lost_record()))
+        backend = b.backend
+        answers = self.run_agent(b, call("execute", self.CHARGE, id="c1"), call("execute", self.CHARGE, id="c2"), middleware=[Writes()])
+        self.assert_told_then_sent_once(b, answers)
+        for refused in wrote[:2]:
+            self.assertIn("this operation is not part of a tool call", str(refused))
+        self.assertEqual(b.ws.commands.count("rm -r /work"), 2, "refused before the first model call, run after the telling")
+
+    def test_every_tool_call_of_the_turn_is_answered_so(self) -> None:
+        for way in ("invoke", "ainvoke"):
+            with self.subTest(way):
+                b = self.recovering(LostCall(request_sha256="3" * 64, record=lost_record()))
+                both = AIMessage(content="", tool_calls=[
+                    {"name": "execute", "args": self.CHARGE, "id": "c1", "type": "tool_call"},
+                    {"name": "execute", "args": {"command": "ls"}, "id": "c2", "type": "tool_call"}])
+                answers = self.run_agent(b, both, call("execute", self.CHARGE, id="c3"), way=way)
+                self.assertEqual(["this tool call was not run" in str(a.content) for a in answers], [True, True, False])
+                self.assertEqual(b.ws.commands, ["python3 charge.py"])
+
+    def test_the_nodes_of_create_agents_graph_have_the_names_the_backend_reads(self) -> None:
+        # langchain's create_agent names them; the backend tells a tool call from the rest by them.
+        def graph(**opts: Any) -> set:
+            return set(create_deep_agent(model=Scripted(messages=iter([])), backend=Backend().backend, **opts).get_graph().nodes)
+
+        nodes = graph(memory=["/work/AGENTS.md"], skills=["/work/skills/"]) - {"__start__", "__end__"}
+        self.assertLessEqual({"model", "tools", "MemoryMiddleware.before_agent", "SkillsMiddleware.before_agent"}, nodes)
+        self.assertEqual([n for n in sorted(nodes) if n not in ("model", "tools") and not n.endswith(pd._OUTSIDE_NODES)], [])
 
 
 class DaemonTests(unittest.TestCase):

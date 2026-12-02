@@ -25,8 +25,9 @@ import (
 
 // TestSharedCases is the Go client's runner for the shared cases on the client package's
 // paths (internal/clientcases): the checkpoint vectors, the daemon answers of
-// protocol/testdata/answers.json, every forged attach answer of the attach liar, and the
-// record cases of internal/clientcases/testdata/records.json on the attach-lost path.
+// protocol/testdata/answers.json, every forged attach answer of the attach liar, the
+// takeover from a recovering checkpoint across a later lost call, and the record cases of
+// internal/clientcases/testdata/records.json on the attach-lost path.
 // Each verdict is judged at the end against what the files state, so a case this runner
 // skips fails as surely as a wrong one.
 func TestSharedCases(t *testing.T) {
@@ -139,6 +140,47 @@ func TestSharedCases(t *testing.T) {
 	_, nextErr := h.RunCell(ctx, cell("1"))
 	say("session/head-mismatch", clientcases.PathSessionHead, map[string]any{
 		"call": outcome(callErr), "next": outcome(nextErr), "nextSent": d.SessionCalls(h.Fingerprint()) != before,
+	})
+
+	// A takeover from a checkpoint saved while recovering, across a later lost call
+	// (release-135): which lost call the session recovers from, which it keeps beside it,
+	// where its head is, and which the checkpoint it saves names.
+	saved, first, later := recoveringAcrossLostCall(t, d.URL)
+	took, err := reattachRemote(t, d.URL).AttachSession(ctx, saved, AttachOptions{LostRequestSHA256: later})
+	if err != nil {
+		t.Fatal(err)
+	}
+	which := func(digest string) string {
+		switch digest {
+		case "":
+			return "none"
+		case first:
+			return "first"
+		case later:
+			return "later"
+		}
+		return "other"
+	}
+	recoveringFrom, kept := "", ""
+	if lc := took.LostCall(); lc != nil {
+		recoveringFrom = lc.RequestSHA256
+	}
+	if lw := took.LostWhileRecovering(); lw != nil {
+		kept = lw.RequestSHA256
+	}
+	tookCp, err := took.Checkpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := "other"
+	switch {
+	case tookCp.Calls == saved.Calls && tookCp.LastRecordSHA256 == saved.LastRecordSHA256:
+		head = "saved"
+	case tookCp.Calls == saved.Calls+1:
+		head = "later"
+	}
+	say(clientcases.RecoveringAcrossLostCall, clientcases.PathAttachRecovering, map[string]string{
+		"recoveringFrom": which(recoveringFrom), "lostWhileRecovering": which(kept), "head": head, "saves": which(tookCp.RecoveringRequestSHA256),
 	})
 
 	// The record cases on the attach-lost path: the lost call's record an attach answer

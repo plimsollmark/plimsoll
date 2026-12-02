@@ -38,7 +38,7 @@ func TestDockerBrokerEnforcesAllowlistOverSocket(t *testing.T) {
 	defer upstream.Close()
 
 	grant := &HostAPIGrant{BaseURL: upstream.URL, Allow: sampleAllow}
-	b, err := startDockerBroker(grant, "tok-123")
+	b, err := startDockerBroker(grant, "tok-12345")
 	if err != nil {
 		t.Fatalf("startDockerBroker: %v", err)
 	}
@@ -80,8 +80,8 @@ func TestDockerBrokerEnforcesAllowlistOverSocket(t *testing.T) {
 		if forwarded != 1 {
 			t.Fatalf("upstream hit %d times, want 1", forwarded)
 		}
-		if got := gotAuth.Load().(string); got != "Bearer tok-123" {
-			t.Fatalf("upstream saw Authorization %q, want the broker-injected %q (client spoof must be overwritten)", got, "Bearer tok-123")
+		if got := gotAuth.Load().(string); got != "Bearer tok-12345" {
+			t.Fatalf("upstream saw Authorization %q, want the broker-injected %q (client spoof must be overwritten)", got, "Bearer tok-12345")
 		}
 		if got, want := gotHost.Load().(string), strings.TrimPrefix(upstream.URL, "http://"); got != want {
 			t.Fatalf("upstream Host = %q, want target host %q", got, want)
@@ -119,7 +119,7 @@ func TestDockerBrokerEmptyAllowlistDeniesOverSocket(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	b, err := startDockerBroker(&HostAPIGrant{BaseURL: upstream.URL}, "tok")
+	b, err := startDockerBroker(&HostAPIGrant{BaseURL: upstream.URL}, "tok-12345")
 	if err != nil {
 		t.Fatalf("startDockerBroker: %v", err)
 	}

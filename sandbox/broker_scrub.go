@@ -20,21 +20,32 @@ import (
 // copy with a mark and sending the rest told code that can have a route reflect strings
 // which of them equals the credential.
 
-// minScrubbedCredential is the shortest credential that is looked for. Below it a
-// placeholder credential (a development "dev" or "x") would match ordinary words in
-// every answer and end the grant, and a string that short is no secret. It is not a
-// rule about which credentials are safe to use: a credential used with a grant must be
-// random (docs/capability-grants.md), and none of length or form is refused here.
+// minScrubbedCredential is the shortest credential that is looked for, and so the
+// shortest a run may send. The scan cannot look for a short value: a placeholder such
+// as "dev" or "x", or a number like "1234567", turns up in ordinary answers by accident,
+// and each time it did the answer would be withheld and the run's grant ended. So a
+// credential under 8 bytes was never looked for, and an API that echoed it handed it to
+// the guest whole. A credential the broker cannot protect is not one to send:
+// CheckCredential refuses it where it is minted or loaded. 8 is the length the scan has
+// always started at, and it says nothing of strength: an 8-byte credential is accepted
+// and is still far too short to be a secret, since a credential used with a grant must
+// be random (docs/capability-grants.md). API keys and signed tokens are 20 bytes and
+// more.
 const minScrubbedCredential = 8
 
-// scrubHold is how much of a stream's unfinished last word may wait for the next piece.
-// It is a constant so that what is held never depends on the credential: see
-// streamScrubber.
-const scrubHold = 1024
+// scrubHold is how much of a stream's unfinished last word may wait for the next piece:
+// the length of the longest copy any credential can have, which is the base64 value of
+// a basic placement's longest user name, a colon and the longest credential (the bearer
+// and header placements send the credential itself, which is shorter). It is a constant
+// so that what is held depends neither on the credential in use nor on one minted
+// later: see streamScrubber.
+const scrubHold = (maxBasicUsernameBytes + 1 + maxCredentialBytes + 2) / 3 * 4
 
 // credentialCopies lists the byte strings applyCredential puts on the wire for token
-// under grant's placement, longest first, leaving out any shorter than
-// minScrubbedCredential. Nil means there is nothing to look for.
+// under grant's placement, longest first. Nil means there is nothing to look for: the
+// run sends no credential. No copy is shorter than minScrubbedCredential, since no
+// credential is (CheckCredential); one that were is left out here all the same, as it
+// would match ordinary words in every answer.
 func credentialCopies(grant *HostAPIGrant, token string) [][]byte {
 	if token == "" {
 		return nil
@@ -70,8 +81,8 @@ func holdsCopy(data []byte, copies [][]byte) bool {
 	return copyStartsBefore(data, copies, len(data))
 }
 
-// credentialByte reports whether c can be part of a copy: newBrokerSession accepts a
-// credential only of bytes 0x21 to 0x7e, and base64 stays inside that range. A copy
+// credentialByte reports whether c can be part of a copy: CheckCredential accepts a
+// credential only of these bytes (0x21 to 0x7e), and base64 stays inside them. A copy
 // therefore never crosses a space, a line end or a byte outside ASCII.
 func credentialByte(c byte) bool { return c >= 0x21 && c <= 0x7e }
 
@@ -83,31 +94,38 @@ func credentialByte(c byte) bool { return c >= 0x21 && c <= 0x7e }
 // end of this piece, because it matches the start of the credential" would let guest
 // code that can shape an answer learn the credential a byte at a time, by watching
 // which endings are delayed. So the rule reads the data alone: the unfinished last word
-// of a piece (its trailing run of credentialByte bytes, at most hold of them) waits for
-// the next piece, and everything before it is scanned and sent. A copy cannot start
-// before that run and reach past the piece, because the byte before the run cannot be
-// part of one. A server-sent event ends with a blank line, so a piece that ends on an
-// event boundary holds nothing back, and a reader of events cannot use an unfinished
-// line anyway.
+// of a piece (its trailing run of credentialByte bytes, at most scrubHold of them) waits
+// for the next piece, and everything before it is scanned and sent. A copy cannot start
+// before that run and reach past the piece: the byte before the run cannot be part of
+// one, or, where the run was cut at scrubHold, the copy would be longer than any copy
+// is. A server-sent event ends with a blank line, so a piece that ends on an event
+// boundary holds nothing back, and a reader of events cannot use an unfinished line
+// anyway.
+//
+// The same holds for a token minted while the answer streams (use), and that is why the
+// hold is the longest copy any credential can have and not the longest in use: code
+// that can shape an answer can often tell how the next token will start (a JWT's header
+// and most of its claims) and have the API send that start before the token exists. With
+// a shorter hold, those bytes had gone to the guest by the time the rest arrived, and
+// the two parts were the token. Now any bytes that could be
+// the start of a copy still unfinished are waiting here, whichever copy it turns out to
+// be, so the whole copy is in what the next scan reads.
 type streamScrubber struct {
 	copies [][]byte
-	hold   int
 	carry  []byte
 	hit    bool
 }
 
-// newStreamScrubber returns nil when there is nothing to look for: the stream then
-// passes through untouched.
+// newStreamScrubber starts a scan with copies to look for, which may be none: a run
+// whose token is too short to look for can be minted a longer one while the answer
+// streams, and the bytes held back until then are what keeps that one whole.
 func newStreamScrubber(copies [][]byte) *streamScrubber {
-	if len(copies) == 0 {
-		return nil
-	}
-	hold := scrubHold
-	if longest := len(copies[0]) - 1; longest > hold {
-		hold = longest // a credential longer than the constant: its length shows, the copy does not
-	}
-	return &streamScrubber{copies: copies, hold: hold}
+	return &streamScrubber{copies: copies}
 }
+
+// use replaces what is looked for with copies, which hold every earlier copy and may
+// hold a token minted since the stream began (runCredential).
+func (s *streamScrubber) use(copies [][]byte) { s.copies = copies }
 
 // next takes one piece and returns what may go to the guest now: nil once a copy has
 // been found, in this piece or before. The result is a new slice; piece is not kept.
@@ -118,7 +136,7 @@ func (s *streamScrubber) next(piece []byte) []byte {
 	data := make([]byte, 0, len(s.carry)+len(piece))
 	data = append(append(data, s.carry...), piece...)
 	run := 0
-	for run < s.hold && run < len(data) && credentialByte(data[len(data)-1-run]) {
+	for run < scrubHold && run < len(data) && credentialByte(data[len(data)-1-run]) {
 		run++
 	}
 	if copyStartsBefore(data, s.copies, len(data)-run) {

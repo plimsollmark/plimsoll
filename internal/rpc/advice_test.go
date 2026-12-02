@@ -49,7 +49,7 @@ func fanOutTrace() *sandbox.CallTrace {
 // test can drive the same run under off/operator/caller by picking the profile.
 func adviceService(t *testing.T, logw *bytes.Buffer) *SandboxService {
 	t.Helper()
-	t.Setenv("HUE_TOKEN", "tok")
+	t.Setenv("HUE_TOKEN", "tok-12345")
 	base := `"base_url":"https://h","allow":["GET /v1/lights/*","GET /v1/lights","GET /v1/sensors/*"],"allowed_callers":["mcp-a"],"token":{"type":"static","env":"HUE_TOKEN"}`
 	// Every profile but p-undeclared-caller declares GET /v1/lights the batch form of
 	// GET /v1/lights/*; without that declaration the granted route is only a candidate.

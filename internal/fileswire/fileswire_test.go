@@ -1,6 +1,7 @@
 package fileswire
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 
@@ -26,6 +27,8 @@ func TestEveryCallRoundTrips(t *testing.T) {
 		{Scope: work, Op: sandbox.FilesMakeDir, Path: odd, Parents: true},
 		{Scope: work, Op: sandbox.FilesRemove, Path: odd, Dir: true},
 		{Scope: work, Op: sandbox.FilesRename, Path: odd, To: []byte("b\xff"), Replace: true},
+		{Scope: work, Op: sandbox.FilesJoin, Path: odd, Paths: [][]byte{[]byte("p\xff.0"), []byte("p.1")}, Mode: sandbox.FilesWriteCreateOnly,
+			Parents: true, Sha256: bytes.Repeat([]byte{0xa7}, 32)},
 	}
 	if len(calls) != len(sandbox.FilesOps) {
 		t.Fatalf("%d calls for %d operations", len(calls), len(sandbox.FilesOps))
@@ -58,6 +61,7 @@ func TestEveryAnswerRoundTrips(t *testing.T) {
 		{Op: sandbox.FilesMakeDir},
 		{Op: sandbox.FilesRemove},
 		{Op: sandbox.FilesRename},
+		{Op: sandbox.FilesJoin, Written: 9 << 20},
 	}
 	for _, a := range answers {
 		res := sandbox.FilesResult{Outcome: sandbox.ProjectOutcomeCompleted, FilesAnswer: a}

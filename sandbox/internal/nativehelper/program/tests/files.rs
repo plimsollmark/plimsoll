@@ -938,8 +938,8 @@ fn an_append_that_runs_out_of_space_is_never_cut_back() {
 
 /// session-files-21: where /proc is not mounted the helper cannot open a file by its descriptor,
 /// and it opens none by its name instead (a name looked up again could hold a FIFO by then): a
-/// read, a replace of a file that is there and an append fail closed (exit 1, ENOENT on
-/// /proc/self/fd), the file as it was; a FIFO is still classified first (85). An empty tmpfs is
+/// read, a replace of a file that is there, an append and a join's pieces fail closed (exit 1,
+/// ENOENT on /proc/self/fd), the file as it was and nothing made; a FIFO is still classified first (85). An empty tmpfs is
 /// mounted over /proc in a user and mount namespace of the test's own (skipped where those are
 /// off).
 #[test]
@@ -951,6 +951,8 @@ fn without_proc_no_file_is_opened_by_its_name() {
          {helper} files work read f 0 10 2>err; echo \"read $? $(head -c 6 err)\"; \
          printf new | {helper} files work write f replace 0 2>err; echo \"replace $? $(head -c 6 err)\"; \
          printf new | {helper} files work write f append 0 2>err; echo \"append $? $(head -c 6 err)\"; \
+         printf 'f\\0' | {helper} files work join g create-only 0 $(printf data | sha256sum | cut -c1-64) 2>err; \
+         echo \"join $? $(head -c 6 err)\"; test ! -e g || echo made; \
          {helper} files work read p 0 1; echo \"fifo $?\"; \
          grep -q /proc/self/fd err && echo named; cat f",
         work = w.root().display(),
@@ -958,7 +960,7 @@ fn without_proc_no_file_is_opened_by_its_name() {
     );
     let Some(text) = in_namespace(&script) else { return };
     assert_eq!(
-        text, "read 1 ENOENT\nreplace 1 ENOENT\nappend 1 ENOENT\nfifo 85\nnamed\ndata",
+        text, "read 1 ENOENT\nreplace 1 ENOENT\nappend 1 ENOENT\njoin 1 ENOENT\nfifo 85\nnamed\ndata",
         "each call must fail closed, the file unchanged"
     );
 }
@@ -1458,4 +1460,534 @@ fn the_work_scope_answers_where_the_work_folder_cannot_be_read() {
     assert_eq!(code, 0);
     assert_eq!(payloads(&parse(&out, 2).0[0])[1], ('b', "there".into()));
     assert_eq!(run(&["list", "inner", "0", "8192"], b"").0, 0);
+}
+
+/// SHA-256 as the helper computes it, for the digest a join is asked for.
+#[allow(dead_code)]
+#[path = "../src/sha256.rs"]
+mod sha256;
+
+/// The SHA-256 of `data` as a join names it: 64 hex digits in lower case.
+fn sha(data: &[u8]) -> String {
+    sha256::hex(&sha256::digest(data))
+}
+
+/// The names in the work folder that a write or a join stages under.
+fn staging_names(w: &Work) -> Vec<String> {
+    std::fs::read_dir(w.root())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".plimsoll-write-"))
+        .collect()
+}
+
+fn mode_of(p: &std::path::Path) -> u32 {
+    std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+}
+
+/// `join` makes one file of its pieces, in the order asked, published whole as a write is:
+/// the permission bits a replace keeps, a create-only that refuses a name already there, the
+/// folders on the way only when asked. Each piece's name is removed once the file is
+/// published, and no staging name is left.
+#[test]
+fn join_makes_one_file_of_its_pieces_and_removes_them() {
+    let w = Work::new("join");
+    w.put("p0", b"first ");
+    w.put("sub/p1", b"second ");
+    w.put("p2", b"third");
+    let all = b"first second third";
+    w.put("out", b"old");
+    std::fs::set_permissions(w.root().join("out"), PermissionsExt::from_mode(0o750)).unwrap();
+    let (e, whole) = w.frames(&["join", "out", "replace", "0", &sha(all)], b"p0\0sub/p1\0p2\0", 1);
+    assert!(whole);
+    assert_eq!(payloads(&e[0]), [('n', "18".into())]);
+    assert_eq!(std::fs::read(w.root().join("out")).unwrap(), all);
+    assert_eq!(mode_of(&w.root().join("out")), 0o750);
+    for gone in ["p0", "sub/p1", "p2"] {
+        assert!(!w.root().join(gone).exists(), "{gone} was left");
+    }
+    assert_eq!(staging_names(&w), Vec::<String>::new());
+
+    // create-only: a name already there is 84 and the pieces stay; a fresh name is made.
+    w.put("q", b"again");
+    assert_eq!(w.code(&["join", "out", "create-only", "0", &sha(b"again")], b"q\0"), 84);
+    assert_eq!(std::fs::read(w.root().join("out")).unwrap(), all);
+    assert!(w.root().join("q").exists());
+    // The folders on the way: 81 without the flag (and the piece stays), made with it.
+    assert_eq!(w.code(&["join", "a/b/new", "create-only", "0", &sha(b"again")], b"q\0"), 81);
+    assert!(w.root().join("q").exists() && !w.root().join("a").exists());
+    assert_eq!(w.code(&["join", "a/b/new", "create-only", "1", &sha(b"again")], b"q\0"), 0);
+    assert_eq!(std::fs::read(w.root().join("a/b/new")).unwrap(), b"again");
+    assert!(!w.root().join("q").exists());
+    // One piece asked twice is its bytes twice; an empty piece adds nothing.
+    w.put("r", b"ab");
+    w.put("empty", b"");
+    let (e, _) = w.frames(&["join", "twice", "create-only", "0", &sha(b"abab")], b"r\0empty\0r\0", 1);
+    assert_eq!(payloads(&e[0]), [('n', "4".into())]);
+    assert_eq!(std::fs::read(w.root().join("twice")).unwrap(), b"abab");
+    assert!(!w.root().join("r").exists() && !w.root().join("empty").exists());
+    assert_eq!(staging_names(&w), Vec::<String>::new());
+}
+
+/// A piece named as the joined file itself is read before the publish and its name, which
+/// then holds the joined file, is not removed.
+#[test]
+fn a_piece_named_as_the_joined_file_is_not_removed_with_the_pieces() {
+    let w = Work::new("join-self");
+    w.put("x", b"head ");
+    w.put("y", b"tail");
+    w.put("sub/x", b"!");
+    let (e, _) = w.frames(&["join", "x", "replace", "0", &sha(b"head tail!")], b"x\0y\0sub/x\0", 1);
+    assert_eq!(payloads(&e[0]), [('n', "10".into())]);
+    assert_eq!(std::fs::read(w.root().join("x")).unwrap(), b"head tail!");
+    assert!(!w.root().join("y").exists());
+    assert!(!w.root().join("sub/x").exists(), "a piece of the joined file's last name, in another folder, was left");
+}
+
+/// What the helper wrote at its pause, once it is all there (the file is made, then written).
+fn note(marker: &std::path::Path) -> String {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match std::fs::read(marker) {
+            Ok(b) if !b.is_empty() => return String::from_utf8(b).unwrap(),
+            _ => assert!(std::time::Instant::now() < end, "the helper's pause wrote no note"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The joined file is kept by where it is, never by what its name holds at one look. A piece
+/// is named as the joined file, by the same path and by another path to the same folder (a
+/// link on the way). The helper pauses before it decides each piece's removal ("decide") and
+/// again before each unlink ("unlink"); another process puts a file of its own at the joined
+/// file's name before the first piece's decision and the joined file back before that piece's
+/// unlink, should one come. A cleanup that looked at what the name held, saw another file and
+/// then removed the name would remove the joined file and still answer done. The first piece
+/// is the one named as the joined file, so the pauses of a cleanup that keeps its name are the
+/// two decisions and the other piece's unlink.
+#[test]
+fn the_joined_file_swapped_out_and_back_during_the_cleanup_is_never_removed() {
+    for (case, at, piece) in [("same-path", "out", "out"), ("link-on-the-way", "d/out", "via/out")] {
+        let w = Work::new(&format!("join-cleanup-{case}"));
+        w.put(at, b"head ");
+        w.put("tail", b"tail");
+        w.put("decoy", b"the guest's");
+        symlink("d", w.root().join("via")).unwrap();
+        let (joined, decoy, aside) = (w.root().join(at), w.root().join("decoy"), w.root().join("aside"));
+        let marker = w.0.join("marker");
+        let pause = ("PLIMSOLL_HELPER_TEST_PAUSE", format!("cleanup:{}", marker.display()));
+        let stdin = format!("{piece}\0tail\0");
+        let args = ["join", at, "replace", "0", &sha(b"head tail")];
+        let mut child = spawn(&w, &args, stdin.as_bytes(), &[pause], false);
+        let mut swapped = false;
+        let mut seen: Vec<String> = Vec::new();
+        while paused(&mut child, &marker) {
+            let at_pause = note(&marker);
+            if seen.is_empty() {
+                std::fs::rename(&joined, &aside).unwrap();
+                std::fs::rename(&decoy, &joined).unwrap();
+                swapped = true;
+            } else if seen.len() == 1 && at_pause == "unlink" {
+                std::fs::rename(&joined, &decoy).unwrap();
+                std::fs::rename(&aside, &joined).unwrap();
+                swapped = false;
+            }
+            seen.push(at_pause);
+            std::fs::remove_file(&marker).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{case}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(parse(&out.stdout, 1).0[0], [(b'n', b"9".to_vec())]);
+        if swapped {
+            // The other process's file was at the name through the whole cleanup, and stayed.
+            std::fs::rename(&joined, &decoy).unwrap();
+            std::fs::rename(&aside, &joined).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(&joined).ok().as_deref(),
+            Some(&b"head tail"[..]),
+            "{case}: the cleanup removed the joined file, and the join answered done ({seen:?})"
+        );
+        assert_eq!(seen, ["decide", "decide", "unlink"], "{case}");
+        assert_eq!(std::fs::read(&decoy).unwrap(), b"the guest's", "{case}");
+        assert!(!w.root().join("tail").exists(), "{case}: a piece was left");
+    }
+}
+
+/// Whatever is wrong with a join's pieces is one answer, 93: a piece that is not there, a link
+/// at its last part (to a file that holds the very content asked for, to nothing, or out of
+/// the work folder), a folder, a FIFO (never opened: the answer comes at once), a file past a
+/// write's 4 MiB, a path through a file, and pieces whose bytes have another SHA-256. Nothing
+/// is published, no folder is made, every piece stays, and no staging name is left. Every
+/// other code says what is at the joined file's own path.
+#[test]
+fn a_join_refuses_what_is_not_its_pieces() {
+    let w = Work::new("join-errors");
+    w.put("good", b"good");
+    w.put("dir/keep", b"");
+    w.put("big", &vec![b'b'; (4 << 20) + 1]);
+    w.put("out", b"old");
+    symlink("good", w.root().join("link")).unwrap();
+    symlink("nothing", w.root().join("dangling")).unwrap();
+    symlink(w.0.join("outside/secret"), w.root().join("leaving")).unwrap();
+    assert!(Command::new("mkfifo").arg(w.root().join("pipe")).status().unwrap().success());
+    let start = std::time::Instant::now();
+    for piece in ["missing", "link", "dangling", "leaving", "dir", "pipe", "big", "dir/keep/under"] {
+        let stdin = format!("good\0{piece}\0");
+        let (code, _) = w.run(&["join", "made/out", "replace", "1", &sha(b"good")], stdin.as_bytes());
+        assert_eq!(code, 93, "{piece}");
+        assert!(!w.root().join("made").exists(), "{piece}: a folder was made before the pieces were checked");
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "a piece that is a FIFO was waited on");
+    // A link to a file that holds exactly the content asked for is still not a piece: were it
+    // followed, the digest would agree.
+    assert_eq!(w.code(&["join", "fresh", "create-only", "0", &sha(b"good")], b"link\0"), 93);
+    assert_eq!(w.code(&["join", "fresh", "create-only", "0", &sha(b"not yours\n")], b"leaving\0"), 93);
+    // Pieces that are regular files and hold other bytes than the digest names.
+    assert_eq!(w.code(&["join", "out", "replace", "0", &sha(b"other")], b"good\0"), 93);
+    assert_eq!(w.code(&["join", "out", "replace", "0", &sha(b"goodgood")], b"good\0"), 93);
+    assert_eq!(w.code(&["join", "fresh", "create-only", "0", &sha(b"")], b"good\0"), 93);
+    assert_eq!(std::fs::read(w.root().join("out")).unwrap(), b"old");
+    assert!(!w.root().join("fresh").exists());
+    assert_eq!(std::fs::read(w.root().join("good")).unwrap(), b"good");
+    assert_eq!(std::fs::read(w.0.join("outside/secret")).unwrap(), b"not yours\n");
+    assert_eq!(staging_names(&w), Vec::<String>::new());
+    // The joined file's own path: a folder there, a FIFO there, a link on the way that leaves
+    // the work folder, a folder on the way that is not there.
+    symlink(w.0.join("outside"), w.root().join("out-link")).unwrap();
+    for (path, want) in [("dir", 82), ("pipe", 85), ("out-link/x", 80), ("no/such/x", 81), ("good/x", 83)] {
+        w.put("piece", b"good");
+        assert_eq!(w.code(&["join", path, "replace", "0", &sha(b"good")], b"piece\0"), want, "{path}");
+        assert!(w.root().join("piece").exists(), "{path}: a refused join removed its piece");
+    }
+    assert!(!w.0.join("outside/x").exists());
+}
+
+/// What the daemon's own check refuses is a malformed command here too (2), before any piece
+/// is opened: an append, a digest that is not 64 lower-case hex digits, no piece, a piece's
+/// path out of its scope, a path not ended by a NUL, and more pieces than a join takes.
+#[test]
+fn a_malformed_join_is_a_malformed_command() {
+    let w = Work::new("join-bad");
+    w.put("p", b"x");
+    let good = sha(b"x");
+    assert_eq!(w.code(&["join", "out", "append", "0", &good], b"p\0"), 2);
+    for bad in ["", "abc", &good[..63], &format!("{good}0"), &good.to_uppercase(), &format!("{}g", &good[..63])] {
+        assert_eq!(w.code(&["join", "out", "replace", "0", bad], b"p\0"), 2, "{bad:?}");
+    }
+    // "pp" is two bytes with no NUL after them: were its last byte taken for the NUL, it would name the piece p.
+    for stdin in [&b""[..], b"p", b"pp", b"\0", b"p\0\0", b"/p\0", b"../p\0", b"p\0a//b\0"] {
+        assert_eq!(w.code(&["join", "out", "replace", "0", &good], stdin), 2, "{stdin:?}");
+    }
+    assert_eq!(w.code(&["join", ".", "replace", "0", &good], b"p\0"), 2);
+    // 512 pieces are taken (each is the one file, so the content is its byte 512 times); 513
+    // are not, whatever they name.
+    let names = |n: usize| "p\0".repeat(n).into_bytes();
+    assert_eq!(w.code(&["join", "out", "replace", "0", &good], &names(513)), 2);
+    assert!(!w.root().join("out").exists() && w.root().join("p").exists());
+    let (e, _) = w.frames(&["join", "out", "replace", "0", &sha(&[b'x'; 512])], &names(512), 1);
+    assert_eq!(payloads(&e[0]), [('n', "512".into())]);
+}
+
+/// A join that checked a piece by its name and read it by its name later would copy whatever
+/// the name held by then. The helper pauses once every piece is open, and the test swaps one
+/// piece's name for a link to a file outside the work folder and another's for a file of other
+/// bytes. What is copied is what was opened: the joined file
+/// holds the pieces' bytes, and nothing of either swap. The names are removed as they are
+/// then (the link itself, never what it points to).
+#[test]
+fn a_piece_swapped_after_it_was_opened_changes_nothing_that_is_copied() {
+    let w = Work::new("join-swap-piece");
+    w.put("p0", b"one ");
+    w.put("p1", b"two ");
+    w.put("p2", b"three");
+    let all = b"one two three";
+    let marker = w.0.join("marker");
+    let pause = ("PLIMSOLL_HELPER_TEST_PAUSE", format!("pieces:{}", marker.display()));
+    let mut child = spawn(&w, &["join", "out", "create-only", "0", &sha(all)], b"p0\0p1\0p2\0", &[pause], false);
+    assert!(paused(&mut child, &marker), "the helper never paused with its pieces open");
+    std::fs::remove_file(w.root().join("p1")).unwrap();
+    symlink(w.0.join("outside/secret"), w.root().join("p1")).unwrap();
+    std::fs::remove_file(w.root().join("p2")).unwrap();
+    std::fs::write(w.root().join("p2"), b"the guest's").unwrap();
+    std::fs::remove_file(&marker).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(parse(&out.stdout, 1).0[0], [(b'n', b"13".to_vec())]);
+    assert_eq!(std::fs::read(w.root().join("out")).unwrap(), all);
+    assert_eq!(std::fs::read(w.0.join("outside/secret")).unwrap(), b"not yours\n");
+    for gone in ["p0", "p1", "p2"] {
+        assert!(std::fs::symlink_metadata(w.root().join(gone)).is_err(), "{gone} was left");
+    }
+}
+
+/// A piece whose bytes another process changes in place after it was opened (the same file, so
+/// no check of its name or its kind can see it), or grows past a write's size, is caught by
+/// what the join reads: the bytes do not have the digest asked for, or pass 4 MiB before the
+/// digest is taken (the test's digest is of the grown bytes, so only the size refuses them).
+/// Either way 93: nothing is published, the file is as it was and no staging name is left.
+#[test]
+fn pieces_changed_in_place_after_they_were_opened_are_refused() {
+    for grow in [false, true] {
+        let w = Work::new(if grow { "join-grown" } else { "join-rewritten" });
+        w.put("p0", b"one ");
+        w.put("p1", b"two");
+        w.put("out", b"old");
+        let grown = vec![b'g'; (4 << 20) + 1];
+        let want = if grow { sha(&[&b"one "[..], &grown].concat()) } else { sha(b"one two") };
+        let marker = w.0.join("marker");
+        let pause = ("PLIMSOLL_HELPER_TEST_PAUSE", format!("pieces:{}", marker.display()));
+        let mut child = spawn(&w, &["join", "out", "replace", "0", &want], b"p0\0p1\0", &[pause], false);
+        assert!(paused(&mut child, &marker), "the helper never paused with its pieces open");
+        let mut f = std::fs::OpenOptions::new().write(true).open(w.root().join("p1")).unwrap();
+        if grow {
+            f.write_all(&grown).unwrap();
+        } else {
+            f.write_all(b"TWO").unwrap();
+        }
+        drop(f);
+        std::fs::remove_file(&marker).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(93), "grow {grow}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.stdout, b"");
+        assert_eq!(std::fs::read(w.root().join("out")).unwrap(), b"old");
+        assert!(w.root().join("p0").exists() && w.root().join("p1").exists(), "a failed join removed a piece");
+        assert_eq!(staging_names(&w), Vec::<String>::new());
+    }
+}
+
+/// The joined file's name swapped before its permission bits are set and before it is
+/// published: a join that set the bits by name would set another file's. The bits are set on the staged file's descriptor, so a link left at
+/// the staging name has its target's bits and bytes untouched; and a publish that then moved
+/// another process's file is never reported as done (92, as a write's). Driven on the staging
+/// path that has a name from the start (a file system without O_TMPFILE, as gVisor's tmpfs),
+/// paused as soon as the name is made, and on both paths paused just before the rename.
+#[test]
+fn a_staging_name_swapped_during_a_join_changes_no_other_file_and_is_never_reported_done() {
+    for (point, no_tmpfile) in [("staging", true), ("staged", true), ("staged", false)] {
+        let w = Work::new(&format!("join-swap-out-{point}-{no_tmpfile}"));
+        w.put("p0", b"one ");
+        w.put("p1", b"two");
+        w.put("out", b"old");
+        w.put("victim", b"keep");
+        std::fs::set_permissions(w.root().join("out"), PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(w.root().join("victim"), PermissionsExt::from_mode(0o600)).unwrap();
+        let marker = w.0.join("marker");
+        let mut envs = vec![("PLIMSOLL_HELPER_TEST_PAUSE", format!("{point}:{}", marker.display()))];
+        if no_tmpfile {
+            envs.push(("PLIMSOLL_HELPER_TEST_NO_TMPFILE", "1".into()));
+        }
+        let mut child = spawn(&w, &["join", "out", "replace", "0", &sha(b"one two")], b"p0\0p1\0", &envs, false);
+        assert!(paused(&mut child, &marker), "{point} {no_tmpfile}: the helper never staged");
+        let name = String::from_utf8(std::fs::read(&marker).unwrap()).unwrap();
+        assert!(name.starts_with(".plimsoll-write-"), "{name:?}");
+        std::fs::remove_file(w.root().join(&name)).unwrap();
+        symlink("victim", w.root().join(&name)).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(92), "{point} {no_tmpfile}: {:?}", out.stdout);
+        assert_eq!(out.stdout, b"");
+        // 92 is no promise that the name is as it was: the rename moved the other process's
+        // link over it, and the file that was there is gone.
+        let left = std::fs::symlink_metadata(w.root().join("out")).unwrap();
+        assert!(left.file_type().is_symlink(), "{point} {no_tmpfile}: 92 with the name as it was");
+        assert_eq!(std::fs::read(w.root().join("victim")).unwrap(), b"keep", "{point} {no_tmpfile}");
+        assert_eq!(mode_of(&w.root().join("victim")), 0o600, "{point} {no_tmpfile}: the join set another file's bits");
+        assert!(
+            w.root().join("p0").exists() && w.root().join("p1").exists(),
+            "a join that was not done removed a piece"
+        );
+    }
+}
+
+/// A rename between two names of one file does nothing and succeeds (rename(2)), so a rename
+/// that succeeded has not always taken the staging name away. Another process links the staged
+/// file at the name itself just before the rename (the helper pauses there and states the
+/// staging name), on both staging paths, for a write and for a join: the call is done, the
+/// name holds the content, and no staging name is left beside it.
+#[test]
+fn the_staged_file_linked_at_the_name_before_the_rename_leaves_no_staging_name() {
+    for (join, no_tmpfile) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("join {join}, no_tmpfile {no_tmpfile}");
+        let w = Work::new(&format!("same-file-rename-{join}-{no_tmpfile}"));
+        w.put("p0", b"one ");
+        w.put("p1", b"two");
+        w.put("out", b"old");
+        let marker = w.0.join("marker");
+        let mut envs = vec![("PLIMSOLL_HELPER_TEST_PAUSE", format!("staged:{}", marker.display()))];
+        if no_tmpfile {
+            envs.push(("PLIMSOLL_HELPER_TEST_NO_TMPFILE", "1".into()));
+        }
+        let mut child = if join {
+            spawn(&w, &["join", "out", "replace", "0", &sha(b"one two")], b"p0\0p1\0", &envs, false)
+        } else {
+            spawn(&w, &["write", "out", "replace", "0"], b"one two", &envs, false)
+        };
+        assert!(paused(&mut child, &marker), "{case}: the helper never paused before its rename");
+        let name = note(&marker);
+        assert!(name.starts_with(".plimsoll-write-"), "{name:?}");
+        std::fs::remove_file(w.root().join("out")).unwrap();
+        std::fs::hard_link(w.root().join(&name), w.root().join("out")).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{case}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(parse(&out.stdout, 1).0[0], [(b'n', b"7".to_vec())]);
+        assert_eq!(std::fs::read(w.root().join("out")).unwrap(), b"one two", "{case}");
+        assert_eq!(staging_names(&w), Vec::<String>::new(), "{case}: the staging name was left");
+        let links = std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(w.root().join("out")).unwrap());
+        assert_eq!(links, 1, "{case}: the published file has another name");
+        if join {
+            assert!(!w.root().join("p0").exists() && !w.root().join("p1").exists(), "{case}: a piece was left");
+        }
+    }
+}
+
+/// What a join's answer does not prove (docs/session-files.md, "What a successful write
+/// proves"): the digest is of the bytes the helper copied, and the check after the publish is
+/// of which file the name holds, not of what that file holds. Another process that writes into
+/// the staged file through its staging name, in place, after the copy and before the rename
+/// (the helper pauses there), changes what is published, and the join still answers done with
+/// the count it copied. This test keeps that limit in sight on both staging paths: a join
+/// that came to refuse it would fail here, and the contract's words would then change.
+#[test]
+fn staged_bytes_changed_in_place_before_the_rename_are_published_and_the_join_answers_done() {
+    for no_tmpfile in [false, true] {
+        let w = Work::new(&format!("join-staged-in-place-{no_tmpfile}"));
+        w.put("p0", b"one ");
+        w.put("p1", b"two");
+        w.put("out", b"old");
+        let marker = w.0.join("marker");
+        let mut envs = vec![("PLIMSOLL_HELPER_TEST_PAUSE", format!("staged:{}", marker.display()))];
+        if no_tmpfile {
+            envs.push(("PLIMSOLL_HELPER_TEST_NO_TMPFILE", "1".into()));
+        }
+        let mut child = spawn(&w, &["join", "out", "replace", "0", &sha(b"one two")], b"p0\0p1\0", &envs, false);
+        assert!(paused(&mut child, &marker), "no_tmpfile {no_tmpfile}: the helper never paused before its rename");
+        let name = note(&marker);
+        let mut staged = std::fs::OpenOptions::new().write(true).open(w.root().join(&name)).unwrap();
+        staged.write_all(b"ONE").unwrap();
+        drop(staged);
+        std::fs::remove_file(&marker).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "no_tmpfile {no_tmpfile}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(parse(&out.stdout, 1).0[0], [(b'n', b"7".to_vec())]);
+        let published = std::fs::read(w.root().join("out")).unwrap();
+        assert_eq!(published, b"ONE two", "no_tmpfile {no_tmpfile}");
+        assert_ne!(sha(&published), sha(b"one two"), "the published bytes have the digest asked for after all");
+        assert_eq!(staging_names(&w), Vec::<String>::new(), "no_tmpfile {no_tmpfile}");
+    }
+}
+
+/// A name planted where the joined file goes. A create-only join refuses
+/// anything at the name, a link to nothing included, and refuses it again at the publish,
+/// atomically, when the name is made after its first look (the helper pauses once the staged
+/// file is filled): 84, the planted file untouched, on both staging paths. A replace puts the
+/// joined file in place of a link there, and the link's target is untouched. No name a
+/// process could know beforehand is ever made: the staging name is random, and one taken is
+/// passed over.
+#[test]
+fn a_name_planted_at_the_joined_file_is_refused_or_replaced_never_written_through() {
+    let w = Work::new("join-planted");
+    w.put("victim", b"keep");
+    w.put("p", b"new");
+    let good = sha(b"new");
+    symlink("victim", w.root().join("to-file")).unwrap();
+    symlink("nothing", w.root().join("to-nothing")).unwrap();
+    for at in ["to-file", "to-nothing", "victim"] {
+        assert_eq!(w.code(&["join", at, "create-only", "0", &good], b"p\0"), 84, "{at}");
+    }
+    assert!(!w.root().join("nothing").exists(), "a create-only join made a file through a link");
+    for no_tmpfile in [false, true] {
+        let marker = w.0.join("marker");
+        let mut envs = vec![("PLIMSOLL_HELPER_TEST_PAUSE", format!("filled:{}", marker.display()))];
+        if no_tmpfile {
+            envs.push(("PLIMSOLL_HELPER_TEST_NO_TMPFILE", "1".into()));
+        }
+        let mut child = spawn(&w, &["join", "late", "create-only", "0", &good], b"p\0", &envs, false);
+        assert!(paused(&mut child, &marker), "no_tmpfile {no_tmpfile}: the helper never paused before its publish");
+        std::fs::write(w.root().join("late"), b"planted").unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(84), "no_tmpfile {no_tmpfile}");
+        assert_eq!(std::fs::read(w.root().join("late")).unwrap(), b"planted");
+        std::fs::remove_file(w.root().join("late")).unwrap();
+        assert!(w.root().join("p").exists(), "a join that was refused removed its piece");
+        assert_eq!(staging_names(&w), Vec::<String>::new(), "no_tmpfile {no_tmpfile}");
+    }
+    // A replace: the link at the name is replaced by the joined file; its target stays.
+    let (e, _) = w.frames(&["join", "to-file", "replace", "0", &good], b"p\0", 1);
+    assert_eq!(payloads(&e[0]), [('n', "3".into())]);
+    assert!(std::fs::symlink_metadata(w.root().join("to-file")).unwrap().is_file());
+    assert_eq!(std::fs::read(w.root().join("to-file")).unwrap(), b"new");
+    assert_eq!(std::fs::read(w.root().join("victim")).unwrap(), b"keep");
+}
+
+/// Where an unnamed file cannot be linked, the join stages again under a name, and reads its
+/// pieces again from their start through the descriptors it already holds.
+#[test]
+fn a_join_whose_unnamed_file_cannot_be_linked_stages_again_and_reads_its_pieces_again() {
+    let w = Work::new("join-restage");
+    w.put("p0", b"one ");
+    w.put("p1", b"two");
+    w.put("f", b"old");
+    let hook = [("PLIMSOLL_HELPER_TEST_NO_LINK", "1")];
+    let (code, out) = w.run_env(&["join", "f", "replace", "0", &sha(b"one two")], b"p0\0p1\0", &hook);
+    assert_eq!(code, 0);
+    assert_eq!(parse(&out, 1).0[0], [(b'n', b"7".to_vec())]);
+    assert_eq!(std::fs::read(w.root().join("f")).unwrap(), b"one two");
+    assert_eq!(staging_names(&w), Vec::<String>::new());
+}
+
+/// A folder left at a piece's name after the join opened the piece stays (a join removes no
+/// folder), and the join is done all the same.
+#[test]
+fn a_folder_left_at_a_pieces_name_stays() {
+    let w = Work::new("join-folder-left");
+    w.put("p0", b"one");
+    let marker = w.0.join("marker");
+    let pause = ("PLIMSOLL_HELPER_TEST_PAUSE", format!("pieces:{}", marker.display()));
+    let mut child = spawn(&w, &["join", "out", "create-only", "0", &sha(b"one")], b"p0\0", &[pause], false);
+    assert!(paused(&mut child, &marker));
+    std::fs::remove_file(w.root().join("p0")).unwrap();
+    std::fs::create_dir(w.root().join("p0")).unwrap();
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(0));
+    assert_eq!(std::fs::read(w.root().join("out")).unwrap(), b"one");
+    assert!(w.root().join("p0").is_dir());
+}
+
+/// In the sandbox scope a join takes absolute paths, follows links before the last part as
+/// the kernel does, and still refuses a piece that is a link (to the very bytes asked for);
+/// names that are not UTF-8 travel in the stdin form.
+#[test]
+fn a_join_in_the_sandbox_scope_and_with_names_that_are_not_utf8() {
+    let w = Work::new("join-sandbox");
+    w.put("real/p0", b"one ");
+    w.put("real/p1", b"two");
+    symlink("real", w.root().join("via")).unwrap();
+    symlink("p0", w.root().join("real/lp")).unwrap();
+    let root = w.root();
+    let root = root.to_str().unwrap();
+    let stdin = format!("{root}/via/p0\0{root}/real/p1\0");
+    let args = ["join", &format!("{root}/via/out"), "create-only", "0", &sha(b"one two")];
+    let (e, _) = w.frames_in("sandbox", &args, stdin.as_bytes(), 1);
+    assert_eq!(payloads(&e[0]), [('n', "7".into())]);
+    assert_eq!(std::fs::read(w.root().join("real/out")).unwrap(), b"one two");
+    assert!(!w.root().join("real/p0").exists() && !w.root().join("real/p1").exists());
+    w.put("real/p0", b"one ");
+    let stdin = format!("{root}/real/lp\0");
+    assert_eq!(
+        w.run_in("sandbox", &["join", &format!("{root}/x"), "create-only", "0", &sha(b"one ")], stdin.as_bytes()).0,
+        93
+    );
+
+    let piece: &[u8] = b"d\xff\n/p\xfe\x01";
+    let target: &[u8] = b"d\xff\n/out\x80";
+    assert_eq!(stdin_form(&w, &[b"write", piece, b"create-only", b"1"], b"bytes").0, 0);
+    let mut names = piece.to_vec();
+    names.push(0);
+    let (code, out) = stdin_form(&w, &[b"join", target, b"create-only", b"0", sha(b"bytes").as_bytes()], &names);
+    assert_eq!(code, 0);
+    assert_eq!(parse(&out, 1).0[0], [(b'n', b"5".to_vec())]);
+    assert_eq!(std::fs::read(w.root().join(std::ffi::OsStr::from_bytes(target))).unwrap(), b"bytes");
 }

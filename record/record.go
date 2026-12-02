@@ -434,6 +434,16 @@ func filesRequest(e *encoder, f *plimsollv1.FilesRun) {
 		e.bytes("from_path", op.Rename.GetFromPath())
 		e.bytes("to_path", op.Rename.GetToPath())
 		e.bool("replace", op.Rename.GetReplace())
+	case *plimsollv1.FilesRun_Join:
+		e.str("op", "join")
+		e.bytes("path", op.Join.GetPath())
+		e.int("pieces", int64(len(op.Join.GetPieces())))
+		for _, p := range op.Join.GetPieces() {
+			e.bytes("piece", p)
+		}
+		e.int("write_mode", int64(op.Join.GetMode()))
+		e.bool("make_parents", op.Join.GetMakeParents())
+		e.bytes("sha256", op.Join.GetSha256())
 	default:
 		e.str("op", "")
 	}
@@ -628,6 +638,9 @@ func filesResult(e *encoder, f *plimsollv1.FilesResult) {
 		e.str("op", "remove")
 	case *plimsollv1.FilesResult_Rename:
 		e.str("op", "rename")
+	case *plimsollv1.FilesResult_Join:
+		e.str("op", "join")
+		e.uint("written", a.Join.GetWritten())
 	default:
 		e.str("op", "")
 	}
@@ -1163,6 +1176,8 @@ func filesRunOp(f *plimsollv1.FilesRun) string {
 		return "remove"
 	case *plimsollv1.FilesRun_Rename:
 		return "rename"
+	case *plimsollv1.FilesRun_Join:
+		return "join"
 	}
 	return ""
 }
@@ -1185,6 +1200,8 @@ func filesAnswerOp(f *plimsollv1.FilesResult) string {
 		return "remove"
 	case *plimsollv1.FilesResult_Rename:
 		return "rename"
+	case *plimsollv1.FilesResult_Join:
+		return "join"
 	}
 	return ""
 }

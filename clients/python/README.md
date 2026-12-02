@@ -307,12 +307,12 @@ CrewAI and this client at the same release, and `from crewai_plimsoll import Cli
 CodeExecutor, PlimsollCodeTool` gives the same classes
 ([its source (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/tree/main/clients/python/crewai-plimsoll)).
 
-The `crewai` extra installs CrewAI, which installs ChromaDB for its own memory and
-knowledge features. Every ChromaDB release up to 1.5.9, the latest on 2026-10-08, is
-affected by advisories against a running Chroma server's HTTP API, with no fixed release
-(GHSA-f4j7-r4q5-qw2c and three others). Installing the library starts no server, and
-this tool configures no CrewAI memory, knowledge or embedder, so nothing here runs
-ChromaDB; if your own crew enables those features, read those advisories first.
+The `crewai` extra installs CrewAI, which no longer installs ChromaDB, a vector
+database; CrewAI now has an extra of its own for it (`crewai[chromadb]`). Every ChromaDB
+release from 1.0.0 to 1.5.9, the latest on 2026-12-01, is affected by advisories against a
+running Chroma server's HTTP API, with no fixed release (GHSA-f4j7-r4q5-qw2c and three
+others). This tool uses no ChromaDB; if your own crew adds that extra, read those
+advisories first.
 
 ```sh
 pip install 'plimsoll-client[agno]'     # or 'plimsoll-client[crewai]'; 0.20.0 and later
@@ -349,10 +349,12 @@ parameter is `input_files` in both tools. The tool answers with JSON:
 - `ran: true`: the code ran; `exit_code`, `timed_out`, `stdout`, `stderr` and `truncated`
   are the guest's, with a non-zero exit as an ordinary result. `isolation` is the tier it
   ran behind and `record_sha256` the digest of the run record the client checked.
-- `ran: false`: plimsoll refused before anything ran, and `refused` says why (`request`
-  or `unsupported` for something the model can change; `isolation`, `environment`,
-  `capacity`, `permission` or `protocol` for the operator, which the tool also logs to the
-  `plimsoll_client` logger).
+- `ran: false`: none of the code ran. When plimsoll refused the call before handing it to a
+  sandbox, `refused` says why (`request` or `unsupported` for something the model can
+  change; `isolation`, `environment`, `capacity`, `permission` or `protocol` for the
+  operator, which the tool also logs to the `plimsoll_client` logger). With no `refused`,
+  `outcome` is `setup_failed`: the daemon took the run and the code's step never began, so
+  a sandbox may have started on the daemon's machine.
 - `ran: "unknown"`: an error after which the code may have run. The tool does not retry
   it, since a second run could repeat what the first did.
 
@@ -380,12 +382,17 @@ What the operator sets, and what the tools do not do:
   whatever the tool's `cache_function` says, so another tool of the same name could answer for
   this one with nothing run. The tool never writes to the cache, and constructing one makes every
   read of CrewAI's `CacheHandler` miss for its name
-  (one process-wide wrapper of `CacheHandler.read`, which changes nothing for other tools), so CrewAI
-  always calls it. A cache handler of your own that overrides `read` is not covered: turn caching
+  (one process-wide wrapper of `CacheHandler.read`, which changes nothing for other tools), so no
+  cached answer stands in for a run. A cache handler of your own that overrides `read` is not covered: turn caching
   off for such a crew (`cache=False`).
+- **CrewAI's tool sizes its answer for the model.** CrewAI 1.15.47 shows a model only the first 2,000 characters of a
+  tool answer longer than a quarter of its usable window, so the CrewAI tool keeps its whole answer under that quarter:
+  a long stream keeps its start and its end, and `stdout_cut` or `stderr_cut` says where the middle was left out
+  ([what the model sees (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/tree/main/clients/python/crewai-plimsoll#what-the-model-sees-of-a-long-output)).
+  The other tools keep the start of each stream, up to `max_output_chars`.
 - **JavaScript is an ES module.** A JavaScript call runs as an ES module: `import`, not `require`.
 - **CrewAI has no interpreter of its own any more.** Since April 2026 an agent's
-  `allow_code_execution` only warns and points to hosted sandboxes (checked in CrewAI 1.15.23);
+  `allow_code_execution` only warns and points to hosted sandboxes (checked in CrewAI 1.15.47);
   this tool is the self-hosted option.
 
 ### A grant: the tool's code calls one web API
@@ -758,11 +765,26 @@ same way. The ADK, OpenAI Agents, Deep Agents and PydanticAI adapters read whole
 `read_whole`, so each refuses a file past 64 MiB (PydanticAI's before it reads any of it, from the
 size it measures first).
 
-A write of up to 4 MiB (`MAX_WRITE_BYTES`) is one call that replaces the file whole: the file
-holds the new content, or after an error what it held before. A longer one replaces the file with
-its first 4 MiB and appends the rest a call at a time, so a failure partway leaves the first
-pieces and the call that failed is never repeated (it may have changed the file): write it again
-from the start. `glob` is matched by the helper, part by part (`*`, `?`, `[...]` within a part,
+A write of up to 4 MiB (`MAX_WRITE_BYTES`) is one call that replaces the file whole: plimsoll's
+helper in the sandbox writes the content into a file of its own and puts that file at the name in
+one step, so an error the daemon answered leaves the file holding what it held before. A longer one never writes through
+the file's name until the end: each 4 MiB piece is written as a new file under a name of
+plimsoll's, and one more file call, a `join`, has plimsoll's helper in the sandbox make the file
+of them: it opens each piece once, copies through what it opened, checks the copy against the
+SHA-256 of your content, and publishes the file whole (keeping a regular file's permission bits,
+and refusing one the guest may not write, as a replace does). No file method sends shell text.
+Code in the sandbox that swaps the file for a link meanwhile cannot get any part of the content
+written elsewhere, and pieces it removed, replaced or rewrote before the join are refused
+(`WorkspaceChangedError`) with the file as it was. What a write does not promise: the SHA-256 is
+of the bytes the helper copied, and the file is the guest's, so code in the sandbox can write into
+the helper's file while it is being put at the name, or into the file at any time after, and the
+write still returns. And a write that got no answer it can use (`TimeoutError`,
+`WorkspaceCallError`, a lost connection) may have left the new content, the old, or, when code in
+the sandbox swapped the helper's file while it was being put at the name, a file of that code's
+own; it is never repeated for you, so read the file or write it again from the start
+([what a write proves and what a failure leaves](https://github.com/plimsollmark/plimsoll/blob/main/docs/session-files.md#writes-how-they-publish-what-a-success-proves-what-a-failure-leaves)). A long write
+needs room in the work folder for the new content twice, beside the old file: the pieces and the
+joined file exist together until the join is done. `glob` is matched by the helper, part by part (`*`, `?`, `[...]` within a part,
 `**` as a whole part for any depth), and a leading dot is not special: `*` matches dot files.
 `grep` runs `grep -rnHE` in the sandbox as a program, so only matching lines come back.
 `persist` runs `tar` in the sandbox and reads the archive back by file calls (up to its `limit`,
@@ -773,10 +795,16 @@ tmpfs by default, 51 MiB of files persisted and 64 MiB did not): that is a `Work
 saying so. A persist or hydrate stopped by its cancel handle still removes its archive.
 
 Commands are project calls, and every step is one of the module's fixed scripts: the command and
-every argument travel as files under `.plimsoll-shell/` in the work directory, which the daemon
-writes before the step runs. Nothing an agent writes becomes a step. The shell's working directory
-and its exported variables persist between commands through two files there (`cwd`, `env`); files
-persist as in any session. What does not persist: a process a command leaves running (the
+every argument travel as files in the work directory beside the state folder `.plimsoll-shell`
+(names that begin `.plimsoll-shell.`), which the daemon writes before the step runs and the step
+removes. Nothing an agent writes becomes a step. The shell's working directory and its exported
+variables persist between commands through two files in the state folder (`cwd`, `env`), which
+the step writes only after going into the folder and checking that it is the guest's own folder,
+not a symbolic link: code in the sandbox that makes it a link gets the link removed and a fresh
+folder (the saved directory and exports lost), and one that puts anything else there gets the
+command refused with exit 125, so no call writes through it. The state folder and every name
+beside it that begins `.plimsoll-shell.` are plimsoll's: refused as paths, left out of listings,
+searches and `persist`. Files persist as in any session. What does not persist: a process a command leaves running (the
 session's sweep ends it with the call), and `exit` in a command ends the step before its state is
 saved. Output limits are the daemon's, reported by the truncation flags on the outcome. Paths are
 resolved against the work directory, not the shell's current directory; an absolute path inside
@@ -1191,7 +1219,9 @@ The framework tools have a suite each in `frameworks/<name>/`, run by
 `go test ./clients/python -run TestPythonFrameworks` in a virtual environment per
 framework, at the version `frameworks/<name>/requirements.txt` pins: `make py-frameworks`
 builds them under `tmp/py-frameworks/` (the first build downloads the frameworks;
-nothing calls a model or a paid service). The suites call each tool through its
+nothing calls a model or a paid service). The packages that accept a range of versions
+(`crewai-plimsoll`, `langchain-plimsoll`) have their suites run weekly at the newest release inside it too
+([how (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/releasing.md#the-client-packages)). The suites call each tool through its
 framework's own tool-call path (Agno's `FunctionCall`, CrewAI's `run` and `arun`, LangChain's
 `invoke` and `ainvoke` with a tool call), with no model and no agent loop, against the real
 daemon handler; `make clients-suite` runs them with every other client suite. A suite whose
@@ -1206,8 +1236,10 @@ project images (`TestAgentFrameworkDocker`); a scripted smolagents `CodeAgent` w
 share one session's Python interpreter, and a step that prints past the output limit
 (`TestSmolagentsDocker`); PydanticAI's own conformance suite for workspace backends, every skipped
 rule compared with the list of rules the package does not promise, and agents of the real PydanticAI
-with `FileSystem`, `Coder` and `plimsoll_shell` (`TestPydanticAIDocker`); and Google ADK's own
-tools, toolset and Runner over `PlimsollEnvironment` (`TestADKEnvironmentDocker`). CI runs that
+with `FileSystem`, `Coder` and `plimsoll_shell` (`TestPydanticAIDocker`); Google ADK's own
+tools, toolset and Runner over `PlimsollEnvironment` (`TestADKEnvironmentDocker`); and two calls
+in a row of the CrewAI code tool, the second finding none of the files (in the working directory,
+`/tmp` and `/dev/shm`) or the background process the first left behind (`TestCrewAIDocker`). CI runs that
 suite under runc and, in the gvisor
 workflow, under runsc. The cancellation cases hold the daemon's Describe
 or a Run until released, cancel the await, and count the Run requests that reach the

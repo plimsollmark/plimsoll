@@ -78,8 +78,9 @@ FILES_ERRORS: Dict[str, int] = {
     "FILES_ERROR_NOT_EMPTY": 11,
     "FILES_ERROR_SCAN_LIMIT": 12,
     "FILES_ERROR_OTHER": 13,
+    "FILES_ERROR_CHANGED": 14,
 }
-FILES_ERROR_NAMES: Tuple[str, ...] = ("none", "not_found", "is_dir", "not_dir", "exists", "symlink", "not_regular", "permission_denied", "too_large", "no_space", "read_only", "not_empty", "scan_limit", "other")
+FILES_ERROR_NAMES: Tuple[str, ...] = ("none", "not_found", "is_dir", "not_dir", "exists", "symlink", "not_regular", "permission_denied", "too_large", "no_space", "read_only", "not_empty", "scan_limit", "other", "changed")
 
 # plimsoll.v1.FilesEntryType, by number.
 FILES_ENTRY_TYPES: Dict[str, int] = {

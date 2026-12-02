@@ -112,10 +112,10 @@ func authenticatePrincipal(ctx context.Context, header string, verifier TokenVer
 // The interceptor remains the procedure-scope gate and fallback for handlers that
 // are embedded without this HTTP middleware. A refusal leaves the body unread and
 // unclosed: closing it would read it (Go's HTTP/1.x server drains a small unread body
-// on Close), and the server's unreadbody wrapper closes the connection instead. A scope
-// refusal of an authenticated caller is told to refusals (a SandboxService's
-// NoteRefusal), so the operator sees it (refusals.go); a refused credential is counted by
-// authFailureLog instead.
+// on Close), and the server's unreadbody wrapper closes the connection instead. Both
+// kinds of refusal are told to refusals (a SandboxService), so the operator sees them: a
+// scope refusal of an authenticated caller as NoteRefusal (refusals.go), a refused
+// credential as NoteRefusedCredential, which counts it (authFailureLog).
 func AuthenticateHTTP(verifier TokenVerifier, next http.Handler, refusals ...RefusalNoter) http.Handler {
 	errorWriter := connect.NewErrorWriter()
 	if verifier == nil {
@@ -138,11 +138,12 @@ func AuthenticateHTTP(verifier TokenVerifier, next http.Handler, refusals ...Ref
 			next.ServeHTTP(w, r)
 		})
 	}
-	failures := &authFailureLog{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := authenticatePrincipal(r.Context(), r.Header.Get("Authorization"), verifier)
 		if err != nil {
-			failures.note()
+			for _, n := range refusals {
+				n.NoteRefusedCredential()
+			}
 			_ = errorWriter.Write(w, r, err)
 			return
 		}
@@ -183,22 +184,69 @@ func loopbackHost(host string) bool {
 // authFailureLogEvery, so an operator sees guessing without the log becoming the
 // attacker's to fill. Nothing about the attempt is logged: not the token, not a
 // fingerprint of it.
+//
+// The first refusal after a quiet window is logged at once. The ones that follow it
+// within the window are counted, and the first of them arms the one timer that logs the
+// count when the window ends, so a burst that stops is counted in the log too. While the
+// timer is armed a refusal only adds to the count: one timer per window, however many
+// refusals. Its zero value is ready to use; close it when nothing more will be served.
 type authFailureLog struct {
 	mu     sync.Mutex
-	count  int
-	logged time.Time
+	log    *slog.Logger // of the refusal that armed the timer
+	count  int          // refusals not yet on a line
+	logged time.Time    // when the last line was written; read by its monotonic clock
+	timer  *time.Timer  // armed while count holds refusals of the window; nil otherwise
+	closed bool
 }
 
 const authFailureLogEvery = 30 * time.Second
 
-func (a *authFailureLog) note() {
+func (a *authFailureLog) note(log *slog.Logger) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.count++
-	if time.Since(a.logged) < authFailureLogEvery {
+	if a.timer != nil {
 		return
 	}
-	slog.Warn("refused requests with an unknown or malformed credential", "count", a.count, "window", authFailureLogEvery.String())
+	a.log = log
+	since := time.Since(a.logged)
+	switch {
+	case since >= authFailureLogEvery:
+		a.write()
+	case !a.closed:
+		a.timer = time.AfterFunc(authFailureLogEvery-since, a.windowEnded)
+	}
+}
+
+func (a *authFailureLog) windowEnded() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.timer == nil { // closed while this call waited for the lock
+		return
+	}
+	a.timer = nil
+	a.write()
+}
+
+// close writes the count still owed and stops the timer, so neither is left when the
+// service has shut down. A refusal noted after it arms no timer: its count goes on a line
+// only once the window has passed.
+func (a *authFailureLog) close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closed = true
+	if a.timer == nil {
+		return
+	}
+	a.timer.Stop()
+	a.timer = nil
+	a.write()
+}
+
+// write puts the count on a line. The line is written under the lock, so close returns
+// only once every line is out.
+func (a *authFailureLog) write() {
+	a.log.Warn("refused requests with an unknown or malformed credential", "count", a.count, "window", authFailureLogEvery.String())
 	a.count, a.logged = 0, time.Now()
 }
 

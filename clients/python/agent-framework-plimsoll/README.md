@@ -197,9 +197,10 @@ tool = plimsoll_code_tool(CodeExecutor(Client("https://plimsoll.internal:8746", 
 agent = Agent(client=chat_client, tools=[tool])
 ```
 
-The model gets back JSON saying whether the code ran (yes, no with the reason, or unknown), the output, the exit code,
+The model gets back JSON saying whether the code ran (`ran`: `true`, `false` or `"unknown"`), the output, the exit code,
 whether anything was cut short or timed out, the isolation tier the code ran behind, and the SHA-256 of the run's
-record. The tool never raises: a refusal is information for the model, and Agent Framework ends a request after three
+record. A `false` carries the reason in `refused` when plimsoll refused the call before handing it to a sandbox; with no
+`refused` field, `outcome` is `setup_failed`: the daemon took the run and the code's step never began. The tool never raises: a refusal is information for the model, and Agent Framework ends a request after three
 tool errors in a row. `CodeExecutor` requires the `kernel` tier by default. The tool's default language is Python,
 which on docker needs a project image with `python3` in it (`SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`):
 on the default image every Python call comes back refused.

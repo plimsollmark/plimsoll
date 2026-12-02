@@ -1,11 +1,14 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -184,5 +187,93 @@ func assertSDKRequestSeen(t *testing.T, u *sdkUpstream, token string) {
 	}
 	if ua := h.Get("User-Agent"); strings.HasPrefix(ua, "OpenAI/") {
 		t.Errorf("the client's User-Agent reached the API: %q", ua)
+	}
+}
+
+// pythonSlowReader asks for the stand-in's large answer argv[1] times through the
+// profile's base URL with urllib, which sends "Connection: close", so the broker closes
+// right after each answer, and reads each answer argv[3] bytes at a time with a pause of
+// argv[4] seconds after every piece. argv[2] is the answer's size (the broker sends it
+// chunked, so http.client raises IncompleteRead on an answer cut short). It prints one
+// line per round that came back short or failed, then the count of whole ones.
+const pythonSlowReader = `import os, sys, time, urllib.request
+base = os.environ["BIG_BASE_URL"]
+rounds, want, size, pause = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
+whole = 0
+for i in range(rounds):
+    got = 0
+    try:
+        with urllib.request.urlopen(base + "/big", timeout=30) as resp:
+            while True:
+                piece = resp.read(size)
+                if not piece:
+                    break
+                got += len(piece)
+                time.sleep(pause)
+    except Exception as e:
+        print("ROUND", i, "failed after", got, "of", want, type(e).__name__, e)
+        continue
+    if got == want:
+        whole += 1
+    else:
+        print("ROUND", i, "short", got, "of", want)
+print("WHOLE", whole, "OF", rounds)
+`
+
+// The slow-reader test's shape: the broker's largest answer, slowReaderRounds times, read
+// slowReaderPiece bytes at a time with slowReaderPause after each piece. Against the
+// forwarder that destroyed both sockets on either one's close, measured under runc on
+// 2026-11-28 with 150 rounds each, this pause lost a tail most often (12 of 150; 5 with
+// no pause, 2 with 0.5 ms, none with 3 ms or with 16 or 32 KiB pieces), and three more
+// runs lost 8, 9 and 8 tails, so that forwarder fails the test under runc. Under gVisor it
+// lost none in three runs: there the test holds the fix, it does not catch the fault.
+const (
+	slowReaderRounds = 150
+	slowReaderBytes  = maxHostResponseBytes
+	slowReaderPiece  = 65536
+	slowReaderPause  = 200 * time.Microsecond
+)
+
+// TestDockerForwarderPassesTheWholeAnswerToASlowReader: a granted run's loopback
+// forwarder hands a slow reader every byte of each answer, though the broker closes its
+// side at once after writing it. The forwarder this test was written for threw away
+// what it still held for the reader when the broker's side closed, and the reader saw a
+// clean end of stream with the tail missing.
+func TestDockerForwarderPassesTheWholeAnswerToASlowReader(t *testing.T) {
+	t.Parallel()
+	d := testDocker()
+	d.ProjectImage = pythonProjectImage
+	requireProjectImage(t, d)
+	shippedSeccomp(t, d)
+	big := bytes.Repeat([]byte("x"), slowReaderBytes)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
+		_, _ = w.Write(big)
+	}))
+	t.Cleanup(upstream.Close)
+	grant := &HostAPIGrant{
+		BaseURL:  upstream.URL,
+		Allow:    []HostRoute{{Method: "GET", Path: "/big"}},
+		Minter:   StaticToken("minted-for-this-run"),
+		SDKEnv:   map[string]string{"BIG_BASE_URL": "{origin}"},
+		MaxCalls: slowReaderRounds + 10,
+	}
+	res, err := d.RunProject(context.Background(), ProjectRequest{
+		Files:   []File{{Path: "main.py", Content: pythonSlowReader}},
+		Steps:   []string{fmt.Sprintf("python3 main.py %d %d %d %g", slowReaderRounds, slowReaderBytes, slowReaderPiece, slowReaderPause.Seconds())},
+		Grant:   grant,
+		Timeout: 5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("RunProject: %v", err)
+	}
+	if res.Outcome != ProjectOutcomeCompleted || len(res.Steps) != 1 || res.Steps[0].ExitCode != 0 {
+		t.Fatalf("outcome %v (%s): %+v", res.Outcome, res.Detail, res.Steps)
+	}
+	out := res.Steps[0].Stdout
+	t.Logf("runtime %q: %s", d.Runtime, strings.TrimSpace(out[max(0, strings.LastIndex(out, "WHOLE")):]))
+	if want := fmt.Sprintf("WHOLE %d OF %d", slowReaderRounds, slowReaderRounds); !strings.Contains(out, want) {
+		t.Fatalf("the slow reader did not get every answer whole (runtime %q):\n%s", d.Runtime, out)
 	}
 }

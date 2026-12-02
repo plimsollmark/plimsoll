@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command envd is a stand-in for E2B's envd, the agent inside an E2B sandbox, for the
 // e2b provider's session tests: run as root inside a local container, it really
 // starts processes, so the session conformance suite can run against the provider

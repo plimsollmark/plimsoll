@@ -494,7 +494,11 @@ func TestShipScanRefusesPastTheWaitBound(t *testing.T) {
 	if took := time.Since(started); took > time.Second {
 		t.Fatalf("the refusal took %v: the call waited", took)
 	}
-	// Another caller still gets its turn.
+	// Another caller still gets its turn, where the gate has a slot the first caller does not hold (a machine with
+	// fewer than 4 processors has one slot in all, and a call waits for it).
+	if cap(scans.all) == scans.perCaller {
+		return
+	}
 	if _, err := snippet(svc, authenticatedContext("agent-other"), "console.log(1)"); err != nil {
 		t.Fatalf("another caller: %v", err)
 	}

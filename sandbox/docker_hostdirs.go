@@ -11,15 +11,14 @@ import (
 	"time"
 )
 
-// dockerHostDirPrefixes name the host directories the docker provider makes: those
+// The host directories the docker provider makes are those
 // that hold a Unix socket mounted into a container (a run's broker, brokerForRun; a
 // session's, startDockerSessionBroker; the smoke test's, startSmokeSocket), each
 // removed when its owner closes it, and the process's private directory
 // (dockerProcessFiles: the docker client config and the resolv.conf every container
 // mounts), which nothing removes at exit. Every one holds a socket its
 // owner listens on while it lives, so one whose sockets all refuse a connection was
-// left by a process that died.
-var dockerHostDirPrefixes = []string{"crsbx-broker", "crsbx-session-broker", "crsbx-smoke-sock", "plimsoll-docker-config-"}
+// left by a process that died. Each is a kind of hostSocketDirs (docker_hostsock.go).
 
 // hostDirMinAge is how old a directory must be before it is judged: its owner
 // listens on its socket within moments of making it.
@@ -37,9 +36,13 @@ func reapDeadHostDirs(root string, now time.Time) int {
 	if err != nil {
 		return 0
 	}
+	prefixes := make([]string, 0, len(hostSocketDirs))
+	for _, k := range hostSocketDirs {
+		prefixes = append(prefixes, k.prefix)
+	}
 	reaped := 0
 	for _, e := range entries {
-		if !e.IsDir() || !hasAnyPrefix(e.Name(), dockerHostDirPrefixes) {
+		if !e.IsDir() || !hasAnyPrefix(e.Name(), prefixes) {
 			continue
 		}
 		dir := filepath.Join(root, e.Name())

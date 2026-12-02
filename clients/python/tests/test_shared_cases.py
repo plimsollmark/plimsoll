@@ -48,6 +48,8 @@ def _operation(c: Dict[str, Any]) -> fs.FilesOperation:
         return fs.FilesRemove(x(c["path"]), dir=c["dir"])
     if op == "rename":
         return fs.FilesRename(x(c["from"]), x(c["to"]), replace=c["replace"])
+    if op == "join":
+        return fs.FilesJoin(x(c["path"]), [x(p) for p in c["pieces"]], x(c["sha256"]), mode=c["mode"], make_parents=c["make_parents"])
     raise AssertionError(f"a case names the operation {op!r}")
 
 
@@ -182,7 +184,13 @@ class SharedFileCallCases(unittest.TestCase):
         self.assertEqual(s.run_files(fs.FilesStat(os.fsdecode(raw))).error, "none")
         nfd = "cafe\u0301-" + os.fsdecode(b"\xff\n")  # the same text in NFD: another name
         self.assertEqual(s.run_files(fs.FilesStat(nfd)).error, "not_found")
-        for bad in (fs.FilesRead(raw, max_bytes=-1), fs.FilesWrite(raw, "text"), fs.FilesStat(raw, scope="disk"), fs.FilesReadMany(raw), "stat"):
+        digest = bytes(32)
+        for bad in (fs.FilesRead(raw, max_bytes=-1), fs.FilesWrite(raw, "text"), fs.FilesStat(raw, scope="disk"), fs.FilesReadMany(raw), "stat",
+                    # A join: an append, no piece, one piece too many, pieces that are one path, a digest that
+                    # is not 32 bytes or not bytes.
+                    fs.FilesJoin(raw, [b"p"], digest, mode="append"), fs.FilesJoin(raw, [], digest),
+                    fs.FilesJoin(raw, [b"p"] * (fs.MAX_JOIN_PIECES + 1), digest), fs.FilesJoin(raw, b"p", digest),
+                    fs.FilesJoin(raw, [b"p"], digest[:31]), fs.FilesJoin(raw, [b"p"], digest.hex()), fs.FilesJoin(raw, [3], digest)):
             with self.subTest(bad=bad), self.assertRaises(InvalidRequestError) as cm:
                 s.run_files(bad)  # type: ignore[arg-type]
             self.assertEqual(cm.exception.not_dispatched, "request")

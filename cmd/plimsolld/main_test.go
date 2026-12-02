@@ -373,3 +373,35 @@ func TestValidateLimiterConfig(t *testing.T) {
 		}
 	}
 }
+
+// The refused credentials of a burst that a shutdown cuts short are counted in the log
+// before the daemon exits: main closes the count, the timer never gets to.
+func TestDaemonCountsRefusedCredentialsAtShutdown(t *testing.T) {
+	d := startDaemon(t, []string{"PLIMSOLL_ADDR=127.0.0.1:0", "PLIMSOLL_METRICS_ADDR=off", "PLIMSOLL_TOKEN=" + strings.Repeat("t", 32)}, 30*time.Second)
+	client := plimsollv1connect.NewSandboxServiceClient(&http.Client{Timeout: 10 * time.Second}, "http://"+d.addr)
+	const n = 5
+	for range n {
+		req := snippetRequest("1")
+		req.Header().Set("Authorization", "Bearer guessed-secret")
+		if _, err := client.Run(context.Background(), req); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("a wrong token: %v", err)
+		}
+	}
+	d.stop(t, 30*time.Second)
+	total := 0
+	for _, raw := range strings.Split(d.logText(), "\n") {
+		var rec struct {
+			Msg   string `json:"msg"`
+			Count int    `json:"count"`
+		}
+		if json.Unmarshal([]byte(raw), &rec) == nil && strings.HasPrefix(rec.Msg, "refused requests") {
+			total += rec.Count
+		}
+	}
+	if total != n {
+		t.Errorf("%d refused credentials in the log, want %d:\n%s", total, n, d.logText())
+	}
+	if strings.Contains(d.logText(), "guessed") {
+		t.Errorf("the log holds the token:\n%s", d.logText())
+	}
+}

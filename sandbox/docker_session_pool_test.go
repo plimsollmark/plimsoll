@@ -181,7 +181,7 @@ func TestDockerSessionPoolConformance(t *testing.T) {
 	// One case at a time (no Parallel): side by side, the cases would empty the pool of
 	// two faster than it refills, and fresh sessions would stand in for pooled ones. The
 	// lifetime case waits 8 s, not 20: a pooled session opens at once.
-	sessiontest.Run(t, d, sessiontest.Config{Lifetime: 5 * time.Minute, ShortLifetime: 8 * time.Second, Languages: langs, Teardown: sandbox.DockerRemoveBudget})
+	sessiontest.Run(t, d, sessiontest.Config{Lifetime: 5 * time.Minute, ShortLifetime: 8 * time.Second, Languages: langs, Teardown: sandbox.DockerRemoveBudget, ProjectCallEndsInterpreters: true})
 }
 
 // Sessions that hint Python move the pool: after five of them, one of its two members

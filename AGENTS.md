@@ -211,7 +211,10 @@ are pinned by go.mod `tool` directives.
 (`DOCKER_SUITE_PARTS`, one job per part, from `docker-suite.yml`) under runc, and the same
 parts under runsc in a separate workflow. No CI run exercises E2B,
 Docker Cloud, OpenShell or WSL containers: **never add an E2B key or a Docker token to repository
-secrets.** Third-party actions are pinned by commit SHA.
+secrets.** Third-party actions are pinned by commit SHA. One more workflow runs weekly:
+`newest-frameworks.yml` runs the CrewAI and LangChain suites on each framework's newest release inside
+the range its package accepts ([docs/releasing.md](docs/releasing.md)); it installs unread packages, so
+it holds nothing that can write, and `internal/maketest` checks that.
 
 **Module identity.** `github.com/plimsollmark/plimsoll` resolves from `proxy.golang.org`
 and is verified by `sum.golang.org`. Public releases start at v0.2.0 (v0.1.0 to v0.1.7 are

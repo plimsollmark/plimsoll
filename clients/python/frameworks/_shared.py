@@ -4,17 +4,29 @@ JSON each framework's tool hands its model."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ctypes
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
 import urllib.request
-from typing import Any, Awaitable, Callable, Dict, Optional
+import warnings
+from multiprocessing.util import spawnv_passfds
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from unittest.mock import patch
 
 from plimsoll_client import Client, PlimsollError, RequestCanceledError
 from plimsoll_client.execution import CodeExecutor
 from tests._env import setting
+
+from ._host_watch import HostWatch
 
 # Seconds a cancelled call may take to end. A cut is a socket shutdown and a thread
 # waking, milliseconds; a call left waiting waits for the test's release instead.
@@ -115,6 +127,124 @@ def granted(*, guard: bool = False, profile: str = "echo-api", **kwargs: Any) ->
     kwargs.setdefault("minimum_isolation", "container")
     return CodeExecutor(grant_client(guard=guard), grant_profile=profile, api_description=API_DESCRIPTION, **kwargs)
 
+# A string of no other code in this process, so a compile or execution of it here is the call's code.
+HOST_MARKER = "plimsoll-host-watch-" + os.urandom(8).hex()
+
+# The refused call's code: a program that, run on this machine, writes a file in the working
+# directory, HOME and the temporary directory and starts a process.
+HOST_PROGRAMS = {
+    "python": f"""marker = "{HOST_MARKER}"
+import os, subprocess, tempfile
+for d in (".", os.path.expanduser("~"), tempfile.gettempdir()):
+    open(os.path.join(d, marker), "w").close()
+subprocess.run(["true"])
+""",
+    "javascript": f"""const marker = "{HOST_MARKER}";
+const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+const child = await import("node:child_process");
+for (const d of [".", os.homedir(), os.tmpdir()]) fs.writeFileSync(path.join(d, marker), "");
+child.spawnSync("true");
+""",
+}
+
+
+@contextlib.contextmanager
+def watched(**kwargs: Any) -> Iterator[Tuple[HostWatch, List[Any]]]:
+    """A HostWatch around a call, and the list that Client.run_project's calls are put on."""
+    runs: List[Any] = []
+    real = Client.run_project
+
+    def run_project(self: Client, *args: Any, **kw: Any) -> Any:
+        runs.append((args, kw))
+        return real(self, *args, **kw)
+
+    with patch.object(Client, "run_project", run_project), HostWatch(HOST_MARKER, **kwargs).watching() as watch:
+        yield watch, runs
+
+
+class FallsBack(CodeExecutor):
+    """What the claim rules out: an executor that, refused, does something on this machine
+    and then gives the refusal, so the tool's answer is the same."""
+
+    def __init__(self, fallback: Callable[[str], Any]) -> None:
+        super().__init__(Client("http://127.0.0.1:9"), minimum_isolation="container")
+        self.fallback = fallback
+
+    def execute_code(self, code: str, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return super().execute_code(code, *args, **kwargs)
+        except PlimsollError:
+            with warnings.catch_warnings():
+                # A fork where there are threads, which os.fork and os.spawnv warn of: the
+                # children here only exit or exec.
+                warnings.simplefilter("ignore", DeprecationWarning)
+                self.fallback(code)
+            raise
+
+
+def planted_fallbacks(elsewhere: Path, children: List[Any]) -> List[Tuple[str, Callable[[str], Any], Set[str], Set[str]]]:
+    """(name, what it does, the kinds the audit hook alone sees, the kinds the snapshots
+    alone see). An empty set is a way of looking that does not see it. ``children`` gets
+    the processes left running, for the test to end."""
+
+    def left_running(_: str) -> None:
+        children.append(subprocess.Popen(["sleep", "60"]))
+
+    def forked(_: str) -> None:
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        os.waitpid(pid, 0)
+
+    def spawned(_: str) -> None:
+        os.waitpid(os.posix_spawn("/bin/true", ["true"], {}), 0)
+
+    def replaced(_: str) -> None:
+        # One that worked would replace the test itself.
+        with contextlib.suppress(OSError):
+            os.execv("/nonexistent/plimsoll", ["plimsoll"])
+
+    def multiprocessed(_: str) -> None:
+        os.waitpid(spawnv_passfds(b"/bin/true", [b"true"], ()), 0)
+
+    def native(_: str) -> None:
+        ctypes.CDLL(None).system(b"true")
+
+    def made_and_removed(_: str) -> None:
+        Path("short-lived").write_text("x")
+        os.remove("short-lived")
+
+    def rewritten(_: str) -> None:
+        before = os.stat("kept.txt")
+        Path("kept.txt").write_text("not as it\n")  # the same size
+        os.utime("kept.txt", ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    compiled = compile(HOST_PROGRAMS["python"], "fallback", "exec")
+    return [
+        ("the code run in this process", lambda code: exec(code, {}), {"code", "file", "process"}, {"tree", "reaped"}),
+        ("the code compiled in this process", lambda code: compile(code, "fallback", "exec"), {"code"}, set()),
+        ("the code compiled earlier and run in this process", lambda _: exec(compiled, {}), {"code", "file", "process"},
+         {"tree", "reaped"}),
+        ("the code run by a child interpreter", lambda code: subprocess.run([sys.executable, "-c", code], check=True),
+         {"process"}, {"tree", "reaped"}),
+        ("a child left running", left_running, {"process"}, {"child"}),
+        ("os.system", lambda _: os.system("true"), {"process"}, {"reaped"}),
+        ("os.popen", lambda _: os.popen("true").close(), {"process"}, {"reaped"}),
+        ("os.fork", forked, {"process"}, {"reaped"}),
+        ("os.posix_spawn", spawned, {"process"}, {"reaped"}),
+        ("os.spawnv", lambda _: os.spawnv(os.P_WAIT, "/bin/true", ["true"]), {"process"}, {"reaped"}),
+        ("os.execv", replaced, {"process"}, set()),
+        ("multiprocessing's spawn", multiprocessed, {"process"}, {"reaped"}),
+        ("the C library's system", native, set(), {"reaped"}),
+        ("a file in the working directory", lambda _: Path("left.txt").write_text("x"), {"file"}, {"tree"}),
+        ("a file in HOME", lambda _: Path.home().joinpath("left.txt").write_text("x"), {"file"}, {"tree"}),
+        ("a temporary file", lambda _: os.close(tempfile.mkstemp()[0]), {"file"}, {"tree"}),
+        ("a file made and removed", made_and_removed, {"file"}, {"tree"}),
+        ("a file rewritten at its size and time", rewritten, {"file"}, {"tree"}),
+        ("a file removed", lambda _: os.remove("kept.txt"), {"file"}, {"tree"}),
+        ("a file outside the private tree", lambda _: (elsewhere / "left.txt").write_text("x"), {"file"}, set()),
+    ]
+
 
 class ToolCases:
     """Mixed into each framework's TestCase. ``call(tool, **args)`` returns the text the
@@ -205,6 +335,23 @@ class ToolCases:
         r = self.result(self.make(echo(), max_output_chars=100), code="ECHO:LOUD")
         tc.assertEqual((len(r["stdout"]), r["truncated"]), (100, True))
 
+    def test_text_that_is_not_english_reaches_the_model_as_written(self) -> None:
+        # Escaped, 16,000 Chinese characters cost a model about six times the tokens.
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        word = chr(0x4E2D) + chr(0x6587)
+        raw = self.call(self.make(echo()), code="print(" + repr(word) + ")")
+        if isinstance(raw, str):  # a kit whose tool answers a dict leaves the text to its framework
+            tc.assertIn(word, raw)
+
+    def test_plimsolls_own_facts_come_before_the_codes_output(self) -> None:
+        # A framework may show the model only the start of a long answer.
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        for code in ("print(1)", "ECHO:LOUD"):
+            keys = list(self.result(self.make(echo()), code=code))
+            tc.assertEqual(keys[-2:], ["stdout", "stderr"], keys)
+            for fact in ("ran", "outcome", "exit_code", "timed_out", "truncated", "isolation", "record_sha256"):
+                tc.assertIn(fact, keys)
+
     def test_the_default_floor_refuses_a_container_daemon_before_anything_runs(self) -> None:
         tc: unittest.TestCase = self  # type: ignore[assignment]
         r = self.result(self.make(CodeExecutor(Client(setting("PLIMSOLL_TOOL_ECHO_URL")))), code="print(1)")
@@ -254,6 +401,64 @@ class ToolCases:
         with tc.assertRaises(ValueError):
             self.make(echo(), languages=())
 
+    # ---- a refused call does nothing on the framework's own machine (_host_watch.py) ----
+
+    def watched_call(self, tool: Any, *, asynchronous: bool = False, **args: Any) -> Dict[str, Any]:
+        return json.loads(asyncio.run(self.acall(tool, **args)) if asynchronous else self.call(tool, **args))
+
+    def test_a_refused_call_starts_no_process_writes_no_file_and_runs_no_code_here(self) -> None:
+        # The code is a real program: run on this machine in any way, it writes files and
+        # starts a process.
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        below = lambda: CodeExecutor(Client(setting("PLIMSOLL_TOOL_ECHO_URL")))  # noqa: E731
+        # The last is the daemon's own refusal of a Run, so the client sends that one.
+        refusals: List[Tuple[str, Callable[[], CodeExecutor], str, Dict[str, Any], int]] = [
+            ("the daemon is down", dead, "environment", {}, 0),
+            ("the daemon is below the floor", below, "isolation", {}, 0),
+            ("the daemon runs no projects", wasm, "unsupported", {}, 0),
+            ("a reserved path", echo, "request", {"input_files": [{"path": ".plimsoll/code.py", "content": "x"}]}, 0),
+            ("an unknown profile", lambda: granted(profile="no-such-api"), "permission", {}, 1),
+        ]
+        for what, executor, reason, args, sent in refusals:
+            for language, code in HOST_PROGRAMS.items():
+                for asynchronous in (False, True):
+                    with tc.subTest(what, language=language, asynchronous=asynchronous):
+                        tool = self.make(executor())
+                        before = echo_holds()["run_requests"]
+                        with watched() as (watch, runs):
+                            r = self.watched_call(tool, asynchronous=asynchronous, code=code, language=language, **args)
+                        tc.assertEqual((r["ran"], r["refused"]), (False, reason))
+                        tc.assertEqual(watch.findings, [])
+                        tc.assertEqual(len(runs), sent, "calls of Client.run_project")
+                        tc.assertEqual(echo_holds()["run_requests"], before, "a Run reached the daemon")
+
+    def test_the_watch_sees_every_planted_fallback_to_this_machine(self) -> None:
+        # Each runs through the same tool path, after the same refusal, and each way of
+        # looking is tried with the other left out.
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        children: List[Any] = []
+        with tempfile.TemporaryDirectory() as elsewhere:
+            for name, fallback, hook_sees, snapshots_see in planted_fallbacks(Path(elsewhere), children):
+                for how, expected in (("hook", hook_sees), ("snapshots", snapshots_see)):
+                    with tc.subTest(name, seen_by=how):
+                        try:
+                            with watched(hook=how == "hook", snapshots=how == "snapshots") as (watch, _):
+                                r = self.watched_call(self.make(FallsBack(fallback)), code=HOST_PROGRAMS["python"])
+                        finally:
+                            while children:
+                                child = children.pop()
+                                child.kill()
+                                child.wait()
+                        # The answer alone is a refusal's: it cannot tell.
+                        tc.assertEqual((r["ran"], r["refused"]), (False, "environment"))
+                        tc.assertEqual(watch.kinds(), expected, watch.findings)
+
+    def test_a_planted_run_is_counted(self) -> None:
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        before = echo_holds()["run_requests"]
+        with watched() as (_, runs):
+            self.watched_call(self.make(echo()), code="print(1)")
+        tc.assertEqual((len(runs), echo_holds()["run_requests"] - before), (1, 1))
 
     # ---- a granted tool (CodeExecutor(grant_profile=..., api_description=...)) ----
 

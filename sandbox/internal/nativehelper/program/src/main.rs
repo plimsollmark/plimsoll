@@ -5,9 +5,9 @@
 //!   self-check    the child the runner starts to prove a process of its user cannot open
 //!                 the runner's descriptors or memory; not for any other use
 //!   files         the file commands (src/files.rs, docs/session-files.md): one generic
-//!                 interface to a sandbox's work folder (stat, read, write, list, delete, mkdir,
-//!                 rmdir, readmany), framed exactly, paged, each path part opened with
-//!                 O_NOFOLLOW, as the guest's own user and with nothing of the runner
+//!                 interface to a sandbox's files (stat, read, write, join, list, readmany,
+//!                 mkdir, remove, rename), framed exactly, paged, each path resolved by the
+//!                 scope's rule, as the guest's own user and with nothing of the runner
 //!   identity      prints `inputs ` and the SHA-256 of this build's inputs (build.sh sets it
 //!                 at compile time from the lines of the pin that name them), which a startup
 //!                 check that cannot read the file's bytes compares with the pinned build's

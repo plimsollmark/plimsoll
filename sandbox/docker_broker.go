@@ -6,10 +6,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"golang.org/x/net/netutil"
+
+	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
 // containerSocketPath is where the broker socket is mounted inside the container.
@@ -52,14 +53,15 @@ func (d *DockerSandbox) hostAPIListenAddr() string {
 // the runner itself. It prints nothing on success. The child starts once the listener is
 // up; if listening fails the wrapper writes hostForwarderFailedMarker to stderr and
 // exits hostForwarderFailedExit without starting it, so no guest code runs. A guest that
-// kills the forwarder ends its own run.
+// kills the forwarder ends its own run. Each connection is passed on by sessionkit.PairJS,
+// which hands a side's end of stream to the other side instead of cutting it.
 const hostForwarderWrapperJS = `const net=require("node:net"),cp=require("node:child_process"),os=require("node:os");
 const a=process.argv.slice(1),listen=a[0],sock=a[1],s1=a.indexOf("--",2),s2=a.indexOf("--",s1+1);
 const entries=a.slice(s1+1,s2),child=a.slice(s2+1),at=listen.lastIndexOf(":");
 let env=process.env;if(entries.length){env={PATH:process.env.PATH,HOME:process.env.HOME,HOSTNAME:process.env.HOSTNAME};
 for(const e of entries){const i=e.indexOf("=");env[e.slice(0,i)]=e.slice(i+1)}}
-const srv=net.createServer(g=>{const u=net.connect(sock);const end=()=>{g.destroy();u.destroy()};
-g.on("error",end);u.on("error",end);g.on("close",end);u.on("close",end);g.pipe(u);u.pipe(g)});
+` + sessionkit.PairJS + `
+const srv=guestServer(g=>pair(g,net.connect(sock)));
 srv.on("error",e=>{process.stderr.write("` + hostForwarderFailedMarker + ` "+listen+": "+(e&&e.code||e)+"\n");process.exit(` + "126" + `)});
 srv.listen(+listen.slice(at+1),listen.slice(0,at),()=>{
 const c=cp.spawn(child[0],child.slice(1),{stdio:"inherit",env});
@@ -110,14 +112,13 @@ type unixBroker struct {
 	srv      *http.Server
 }
 
-// startUnixBroker serves current's core (nil answers 503) on host-api.sock in a new
-// private directory named with prefix, which reapDeadHostDirs knows.
-func startUnixBroker(prefix string, current func() *brokerSession) (*unixBroker, error) {
-	dir, err := os.MkdirTemp("", prefix)
+// startUnixBroker serves current's core (nil answers 503) on the socket of a new private
+// directory of kind k (makeHostSocketDir), which reapDeadHostDirs knows.
+func startUnixBroker(k hostSocketDir, current func() *brokerSession) (*unixBroker, error) {
+	dir, sock, err := makeHostSocketDir(k)
 	if err != nil {
 		return nil, err
 	}
-	sock := filepath.Join(dir, "host-api.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -188,7 +189,7 @@ func startDockerBrokerWithCore(core *brokerSession) (*dockerBroker, error) {
 	if core == nil {
 		return nil, errors.New("docker broker: core is nil")
 	}
-	u, err := startUnixBroker("crsbx-broker", func() *brokerSession { return core })
+	u, err := startUnixBroker(runBrokerDir, func() *brokerSession { return core })
 	if err != nil {
 		return nil, err
 	}
