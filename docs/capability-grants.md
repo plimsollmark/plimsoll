@@ -625,17 +625,30 @@ profile fields let a route take one, and each is a number the operator chose:
   `application/json`, `multipart/byteranges` or a `message/*` type cannot be listed.
 - **`max_request_bytes`** is the run's total: the request body bytes of all its calls,
   uploads and JSON alike, so what a grant lets a run send to the API is a number the
-  operator wrote, not the call budget times the body limit. 256 MiB when unset, which is
+  operator wrote, not the call budget times the body limit. A body counts once its request
+  goes to the API: a call the broker refuses before that (a route's `route_max_calls` spent, a
+  credential it could not renew, the grant ended) gives its bytes back. 256 MiB when unset, which is
   what the default call budget could send at the default limit (a profile that raised
   `max_calls` could send more before this field existed, and is now bounded here); at most
   1 GiB. A route limit above the run's total is refused when the profile loads, since no
   call could use it.
 
-How a body moves. Within the default limit a body is read whole and then sent, as it always
-was. On a route with a raised limit the body is **passed through** as it arrives: the broker
-reads one piece from the guest and writes it to the API, holds one piece and never the file,
-and tells the API the length the guest declared (an undeclared, chunked body is sent
-chunked). A declared length over the route's limit or over what is left of the run's total is
+How a body moves. A body sent as JSON is always read whole and checked before anything of it
+is sent ("Method and path override" below), on every route, and at most **32 MiB** of it: on a
+route whose limit is higher, a JSON body over 32 MiB is refused with 413 and
+`X-Should-Retry: false`, whether its length is declared (before a byte is read) or not (at the
+byte past 32 MiB), and is never passed on unread. 32 MiB is the largest JSON request three
+cloud platforms take for a chat model (20, 30 and 32 MB); a larger file goes as multipart on a
+route that takes it. Any other body within the default limit is read whole and then sent, as
+it always was. On a route with a raised limit a body that is not JSON is **passed through** as
+it arrives: the broker reads one piece from the guest and writes it to the API, holds one piece
+and never the file, and tells the API the length the guest declared (an undeclared, chunked
+body is sent chunked). A JSON body on such a route is charged to the run's total before a byte
+of it is read (its declared length, or 32 MiB when none is declared, then only what arrived),
+must arrive whole within the call's limit of 60 seconds (or the call is refused with 408), and
+is sent with its length, a chunked one too. Reading JSON whole costs the daemon memory: Go's
+JSON reader takes about 8 times the body while it checks one, so a run checks one body over
+1 MiB at a time ([INTERNAL · limitations →](limitations.md) gives the most a run can hold). A declared length over the route's limit or over what is left of the run's total is
 refused with 413 and `X-Should-Retry: false` before a byte is read; an undeclared body is cut
 at the limit, which the API sees as a request that broke off, and the guest gets the 413. Both
 count as denied in the trace, and a passed-through call's row records the bytes that went.
@@ -662,6 +675,9 @@ the first half of a 3 MiB body before the guest sends the second),
 `TestBrokerRefusesADeclaredUploadOverTheRouteLimit`,
 `TestBrokerCutsAnUndeclaredUploadAtTheRouteLimit`, `TestBrokerRefusesABodyTypeTheRouteDoesNotTake`,
 `TestBrokerChargesEveryBodyToTheRunsRequestBudget`, `TestEgressGuardRawRouteStreamsAnUpload`,
+`TestBrokerJSONCeiling`, `TestBrokerLargeJSONIsChargedBeforeItIsRead`,
+`TestBrokerLargeJSONReadHasADeadline`, `TestBrokerLargeJSONArrivesWholeWithItsLength`,
+`TestBrokerLargeJSONChecksOneAtATime`,
 and on docker `TestDockerProjectGrantCarriesTheCheckersUploads`, in which a Python step using
 the standard library sends what a video-checking program sends through the OpenAI library and
 httpx (a 12 MiB clip as multipart to the Files route, a two-part transcription, a JSON call, a
@@ -763,10 +779,17 @@ What the broker checks:
   why.
 - **A JSON body's top-level `_method`.** A body sent as JSON (any type with `/json` or `+json`
   in it, and the type sent when the code names none) whose top-level object has the key
-  `_method`, in any letter case, is refused with 403 before the API receives it whole, whether
-  the broker holds the body or passes it through piece by piece on an upload route. A body sent
-  as JSON that is not JSON, or not valid UTF-8 (the byte encoding of text JSON uses), is
-  refused with 400. So is one whose top-level object has a key holding a control character
+  `_method`, in any letter case, is refused with 403 before anything of it is sent: the broker
+  reads a JSON body whole on every route (at most 32 MiB of it, "Large uploads" above). Every
+  top-level value of the body is read, so a body of several values (JSON Lines, one value per
+  line) is refused when any of them names `_method`, and two values need white space between
+  them. A body sent as JSON that is not JSON, not valid UTF-8 (the byte encoding of text JSON
+  uses), or followed by anything but white space and another value, is refused with 400; a
+  body of only white space, or only a byte order mark, holds no value and so no `_method`, and
+  is sent as written, for the API to answer. A
+  value that is not JSON and names `_method` as well is refused with 400 too, since the check
+  reads whether each value is JSON before it reads that value's keys (on an upload route this
+  answered 403 until 2026-12-02, when such a body was checked as it streamed). So is one whose top-level object has a key holding a control character
   (U+0000 to U+001F) written as an <dfn>*escape*</dfn> (a backslash sequence JSON uses to
   write a character inside a string: `\n`, `\t`, or `\u` and four hex digits), or half of a
   surrogate pair without the other half (JSON writes a character past U+FFFF as two `\u`
@@ -774,13 +797,10 @@ What the broker checks:
   no character): JSON parsers read such a key differently (Go's puts a replacement character
   for the lone half, PHP's refuses the body, and a parser that cuts a key at a NUL would read
   `_method` followed by an escaped NUL as `_method`), and the API reads the bytes the code
-  wrote, not the broker's reading of them. A refused body the broker holds is refused before anything is sent: the
-  call counts as denied, spends no `route_max_calls`, and writes no call row. A passed-through
-  body is refused while its request is under way, after the request's headers went (they are
-  sent before the body, and an API's handler runs on them), so the API may already have acted
-  on the headers, or on the pieces before the refused one (a JSON decoder returns at the first
-  value's closing brace): that call keeps its `route_max_calls` charge and writes a call row with
-  the bytes sent, none or some. The `Content-Type` the API receives is the broker's own text (the
+  wrote, not the broker's reading of them. A refused JSON body is refused before the request
+  is built, so the API receives nothing of it, not even the request's headers: the call counts
+  as denied, spends no `route_max_calls`, writes no call row, and keeps none of the run's
+  `max_request_bytes`. The `Content-Type` the API receives is the broker's own text (the
   `route_content_types` item of "Large uploads"), so a body the broker did not read as JSON
   never arrives labeled as JSON.
 
@@ -802,10 +822,13 @@ What an operator does about it, any one of:
 
 The tests: `TestBrokerOverrideStandInNeverActsOnAnOverride` (a stand-in API that honors the
 override headers and a body's `_method` and acts only on the granted method and path),
-`TestBrokerOverrideStreamedBodyNeverArrivesWhole`, `TestBrokerOverrideRefusalKeepsTheChargeOnceABodyByteWent`,
-`TestGrantRefusesOverrideHeaders`, `TestHostAPIGrantRequestContentType`,
-`TestJSONScannerRefusesWhatIsNotUTF8`, `TestBrokerRefusesUTF16JSONStreamed`,
-`TestJSONKeyThatIsNotPlainIsRefused`, `FuzzJSONOverrideScannerAgreesWithDecoder`, and
+`TestBrokerOverrideOnARaisedRoute`, `TestBrokerOverrideRefusalSpendsNoCharge`,
+`TestBrokerRefusedJSONNeverReachesTheAPI`, `TestGrantRefusesOverrideHeaders`,
+`TestHostAPIGrantRequestContentType`, `TestJSONCheckRefusesWhatIsNotUTF8`,
+`TestBrokerRefusesUTF16JSONOnARaisedRoute`, `TestJSONKeyThatIsNotPlainIsRefused`,
+`TestJSONCheckReadsEveryTopLevelValue`, `TestJSONCheckKeepsTheScannersVerdicts` (the rule's
+answers on 20,145 bodies against those of the byte-at-a-time check it replaced, recorded before
+that check was removed), and
 `TestBrokerForwardsFormAndUploadBodiesUnread`, which holds the limit above as a fact: the
 stand-in acts on `DELETE` for a form body and a multipart body that name `_method`.
 

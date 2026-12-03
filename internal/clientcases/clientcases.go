@@ -15,7 +15,8 @@
 // The account covers every shared file, old and new, by id, without copying any:
 // record/testdata/golden.json and record/testdata/published (the digest vectors and the
 // records every reader must refuse), internal/clientsuite/testdata/checkpoint-vectors.json,
-// protocol/testdata/answers.json, the attach liar's forgeries (internal/clientsuite),
+// protocol/testdata/answers.json, internal/clientsuite/testdata/cut-answers.json, the
+// attach liar's forgeries (internal/clientsuite),
 // this package's own testdata/records.json and testdata/files-calls.json, and the takeover
 // case written in this file (RecoveringAcrossLostCall). testdata/differences.json names every place a
 // client may answer otherwise, and why; the judge fails a difference the client no longer
@@ -42,22 +43,24 @@ import (
 // The paths a case may name. A record case names every path that reads that kind of
 // record; a client runs each path it has.
 const (
-	PathDigest            = "digest"             // a digest recomputed from its input (request, result, record, session fingerprint)
-	PathStored            = "stored"             // a record checked on its own, as stored evidence is (Go's record.CheckStored)
-	PathStatesOnly        = "states-only"        // the same check of a record on its own, as the Python and TypeScript clients make it (_states_only, statesOnlyProblem)
-	PathDecode            = "decode"             // a record read from its wire form
-	PathQualification     = "qualification"      // a tier's qualification sentence within its bounds
-	PathMeets             = "meets"              // a tier against a floor
-	PathCheckpoint        = "checkpoint"         // a checkpoint's text parsed
-	PathErrorAnswer       = "error-answer"       // a daemon's error answer read: its code, mark, session end and binding
-	PathAttachLive        = "attach-live"        // a whole attach against the attach liar, each answer forged in one thing
-	PathSessionUnanswered = "session-unanswered" // the record an unanswered session call's error carries
-	PathAttachLost        = "attach-lost"        // the lost call's record an attach answer returns
-	PathSessionHead       = "session-head"       // a session call the daemon refuses for its head, and the call after it
-	PathAnswer            = "answer"             // an answered session call's response checked against the request sent
-	PathLostAnswer        = "lost-answer"        // the answer an attach returns for a lost call checked against that call's record
-	PathFilesCall         = "files-call"         // a session's file calls through the client's own checked call, against clientsuite's files daemon
-	PathAttachRecovering  = "attach-recovering"  // a whole attach from a checkpoint saved while recovering, across a later lost call, against the reattach daemon
+	PathDigest            = "digest"               // a digest recomputed from its input (request, result, record, session fingerprint)
+	PathStored            = "stored"               // a record checked on its own, as stored evidence is (Go's record.CheckStored)
+	PathStatesOnly        = "states-only"          // the same check of a record on its own, as the Python and TypeScript clients make it (_states_only, statesOnlyProblem)
+	PathDecode            = "decode"               // a record read from its wire form
+	PathQualification     = "qualification"        // a tier's qualification sentence within its bounds
+	PathMeets             = "meets"                // a tier against a floor
+	PathCheckpoint        = "checkpoint"           // a checkpoint's text parsed
+	PathErrorAnswer       = "error-answer"         // a daemon's error answer read: its code, mark, session end and binding
+	PathAttachLive        = "attach-live"          // a whole attach against the attach liar, each answer forged in one thing
+	PathSessionUnanswered = "session-unanswered"   // the record an unanswered session call's error carries
+	PathAttachLost        = "attach-lost"          // the lost call's record an attach answer returns
+	PathSessionHead       = "session-head"         // a session call the daemon refuses for its head, and the call after it
+	PathAnswer            = "answer"               // an answered session call's response checked against the request sent
+	PathLostAnswer        = "lost-answer"          // the answer an attach returns for a lost call checked against that call's record
+	PathFilesCall         = "files-call"           // a session's file calls through the client's own checked call, against clientsuite's files daemon
+	PathAttachRecovering  = "attach-recovering"    // a whole attach from a checkpoint saved while recovering, across a later lost call, against the reattach daemon
+	PathCutAnswer         = "cut-answer"           // an error answer read through the client's own HTTP stack from the cut daemon: whole, or ending before its framing says it does
+	PathCutAnswerOwnStack = "cut-answer-own-stack" // a cut error answer handed over as if whole by an HTTP stack the caller gave the client (Go WithHTTPClient, TypeScript's fetch option; the Python client takes none)
 )
 
 // Client is one client's paths, each with the test file that runs it.
@@ -90,6 +93,8 @@ var Clients = map[string]Client{
 		PathSessionHead:       "client/shared_cases_test.go",
 		PathFilesCall:         "client/shared_cases_test.go",
 		PathAttachRecovering:  "client/shared_cases_test.go",
+		PathCutAnswer:         "client/shared_cases_test.go",
+		PathCutAnswerOwnStack: "client/shared_cases_test.go",
 	}},
 	"python": {Name: "python", Checks: true, Paths: map[string]string{
 		PathDigest:            "clients/python/tests/test_record.py",
@@ -107,6 +112,7 @@ var Clients = map[string]Client{
 		PathSessionHead:       "clients/python/tests/test_reattach.py",
 		PathFilesCall:         "clients/python/tests/test_shared_cases.py",
 		PathAttachRecovering:  "clients/python/tests/test_reattach.py",
+		PathCutAnswer:         "clients/python/tests/test_transport.py",
 	}},
 	// The TypeScript client's errors carry no kind of rule yet (PlimsollError has a code
 	// and flags; the rule is only in the message), so its verdicts state the outcome alone.
@@ -126,6 +132,8 @@ var Clients = map[string]Client{
 		PathSessionHead:       "clients/typescript/test/reattach.test.ts",
 		PathFilesCall:         "clients/typescript/test/shared-cases.test.ts",
 		PathAttachRecovering:  "clients/typescript/test/reattach.test.ts",
+		PathCutAnswer:         "clients/typescript/test/cut.test.ts",
+		PathCutAnswerOwnStack: "clients/typescript/test/cut.test.ts",
 	}},
 }
 
@@ -218,7 +226,7 @@ func SaysOf(err error) string {
 // Load reads every shared file under root, the repository's root.
 func Load(root string) (*Account, error) {
 	a := &Account{byID: map[string]*Case{}, Retired: map[string]bool{}}
-	for _, step := range []func(string) error{a.loadGolden, a.loadPublished, a.loadCheckpoints, a.loadAnswers, a.loadRecords, a.loadFilesCalls, a.loadDifferences} {
+	for _, step := range []func(string) error{a.loadGolden, a.loadPublished, a.loadCheckpoints, a.loadAnswers, a.loadCutAnswers, a.loadRecords, a.loadFilesCalls, a.loadDifferences} {
 		if err := step(root); err != nil {
 			return nil, err
 		}
@@ -426,6 +434,51 @@ func (a *Account) loadAnswers(root string) error {
 	}
 	return nil
 }
+
+// CutAnswersFile is the shared cut answers: error answers whose body ends before its
+// framing says it does, and the same answers whole, which each client reads through its
+// own HTTP stack from the cut daemon (internal/clientsuite cut.go).
+const CutAnswersFile = "internal/clientsuite/testdata/cut-answers.json"
+
+// CutAnswerID is the id of the cut answer with this name.
+func CutAnswerID(name string) string { return "cut-answers/" + name }
+
+func (a *Account) loadCutAnswers(root string) error {
+	var v struct {
+		Answers []struct {
+			Name   string
+			Expect json.RawMessage
+		}
+	}
+	if err := readJSON(root, CutAnswersFile, &v); err != nil {
+		return err
+	}
+	for _, x := range v.Answers {
+		var expect any
+		if err := json.Unmarshal(x.Expect, &expect); err != nil {
+			return err
+		}
+		if err := a.add(one(CutAnswerID(x.Name), "cut-answers", CutAnswersFile, expect, false, PathCutAnswer)); err != nil {
+			return err
+		}
+	}
+	return a.add(one(CutAnswerOwnStack, "cut-answers", ownStackFile, CutAnswerOwnStackSays, false, PathCutAnswerOwnStack))
+}
+
+// ownStackFile holds the own-stack case written here, in code.
+const ownStackFile = "internal/clientcases/clientcases.go"
+
+// CutAnswerOwnStack is the case of a cut answer no HTTP stack of the client's own would
+// hand over: a 404 bound to its request, marked "Plimsoll-Not-Dispatched: unsupported",
+// that states a Content-Length of 40, whose body is the 8 bytes "404 page" and then ends
+// without an error. Each client's runner hands it over through the HTTP stack a caller
+// may give the client (Go's WithHTTPClient, TypeScript's fetch option) and says the
+// error's code and mark, as for a cut answer of the cut daemon.
+const CutAnswerOwnStack = "cut-answers/own-stack/a page marked by its header, 8 bytes of a stated 40"
+
+// CutAnswerOwnStackSays is what a client must say of CutAnswerOwnStack: nothing is
+// believed, as for the same answer cut on the wire.
+var CutAnswerOwnStackSays = map[string]string{"code": "unavailable", "notDispatched": ""}
 
 const forgeriesFile = "internal/clientsuite/reattach.go"
 

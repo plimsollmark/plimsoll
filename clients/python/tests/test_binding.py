@@ -12,6 +12,7 @@ import unittest
 import urllib.request
 
 from plimsoll_client import (
+    PROTOCOL,
     AnswerNotBoundError,
     Client,
     DataLossError,
@@ -20,6 +21,7 @@ from plimsoll_client import (
     PlimsollError,
     UnsupportedError,
 )
+from plimsoll_client._transport import Transport
 
 from ._env import setting
 
@@ -69,6 +71,18 @@ class Binding(unittest.TestCase):
             Client(setting("PLIMSOLL_EARLY_REFUSAL_URL")).run_javascript("console.log('" + "x" * 1024 + "')")
         self.assertEqual((cm.exception.code, cm.exception.not_dispatched), ("resource_exhausted", "request"))
         self.assertFalse(cm.exception.answer_not_bound)
+
+    def test_a_large_body_refused_while_it_is_still_being_written_is_marked(self) -> None:
+        # 16 MiB against the real server's read cap of 256 bytes: it answers before it has
+        # read the body, closes its write side, waits and closes, while the client is
+        # still writing. The client's write then fails, and the refusal with its mark is
+        # read all the same, not lost to the failed write.
+        transport = Transport(setting("PLIMSOLL_EARLY_REFUSAL_URL"), None, 60.0, None)
+        for _ in range(3):
+            with self.assertRaises(InvalidRequestError) as cm:
+                transport.call("Run", {"protocol": PROTOCOL, "javascript": {"code": "x" * (16 << 20)}}, "RunResponse")
+            self.assertEqual((cm.exception.code, cm.exception.not_dispatched), ("resource_exhausted", "request"))
+            self.assertFalse(cm.exception.answer_not_bound)
 
     def test_a_procedure_the_daemon_lacks_is_marked_unsupported(self) -> None:
         with self.assertRaises(UnsupportedError) as cm:

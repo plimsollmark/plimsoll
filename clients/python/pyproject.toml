@@ -4,13 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plimsoll-client"
-version = "0.31.0"
+version = "0.32.0"
 description = "Client for plimsolld, the plimsoll sandbox daemon, that checks every run record it receives"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-dependencies = []
+# One dependency: h11 reads every answer of a daemon (src/plimsoll_client/_exchange.py). A floor and
+# no ceiling: 0.16.0 is the release that fixed CVE-2025-43859, it is httpcore's own constraint, so
+# this package never makes an install beside httpx impossible, and a later h11 fix reaches a user
+# without a release of this package. The suite runs on the release gate-requirements.txt pins.
+dependencies = ["h11>=0.16.0"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",

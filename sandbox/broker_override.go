@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -81,14 +82,11 @@ func isJSONContentType(contentType string) bool {
 	return err == nil && holdsJSONMark(mediaType)
 }
 
-// Refusals the override check makes. Each is the broker's own answer. A buffered body's
-// is made before the request is built: it is counted as a denied call in the trace, with
-// no call row, and the route's cap is not charged. A streamed body's is made while the
-// request is under way, after its headers went (the transport sends them before it
-// reads the body, and an API's handler runs on them), so it keeps the route's charge
-// and has a call row with the bytes sent, none or some: an API can act on the headers,
-// and one that reads JSON as it arrives on the pieces before the broken-off request
-// ends (findings hunt-security-31 and release-98).
+// Refusals the override check makes. Each is the broker's own answer, made on a JSON body
+// read whole before the request is built, on every route: it is counted as a denied call
+// in the trace, with no call row, the route's cap is not charged, and the API receives
+// nothing of the request (its headers included: an API's handler can act on them before it
+// reads a body).
 var (
 	errOverrideField = errors.New("host api request names a method override field (_method), which the route check cannot see")
 	errBodyNotJSON   = errors.New("host api request body is sent as JSON and is not JSON")
@@ -118,52 +116,10 @@ func overrideRefusal(err error) brokerResponse {
 // PHP's json_decode answers null for the whole body.
 var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
-// utf8Check validates UTF-8 a byte at a time, as utf8.Valid does whole (the same
-// accepted ranges: no overlong forms, no surrogates, nothing past U+10FFFF). A JSON body
-// must be valid UTF-8 (hunt-security-16): the broker sends JSON with no charset, so a
-// parser decodes it as UTF-8, and the bytes the broker read are the text it reads.
-type utf8Check struct {
-	need   int  // continuation bytes still to come
-	lo, hi byte // the range the next one must fall in
-}
-
-// next reports whether c can follow the bytes before it.
-func (u *utf8Check) next(c byte) bool {
-	if u.need > 0 {
-		if c < u.lo || c > u.hi {
-			return false
-		}
-		u.need--
-		u.lo, u.hi = 0x80, 0xbf
-		return true
-	}
-	u.lo, u.hi = 0x80, 0xbf
-	switch {
-	case c < 0x80:
-	case c >= 0xc2 && c <= 0xdf:
-		u.need = 1
-	case c == 0xe0:
-		u.need, u.lo = 2, 0xa0
-	case c >= 0xe1 && c <= 0xec, c == 0xee, c == 0xef:
-		u.need = 2
-	case c == 0xed:
-		u.need, u.hi = 2, 0x9f
-	case c == 0xf0:
-		u.need, u.lo = 3, 0x90
-	case c >= 0xf1 && c <= 0xf3:
-		u.need = 3
-	case c == 0xf4:
-		u.need, u.hi = 3, 0x8f
-	default:
-		return false
-	}
-	return true
-}
-
-// checkBufferedBody refuses a JSON body the broker holds whole when its top level names
-// the override field. JSON is read by encoding/json (the first value; a body that is not
-// JSON is refused, so a parser that is looser than Go's cannot find a field Go missed).
-// A body of any other type is not read.
+// checkBufferedBody refuses a JSON body the broker holds whole when a top-level object
+// in it names the override field. JSON is read by encoding/json (every value; a body that
+// is not JSON is refused, so a parser that is looser than Go's cannot find a field Go
+// missed). A body of any other type is not read.
 func checkBufferedBody(contentType string, body []byte) error {
 	if isJSONContentType(contentType) {
 		return checkJSONBody(body)
@@ -171,55 +127,114 @@ func checkBufferedBody(contentType string, body []byte) error {
 	return nil
 }
 
-// checkJSONBody reads the top level of the first JSON value of body. Every key of a
-// top-level object is checked, a duplicate included; a key nested deeper is no
-// override in any framework read, and passes.
+// checkJSONBody is the broker's one rule for a body sent as JSON, read whole: the body
+// must be valid UTF-8, past an optional byte order mark it must be a sequence of JSON
+// values (encoding/json's grammar and its nesting limit of 10000) with white space
+// between two, and no top-level object of the sequence may have a key that is the
+// override field (errOverrideField) or that is not plain (errKeyNotPlain). Every value
+// is read, not the first alone: a framework that reads the body as a sequence (JSON
+// Lines, which the broker sends as JSON) must find no field the broker missed, and text
+// after the first value is not JSON. A body that is not JSON is refused as such before
+// any key of the value that holds the fault is read. Every key of a top-level object is
+// checked, a duplicate included; a key nested deeper is no override in any framework
+// read, and passes. A body of only white space, or only a byte order mark, holds no
+// value and so no key, and passes, as the byte-at-a-time check the rule replaced
+// answered (its recorded verdicts include such bodies); the API answers it.
+//
+// Two decoders read the body, each once: values reads each top-level value whole, which
+// is what judges it JSON (with the nesting limit counted from the top), and keys then
+// reads the same value again, an object's keys as tokens. A decoder per top-level object
+// cost about 290 bytes allocated per byte of a body of empty objects
+// (TestJSONCheckCostOfManyValues).
 func checkJSONBody(body []byte) error {
 	if !utf8.Valid(body) {
 		return errBodyNotJSON // Go's decoder would read it, putting U+FFFD for the bad bytes
 	}
 	body = bytes.TrimPrefix(body, utf8BOM)
-	if len(bytes.TrimSpace(body)) == 0 {
+	values := json.NewDecoder(bytes.NewReader(body))
+	keys := json.NewDecoder(bytes.NewReader(body))
+	for {
+		var skip skipJSON
+		err := values.Decode(&skip)
+		if err == io.EOF {
+			return nil // the end, after white space only
+		}
+		if err != nil {
+			return errBodyNotJSON
+		}
+		end := values.InputOffset()
+		// The decoder reads {}{} as two values; JSON Lines and the other sequence formats
+		// put white space between them, so the broker requires it.
+		if int(end) < len(body) && !jsonSpace(body[end]) {
+			return errBodyNotJSON
+		}
+		if err := checkTopLevelKeys(keys, body); err != nil {
+			return err
+		}
+		if keys.InputOffset() != end { // the two decoders read the same value; fail closed if not
+			return errBodyNotJSON
+		}
+	}
+}
+
+// jsonWhiteSpace is the white space JSON allows between tokens (RFC 8259, section 2).
+const jsonWhiteSpace = " \t\r\n"
+
+func jsonSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+// skipJSON takes any JSON value and keeps nothing of it: encoding/json hands an
+// Unmarshaler the value's bytes in its own buffer, so decoding into one validates the
+// value without copying it.
+type skipJSON struct{}
+
+func (*skipJSON) UnmarshalJSON([]byte) error { return nil }
+
+// checkTopLevelKeys reads the next top-level value of body from keys, a decoder over
+// body that is one value behind the decoder that has judged that value JSON, and, when
+// the value is an object, reads its keys in order and refuses the first that is not
+// plain or that is the override field. Any other value is read and passes.
+func checkTopLevelKeys(keys *json.Decoder, body []byte) error {
+	at := int(keys.InputOffset())
+	for at < len(body) && jsonSpace(body[at]) {
+		at++
+	}
+	var skip skipJSON
+	if at == len(body) || body[at] != '{' {
+		if keys.Decode(&skip) != nil {
+			return errBodyNotJSON
+		}
 		return nil
 	}
-	var first json.RawMessage
-	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&first); err != nil {
+	if _, err := keys.Token(); err != nil { // the "{"
 		return errBodyNotJSON
 	}
-	if first[0] != '{' {
-		return nil // an array or a scalar names no field
-	}
-	dec := json.NewDecoder(bytes.NewReader(first))
-	if _, err := dec.Token(); err != nil { // the "{"
-		return errBodyNotJSON
-	}
-	for dec.More() {
-		before := dec.InputOffset()
-		keyTok, err := dec.Token()
+	for keys.More() {
+		before := keys.InputOffset()
+		keyTok, err := keys.Token()
 		if err != nil {
 			return errBodyNotJSON
 		}
 		// The key as written: what follows the previous value (white space, a comma, white
 		// space), then the quoted key the decoder has just read.
-		if !plainJSONKey(bytes.TrimLeft(first[before:dec.InputOffset()], " \t\r\n,")) {
+		if !plainJSONKey(bytes.TrimLeft(body[before:keys.InputOffset()], jsonWhiteSpace+",")) {
 			return errKeyNotPlain
 		}
-		if key, _ := keyTok.(string); asciiKey(key) && isOverrideName(key) {
+		if key, _ := keyTok.(string); isOverrideName(key) {
 			return errOverrideField
 		}
-		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
+		if err := keys.Decode(&skip); err != nil {
 			return errBodyNotJSON
 		}
+	}
+	if _, err := keys.Token(); err != nil { // the "}"
+		return errBodyNotJSON
 	}
 	return nil
 }
 
 // plainJSONKey reports whether quoted, a JSON string as written (quotes included) that
 // encoding/json has accepted, holds no escaped control character and no escaped
-// surrogate outside a high-then-low pair (errKeyNotPlain). The streamed scanner makes the
-// same check a byte at a time (stringByte); FuzzJSONOverrideScannerAgreesWithDecoder holds
-// the two to each other.
+// surrogate outside a high-then-low pair (errKeyNotPlain).
 func plainJSONKey(quoted []byte) bool {
 	if len(quoted) < 2 || quoted[0] != '"' || quoted[len(quoted)-1] != '"' {
 		return false
@@ -271,7 +286,7 @@ func plainJSONKey(quoted []byte) bool {
 }
 
 // asciiKey reports whether a decoded key is ASCII; a key with any other character is
-// never the override field (the streamed scanner reads it the same way).
+// never the override field.
 func asciiKey(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
@@ -281,392 +296,7 @@ func asciiKey(s string) bool {
 	return true
 }
 
-// overrideScanner reads a body as it passes through, a piece at a time, and reports an
-// override field as soon as the piece that completes its name arrives, so the piece can
-// be withheld and the API never receives a whole request that names one.
-type overrideScanner interface {
-	// feed reads the next piece: errOverrideField once the body has named the override
-	// field, errBodyNotJSON once it is not JSON, and the same answer for every piece after.
-	feed(p []byte) error
-	// end is told the body has ended, and may still refuse it.
-	end() error
-}
-
-// streamScannerFor is the scanner for a passed-through body of contentType: the JSON
-// scanner for a JSON type, nil (nothing read) for any other.
-func streamScannerFor(contentType string) overrideScanner {
-	if isJSONContentType(contentType) {
-		return &jsonOverrideScanner{}
-	}
-	return nil
-}
-
-// maxJSONDepth is the deepest nesting the scanner reads, encoding/json's own limit
-// (maxNestingDepth in its scanner.go, and jsontext's in the v2 package): 10000 levels
-// are JSON to both checks and 10001 to neither, so the buffered and the streamed check
-// agree on deep nesting, and the scanner's nesting record has a fixed size
-// (TestStreamedScannerNestingLimitIsEncodingJSONs).
-const maxJSONDepth = 10000
-
-// jsonState is where the scanner is in the JSON grammar, outside a string.
-type jsonState uint8
-
-const (
-	jsTop          jsonState = iota // between top-level values
-	jsValue                         // a value must come: after a colon or an array's comma
-	jsValueOrClose                  // after "[": a value or "]"
-	jsKeyOrClose                    // after "{": a key or "}"
-	jsKey                           // after an object's comma: a key
-	jsColon                         // after a key: ":"
-	jsAfterValue                    // after a value in a container: a comma or its close
-	jsLiteral                       // in true, false or null; lit holds the bytes to come
-	jsNumMinus                      // after a number's "-": a digit
-	jsNumZero                       // after a leading 0: the number may end, or "." or an exponent
-	jsNumInt                        // in the integer digits
-	jsNumDot                        // after ".": a digit
-	jsNumFrac                       // in the fraction digits
-	jsNumE                          // after "e" or "E": a sign or a digit
-	jsNumESign                      // after the exponent's sign: a digit
-	jsNumExp                        // in the exponent digits
-)
-
-// jsonOverrideScanner checks JSON fed in pieces, a byte at a time, against the whole
-// JSON grammar (RFC 8259: objects, arrays, strings and their escapes, numbers with sign,
-// fraction and exponent, true, false and null, commas and colons in their places, white
-// space only where JSON allows it), and finds a top-level object key equal to the
-// override field, holding a fixed amount of state and never the body. Anything that is
-// not JSON is refused with errBodyNotJSON at the piece that holds it, and a body that
-// ends inside a value is refused at end (finding release-109: when the scanner tracked
-// strings, escapes and nesting only, it passed text, an object cut short, a trailing
-// comma and unquoted or single-quoted keys, which a lenient parser reads _method from).
-// The body must also be valid UTF-8 with no control byte but tab, line feed and
-// carriage return outside a string and none inside one (so UTF-16, whose ASCII letters
-// come with a NUL each, never reaches a parser that would decode it).
-//
-// It refuses at least everything checkBufferedBody refuses as not JSON, and on valid
-// JSON it reads exactly the keys encoding/json reads (FuzzJSONOverrideScannerAgreesWithDecoder
-// holds both, for any input). Where the two differ it is in this direction, the scanner
-// refusing more: it reads every top-level value, white space required between two, so
-// text after the first value (which the buffered check does not read) is refused when
-// it is not JSON and when it names the field (the known lead in private/hunts/leads.md).
-type jsonOverrideScanner struct {
-	utf8      utf8Check
-	err       error // errBodyNotJSON or errKeyNotPlain, once refused
-	bom       int   // bytes of a leading byte order mark matched so far
-	started   bool  // past the start of the body
-	state     jsonState
-	needSpace bool   // a top-level value has ended: white space must come before another
-	lit       string // the rest of the literal in jsLiteral
-	depth     int
-	objects   [(maxJSONDepth + 63) / 64]uint64 // bit d-1: the container at depth d is an object
-	inString  bool
-	keyString bool // the string is an object's key, at any depth
-	isKey     bool // the string is a top-level key, the one place the field counts
-	esc       bool
-	hex       int  // hex digits of a \u escape still to come
-	hexVal    rune // the escape's value so far
-	highOpen  bool // the key's last escape was a high surrogate, so a low one must follow
-	key       [len(overrideField)]byte
-	keyLen    int
-	keyLong   bool // the key is longer than the field or holds a non-ASCII character
-	found     bool
-}
-
-func (s *jsonOverrideScanner) feed(p []byte) error {
-	if s.err != nil {
-		return s.err
-	}
-	for _, c := range p {
-		if s.found {
-			return errOverrideField
-		}
-		if !s.utf8.next(c) || (c < 0x20 && (s.inString || (c != '\t' && c != '\n' && c != '\r'))) {
-			s.err = errBodyNotJSON
-			return s.err
-		}
-		if !s.started {
-			if s.bom < len(utf8BOM) && c == utf8BOM[s.bom] {
-				s.bom++
-				continue
-			}
-			s.started = true
-		}
-		if s.inString {
-			if s.stringByte(c); s.err != nil {
-				return s.err
-			}
-			continue
-		}
-		if !s.grammarByte(c) {
-			s.err = errBodyNotJSON
-			return s.err
-		}
-	}
-	if s.found {
-		return errOverrideField
-	}
-	return nil
-}
-
-// end refuses a body that ends inside a value (a string, a container, a literal, or a
-// number that cannot end there) or inside a UTF-8 character. A JSON body's end names no
-// key the pieces did not.
-func (s *jsonOverrideScanner) end() error {
-	if s.err != nil || s.found {
-		if s.err == nil {
-			return errOverrideField
-		}
-		return s.err
-	}
-	switch {
-	case s.utf8.need > 0, s.inString, s.depth > 0:
-		s.err = errBodyNotJSON
-	case s.state == jsTop, s.state == jsNumZero, s.state == jsNumInt, s.state == jsNumFrac, s.state == jsNumExp:
-	default:
-		s.err = errBodyNotJSON
-	}
-	return s.err
-}
-
-// grammarByte reads one byte outside a string and reports whether JSON allows it there.
-func (s *jsonOverrideScanner) grammarByte(c byte) bool {
-	switch s.state {
-	case jsLiteral:
-		if c != s.lit[0] {
-			return false
-		}
-		if s.lit = s.lit[1:]; s.lit == "" {
-			s.valueDone()
-		}
-		return true
-	case jsNumMinus:
-		switch {
-		case c == '0':
-			s.state = jsNumZero
-		case c >= '1' && c <= '9':
-			s.state = jsNumInt
-		default:
-			return false
-		}
-		return true
-	case jsNumZero, jsNumInt, jsNumFrac, jsNumExp:
-		switch {
-		case c >= '0' && c <= '9' && s.state != jsNumZero:
-			return true
-		case c == '.' && (s.state == jsNumZero || s.state == jsNumInt):
-			s.state = jsNumDot
-			return true
-		case (c == 'e' || c == 'E') && s.state != jsNumExp:
-			s.state = jsNumE
-			return true
-		}
-		// The number has ended; the byte is read after it (a digit after a leading 0 is
-		// then refused, as a value straight after a value is).
-		s.valueDone()
-		return s.grammarByte(c)
-	case jsNumDot, jsNumESign:
-		if c < '0' || c > '9' {
-			return false
-		}
-		if s.state == jsNumDot {
-			s.state = jsNumFrac
-		} else {
-			s.state = jsNumExp
-		}
-		return true
-	case jsNumE:
-		switch {
-		case c == '+' || c == '-':
-			s.state = jsNumESign
-		case c >= '0' && c <= '9':
-			s.state = jsNumExp
-		default:
-			return false
-		}
-		return true
-	}
-	if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-		if s.state == jsTop {
-			s.needSpace = false
-		}
-		return true
-	}
-	switch s.state {
-	case jsTop, jsValue, jsValueOrClose:
-		if s.state == jsTop && s.needSpace {
-			return false
-		}
-		if s.state == jsValueOrClose && c == ']' {
-			s.depth--
-			s.valueDone()
-			return true
-		}
-		return s.startValue(c)
-	case jsKeyOrClose, jsKey:
-		if c == '"' {
-			s.startString(true)
-			return true
-		}
-		if c == '}' && s.state == jsKeyOrClose {
-			s.depth--
-			s.valueDone()
-			return true
-		}
-	case jsColon:
-		if c == ':' {
-			s.state = jsValue
-			return true
-		}
-	case jsAfterValue:
-		obj := s.objects[(s.depth-1)/64]&(1<<((s.depth-1)%64)) != 0
-		switch {
-		case c == ',' && obj:
-			s.state = jsKey
-		case c == ',':
-			s.state = jsValue
-		case c == '}' && obj, c == ']' && !obj:
-			s.depth--
-			s.valueDone()
-		default:
-			return false
-		}
-		return true
-	}
-	return false
-}
-
-// startValue reads the first byte of a value.
-func (s *jsonOverrideScanner) startValue(c byte) bool {
-	switch {
-	case c == '{' || c == '[':
-		if s.depth == maxJSONDepth {
-			return false // encoding/json refuses the same depth
-		}
-		word, bit := s.depth/64, uint64(1)<<(s.depth%64)
-		if c == '{' {
-			s.objects[word] |= bit
-			s.state = jsKeyOrClose
-		} else {
-			s.objects[word] &^= bit
-			s.state = jsValueOrClose
-		}
-		s.depth++
-	case c == '"':
-		s.startString(false)
-	case c == 't':
-		s.state, s.lit = jsLiteral, "rue"
-	case c == 'f':
-		s.state, s.lit = jsLiteral, "alse"
-	case c == 'n':
-		s.state, s.lit = jsLiteral, "ull"
-	case c == '-':
-		s.state = jsNumMinus
-	case c == '0':
-		s.state = jsNumZero
-	case c >= '1' && c <= '9':
-		s.state = jsNumInt
-	default:
-		return false
-	}
-	return true
-}
-
-// valueDone moves past a value that has just ended.
-func (s *jsonOverrideScanner) valueDone() {
-	if s.depth == 0 {
-		s.state, s.needSpace = jsTop, true
-	} else {
-		s.state = jsAfterValue
-	}
-}
-
-// startString begins a string, an object's key when key is set.
-func (s *jsonOverrideScanner) startString(key bool) {
-	s.inString, s.keyString, s.isKey = true, key, key && s.depth == 1
-	s.keyLen, s.keyLong, s.esc, s.hex, s.highOpen = 0, false, false, 0, false
-}
-
-// stringByte reads one byte inside a string. In a top-level key it sets s.err to
-// errKeyNotPlain at the byte that shows an escaped control character or an unpaired
-// surrogate (plainJSONKey says the same of a whole key, for the buffered check).
-func (s *jsonOverrideScanner) stringByte(c byte) {
-	switch {
-	case s.hex > 0:
-		v, ok := hexValue(c)
-		if !ok {
-			s.err = errBodyNotJSON // a \u escape needs four hex digits
-			return
-		}
-		s.hexVal = s.hexVal<<4 | v
-		s.hex--
-		if s.hex > 0 {
-			return
-		}
-		r := s.hexVal
-		if s.isKey {
-			isHigh, isLow := r >= 0xd800 && r <= 0xdbff, r >= 0xdc00 && r <= 0xdfff
-			switch {
-			case s.highOpen != isLow, r < 0x20:
-				s.err = errKeyNotPlain // a lone half of a pair, or an escaped control character
-				return
-			case isHigh:
-				s.highOpen = true
-				return
-			case isLow:
-				s.highOpen = false
-				r = 0x10000 // the pair names a character past ASCII; which one does not matter
-			}
-		}
-		s.keyRune(r)
-	case s.esc:
-		s.esc = false
-		if s.isKey && s.highOpen && c != 'u' {
-			s.err = errKeyNotPlain // a high surrogate, then an escape that is not \u
-			return
-		}
-		switch c {
-		case 'u':
-			s.hex, s.hexVal = 4, 0
-		case '"', '\\', '/':
-			s.keyRune(rune(c))
-		case 'b', 'f', 'n', 'r', 't':
-			if s.isKey {
-				s.err = errKeyNotPlain // an escaped control character
-			}
-		default:
-			s.err = errBodyNotJSON // JSON has no other escape
-		}
-	case c == '\\':
-		s.esc = true
-	case s.isKey && s.highOpen:
-		s.err = errKeyNotPlain // a high surrogate, then a character or the key's end
-	case c == '"':
-		s.inString = false
-		if s.isKey && !s.keyLong && s.keyLen == len(overrideField) && isOverrideName(string(s.key[:s.keyLen])) {
-			s.found = true
-		}
-		if s.keyString {
-			s.state = jsColon
-		} else {
-			s.valueDone()
-		}
-	default:
-		s.keyRune(rune(c))
-	}
-}
-
-func (s *jsonOverrideScanner) keyRune(r rune) {
-	if !s.isKey || s.keyLong {
-		return
-	}
-	if r == 0 || r >= 0x80 || s.keyLen == len(s.key) {
-		s.keyLong = true
-		return
-	}
-	s.key[s.keyLen] = byte(r)
-	s.keyLen++
-}
-
+// hexValue is the value of one hex digit of a \u escape.
 func hexValue(c byte) (rune, bool) {
 	switch {
 	case c >= '0' && c <= '9':

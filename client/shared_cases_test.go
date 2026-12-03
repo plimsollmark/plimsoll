@@ -25,8 +25,9 @@ import (
 
 // TestSharedCases is the Go client's runner for the shared cases on the client package's
 // paths (internal/clientcases): the checkpoint vectors, the daemon answers of
-// protocol/testdata/answers.json, every forged attach answer of the attach liar, the
-// takeover from a recovering checkpoint across a later lost call, and the record cases of
+// protocol/testdata/answers.json, the cut answers of the cut daemon and the one a caller's
+// own HTTP client hands over, every forged attach answer of the attach liar, the takeover
+// from a recovering checkpoint across a later lost call, and the record cases of
 // internal/clientcases/testdata/records.json on the attach-lost path.
 // Each verdict is judged at the end against what the files state, so a case this runner
 // skips fails as surely as a wrong one.
@@ -103,6 +104,24 @@ func TestSharedCases(t *testing.T) {
 			"capacityLimit": capacityLimitName(err),
 		})
 	}
+
+	// Each cut answer, and each whole one beside it, read through Describe from the cut
+	// daemon.
+	cutURL := clientsuite.ServeCut(t)
+	for _, c := range clientsuite.CutAnswers(t) {
+		_, err := newRemote(t, cutURL+"/"+c.Path).Describe(ctx)
+		if err == nil {
+			say(clientcases.CutAnswerID(c.Name), clientcases.PathCutAnswer, "accepted")
+			continue
+		}
+		say(clientcases.CutAnswerID(c.Name), clientcases.PathCutAnswer, map[string]string{"code": connect.CodeOf(err).String(), "notDispatched": markOf(err)})
+	}
+
+	// The same cut handed over as if whole by an HTTP client of the caller's own.
+	_, err = newRemote(t, "http://127.0.0.1", WithHTTPClient(answerHTTPFunc(func(req *http.Request) (*http.Response, error) {
+		return answered(req, http.StatusNotFound, "unsupported", 40, strings.NewReader("404 page")), nil
+	}))).Describe(ctx)
+	say(clientcases.CutAnswerOwnStack, clientcases.PathCutAnswerOwnStack, map[string]string{"code": connect.CodeOf(err).String(), "notDispatched": markOf(err)})
 
 	// Every forged attach answer, through a whole attach against the attach liar.
 	d := clientsuite.ServeAttachLiar(t)

@@ -5,3 +5,8 @@
 #     --output-file=requirements.txt --strip-extras requirements.in
 agent-framework-core==1.26.0
 agent-framework-tools==1.0.0b261112
+# plimsoll-client's own dependency. The suite runs the client from this checkout (PYTHONPATH=src,
+# nothing resolved at install time), so what the client requires is named here: the floor
+# clients/python/pyproject.toml states. Every other framework's lock already carries h11, through
+# httpx; this framework installs no HTTP client of its own.
+h11>=0.16.0

@@ -133,10 +133,7 @@ func TestAPauseThatHangsThenCannotPayIsClosedOnItsOwnBudgetAndTriedAgain(t *test
 	claimSession(t, svc, ctx, id)
 	e, _ := svc.sessions.get(id, "alice")
 	clock = clock.Add(150 * time.Second) // 150 s ran: another 70 s does not fit in 190
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen)
+	fireIdle(t, svc, e)
 
 	fake := inner.Opened()[0]
 	if fake.Err() != nil {
@@ -204,10 +201,7 @@ func TestAFailedOwnCloseGivesUpAndKeepsTheMeterHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ := svc.sessions.get(open.Msg.GetSessionId(), "alice")
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen) // unclaimed: closed instead of paused
+	fireIdle(t, svc, e) // unclaimed: closed instead of paused
 	waitLog(t, &log, "session close gave up")
 	if strings.Contains(log.String(), "session closed") {
 		t.Fatalf("a close that never took was logged as closed:\n%s", log.String())

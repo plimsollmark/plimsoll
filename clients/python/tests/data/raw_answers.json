@@ -1,0 +1,1608 @@
+{
+ "about": "Raw HTTP answers and the verdict each one's clause gives. tests/_raw_answers.py says how the file is read.",
+ "cases": [
+  {
+   "name": "length-plain",
+   "group": "plain",
+   "source": "RFC 9112 6.3 rule 6: a valid Content-Length without Transfer-Encoding is the body's length.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "chunked-plain",
+   "group": "plain",
+   "source": "RFC 9112 7.1: chunks, then a last chunk of size zero, then an empty line.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "chunked-two-chunks",
+   "group": "plain",
+   "source": "RFC 9112 7.1.3: the body is the chunks' data in order.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "1\r\n{\r\n",
+    "1\r\n}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "chunked-extension",
+   "group": "plain",
+   "source": "RFC 9112 7.1.1: a recipient MUST ignore unrecognized chunk extensions.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2;name=value\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "chunked-uppercase-coding",
+   "group": "plain",
+   "source": "RFC 9112 7: all transfer-coding names are case-insensitive.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: CHUNKED\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "chunked-hex-size",
+   "group": "plain",
+   "source": "RFC 9112 7.1: chunk-size is 1*HEXDIG, either case.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "1A\r\n",
+    "{\"k\":\"abcdefghijklmnopqr\"}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{\"k\":\"abcdefghijklmnopqr\"}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "length-zero",
+   "group": "plain",
+   "source": "RFC 9112 6.3 rule 6: a stated length of zero is a whole, empty body.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [],
+   "bound": true
+  },
+  {
+   "name": "error-status-with-body",
+   "group": "plain",
+   "source": "RFC 9112 6.3 rule 6: an error answer's body is framed as any other; only 1xx, 204 and 304 have none (rule 1).",
+   "raw": [
+    "HTTP/1.1 503 Service Unavailable\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 39\r\n",
+    "\r\n",
+    "{\"code\":\"unavailable\",\"message\":\"busy\"}"
+   ],
+   "verdict": "answer",
+   "status": 503,
+   "body": [
+    "{\"code\":\"unavailable\",\"message\":\"busy\"}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "header-name-lower-case",
+   "group": "plain",
+   "source": "RFC 9110 5.1: field names are case-insensitive.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "content-type: application/json\r\n",
+    "plimsoll-request-id: $ID\r\n",
+    "content-length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "length-twice-conflict",
+   "group": "length",
+   "source": "RFC 9112 6.3 rule 5: Content-Length fields with differing values are an unrecoverable error.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "Content-Length: 3\r\n",
+    "\r\n",
+    "{} "
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "length-twice-equal",
+   "group": "length",
+   "source": "RFC 9112 6.3 rule 5: identical Content-Length values may be read as that one value.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "length-list-equal",
+   "group": "length",
+   "source": "RFC 9112 6.3 rule 5: a comma-separated list of identical valid values may be read as that one value.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2, 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "length-list-conflict",
+   "group": "length",
+   "source": "RFC 9112 6.3 rule 5: a list whose values differ is an invalid Content-Length.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2, 3\r\n",
+    "\r\n",
+    "{} "
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "length-plus-sign",
+   "group": "length",
+   "source": "RFC 9110 8.6: Content-Length is 1*DIGIT; RFC 9112 6.3 rule 5: an invalid one is an unrecoverable error.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: +2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "length-not-digits",
+   "group": "length",
+   "source": "RFC 9110 8.6: Content-Length is 1*DIGIT; RFC 9112 6.3 rule 5.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2x\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "length-negative",
+   "group": "length",
+   "source": "RFC 9110 8.6: Content-Length is 1*DIGIT; RFC 9112 6.3 rule 5.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: -2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "length-empty",
+   "group": "length",
+   "source": "RFC 9110 8.6: Content-Length is 1*DIGIT, at least one; RFC 9112 6.3 rule 5.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length:\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "length-over-cap",
+   "group": "length",
+   "source": "P6: a stated length over the body limit (33554432 bytes) is refused before any body is read.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 33554433\r\n",
+    "\r\n"
+   ],
+   "verdict": "too-large",
+   "rule": "P6"
+  },
+  {
+   "name": "length-20-digits",
+   "group": "length",
+   "source": "P6; RFC 9110 8.6: a recipient must anticipate large numerals and not fail on converting them.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 99999999999999999999\r\n",
+    "\r\n"
+   ],
+   "verdict": "too-large",
+   "rule": "P6"
+  },
+  {
+   "name": "length-21-digits",
+   "group": "length",
+   "source": "P6: a stated length over the body limit is too large. RFC 9110 8.6 puts no bound on the numeral, so it is a length, not a malformed field.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 100000000000000000000\r\n",
+    "\r\n"
+   ],
+   "verdict": "too-large",
+   "rule": "P6",
+   "reader": {"verdict": "malformed", "rule": "h11", "why": "h11 refuses a Content-Length of more than 20 digits as a bad field before the reader sees a number, and its events do not say which refusal it was. The answer is refused either way, with no mark; only the kind of refusal differs."}
+  },
+  {
+   "name": "length-equals-cap",
+   "group": "length",
+   "source": "P6 and P7 refuse a body over the limit; one of exactly the limit is whole (RFC 9112 6.3 rule 6).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 64\r\n",
+    "\r\n",
+    "{\"k\":\"",
+    {"repeat": "1", "times": 56},
+    "\"}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{\"k\":\"",
+    {"repeat": "1", "times": 56},
+    "\"}"
+   ],
+   "bound": true,
+   "caps": {"body": 64, "margin": 512}
+  },
+  {
+   "name": "length-one-over-cap",
+   "group": "length",
+   "source": "P6: one byte over the body limit, refused at the header block.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 65\r\n",
+    "\r\n",
+    "{\"k\":\"",
+    {"repeat": "1", "times": 57},
+    "\"}"
+   ],
+   "verdict": "too-large",
+   "rule": "P6",
+   "caps": {"body": 64, "margin": 512}
+  },
+  {
+   "name": "length-cut-short",
+   "group": "length",
+   "source": "RFC 9112 8: a message with a valid Content-Length is incomplete while fewer octets have arrived; P11.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 10\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "both-length-and-chunked",
+   "group": "transfer-coding",
+   "source": "P5: exactly one of Content-Length and Transfer-Encoding. RFC 9112 6.3 rule 3 lets Transfer-Encoding win and says such a message ought to be handled as an error; the profile handles it as one.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P5"
+  },
+  {
+   "name": "coding-gzip-chunked",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.4 with RFC 9110 10.1.4: the request sends no TE field, so no coding but chunked may be applied; the profile reads chunked alone.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: gzip, chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "coding-gzip-alone",
+   "group": "transfer-coding",
+   "source": "P5: RFC 9112 6.3 rule 4 would end such an answer at the close of the connection, and the profile has no answer that ends by closing.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: gzip\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "coding-twice",
+   "group": "transfer-coding",
+   "source": "RFC 9112 6.1: a sender MUST NOT apply the chunked coding more than once to a message body.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "coding-list-twice",
+   "group": "transfer-coding",
+   "source": "RFC 9112 6.1: a sender MUST NOT apply the chunked coding more than once to a message body.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked, chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "chunk-size-leading-space",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1: a chunk begins with chunk-size, 1*HEXDIG, with no whitespace before it.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    " 2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "chunk-size-not-hex",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1: chunk-size is 1*HEXDIG.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "0x2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "chunk-size-trailing-space",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1 and 7.1.1: after chunk-size comes a chunk extension, which begins with a semicolon, or the line's end; whitespace alone is neither.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2 \r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11",
+   "reader": {"verdict": "answer", "status": 200, "body": ["{}"], "bound": true, "why": "h11 reads whitespace between the chunk size and the line's end as nothing and reports the chunk; its events do not show the line. The chunk's size and end are the same under either reading, so the body is not in doubt."}
+  },
+  {
+   "name": "chunk-extension-not-grammar",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1.1: a chunk extension is a semicolon, then a name that is a token; this one has no name.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2;=x\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11",
+   "reader": {"verdict": "answer", "status": 200, "body": ["{}"], "bound": true, "why": "h11 checks that a chunk extension begins with a semicolon and holds no line feed, and nothing else of it; RFC 9112 7.1.1 has a recipient ignore the extensions it does not know. The chunk's size and end are the same under either reading."}
+  },
+  {
+   "name": "chunk-extension-space-before",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1.1: whitespace may come before a chunk extension's semicolon (BWS, which a recipient MUST parse).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2 ;x=y\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true,
+   "reader": {"verdict": "malformed", "rule": "h11", "why": "h11 reads a chunk extension only directly after the chunk size and refuses whitespace before the semicolon. A sender is told never to generate that whitespace, and the answer is refused with no mark."}
+  },
+  {
+   "name": "chunked-final-line-bare-lf",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1: the chunked body ends in CRLF after the last chunk; the leave RFC 9112 2.2 gives for a bare LF covers the start line and the fields only.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11",
+   "reader": {"verdict": "answer", "status": 200, "body": ["{}"], "bound": true, "why": "h11 reads the empty line after the last chunk as it reads a header block's, where a bare LF ends a line. The body is whole before that line and is the same under either reading."}
+  },
+  {
+   "name": "chunk-size-21-hex-digits",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1 puts no bound on chunk-size, and 8 calls a chunked body incomplete until its last chunk: this one has stated more data than came.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "100000000000000000000\r\n",
+    "{}"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11",
+   "reader": {"verdict": "malformed", "rule": "h11", "why": "h11 refuses a chunk size of more than 20 hexadecimal digits as an illegal chunk header. The answer is refused either way, with no mark; only the kind of refusal differs."}
+  },
+  {
+   "name": "chunk-bad-end",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1: chunk-data is followed by CRLF (the malformed chunk end of CVE-2025-43859).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}ab",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "chunk-bare-line-feeds",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1: each line of the chunked coding ends in CRLF; the leave RFC 9112 2.2 gives for a bare LF covers the start line and the fields only.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\n",
+    "{}\n",
+    "0\n",
+    "\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11",
+   "reader": {"verdict": "cut-short", "open": "waits", "rule": "P11", "why": "h11 looks for the CRLF that ends the chunk-size line before it checks the line, so it waits for one: the answer is refused as cut short when the peer closes, at the deadline when it does not, or by P2 once 16384 bytes have come with no CRLF. It is never accepted; the kind of refusal differs."}
+  },
+  {
+   "name": "chunk-no-final-line",
+   "group": "transfer-coding",
+   "source": "RFC 9112 7.1: the last chunk is followed by the trailer section and an empty line; RFC 9112 8: incomplete until then.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "chunked-with-trailers",
+   "group": "transfer-coding",
+   "source": "P8: no trailers. RFC 9112 7.1.2 allows a trailer section; a daemon never sends one.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "X-After: 1\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P8"
+  },
+  {
+   "name": "chunked-cut-in-size-line",
+   "group": "transfer-coding",
+   "source": "RFC 9112 8: a chunked body is incomplete until its zero-sized chunk has been received; P11.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "chunked-cut-in-data",
+   "group": "transfer-coding",
+   "source": "RFC 9112 8: a chunked body is incomplete until its zero-sized chunk has been received; P11.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "neither-then-close",
+   "group": "no-framing",
+   "source": "P5: RFC 9112 6.3 rule 8 ends such an answer at the close of the connection, where a cut answer and a whole one look alike; the profile refuses it at the header block.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P5"
+  },
+  {
+   "name": "http10-then-close",
+   "group": "no-framing",
+   "source": "P4: the answer's version is HTTP/1.1.",
+   "raw": [
+    "HTTP/1.0 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P4"
+  },
+  {
+   "name": "http10-with-length",
+   "group": "no-framing",
+   "source": "P4: the answer's version is HTTP/1.1, whatever its framing.",
+   "raw": [
+    "HTTP/1.0 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P4"
+  },
+  {
+   "name": "version-2-text",
+   "group": "no-framing",
+   "source": "P4: the answer's version is HTTP/1.1 (RFC 9112 2.3: the version text of an HTTP/1.1 message).",
+   "raw": [
+    "HTTP/2.0 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P4"
+  },
+  {
+   "name": "100-then-200",
+   "group": "informational",
+   "source": "P3: no 1xx answer. Narrower than RFC 9110 15.2, which has a client read an unexpected 1xx: no request here sends Expect or Upgrade.",
+   "raw": [
+    "HTTP/1.1 100 Continue\r\n",
+    "\r\n",
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P3"
+  },
+  {
+   "name": "103-then-200",
+   "group": "informational",
+   "source": "P3: no 1xx answer, a 103 Early Hints included (RFC 9110 15.2 would have a client read past it).",
+   "raw": [
+    "HTTP/1.1 103 Early Hints\r\n",
+    "Link: </x>; rel=preload\r\n",
+    "\r\n",
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P3"
+  },
+  {
+   "name": "101-switch",
+   "group": "informational",
+   "source": "P3: no 1xx answer; RFC 9110 15.2.2: 101 answers an Upgrade field, and no request here sends one.",
+   "raw": [
+    "HTTP/1.1 101 Switching Protocols\r\n",
+    "Upgrade: websocket\r\n",
+    "Connection: Upgrade\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "204-with-length",
+   "group": "informational",
+   "source": "P10: a daemon's answer always has a body, and RFC 9110 15.3.5 gives a 204 none.",
+   "raw": [
+    "HTTP/1.1 204 No Content\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P10"
+  },
+  {
+   "name": "204-bare",
+   "group": "informational",
+   "source": "P10: a daemon's answer always has a body.",
+   "raw": [
+    "HTTP/1.1 204 No Content\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P10"
+  },
+  {
+   "name": "205",
+   "group": "informational",
+   "source": "P10: a daemon's answer always has a body (RFC 9110 15.3.6: a 205 has no content).",
+   "raw": [
+    "HTTP/1.1 205 Reset Content\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P10"
+  },
+  {
+   "name": "304",
+   "group": "informational",
+   "source": "P10: a daemon's answer always has a body (RFC 9110 15.4.5: a 304 has no content).",
+   "raw": [
+    "HTTP/1.1 304 Not Modified\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P10"
+  },
+  {
+   "name": "header-no-colon",
+   "group": "header-block",
+   "source": "RFC 9112 5: a field line is field-name, a colon, then the value.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "NoColonHere\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "space-before-colon",
+   "group": "header-block",
+   "source": "RFC 9112 5.1: no whitespace is allowed between the field name and the colon.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length : 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "header-nul-in-value",
+   "group": "header-block",
+   "source": "RFC 9110 5.5: a field value containing CR, LF or NUL is invalid.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "X-Note: a\u0000b\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "header-bare-cr-in-value",
+   "group": "header-block",
+   "source": "RFC 9112 2.2: a bare CR in a field is invalid; RFC 9110 5.5.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "X-Note: a\rb\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "folded-line",
+   "group": "header-block",
+   "source": "RFC 9112 5.2: a user agent replaces a received line fold with a space before it reads the value.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "X-Note: one\r\n",
+    " two\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "bare-line-feeds",
+   "group": "header-block",
+   "source": "RFC 9112 2.2: a recipient MAY recognize a single LF as the line terminator of the start line and the fields.",
+   "raw": [
+    "HTTP/1.1 200 OK\n",
+    "Content-Type: application/json\n",
+    "Plimsoll-Request-Id: $ID\n",
+    "Content-Length: 2\n",
+    "\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "leading-blank-line",
+   "group": "header-block",
+   "source": "RFC 9112 2.1 and 4: an answer begins with its status line. The empty line RFC 9112 2.2 lets a server skip is before a request line.",
+   "raw": [
+    "\r\n",
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "status-two-digits",
+   "group": "header-block",
+   "source": "RFC 9112 4: status-code is 3DIGIT.",
+   "raw": [
+    "HTTP/1.1 20 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "status-four-digits",
+   "group": "header-block",
+   "source": "RFC 9112 4: status-code is 3DIGIT.",
+   "raw": [
+    "HTTP/1.1 2000 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "status-line-not-http",
+   "group": "header-block",
+   "source": "RFC 9112 4: a status line begins with the HTTP version.",
+   "raw": [
+    "HELLO\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "h11"
+  },
+  {
+   "name": "status-no-space-after-code",
+   "group": "header-block",
+   "source": "RFC 9112 4: status-line is HTTP-version SP status-code SP [ reason-phrase ]; the space after the code is there even with no reason phrase.",
+   "raw": [
+    "HTTP/1.1 200\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "h11",
+   "reader": {"verdict": "answer", "status": 200, "body": ["{}"], "bound": true, "why": "h11 reads a status line that ends at the status code as one with an empty reason phrase, and its events do not show the line. The status and the framing are the same under either reading."}
+  },
+  {
+   "name": "status-empty-reason",
+   "group": "header-block",
+   "source": "RFC 9112 4: the reason phrase may be absent; the space before it stays.",
+   "raw": [
+    "HTTP/1.1 200 \r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "content-encoding-gzip",
+   "group": "header-block",
+   "source": "P12: the request asks for identity (Accept-Encoding: identity), and no other coding is read.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Encoding: gzip\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P12"
+  },
+  {
+   "name": "content-encoding-identity",
+   "group": "header-block",
+   "source": "P12 refuses a coding other than identity; RFC 9110 12.5.3: identity is no encoding.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Encoding: identity\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "headers-at-16k",
+   "group": "size",
+   "source": "P2 refuses a header block longer than 16384 bytes; this one is exactly 16384, through its empty line.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "X-Pad: ",
+    {"repeat": "a", "times": 16250},
+    "\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "headers-16k-plus-1",
+   "group": "size",
+   "source": "P2: a header block of 16385 bytes.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "X-Pad: ",
+    {"repeat": "a", "times": 16251},
+    "\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P2"
+  },
+  {
+   "name": "headers-over-16k",
+   "group": "size",
+   "source": "P2: a header block longer than 16384 bytes.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "X-Pad: ",
+    {"repeat": "a", "times": 20000},
+    "\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "malformed",
+   "rule": "P2"
+  },
+  {
+   "name": "chunk-line-at-16k",
+   "group": "size",
+   "source": "P2 refuses a chunk-size line longer than 16384 bytes; this one is exactly 16384 with its CRLF (RFC 9112 7.1.1: the extension is ignored).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2;x=",
+    {"repeat": "a", "times": 16378},
+    "\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "chunk-line-16k-plus-1",
+   "group": "size",
+   "source": "P2: a chunk-size line of 16385 bytes.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2;x=",
+    {"repeat": "a", "times": 16379},
+    "\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P2"
+  },
+  {
+   "name": "chunk-line-over-16k",
+   "group": "size",
+   "source": "P2: a chunk-size line longer than 16384 bytes.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2;x=",
+    {"repeat": "a", "times": 20000},
+    "\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P2"
+  },
+  {
+   "name": "trailers-over-16k",
+   "group": "size",
+   "source": "P2: a trailer block longer than 16384 bytes (and P8 would refuse a shorter one).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n",
+    "X-After: ",
+    {"repeat": "a", "times": 20000},
+    "\r\n",
+    "\r\n"
+   ],
+   "verdict": "malformed",
+   "rule": "P2"
+  },
+  {
+   "name": "body-at-cap-chunked",
+   "group": "size",
+   "source": "P7 refuses a decoded body over the limit; one of exactly the limit is whole.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "40\r\n",
+    "{\"k\":\"",
+    {"repeat": "1", "times": 56},
+    "\"}",
+    "\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{\"k\":\"",
+    {"repeat": "1", "times": 56},
+    "\"}"
+   ],
+   "bound": true,
+   "caps": {"body": 64, "margin": 512}
+  },
+  {
+   "name": "body-over-cap-chunked",
+   "group": "size",
+   "source": "P7: a decoded body one byte over the limit.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "41\r\n",
+    "{\"k\":\"",
+    {"repeat": "1", "times": 57},
+    "\"}",
+    "\r\n",
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "too-large",
+   "rule": "P7",
+   "caps": {"body": 64, "margin": 512}
+  },
+  {
+   "name": "raw-over-cap-tiny-chunks",
+   "group": "size",
+   "source": "P1: raw bytes over the body limit plus the margin, here 40 body bytes carried in 960 of framing.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    {"repeat": "1;x=aaaaaaaaaaaaaaaa\r\n1\r\n", "times": 40},
+    "0\r\n",
+    "\r\n"
+   ],
+   "verdict": "too-large",
+   "rule": "P1",
+   "caps": {"body": 256, "margin": 256}
+  },
+  {
+   "name": "trailing-bytes-whole",
+   "group": "after-the-end",
+   "source": "P9: bytes after the end of the message that arrived with its last byte. One request was sent, so one answer is owed.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}JUNK"
+   ],
+   "verdict": "malformed",
+   "rule": "P9",
+   "arrival": ["whole", "pieces"]
+  },
+  {
+   "name": "trailing-bytes-chunked-whole",
+   "group": "after-the-end",
+   "source": "P9: bytes after the last chunk's empty line that arrived with it.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Transfer-Encoding: chunked\r\n",
+    "\r\n",
+    "2\r\n",
+    "{}\r\n",
+    "0\r\n\r\nJUNK"
+   ],
+   "verdict": "malformed",
+   "rule": "P9",
+   "arrival": ["whole", "pieces"]
+  },
+  {
+   "name": "second-answer-whole",
+   "group": "after-the-end",
+   "source": "P9: a second answer on the connection of one request.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nContent-Length: 2\r\n\r\n{}HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nContent-Length: 2\r\n\r\n[]"
+   ],
+   "verdict": "malformed",
+   "rule": "P9",
+   "arrival": ["whole", "pieces"]
+  },
+  {
+   "name": "trailing-bytes-late",
+   "group": "after-the-end",
+   "source": "P9 is about bytes that had arrived: the reader stops at the end of the message (RFC 9112 6.3 rule 6) and reads nothing that comes after.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true,
+   "late": [
+    "JUNK"
+   ]
+  },
+  {
+   "name": "id-missing",
+   "group": "request-id",
+   "source": "A whole answer (RFC 9112 6.3 rule 6) that does not carry the request's ID: read, and bound to nothing.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": false
+  },
+  {
+   "name": "id-other",
+   "group": "request-id",
+   "source": "A whole answer with another request's ID is bound to nothing.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: ffffffffffffffffffffffffffffffff\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": false
+  },
+  {
+   "name": "id-twice",
+   "group": "request-id",
+   "source": "An answer is bound only when it carries the request's ID exactly once.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": false
+  },
+  {
+   "name": "id-trailing-space",
+   "group": "request-id",
+   "source": "RFC 9112 5.1: whitespace around a field value is not part of the value, so this is the request's ID.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID \r\n",
+    "Content-Length: 2\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "answer",
+   "status": 200,
+   "body": [
+    "{}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "id-on-error-answer",
+   "group": "request-id",
+   "source": "An error answer that carries the request's ID is bound.",
+   "raw": [
+    "HTTP/1.1 500 Internal Server Error\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 37\r\n",
+    "\r\n",
+    "{\"code\":\"internal\",\"message\":\"oops.\"}"
+   ],
+   "verdict": "answer",
+   "status": 500,
+   "body": [
+    "{\"code\":\"internal\",\"message\":\"oops.\"}"
+   ],
+   "bound": true
+  },
+  {
+   "name": "id-missing-on-error-answer",
+   "group": "request-id",
+   "source": "An error answer without the request's ID is bound to nothing.",
+   "raw": [
+    "HTTP/1.1 500 Internal Server Error\r\n",
+    "Content-Type: application/json\r\n",
+    "Content-Length: 37\r\n",
+    "\r\n",
+    "{\"code\":\"internal\",\"message\":\"oops.\"}"
+   ],
+   "verdict": "answer",
+   "status": 500,
+   "body": [
+    "{\"code\":\"internal\",\"message\":\"oops.\"}"
+   ],
+   "bound": false
+  },
+  {
+   "name": "close-before-status",
+   "group": "end-of-input",
+   "source": "P11: the connection ended before any byte of an answer (RFC 9112 8).",
+   "raw": [],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "close-mid-status-line",
+   "group": "end-of-input",
+   "source": "P11: the connection ended in the status line (RFC 9112 8).",
+   "raw": [
+    "HTTP/1.1 2"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "close-mid-headers",
+   "group": "end-of-input",
+   "source": "P11: the connection ended in the header block (RFC 9112 8).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Content-Le"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "close-after-headers",
+   "group": "end-of-input",
+   "source": "P11: the connection ended before the stated body (RFC 9112 8).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 2\r\n",
+    "\r\n"
+   ],
+   "verdict": "cut-short",
+   "open": "waits",
+   "rule": "P11"
+  },
+  {
+   "name": "reset-mid-body",
+   "group": "end-of-input",
+   "source": "RFC 9112 8: incomplete; a reset connection has delivered no whole answer.",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 10\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "cut-short",
+   "rule": "P11",
+   "end": "reset"
+  },
+  {
+   "name": "local-abort-mid-body",
+   "group": "end-of-input",
+   "source": "The caller's own cancel during the body is never an answer: the bytes so far are incomplete (RFC 9112 8).",
+   "raw": [
+    "HTTP/1.1 200 OK\r\n",
+    "Content-Type: application/json\r\n",
+    "Plimsoll-Request-Id: $ID\r\n",
+    "Content-Length: 10\r\n",
+    "\r\n",
+    "{}"
+   ],
+   "verdict": "canceled",
+   "end": "abort"
+  }
+ ]
+}

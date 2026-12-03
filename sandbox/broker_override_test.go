@@ -19,7 +19,6 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
-	"unicode/utf8"
 )
 
 // overrideStandIn is an upstream that honors method and path override the way the
@@ -155,6 +154,12 @@ func TestBrokerOverrideStandInNeverActsOnAnOverride(t *testing.T) {
 		{name: "json +json type", contentType: "application/vnd.api+json", body: `{"_method":"DELETE"}`, status: 403},
 		{name: "json guest sent no type", contentType: "-", body: `{"_method":"DELETE"}`, status: 403},
 		{name: "json not json", body: `{"_method":"DELETE"`, status: 400},
+		// Every top-level value is read, with white space between two (JSON Lines).
+		{name: "json second value names _method", body: "{\"text\":\"hi\"}\n{\"_method\":\"DELETE\"}", status: 403},
+		{name: "json text after the value", body: `{"text":"hi"} x`, status: 400},
+		{name: "json two values with nothing between", body: `{"text":"hi"}{"text":"hi"}`, status: 400},
+		{name: "json white space JSON does not allow", body: "\u00a0", status: 400},
+		{name: "json lines pass", body: "{\"text\":\"hi\"}\n{\"text\":\"again\"}\n", status: 200, acted: []string{asGranted}},
 		{name: "json nested passes", body: `{"text":"hi","meta":{"_method":"DELETE"}}`, status: 200, acted: []string{asGranted}},
 		{name: "json value passes", body: `{"text":"_method"}`, status: 200, acted: []string{asGranted}},
 		{name: "json array passes", body: `[{"_method":"DELETE"}]`, status: 200, acted: []string{asGranted}},
@@ -219,12 +224,11 @@ func TestBrokerOverrideStandInNeverActsOnAnOverride(t *testing.T) {
 	}
 }
 
-// TestBrokerOverrideStreamedBodyNeverArrivesWhole: on a route whose limit is raised the
-// body is passed through, so the override field is found piece by piece; the piece that
-// completes its name is withheld and the upstream request broken off, so the stand-in
-// never receives a whole body that names one, even when the name arrives one byte at a
-// time. A streamed body without one arrives whole.
-func TestBrokerOverrideStreamedBodyNeverArrivesWhole(t *testing.T) {
+// TestBrokerOverrideOnARaisedRoute: on a route whose limit is raised a JSON body past the
+// default limit is read whole and checked like any other, so the stand-in receives nothing
+// of a body that names the field, even when the body arrives one byte at a time. A body
+// without one, the field nested at any place included, arrives whole.
+func TestBrokerOverrideOnARaisedRoute(t *testing.T) {
 	t.Parallel()
 	standIn := &overrideStandIn{}
 	core, err := newBrokerSession(overrideGrant(), "tok-12345", standIn)
@@ -233,7 +237,7 @@ func TestBrokerOverrideStreamedBodyNeverArrivesWhole(t *testing.T) {
 	}
 	defer core.Close()
 	const target = "/v1/items/42/attachments"
-	padding := strings.Repeat("x", 2<<20) // past the default limit, so this is the streamed path
+	padding := strings.Repeat("x", 2<<20) // past the default limit
 	utf16 := func(s string) string {
 		b := make([]byte, 0, 2*len(s))
 		for i := 0; i < len(s); i++ {
@@ -268,17 +272,14 @@ func TestBrokerOverrideStreamedBodyNeverArrivesWhole(t *testing.T) {
 	}
 }
 
-// TestBrokerOverrideRefusalKeepsTheChargeOnceABodyByteWent (hunt-security-17, then
-// hunt-security-31 and release-98): a refusal of a buffered body is made before the request
-// is built, so it is counted as denied in the trace with no call row and spends no route cap:
-// on a route capped at one call, a refused call leaves the one call for the next request. A
-// streamed body is refused while its request is under way, after its headers went (the
-// transport sends them first, and an API's handler runs on them), so a streamed refusal keeps
-// the charge and has a call row with the bytes sent, whether it came at the first piece (no
-// byte; TestBrokerStreamedRefusalAtTheFirstPieceKeepsTheCharge shows a real API acting on the
-// headers) or after an earlier piece went (decodingStandIn acts at the first value's closing
-// brace). A refund would let calls past the cap with no row in the trace.
-func TestBrokerOverrideRefusalKeepsTheChargeOnceABodyByteWent(t *testing.T) {
+// TestBrokerOverrideRefusalSpendsNoCharge (hunt-security-17, then hunt-security-31 and
+// release-98): a JSON body is read whole and refused before the request is built, on every
+// route, so a refusal is counted as denied in the trace with no call row and spends no route
+// cap: on a route capped at one call, a refused call leaves the one call for the next
+// request. On a route whose limit is raised the API receives nothing of a refused body, its
+// request's headers included, whether the fault is at the body's first byte or after a whole
+// first value (decodingStandIn acts at the first value's closing brace, and never acts).
+func TestBrokerOverrideRefusalSpendsNoCharge(t *testing.T) {
 	t.Parallel()
 	g := overrideGrant()
 	upload := HostRoute{Method: "POST", Path: "/v1/items/*/attachments"}
@@ -294,47 +295,37 @@ func TestBrokerOverrideRefusalKeepsTheChargeOnceABodyByteWent(t *testing.T) {
 		return core.Call(context.Background(), brokerCall{Method: "POST", RawTarget: target,
 			Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: strings.NewReader(body), ContentLength: int64(len(body))})
 	}
-	// Buffered: refused before the request is built; the one call is left for the next.
-	if resp := call("/v1/items/42/comments", `{"_method":"DELETE"}`); resp.Status != http.StatusForbidden {
-		t.Fatalf("buffered refusal: %d %q", resp.Status, resp.Body)
-	}
-	if resp := call("/v1/items/42/comments", `{"text":"hi"}`); resp.Status != http.StatusOK {
-		t.Errorf("buffered: the call after the refusal got %d %q, so the refusal spent the route's one call", resp.Status, resp.Body)
-	}
-	if resp := call("/v1/items/42/comments", `{"text":"hi"}`); resp.Status != http.StatusTooManyRequests {
-		t.Errorf("buffered: a second delivered call got %d, want 429 (the cap holds)", resp.Status)
-	}
-	// Streamed, refused at its first piece: its first byte is not JSON, so nothing of the body
-	// goes, but the request's headers did, so the call spends the route's one call.
-	if resp := call("/v1/items/42/attachments", "\x00"+padding); resp.Status != http.StatusBadRequest {
-		t.Fatalf("streamed refusal at the first piece: %d %q", resp.Status, resp.Body)
-	}
-	if resp := call("/v1/items/42/attachments", `{"blob":"`+padding+`"}`); resp.Status != http.StatusTooManyRequests {
-		t.Errorf("streamed: the call after a refusal at the first piece got %d %q, want 429: the refused request reached the API", resp.Status, resp.Body)
-	}
-	trace := core.traceSnapshot()
-	if trace.Denied != 3 || len(trace.Calls) != 2 {
-		t.Errorf("trace: %d denied and %d rows, want 3 denied (the buffered refusal, two 429s) and 2 rows (the delivered call, the streamed refusal)", trace.Denied, len(trace.Calls))
-	}
-	for _, row := range trace.Calls {
-		switch row.Route {
-		case commentsRoute.Path:
-			if !row.Delivered {
-				t.Errorf("row %+v: the delivered call", row)
-			}
-		case upload.Path:
-			if row.Delivered || row.ReqBytes != 0 {
-				t.Errorf("row %+v: want an undelivered call with no body bytes sent", row)
-			}
-		default:
-			t.Errorf("row %+v: unexpected route", row)
+	for _, c := range []struct{ name, target, refused, clean string }{
+		{"default route", "/v1/items/42/comments", `{"_method":"DELETE"}`, `{"text":"hi"}`},
+		{"raised route, the first byte", "/v1/items/42/attachments", "\x00" + padding, `{"blob":"` + padding + `"}`},
+	} {
+		if resp := call(c.target, c.refused); resp.Status != http.StatusForbidden && resp.Status != http.StatusBadRequest {
+			t.Fatalf("%s: the refused call got %d %q", c.name, resp.Status, resp.Body)
+		}
+		if acted := standIn.take(); len(acted) != 0 {
+			t.Errorf("%s: the API acted on %v for a refused body", c.name, acted)
+		}
+		if resp := call(c.target, c.clean); resp.Status != http.StatusOK {
+			t.Errorf("%s: the call after the refusal got %d %q, so the refusal spent the route's one call", c.name, resp.Status, resp.Body)
+		}
+		if resp := call(c.target, c.clean); resp.Status != http.StatusTooManyRequests {
+			t.Errorf("%s: a second delivered call got %d, want 429 (the cap holds)", c.name, resp.Status)
+		}
+		if acted := standIn.take(); len(acted) != 1 {
+			t.Errorf("%s: the stand-in acted on %v, want the one delivered call", c.name, acted)
 		}
 	}
-	if acted := standIn.take(); len(acted) != 1 {
-		t.Errorf("the stand-in acted on %v, want the one delivered call", acted)
+	trace := core.traceSnapshot()
+	if trace.Denied != 4 || len(trace.Calls) != 2 {
+		t.Errorf("trace: %d denied and %d rows, want 4 denied (two refusals, two 429s) and 2 rows (the delivered calls)", trace.Denied, len(trace.Calls))
+	}
+	for _, row := range trace.Calls {
+		if !row.Delivered {
+			t.Errorf("row %+v: only the delivered calls have rows", row)
+		}
 	}
 
-	t.Run("streamed, refused after a piece went", func(t *testing.T) {
+	t.Run("raised route, after a whole first value", func(t *testing.T) {
 		g := overrideGrant()
 		g.RouteMaxCalls = map[HostRoute]int{upload: 1}
 		api := &decodingStandIn{}
@@ -346,33 +337,29 @@ func TestBrokerOverrideRefusalKeepsTheChargeOnceABodyByteWent(t *testing.T) {
 		const target = "/v1/items/42/attachments"
 		const object = `{"job":1}`
 		// The whole object arrives as one piece, then a byte that is not JSON: the broker
-		// refuses that piece, after the API has read the object.
+		// refuses the body before the API is called at all.
 		body := io.MultiReader(strings.NewReader(object), strings.NewReader("\x00"))
 		resp := core.Call(context.Background(), brokerCall{Method: "POST", RawTarget: target,
 			Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: body, ContentLength: int64(len(object) + 1)})
 		if resp.Status != http.StatusBadRequest {
 			t.Fatalf("the refused call: %d %q, want 400", resp.Status, resp.Body)
 		}
-		if n := api.acted.Load(); n != 1 {
-			t.Fatalf("the API acted %d times on the refused call; the test needs it to have acted once", n)
+		if n := api.acted.Load(); n != 0 {
+			t.Fatalf("the API acted %d times on the refused call, want 0", n)
 		}
 		if resp := core.Call(context.Background(), brokerCall{Method: "POST", RawTarget: target,
-			Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: strings.NewReader(object), ContentLength: int64(len(object))}); resp.Status != http.StatusTooManyRequests {
-			t.Errorf("the next call got %d %q, want 429: the refused call reached the API and spent the route's one call", resp.Status, resp.Body)
+			Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: strings.NewReader(object), ContentLength: int64(len(object))}); resp.Status != http.StatusOK {
+			t.Errorf("the next call got %d %q, want 200: the refusal spent the route's one call", resp.Status, resp.Body)
 		}
 		if n := api.acted.Load(); n != 1 {
-			t.Errorf("the API acted %d times, want once: the cap let a call past it", n)
+			t.Errorf("the API acted %d times, want once", n)
 		}
 		trace := core.traceSnapshot()
-		if len(trace.Calls) != 1 {
-			t.Fatalf("trace: %d rows, want 1 for the refused call that reached the API", len(trace.Calls))
-		}
-		row := trace.Calls[0]
-		if row.Delivered || row.Route != upload.Path || row.Method != "POST" || row.ReqBytes != len(object) {
-			t.Errorf("row %+v: want an undelivered POST %s with %d bytes sent", row, upload.Path, len(object))
+		if len(trace.Calls) != 1 || !trace.Calls[0].Delivered || trace.Calls[0].ReqBytes != len(object) {
+			t.Errorf("trace rows %+v, want 1 for the delivered call with %d bytes", trace.Calls, len(object))
 		}
 		if trace.Denied != 1 {
-			t.Errorf("trace: %d denied, want 1 (the 429)", trace.Denied)
+			t.Errorf("trace: %d denied, want 1 (the refusal)", trace.Denied)
 		}
 	})
 }
@@ -478,60 +465,13 @@ func TestGrantRefusesOverrideHeaders(t *testing.T) {
 	}
 }
 
-// TestJSONOverrideScannerAtEverySplit: the streamed JSON scanner gives the buffered
-// reader's answer whichever byte the body is split at: the same refusal, or none.
-func TestJSONOverrideScannerAtEverySplit(t *testing.T) {
-	t.Parallel()
-	for _, body := range jsonOverrideCorpus {
-		want := checkJSONBody([]byte(body))
-		for i := 0; i <= len(body); i++ {
-			s := &jsonOverrideScanner{}
-			got := s.feed([]byte(body[:i]))
-			if got == nil {
-				got = s.feed([]byte(body[i:]))
-			}
-			if got == nil {
-				got = s.end()
-			}
-			if got != want {
-				t.Errorf("%q split at %d: scanner %v, decoder %v", body, i, got, want)
-				break
-			}
-		}
-	}
-}
-
-var jsonOverrideCorpus = []string{
-	`{"_method":"DELETE"}`, `{"a":1,"_method":"x"}`, `{"_method":1}`, `{"_Method":1}`, "\ufeff{\"_method\":1}",
-	`{"a":{"_method":1}}`, `[{"_method":1}]`, `{"a":"_method"}`, `{"a":["_method"],"b":"\"_method\""}`, `{"_methodx":1}`,
-	`{"_metho":1}`, `{"\u005fmethod":1}`, `{"\\_method":1}`, `{"_methöd":1}`, `{"a":[1,{"b":2}],"_method":null}`, `{}`, `"_method"`, ` { "_method" : 1 } `,
-	`{"a\"b":1,"_method":2}`, `{"😀":1}`, `{"_method\u0000":1}`,
-	// hunt-security-18: a key after a comma inside a nested object or array is no
-	// override; with the scanner's depth-1 conditions deleted these are refused.
-	`{"a":{"b":1,"_method":2}}`, `{"a":[1,{"b":2,"_method":3}],"c":4}`, `[1,{"b":2,"_method":3}]`,
-	// release-109: the grammar's edges that are JSON, which the scanner must take as the
-	// decoder does: every kind of number, the literals, empty containers, white space.
-	``, " ", "\ufeff", "\ufeff \t\r\n", `0`, `-0`, `-0.0e+0`, `1E-5`, `12.5e10`, `-1.5E+3`, `""`, `true`, ` null `, `false`,
-	`[]`, `{}`, `[[],{}]`, `[ 1 , 2 ]`, "{\t\"a\"\r\n:\n[ true , false , null ] , \"_method\" : 0 }",
-	`{"a":[true,false,null],"b":-1.5,"c":{"d":[]}}`, `{"a":0,"_method":-0.5e-7}`,
-}
-
-func init() {
-	// hunt-security-19: top-level keys that are not plain, and the near cases that are
-	// (a whole pair, a value, a nested key), built from jsonKeyCases so the fuzz seeds
-	// hold them too.
-	for _, c := range jsonKeyCases() {
-		jsonOverrideCorpus = append(jsonOverrideCorpus, c.body)
-	}
-}
-
 // jsonEscape is the JSON escape of the UTF-16 unit hex, a backslash, u and the four
 // digits (built here, not written out, so no tool between the writer and the file can
 // turn the escape into the character it names).
 func jsonEscape(hex string) string { return "\\" + "u" + hex }
 
 // jsonKeyCases are the bodies TestJSONKeyThatIsNotPlainIsRefused reads, each with the
-// refusal the buffered and the streamed check must both give (nil: none).
+// refusal the check must give (nil: none).
 func jsonKeyCases() []struct {
 	name, body string
 	want       error
@@ -566,9 +506,8 @@ func jsonKeyCases() []struct {
 
 // TestJSONKeyThatIsNotPlainIsRefused (hunt-security-19): a top-level key holding an
 // escaped control character or an escaped half of a surrogate pair without its other half
-// is refused with 400, buffered and streamed at every split, and through the broker on a
-// buffered route and on a passed-through one; the API receives no whole body that holds
-// one. The broker forwards the guest's bytes as written, so without this a parser that
+// is refused with 400, by the check and through the broker on a default route and on a
+// raised one; the API receives nothing of a body that holds one. The broker forwards the guest's bytes as written, so without this a parser that
 // cuts a key at a NUL or drops a lone surrogate would read _method where the broker read
 // another key.
 func TestJSONKeyThatIsNotPlainIsRefused(t *testing.T) {
@@ -579,29 +518,15 @@ func TestJSONKeyThatIsNotPlainIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	padding := strings.Repeat("x", 2<<20) // past the default limit: the passed-through path
+	padding := strings.Repeat("x", 2<<20) // past the default limit, on the raised route
 	for _, c := range jsonKeyCases() {
 		if got := checkJSONBody([]byte(c.body)); got != c.want {
-			t.Errorf("%s: buffered %v, want %v", c.name, got, c.want)
-		}
-		for at := 0; at <= len(c.body); at++ {
-			s := &jsonOverrideScanner{}
-			got := s.feed([]byte(c.body[:at]))
-			if got == nil {
-				got = s.feed([]byte(c.body[at:]))
-			}
-			if got == nil {
-				got = s.end()
-			}
-			if got != c.want {
-				t.Errorf("%s split at %d: streamed %v, want %v", c.name, at, got, c.want)
-				break
-			}
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 		if c.want != errKeyNotPlain {
 			continue
 		}
-		// The key last, after a long first field, on the passed-through route.
+		// The key last, after a long first field, on the raised route.
 		streamed := `{"blob":"` + padding + `",` + strings.TrimPrefix(c.body, "{")
 		for _, call := range []struct {
 			path, body string
@@ -615,13 +540,12 @@ func TestJSONKeyThatIsNotPlainIsRefused(t *testing.T) {
 	}
 }
 
-// TestBrokerRefusesUTF16JSONStreamed (hunt-security-16): on a passed-through route that
-// lists a +json type, a UTF-16 body naming _method never reaches the API whole: under a
-// charset other than utf-8 the type is refused with 415 before a byte is read, and with
-// no charset, or utf-8, the body is refused with 400 at its first NUL, since a JSON body
-// must be UTF-8. Express's JSON parser decodes any "utf-" charset, so a body the broker
+// TestBrokerRefusesUTF16JSONOnARaisedRoute (hunt-security-16): on a raised route that
+// lists a +json type, a UTF-16 body naming _method never reaches the API: under a charset
+// other than utf-8 the type is refused with 415 before a byte is read, and with no charset,
+// or utf-8, the body is refused with 400, since a JSON body must be UTF-8. Express's JSON parser decodes any "utf-" charset, so a body the broker
 // read as bytes would be read by it as other text.
-func TestBrokerRefusesUTF16JSONStreamed(t *testing.T) {
+func TestBrokerRefusesUTF16JSONOnARaisedRoute(t *testing.T) {
 	t.Parallel()
 	g := overrideGrant()
 	upload := HostRoute{Method: "POST", Path: "/v1/items/*/attachments"}
@@ -639,7 +563,7 @@ func TestBrokerRefusesUTF16JSONStreamed(t *testing.T) {
 		}
 		return string(b)
 	}
-	body := utf16le(`{"blob":"` + strings.Repeat("x", 1<<20) + `","_method":"DELETE"}`) // 2 MiB: passed through
+	body := utf16le(`{"blob":"` + strings.Repeat("x", 1<<20) + `","_method":"DELETE"}`) // 2 MiB: past the default limit
 	for _, c := range []struct {
 		contentType string
 		status      int
@@ -670,12 +594,12 @@ func TestBrokerRefusesUTF16JSONStreamed(t *testing.T) {
 	}
 }
 
-// TestJSONScannerRefusesWhatIsNotUTF8 (hunt-security-16): a JSON body must be valid
-// UTF-8, buffered and streamed, at every split. UTF-16, whose ASCII letters each come
+// TestJSONCheckRefusesWhatIsNotUTF8 (hunt-security-16): a JSON body must be valid
+// UTF-8. UTF-16, whose ASCII letters each come
 // with a NUL, is refused (its NULs are control bytes JSON does not allow), and so is a
 // UTF-16 byte order mark, invalid UTF-8 in a string, an overlong form, a surrogate and a
 // body cut inside a character. A UTF-8 byte order mark is skipped, as before.
-func TestJSONScannerRefusesWhatIsNotUTF8(t *testing.T) {
+func TestJSONCheckRefusesWhatIsNotUTF8(t *testing.T) {
 	t.Parallel()
 	utf16 := func(s string, bom bool) string {
 		var b []byte
@@ -703,60 +627,20 @@ func TestJSONScannerRefusesWhatIsNotUTF8(t *testing.T) {
 		{"UTF-8 text", `{"a":"naïve 😀"}`, nil},
 	} {
 		if got := checkJSONBody([]byte(c.body)); got != c.want {
-			t.Errorf("%s: buffered %v, want %v", c.name, got, c.want)
-		}
-		for at := 0; at <= len(c.body); at++ {
-			s := &jsonOverrideScanner{}
-			err := s.feed([]byte(c.body[:at]))
-			if err == nil {
-				err = s.feed([]byte(c.body[at:]))
-			}
-			if err == nil {
-				err = s.end()
-			}
-			if err != c.want {
-				t.Errorf("%s split at %d: streamed %v, want %v", c.name, at, err, c.want)
-				break
-			}
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }
 
-// TestUTF8CheckAgreesWithTheLibrary: utf8Check, a byte at a time, accepts exactly what
-// utf8.Valid accepts, on every pair of leading bytes with each kind of byte after.
-func TestUTF8CheckAgreesWithTheLibrary(t *testing.T) {
-	t.Parallel()
-	check := func(b []byte) bool {
-		var u utf8Check
-		for _, c := range b {
-			if !u.next(c) {
-				return false
-			}
-		}
-		return u.need == 0
-	}
-	for a := 0; a < 256; a++ {
-		for b := 0; b < 256; b++ {
-			for _, seq := range [][]byte{{byte(a)}, {byte(a), byte(b)}, {byte(a), byte(b), 0x80}, {byte(a), byte(b), 0xbf}, {byte(a), byte(b), 0x80, 0x80}, {byte(a), byte(b), 0xbf, 0xbf}, {byte(a), byte(b), 0x41}} {
-				if check(seq) != utf8.Valid(seq) {
-					t.Fatalf("% x: utf8Check %v, utf8.Valid %v", seq, check(seq), utf8.Valid(seq))
-				}
-			}
-		}
-	}
-}
-
-// notJSONBodies (finding release-109) are bodies the buffered check refuses as not JSON
-// that the streamed scanner let through while it tracked strings, escapes and nesting
-// only: text, an object cut short, a trailing comma, an unquoted key and single-quoted
-// ones. A parser that takes the last two (JSON5, a lenient JavaScript reader) reads
+// notJSONBodies (finding release-109) are bodies the check refuses as not JSON that the
+// byte-at-a-time check it replaced once let through: text, an object cut short, a trailing
+// comma, an unquoted key and single-quoted ones. A parser that takes the last two (JSON5, a lenient JavaScript reader) reads
 // _method from them.
 var notJSONBodies = []string{
 	`not json at all`, `{"a":1`, `{"a":1,}`, `{_method:"DELETE"}`, `{'_method':'DELETE'}`,
 }
 
-// moreNotJSON is the rest of the grammar the scanner checks, each refused by the
-// buffered check too: misplaced commas and colons, mismatched closes, numbers and
+// moreNotJSON is the rest of the grammar, each refused as not JSON: misplaced commas and colons, mismatched closes, numbers and
 // literals that are not JSON's, bad escapes, white space JSON does not allow, and
 // nesting past encoding/json's limit.
 var moreNotJSON = []string{
@@ -770,27 +654,11 @@ var moreNotJSON = []string{
 	strings.Repeat(`{"a":`, 10001) + "1" + strings.Repeat("}", 10001),
 }
 
-// scanPieces feeds body to a fresh scanner in pieces of the sizes sizes gives (1 or
-// more), then ends it, and returns the first refusal.
-func scanPieces(body []byte, size func(rest int) int) error {
-	s := &jsonOverrideScanner{}
-	for rest := body; len(rest) > 0; {
-		n := size(len(rest))
-		if err := s.feed(rest[:n]); err != nil {
-			return err
-		}
-		rest = rest[n:]
-	}
-	return s.end()
-}
-
-// TestStreamedScannerRefusesWhatIsNotJSON (release-109): every body the buffered check
-// refuses as not JSON, the streamed scanner refuses too, fed one byte at a time and in
-// two pieces split at every byte (the two halves among them), so a passed-through body
-// is held to the same grammar as a buffered one (docs/capability-grants.md: a body sent
-// as JSON that is not JSON is refused with 400). Through the broker, on a passed-through
-// route, the API receives none of them whole.
-func TestStreamedScannerRefusesWhatIsNotJSON(t *testing.T) {
+// TestJSONCheckRefusesWhatIsNotJSON (release-109): each body is refused as not JSON
+// (docs/capability-grants.md: a body sent as JSON that is not JSON is refused with 400),
+// and through the broker, on a raised route, whole or one byte at a time, the API receives
+// nothing of one.
+func TestJSONCheckRefusesWhatIsNotJSON(t *testing.T) {
 	t.Parallel()
 	for _, body := range append(append([]string{}, notJSONBodies...), moreNotJSON...) {
 		name := body
@@ -798,30 +666,7 @@ func TestStreamedScannerRefusesWhatIsNotJSON(t *testing.T) {
 			name = name[:40] + "..."
 		}
 		if got := checkJSONBody([]byte(body)); got != errBodyNotJSON {
-			t.Errorf("%q: buffered %v, want %v", name, got, errBodyNotJSON)
-		}
-		if got := scanPieces([]byte(body), func(int) int { return 1 }); got != errBodyNotJSON {
-			t.Errorf("%q one byte at a time: streamed %v, want %v", name, got, errBodyNotJSON)
-		}
-		if got := scanPieces([]byte(body), func(rest int) int { return max(1, (rest+1)/2) }); got != errBodyNotJSON {
-			t.Errorf("%q in two halves: streamed %v, want %v", name, got, errBodyNotJSON)
-		}
-		if len(body) > 64 {
-			continue
-		}
-		for at := 0; at <= len(body); at++ {
-			s := &jsonOverrideScanner{}
-			got := s.feed([]byte(body[:at]))
-			if got == nil {
-				got = s.feed([]byte(body[at:]))
-			}
-			if got == nil {
-				got = s.end()
-			}
-			if got != errBodyNotJSON {
-				t.Errorf("%q split at %d: streamed %v, want %v", name, at, got, errBodyNotJSON)
-				break
-			}
+			t.Errorf("%q: %v, want %v", name, got, errBodyNotJSON)
 		}
 	}
 
@@ -831,7 +676,7 @@ func TestStreamedScannerRefusesWhatIsNotJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer core.Close()
-	padding := strings.Repeat("x", maxHostRequestBytes+1) // past the default limit: the passed-through path
+	padding := strings.Repeat("x", maxHostRequestBytes+1) // past the default limit, on the raised route
 	for _, body := range notJSONBodies {
 		// The body's fault last, after a long first field (the text body has it first).
 		streamed := `{"blob":"` + padding + `",` + strings.TrimPrefix(body, "{")
@@ -846,17 +691,17 @@ func TestStreamedScannerRefusesWhatIsNotJSON(t *testing.T) {
 			resp := core.Call(context.Background(), brokerCall{Method: "POST", RawTarget: "/v1/items/42/attachments",
 				Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: r, ContentLength: int64(len(streamed))})
 			if acted := standIn.take(); resp.Status != http.StatusBadRequest || len(acted) > 0 || !strings.Contains(string(resp.Body), "is not JSON") {
-				t.Errorf("%q passed through (one byte at a time %v): %d %q, upstream acted on %v; want 400 and nothing acted on", body, oneByte, resp.Status, resp.Body, acted)
+				t.Errorf("%q on the raised route (one byte at a time %v): %d %q, upstream acted on %v; want 400 and nothing acted on", body, oneByte, resp.Status, resp.Body, acted)
 			}
 		}
 	}
 }
 
-// TestStreamedScannerNestingLimitIsEncodingJSONs (release-109): the scanner's nesting
-// stack is bounded at encoding/json's own limit, 10000, so the two checks agree on
-// where deep nesting stops being JSON: 10000 levels pass both, 10001 are refused by
-// both.
-func TestStreamedScannerNestingLimitIsEncodingJSONs(t *testing.T) {
+// TestJSONCheckNestingLimitIsEncodingJSONs (release-109): deep nesting stops being JSON
+// where encoding/json's own limit puts it (maxNestingDepth, 10000): 10000 levels pass and
+// 10001 are refused, as the byte-at-a-time check it replaced answered. A toolchain whose
+// encoding/json moves the limit fails here.
+func TestJSONCheckNestingLimitIsEncodingJSONs(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		depth int
@@ -868,21 +713,17 @@ func TestStreamedScannerNestingLimitIsEncodingJSONs(t *testing.T) {
 			strings.Repeat(`[{"a":`, c.depth/2) + strings.Repeat("[", c.depth%2) + "1" + strings.Repeat("]", c.depth%2) + strings.Repeat("}]", c.depth/2),
 		} {
 			if got := checkJSONBody([]byte(body)); got != c.want {
-				t.Errorf("depth %d: buffered %v, want %v", c.depth, got, c.want)
-			}
-			if got := scanPieces([]byte(body), func(rest int) int { return min(rest, 7) }); got != c.want {
-				t.Errorf("depth %d: streamed %v, want %v", c.depth, got, c.want)
+				t.Errorf("depth %d: %v, want %v", c.depth, got, c.want)
 			}
 		}
 	}
 }
 
-// TestStreamedScannerReadsEveryTopLevelValue: the scanner reads a sequence of top-level
-// values separated by white space and refuses an override in any of them, and two
-// values with nothing between them. The buffered check reads the first value only, so
-// it passes the second and the last four of these (the known difference, in the
-// refusing direction for the scanner: it refuses more, never less).
-func TestStreamedScannerReadsEveryTopLevelValue(t *testing.T) {
+// TestJSONCheckReadsEveryTopLevelValue: the check reads a sequence of top-level values
+// separated by white space and refuses an override in any of them, two values with nothing
+// between them, and white space JSON does not allow (these answers are the byte-at-a-time
+// check's that it replaced; the first-value check before it passed all but the last).
+func TestJSONCheckReadsEveryTopLevelValue(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		body string
@@ -895,80 +736,11 @@ func TestStreamedScannerReadsEveryTopLevelValue(t *testing.T) {
 		{`{"a":1} x`, errBodyNotJSON},
 		{`{"a":1},{"b":2}`, errBodyNotJSON},
 		{`{"a":1}}`, errBodyNotJSON},
+		{"\u00a0", errBodyNotJSON},
 	} {
-		if got := scanPieces([]byte(c.body), func(int) int { return 1 }); got != c.want {
-			t.Errorf("%q: streamed %v, want %v", c.body, got, c.want)
+		if got := checkJSONBody([]byte(c.body)); got != c.want {
+			t.Errorf("%q: %v, want %v", c.body, got, c.want)
 		}
-	}
-}
-
-// FuzzJSONOverrideScannerAgreesWithDecoder: on any body, fed in pieces of random sizes,
-// the streamed scanner refuses whatever the buffered check refuses (release-109: not
-// JSON included), and on a valid JSON body it finds a top-level override key exactly
-// when encoding/json does.
-func FuzzJSONOverrideScannerAgreesWithDecoder(f *testing.F) {
-	for _, body := range jsonOverrideCorpus {
-		f.Add([]byte(body), uint32(3))
-	}
-	for _, body := range append(append([]string{}, notJSONBodies...), moreNotJSON[:len(moreNotJSON)-2]...) {
-		f.Add([]byte(body), uint32(5))
-	}
-	f.Add([]byte("{\"\x84\":0}"), uint32(0)) // Go's json.Valid takes invalid UTF-8 in a string; both readers refuse it
-	f.Fuzz(func(t *testing.T, body []byte, seed uint32) {
-		want := checkJSONBody(body)
-		r := seed | 1 // xorshift32 state: the piece sizes
-		got := scanPieces(body, func(rest int) int {
-			r ^= r << 13
-			r ^= r >> 17
-			r ^= r << 5
-			return 1 + int(r%uint32(rest))
-		})
-		if want != nil && got == nil {
-			t.Fatalf("%q (seed %d): buffered %v, scanner passes it", body, seed, want)
-		}
-		if !json.Valid(bytes.TrimPrefix(body, utf8BOM)) {
-			return
-		}
-		// Valid JSON: the same answer, the override field, nothing, or (for invalid UTF-8
-		// inside a string, which encoding/json accepts) not JSON. The buffered check reads
-		// the UTF-8 first; the scanner may meet the field, or a key that is not plain
-		// (hunt-security-19), first.
-		if got != want && !(want == errBodyNotJSON && (got == errOverrideField || got == errKeyNotPlain)) {
-			t.Fatalf("%q (seed %d): scanner %v, decoder %v", body, seed, got, want)
-		}
-	})
-}
-
-// BenchmarkJSONOverrideScanner times the scanner on a 64 MiB valid JSON body in the
-// transport's 32 KiB pieces: records of every kind of value, and one long string (a
-// file sent as base64, the usual reason for a raised limit). It runs on every
-// passed-through JSON body.
-func BenchmarkJSONOverrideScanner(b *testing.B) {
-	const size = 64 << 20
-	record := `{"id":12345,"name":"widget \"x\" ` + jsonEscape("00e9") + ` naïve","price":-12.5e3,"tags":["a","b",[1,2,{"k":0}]],"ok":true,"none":null},`
-	var mixed bytes.Buffer
-	mixed.WriteString(`{"items":[`)
-	for mixed.Len()+len(record)+2 < size {
-		mixed.WriteString(record)
-	}
-	mixed.Truncate(mixed.Len() - 1)
-	mixed.WriteString(`]}`)
-	str := []byte(`{"blob":"` + strings.Repeat("QUJD", (size-12)/4) + `"}`)
-	for _, c := range []struct {
-		name string
-		body []byte
-	}{{"records", mixed.Bytes()}, {"one string", str}} {
-		if !json.Valid(c.body) {
-			b.Fatalf("%s: not JSON", c.name)
-		}
-		b.Run(c.name, func(b *testing.B) {
-			b.SetBytes(int64(len(c.body)))
-			for b.Loop() {
-				if err := scanPieces(c.body, func(rest int) int { return min(rest, 32<<10) }); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
 	}
 }
 

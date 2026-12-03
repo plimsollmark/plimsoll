@@ -44,4 +44,4 @@ from plimsoll_client.execution import CodeExecutor
 
 __all__ = ["Client", "CodeExecutor", "PlimsollFileStore", "PlimsollShellResult", "PlimsollShellTool", "call_labels", "harness_options",
            "plimsoll_code_tool"]
-__version__ = "0.31.0"
+__version__ = "0.32.0"

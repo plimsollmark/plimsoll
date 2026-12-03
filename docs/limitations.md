@@ -100,10 +100,26 @@ Part of the [plimsoll README](../README.md).
   body, up to its 8 MiB limit, so a client slower than about 280 KB/s on a full-size
   project is cut off (8 MiB in 30 seconds); a faster link or a smaller project is the
   remedy.
+- **A JSON request body is read whole, at most 32 MiB of it.** The <dfn>*broker*</dfn>, the part of
+  plimsoll outside the sandbox that makes each API call for the code, checks a body sent as JSON
+  before anything of it reaches the API, so it holds the body in the daemon while it
+  checks it, on a route whose profile raised the body limit for uploads too; a JSON body over
+  32 MiB is refused with 413 there (send a larger file as multipart on a route that takes it).
+  The check costs about 8 times the body in memory while it runs (Go's JSON reader copies each
+  value), so a run checks one body over 1 MiB at a time. On a profile that raises a route, a
+  run can then hold its bodies in flight, never more than its `max_request_bytes` and at most
+  16 calls of 32 MiB, each half again while its buffer grows to the last size (the old buffer
+  and the new one at once), plus one check of up to 256 MiB: about 640 MiB with the default
+  total of 256 MiB (8 bodies at 48 MiB, and the check), 1 GiB at most (16 at 48 MiB, and the
+  check), times the runs in flight. On routes at the default 1 MiB limit a run holds at most
+  24 MiB of bodies (16 of 1 MiB, each half again while it grows), and 128 MiB more if all 16
+  are checked at once. These are what the broker holds; Go's garbage collector reclaims memory
+  only after the heap has grown past what is live (by default, to about twice it), so the
+  daemon's resident memory can stand at up to about twice these figures
+  ([INTERNAL · capability grants →](capability-grants.md#large-uploads)).
 - **Form and upload bodies are forwarded unread.** Some web frameworks run a POST as the
-  method a `_method` field of its body names (this is called method override). The
-  <dfn>*broker*</dfn>, the part of plimsoll outside the sandbox that makes each API call for
-  the code, refuses the override headers and a JSON body whose top level names `_method`, but
+  method a `_method` field of its body names (this is called method override). The broker
+  refuses the override headers and a JSON body whose top level names `_method`, but
   forwards a form body or a multipart (file upload) body unread on a route the profile opened
   for that type. On an API that honors method override, such a body can make a granted method
   run as another method on the same path. To close it, turn method override off at the API,

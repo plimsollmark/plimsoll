@@ -27,6 +27,15 @@
       "says": "not_checked",
       "basis": "design",
       "why": "the TypeScript client sends no module runs (a module run is the docker provider's compiled simulator, which only the Go and Python clients call), so it digests no module request or result; clients/typescript/test/record.test.ts skips them"
+    },
+    {
+      "client": "python",
+      "cases": [
+        "cut-answers/a chunked refusal marked by a detail, whole, with a trailer"
+      ],
+      "says": {"code": "internal", "notDispatched": ""},
+      "basis": "design",
+      "why": "the Python client reads every answer through its strict reader, whose profile refuses trailers after the last chunk (rule P8 in clients/python/src/plimsoll_client/_exchange.py: malformed, no mark); a daemon never sends a trailer, and the refusal is the safe side: the answer is not believed, so its mark is not either. The Go and TypeScript clients read the trailer past and keep the mark"
     }
   ]
 }

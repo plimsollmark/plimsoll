@@ -38,7 +38,6 @@ session's sweep ends a call's processes); a ``bash`` whose state is a process (`
 
 from __future__ import annotations
 
-import asyncio
 import posixpath
 import shlex
 import threading
@@ -60,6 +59,7 @@ from anthropic.types.beta import (
     BetaManagedAgentsAgentToolset20260401WriteInput,
 )
 
+from ._transport import to_thread
 from .client import Client
 from .errors import PlimsollError, SessionEndedError
 from .workspace import MAX_READ_BYTES, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError
@@ -221,7 +221,7 @@ class PlimsollTools:
             ws = self._open.get(key)
         if ws is not None:
             return ws
-        return await asyncio.to_thread(self.open, ctx)
+        return await to_thread(self.open, ctx)
 
     def _ended(self, key: str, e: SessionEndedError) -> ToolError:
         with self._lock:
@@ -253,7 +253,7 @@ class PlimsollTools:
                 command: Optional[str] = None, restart: Optional[bool] = None, timeout_ms: Optional[int] = None
             ) -> str:
                 if restart:
-                    await asyncio.to_thread(tools.close, key)
+                    await to_thread(tools.close, key)
                     await tools._ws(key, ctx)
                     return "bash session restarted"
                 if not command:
@@ -261,7 +261,7 @@ class PlimsollTools:
                 timeout = timeout_ms / 1000.0 if timeout_ms else tools._timeout
                 ws = await tools._ws(key, ctx)
                 try:
-                    out = await asyncio.to_thread(ws.exec, command, timeout=timeout)
+                    out = await to_thread(ws.exec, command, timeout=timeout)
                 except SessionEndedError as e:
                     raise tools._ended(key, e) from e
                 except (PlimsollError, ValueError, RuntimeError) as e:
@@ -276,7 +276,7 @@ class PlimsollTools:
             try:
                 yield bash
             finally:
-                await asyncio.to_thread(tools.close, key)
+                await to_thread(tools.close, key)
 
         return beta_async_tool(name="bash", input_schema=BetaManagedAgentsAgentToolset20260401BashInput)(bash_tool)  # type: ignore[arg-type]
 
@@ -291,7 +291,7 @@ class PlimsollTools:
             ws = await tools._ws(key, ctx)
             cap = MAX_READ_BYTES if view_range else tools._max_file_bytes + 1
             try:
-                raw = await asyncio.to_thread(ws.read, file_path, max_bytes=cap)
+                raw = await to_thread(ws.read, file_path, max_bytes=cap)
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
@@ -323,7 +323,7 @@ class PlimsollTools:
             """Write a file in the sandbox, creating parent directories as needed."""
             ws = await tools._ws(key, ctx)
             try:
-                await asyncio.to_thread(ws.write, file_path, content)
+                await to_thread(ws.write, file_path, content)
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (WorkspacePathError, WorkspaceTooLargeError, OSError, PlimsollError, ValueError, RuntimeError) as e:
@@ -340,7 +340,7 @@ class PlimsollTools:
             """Replace text in a sandbox file by exact string match."""
             ws = await tools._ws(key, ctx)
             try:
-                count = await asyncio.to_thread(ws.edit, file_path, old_string, new_string, replace_all=bool(replace_all))
+                count = await to_thread(ws.edit, file_path, old_string, new_string, replace_all=bool(replace_all))
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
@@ -365,7 +365,7 @@ class PlimsollTools:
                 return matches
 
             try:
-                matches = await asyncio.to_thread(run)
+                matches = await to_thread(run)
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
@@ -382,7 +382,7 @@ class PlimsollTools:
             """Search sandbox files for a regular expression; lines as file:line:text."""
             ws = await tools._ws(key, ctx)
             try:
-                text = await asyncio.to_thread(ws.grep, pattern, path)
+                text = await to_thread(ws.grep, pattern, path)
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:

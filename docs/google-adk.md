@@ -25,8 +25,8 @@ pip install 'plimsoll-client[adk]'
 pip install './clients/python[adk]'
 ```
 
-The base client remains dependency-free. Only the `adk` extra and importing this
-optional module require ADK. Verification pins Google ADK 2.15.0.
+The base client requires one package, h11 (`h11>=0.16.0`), which every Google ADK install
+already has through httpx. Only the `adk` extra and importing this optional module require ADK. Verification pins Google ADK 2.15.0.
 
 ## A kept sandbox with a shell and files
 

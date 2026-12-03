@@ -127,6 +127,15 @@ installs packages without hashes and runs their code, it belongs in a throwaway 
 credentials. GitHub disables a scheduled workflow in a public repository after 60 days with no repository activity, and
 sends a scheduled run's notification to whoever last changed the schedule line.
 
+The same workflow has a job for h11, the HTTP/1.1 library the Python client reads every answer with and its one
+dependency (`h11>=0.16.0`: 0.16.0 is the oldest release it accepts, so a user's install takes the newest). The gate runs
+the client's suite on one h11 release, named with its hashes in `clients/python/gate-requirements.txt` (`make py-client`
+builds the environment, and `make py-vuln`, part of `make audit`, fails when the package index lists a security advisory
+for that release). The weekly job runs the raw-answer cases, through the reader and through the transport, on the newest
+h11 release and fails when the newest is another release than the one named there, so a new release is read and adopted
+on purpose instead of met by surprise; `make py-newest-h11 py-newest-h11-suite py-newest-h11-locked` is the same run by
+hand, with the same caution.
+
 The PydanticAI package `pydantic-ai-plimsoll` (clients/python/pydantic-ai-plimsoll, which gives a PydanticAI agent
 the files of one plimsoll sandbox kept for its conversation, a shell in that sandbox, and a function that runs code in
 plimsoll) works the same way: the same version, the `plimsoll-client` of the same number, and its own workflow,

@@ -40,17 +40,18 @@ import (
 // binary.
 //
 // The suite fails rather than skips when it is run here, so a green test means
-// every case ran. It needs python3 >= 3.10 and nothing else.
+// every case ran. It runs in tmp/py-client (lockedPython): Python 3.10 or later with the
+// client's one dependency, h11, at the release gate-requirements.txt pins with its hashes,
+// and the suite is told that release and fails on any other.
 //
 // A working copy may keep test modules of its own beside the published ones, which need
 // none of these daemons and run under a runner of its own: PLIMSOLL_PY_ELSEWHERE names
-// them (unittest module names, space separated), and this test then runs every other
-// module and logs the ones it left out (unittestArgs). Unset, as in the published tree,
-// it runs every module discover finds.
+// them (unittest module names, space separated), and this test then leaves those out
+// and logs them (unittestArgs runs every other module by name).
 func TestPython(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		clientSkipOrFail(t, "python3 is not installed")
+	python, pinned, problem := lockedPython(t)
+	if problem != "" {
+		clientSkipOrFail(t, "%s", problem)
 	}
 	if out, err := exec.Command(python, "-c", "import sys; sys.exit(sys.version_info < (3, 10))").CombinedOutput(); err != nil {
 		clientSkipOrFail(t, "the client needs Python 3.10 or later: %v %s", err, out)
@@ -82,6 +83,7 @@ func TestPython(t *testing.T) {
 		// directories in the system's temporary directory.
 		"TMPDIR="+t.TempDir(),
 		"PLIMSOLL_CASE_VERDICTS="+verdicts,
+		"PLIMSOLL_H11_LOCKED="+pinned,
 	)
 	leaveOut := strings.Fields(os.Getenv("PLIMSOLL_PY_ELSEWHERE"))
 	args, err := unittestArgs("tests", leaveOut)
@@ -97,7 +99,7 @@ func TestPython(t *testing.T) {
 	t.Logf("%s", out)
 	judgeVerdicts(t, "python", verdicts)
 	if err != nil {
-		t.Fatalf("python3 -m unittest: %v", err)
+		t.Fatalf("%s -m unittest: %v", python, err)
 	}
 	// unittest -v marks a skip "... skipped 'reason'" and counts them "(skipped=N)"; a
 	// test whose name contains the word must not read as one.
@@ -140,7 +142,7 @@ func unittestArgs(dir string, leaveOut []string) ([]string, error) {
 	for _, e := range entries {
 		if e.IsDir() {
 			if _, err := os.Stat(filepath.Join(dir, e.Name(), "__init__.py")); err == nil {
-				return nil, fmt.Errorf("%s/%s is a package, whose tests discover finds and a list of modules does not: PLIMSOLL_PY_ELSEWHERE cannot be used beside it", dir, e.Name())
+				return nil, fmt.Errorf("%s/%s is a package, whose tests discover finds and a list of modules does not: no module can be left out beside it", dir, e.Name())
 			}
 			continue
 		}
@@ -150,7 +152,7 @@ func unittestArgs(dir string, leaveOut []string) ([]string, error) {
 	}
 	for _, m := range leaveOut {
 		if !modules[m] {
-			return nil, fmt.Errorf("PLIMSOLL_PY_ELSEWHERE names %s, which is not a test module of %s", m, dir)
+			return nil, fmt.Errorf("%s is to be left out (PLIMSOLL_PY_ELSEWHERE) and is not a test module of %s", m, dir)
 		}
 		delete(modules, m)
 	}

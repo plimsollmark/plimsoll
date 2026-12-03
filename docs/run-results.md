@@ -103,6 +103,13 @@ session end and anything else it said about the call. A daemon older than protoc
 does not echo the ID, and protocol 3 is what makes it refuse a newer client before
 running anything.
 
+**An error answer whose body is cut short is believed in nothing too:** when the body ends
+before the length its headers state, or before the closing line of a body sent in chunks,
+every official client returns an error with no mark (code `unavailable`, or the caller's
+own deadline or cancellation when that ended the read), whatever the
+`Plimsoll-Not-Dispatched` header or the part of the body that arrived says, since the
+request was sent and what came back is not the answer the daemon wrote.
+
 **An error whose details list holds a `null` is believed in nothing too.** The daemon writes
 each error detail as a JSON object, so such a body did not come from a daemon. Every
 official client reads it as an answer it cannot read: the code comes from the HTTP status,

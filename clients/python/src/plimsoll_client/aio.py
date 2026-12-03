@@ -1,7 +1,16 @@
 """An asyncio face on the client, for async agent frameworks.
 
-Each call runs the blocking client in a worker thread (``asyncio.to_thread``), so
-the checks, the errors and the results are exactly the synchronous client's.
+Each call runs the blocking client in a worker thread, so the checks, the errors
+and the results are exactly the synchronous client's.
+
+The threads are the client's own, one pool for the process and every event loop in
+it, named ``plimsoll-client_N``: the calls neither wait behind the application's
+``asyncio.to_thread`` work nor take its threads. At most :data:`DEFAULT_MAX_THREADS`
+calls (100) run at once; one more waits for a free thread, in order, with no limit on
+how many wait and nothing raised, and its request timeout starts when its thread does.
+:func:`set_max_threads` changes the limit. The framework adapters' async paths use the
+same pool. Idle threads stay for the next call and end when the interpreter exits;
+:func:`shutdown_threads` ends them sooner.
 
 Cancelling an awaiting task cancels its request too, through a
 :class:`~plimsoll_client.CancelHandle`: a request not yet sent (a session call
@@ -24,7 +33,7 @@ import threading
 from typing import Any, List, Optional, Sequence
 
 from . import _validate as v
-from ._transport import in_thread
+from ._transport import DEFAULT_MAX_THREADS, in_thread, set_max_threads, shutdown_threads, to_thread
 from .checkpoint import CheckpointStore, SessionCheckpoint
 from .client import DEFAULT_REQUEST_TIMEOUT, Client, Session
 from .files import FilesOperation, FilesResult
@@ -40,7 +49,7 @@ from .types import (
     SoftwareRule,
 )
 
-__all__ = ["AsyncClient", "AsyncSession"]
+__all__ = ["AsyncClient", "AsyncSession", "DEFAULT_MAX_THREADS", "set_max_threads", "shutdown_threads"]
 
 
 class AsyncClient:
@@ -198,7 +207,7 @@ class AsyncClient:
             return None
 
         try:
-            s = await asyncio.to_thread(open_in_thread)
+            s = await to_thread(open_in_thread)
         except asyncio.CancelledError:
             with lock:
                 abandoned = True
@@ -263,11 +272,11 @@ class AsyncSession:
     async def resolve_lost_call(self) -> None:
         """:meth:`Session.resolve_lost_call`, in a thread: a store-backed session writes its
         store."""
-        await asyncio.to_thread(self.sync.resolve_lost_call)
+        await to_thread(self.sync.resolve_lost_call)
 
     async def checkpoint(self) -> SessionCheckpoint:
         """:meth:`Session.checkpoint`, in a thread: it waits for a call in flight."""
-        return await asyncio.to_thread(self.sync.checkpoint)
+        return await to_thread(self.sync.checkpoint)
 
     async def run_javascript(
         self,
@@ -354,4 +363,4 @@ class AsyncSession:
         )
 
     async def close(self) -> SessionSummary:
-        return await asyncio.to_thread(self.sync.close)
+        return await to_thread(self.sync.close)

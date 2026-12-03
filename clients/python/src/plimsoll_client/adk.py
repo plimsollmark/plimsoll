@@ -673,7 +673,7 @@ class _ToolCall:
 # Set by PlimsollEnvironmentGuard.before_tool_callback. ADK runs each tool call as a task
 # of its own, in a copy of the context (flows/llm_flows/tools/_batch_executor.py:186), and
 # awaits the plugins' before-tool callbacks and then the tool in that task (_caller.py:521,
-# 586), so the environment's methods find here the call they serve; asyncio.to_thread
+# 586), so the environment's methods find here the call they serve; in_thread
 # copies it into the worker thread.
 _TOOL_CALL: contextvars.ContextVar[Optional[_ToolCall]] = contextvars.ContextVar("plimsoll_adk_tool_call", default=None)
 

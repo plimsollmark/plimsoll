@@ -22,10 +22,20 @@ import (
 // each holds an ordinary JSON API body, and a larger one is refused, never cut short
 // (an over-cap response is a 502 to the guest).
 const (
-	maxHostRequestBytes  = 1 << 20 // one JSON request body
+	maxHostRequestBytes  = 1 << 20 // one request body, unless the profile set the route's
 	maxHostResponseBytes = 4 << 20 // one response body
 	maxHostConcurrent    = 16
 )
+
+// maxJSONBodyBytes is the most of one JSON request body the broker reads, on any route.
+// A body sent as JSON is always read whole and checked before anything of it is sent
+// (checkJSONBody), and encoding/json takes about 8 times the body in memory while it
+// checks one (TestJSONCheckMemoryAtTheCeiling), so a route whose limit a profile raised
+// for uploads, up to 512 MiB, still reads at most this much JSON: a larger JSON body is
+// refused with 413, never passed on unread. 32 MiB is the largest JSON request three
+// cloud platforms take for a chat model (20, 30 and 32 MB); a file larger than that goes
+// as multipart, which is passed through. A judgment, like the two sizes above.
+const maxJSONBodyBytes = 32 << 20
 
 // hostCallTimeout bounds one upstream call, headers and body. Without it a hung
 // upstream holds one of the run's 16 call slots (and, on E2B and Docker Cloud, a
@@ -142,6 +152,16 @@ type brokerSession struct {
 	// it for a reason the guest may know (revokeBecause); "" is errGrantEnded.
 	endedWhy string
 	inflight sync.WaitGroup
+
+	// largeCheck lets one JSON body over maxHostRequestBytes be checked at a time in the
+	// run, so the decoder's copies (about 8 times the body) are paid once per run and not
+	// once per call in flight. Per run, so one run's checks never make another's wait.
+	// A one-slot channel, so a call waiting for it stops waiting when the call or the run
+	// ends (checkLargeBody).
+	largeCheck chan struct{}
+	// bodyReadTimeout bounds the whole read of a JSON body over maxHostRequestBytes
+	// (hostCallTimeout; a field so a test can shorten it for its own session).
+	bodyReadTimeout time.Duration
 }
 
 // errGrantEnded is the broker's answer to a call that arrives after the run's grant has
@@ -302,10 +322,14 @@ func newBrokerSession(grant *HostAPIGrant, token string, transport http.RoundTri
 		transport: transport,
 		requests:  make(chan struct{}, maxHostConcurrent),
 		routes:    NewRouteBudget(),
-		trace:     newCallTrace(),
-		health:    grant.HealthCheck, // frozen concrete GET route, or nil
-		life:      life,
-		end:       end,
+
+		largeCheck: make(chan struct{}, 1),
+		trace:      newCallTrace(),
+		health:     grant.HealthCheck, // frozen concrete GET route, or nil
+		life:       life,
+		end:        end,
+
+		bodyReadTimeout: hostCallTimeout,
 	}, nil
 }
 
@@ -538,11 +562,14 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 
 	// The body. Its type is the route's rule (requestContentType), its limit the
 	// route's (the default, or the one the profile raised for an upload route), and its
-	// bytes are charged to the run's total before anything is sent. Within the default
-	// limit the body is buffered as it always was. Above it the body is passed through
-	// to the API as it arrives, behind a reader that cuts it at the limit, so memory per
-	// call stays at the piece size and a body over the limit never finishes at the API;
-	// a declared length over the limit is refused before a byte is read.
+	// bytes are charged to the run's total before anything is sent. A body sent as JSON
+	// is read whole, at most maxJSONBodyBytes of it on any route, and checked
+	// (checkJSONBody) before the request is built, so nothing of a refused JSON body
+	// reaches the API. Any other body within the default limit is read whole too, and
+	// above it is passed through to the API as it arrives, behind a reader that cuts it
+	// at the limit, so memory per call stays at the piece size and a body over the limit
+	// never finishes at the API. A declared length over the limit is refused before a
+	// byte is read.
 	contentType := "application/json"
 	if call.ContentLength != 0 { // a body, declared or not; a request without one has no type to check
 		var ok bool
@@ -552,20 +579,33 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 		}
 	}
 	limit := b.grant.requestLimit(route)
+	isJSON := isJSONContentType(contentType)
+	tooLarge := "host api request body exceeds the route's limit"
+	if isJSON && limit > maxJSONBodyBytes {
+		limit, tooLarge = maxJSONBodyBytes, errJSONOverCeiling
+	}
 	if call.ContentLength > limit {
 		b.trace.recordDenied()
-		return brokerError(http.StatusRequestEntityTooLarge, "host api request body exceeds the route's limit")
+		return brokerError(http.StatusRequestEntityTooLarge, tooLarge)
 	}
 	var (
 		body     []byte
 		upload   *capReader
 		reserved int64
+		// charged is a body's bytes the run's total holds for this call: Call is their one
+		// owner, and gives them back on every return before the request goes to the
+		// transport (a route cap spent, a credential refused, the grant ended), so a call
+		// that never reaches the API keeps none of the run's total. A passed-through
+		// upload's bytes are settled by its own reader (capReader) instead.
+		charged int64
 	)
-	if limit <= maxHostRequestBytes {
+	defer func() { b.sent.Add(-charged) }()
+	switch {
+	case limit <= maxHostRequestBytes:
 		var err error
-		if body, err = readBrokerBody(call.Body, limit); err != nil {
+		if body, err = readBrokerBody(ctx, call.Body, limit, time.Time{}); err != nil {
 			b.trace.recordDenied()
-			return brokerError(http.StatusRequestEntityTooLarge, "host api request body exceeds the route's limit")
+			return brokerError(http.StatusRequestEntityTooLarge, tooLarge)
 		}
 		// A JSON body whose top level names _method, or that is not JSON, is refused
 		// here, before anything is sent (broker_override.go). A body of another type
@@ -577,14 +617,26 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 			}
 		}
 		reserved = int64(len(body))
-	} else if call.Body != nil && call.ContentLength != 0 {
+	case isJSON:
+		// A JSON body on a route whose limit the profile raised: charged before it is
+		// read, so the bodies a run holds never pass its total, then read and checked
+		// as above. readLargeJSON hands the charge for the body it kept to charged.
+		if call.Body != nil && call.ContentLength != 0 {
+			var refusal *brokerResponse
+			if body, refusal = b.readLargeJSON(ctx, call, limit, contentType, tooLarge); refusal != nil {
+				b.trace.recordDenied()
+				return *refusal
+			}
+			charged = int64(len(body))
+		}
+	case call.Body != nil && call.ContentLength != 0:
 		reserved = call.ContentLength
 		if reserved < 0 {
 			reserved = limit // undeclared: the route's whole limit is held until the call settles
 		}
-		// A JSON body is read as it passes (streamScannerFor); any other is not.
+		// A body that is not JSON, passed through unread.
 		held := reserved
-		upload = &capReader{r: call.Body, remaining: reserved, scan: streamScannerFor(contentType), settle: func(sent int64) {
+		upload = &capReader{r: call.Body, remaining: reserved, settle: func(sent int64) {
 			b.sent.Add(sent - held) // what was held less what went
 		}}
 	}
@@ -594,6 +646,8 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	}
 	if upload != nil {
 		defer upload.Close() // settles the hold; the transport is handed nothing after it
+	} else {
+		charged += reserved
 	}
 	sentBytes := func() int {
 		if upload != nil {
@@ -679,31 +733,13 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 		b.trace.recordDenied()
 		return brokerError(http.StatusServiceUnavailable, b.endedAnswer())
 	}
+	charged = 0 // the body goes to the transport: its bytes stay charged
 	started := time.Now()
 	resp, err := b.transport.RoundTrip(req) // RoundTrip never follows redirects.
 	// The three failure records below leave Delivered false: the guest receives a
 	// broker error in place of the upstream response, whatever status the upstream
 	// sent, and the row keeps that status so the trace still says what happened.
 	if err != nil || resp == nil || resp.Body == nil {
-		if refusal := upload.refused(); refusal != nil && !upload.over() {
-			// The JSON body named the override field, or was not JSON: the piece that
-			// did was withheld and the upstream request broken off, so the API never got
-			// a whole body. It did get the request: the transport sends the headers
-			// before it reads the body, an API's handler runs on the headers, and one
-			// that reads JSON as it arrives acts on the pieces before the refused one.
-			// So the call is the over-limit path's whatever was sent of its body: the
-			// route cap stays spent and the call has a row with the bytes sent (finding
-			// hunt-security-31 for a body piece; release-98 for the headers alone). Only
-			// a refusal made before the request was built, a buffered body's, is counted
-			// as denied with its charge given back.
-			b.trace.record(CallRow{
-				Method:   strings.ToUpper(route.Method),
-				Route:    route.Path,
-				ReqBytes: sentBytes(),
-				Latency:  time.Since(started),
-			})
-			return overrideRefusal(refusal)
-		}
 		b.trace.record(CallRow{
 			Method:   strings.ToUpper(route.Method),
 			Route:    route.Path,
@@ -998,19 +1034,128 @@ func (b *brokerSession) probeHealth(ctx context.Context) (healthy bool, cooldown
 	return false, retryAfterCooldown(resp.Header.Get("Retry-After"))
 }
 
-// readBrokerBody buffers a body of at most limit bytes; one byte more is an error.
-func readBrokerBody(r io.Reader, limit int64) ([]byte, error) {
+// Refusals of a request body the broker reads whole.
+var (
+	errBodyOverLimit = errors.New("host api request body exceeds limit")
+	// errBodyReadDeadline: a body over maxHostRequestBytes did not arrive within the
+	// session's bodyReadTimeout. Without a bound on the whole read, a guest sending one
+	// byte every few seconds could hold a JSON body in the daemon for the run's life.
+	errBodyReadDeadline = errors.New("host api request body did not arrive within the call's limit")
+)
+
+// errJSONOverCeiling is the refusal of a JSON body over maxJSONBodyBytes on a route
+// whose own limit is higher.
+const errJSONOverCeiling = "host api request body is sent as JSON and exceeds the 32 MiB the broker reads of one; a larger file goes as multipart on a route that takes it"
+
+// readBrokerBody buffers a body of at most limit bytes; one byte more is
+// errBodyOverLimit. The buffer grows as bytes arrive, never to a length the guest only
+// declared: it doubles, up to limit and the one byte past it, so a body of the limit
+// takes at most one and a half times its size while it is read and leaves one buffer.
+// The call's context is checked each time a read returns, and a non-zero deadline each
+// time too, the read that ends the body included, so they bound the whole read to the
+// deadline plus one read (a transport bounds each read itself: the socket's idle gap,
+// the guard's body deadline).
+func readBrokerBody(ctx context.Context, r io.Reader, limit int64, deadline time.Time) ([]byte, error) {
 	if r == nil {
 		return nil, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
+	lr := io.LimitReader(r, limit+1)
+	body := make([]byte, 0, min(512, limit+1))
+	for {
+		if len(body) == cap(body) {
+			next := 2 * int64(cap(body))
+			if next >= limit {
+				next = limit + 1 // the last growth holds the whole limit and the byte past it
+			}
+			grown := make([]byte, len(body), next)
+			copy(grown, body)
+			body = grown
+		}
+		n, err := lr.Read(body[len(body):cap(body)])
+		body = body[:len(body)+n]
+		if int64(len(body)) > limit {
+			return nil, errBodyOverLimit
+		}
+		if err == io.EOF {
+			if !deadline.IsZero() && time.Now().After(deadline) {
+				return nil, errBodyReadDeadline // the last read ended late too
+			}
+			return body, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, errBodyReadDeadline
+		}
 	}
-	if int64(len(body)) > limit {
-		return nil, errors.New("host api request body exceeds limit")
+}
+
+// readLargeJSON reads and checks a JSON body on a route whose limit the profile raised
+// (at most maxJSONBodyBytes of it). In order: the run's total is charged with the
+// declared length, or the limit when none is declared, before a byte is read; the body
+// is read within the session's bodyReadTimeout; what was charged and not read is given
+// back; the body is checked, one such check at a time in the run. On any refusal the
+// whole charge is given back, and the caller counts the call as denied with no call
+// row and no route cap spent: nothing was sent. On success the charge for the body's
+// own length stays held, and the caller owns it from then on (Call's charged).
+func (b *brokerSession) readLargeJSON(ctx context.Context, call brokerCall, limit int64, contentType, tooLarge string) ([]byte, *brokerResponse) {
+	refuse := func(r brokerResponse) ([]byte, *brokerResponse) { return nil, &r }
+	held := call.ContentLength
+	if held < 0 {
+		held = limit // undeclared: the whole limit is held until the body is in
 	}
+	if !b.reserveRequestBytes(held) {
+		return refuse(brokerError(http.StatusRequestEntityTooLarge, "host api request bytes for this run are exhausted"))
+	}
+	kept := int64(0)
+	defer func() { b.sent.Add(kept - held) }() // gives back what was held and is not kept
+	body, err := readBrokerBody(ctx, call.Body, held, time.Now().Add(b.bodyReadTimeout))
+	switch {
+	case err == nil:
+	case b.life.Err() != nil:
+		return refuse(brokerError(http.StatusServiceUnavailable, b.endedAnswer()))
+	case errors.Is(err, errBodyOverLimit):
+		return refuse(brokerError(http.StatusRequestEntityTooLarge, tooLarge))
+	case errors.Is(err, errBodyReadDeadline):
+		return refuse(brokerError(http.StatusRequestTimeout, err.Error()))
+	case ctx.Err() != nil:
+		return refuse(brokerError(http.StatusServiceUnavailable, "host api request was canceled"))
+	default:
+		return refuse(brokerError(http.StatusBadRequest, "host api request body could not be read"))
+	}
+	if err := b.checkLargeBody(ctx, contentType, body); err != nil {
+		switch {
+		case !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded):
+			return refuse(overrideRefusal(err))
+		case b.life.Err() != nil:
+			return refuse(brokerError(http.StatusServiceUnavailable, b.endedAnswer()))
+		default:
+			return refuse(brokerError(http.StatusServiceUnavailable, "host api request was canceled"))
+		}
+	}
+	kept = int64(len(body))
 	return body, nil
+}
+
+// checkLargeBody is checkBufferedBody for a body over maxHostRequestBytes, holding the
+// run's one largeCheck slot. A call whose context ends while it waits for the slot (its
+// own end, or the run's: Call's context ends with the grant) is answered with the
+// context's error and its body is not checked.
+func (b *brokerSession) checkLargeBody(ctx context.Context, contentType string, body []byte) error {
+	if len(body) <= maxHostRequestBytes {
+		return checkBufferedBody(contentType, body)
+	}
+	select {
+	case b.largeCheck <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-b.largeCheck }()
+	return checkBufferedBody(contentType, body)
 }
 
 // headerFirst is the first value of name among the guest's headers, matched without
@@ -1066,29 +1211,20 @@ var errUploadClosed = errors.New("host api request body was closed")
 type capReader struct {
 	r      io.Reader
 	settle func(sent int64) // called once, by the first Close, with the bytes handed over
-	// scan reads each piece before it is handed over, for a JSON body
-	// (streamScannerFor); a piece that completes the override field's name, or that is
-	// not JSON, is withheld and the request fails with the scanner's error, as does the
-	// body's end when the scanner refuses it there. Nil reads nothing.
-	scan overrideScanner
 
 	mu        sync.Mutex
 	remaining int64
 	sent      int64
 	pastCap   bool
-	refusal   error // the scanner's, once it refused
 	closed    bool
 }
 
 func (c *capReader) Read(p []byte) (int, error) {
 	c.mu.Lock()
-	closed, remaining, refusal := c.closed, c.remaining, c.refusal
+	closed, remaining := c.closed, c.remaining
 	c.mu.Unlock()
 	if closed {
 		return 0, errUploadClosed
-	}
-	if refusal != nil {
-		return 0, refusal
 	}
 	var n int
 	var err error
@@ -1100,17 +1236,6 @@ func (c *capReader) Read(p []byte) (int, error) {
 		}
 		n, err = c.r.Read(p)
 	}
-	var scanErr error
-	if n > 0 && c.scan != nil {
-		if scanErr = c.scan.feed(p[:n]); scanErr != nil {
-			n, err = 0, scanErr // this piece never goes
-		}
-	}
-	if err == io.EOF && c.scan != nil {
-		if scanErr = c.scan.end(); scanErr != nil {
-			n, err = 0, scanErr // nor does the body's end
-		}
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed { // closed while this read waited on the guest: these bytes never go
@@ -1120,9 +1245,6 @@ func (c *capReader) Read(p []byte) (int, error) {
 	c.sent += int64(n)
 	if err == errRequestOverCap {
 		c.pastCap = true
-	}
-	if scanErr != nil {
-		c.refusal = scanErr
 	}
 	return n, err
 }
@@ -1159,16 +1281,6 @@ func (c *capReader) progress() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sent
-}
-
-// refused is the scanner's refusal of the guest's body, or nil. A nil reader has none.
-func (c *capReader) refused() error {
-	if c == nil {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.refusal
 }
 
 // over reports whether the guest's body ran past the limit.

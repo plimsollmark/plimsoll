@@ -88,7 +88,7 @@ def validate_base_url(raw: Any, insecure_http: bool) -> str:
     if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise InvalidBaseURLError("plimsoll: base URL must not contain whitespace or control characters")
     if not raw.isascii():
-        # http.client sends the path as ASCII; anything else must be percent-encoded.
+        # The request target is written as ASCII; anything else must be percent-encoded.
         raise InvalidBaseURLError("plimsoll: base URL must be ASCII (percent-encode the rest)")
     try:
         hostname.encode("idna")  # what socket.getaddrinfo does with it

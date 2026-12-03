@@ -134,7 +134,6 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Ty
 
 try:
     import anyio
-    import anyio.to_thread
     from pydantic_ai import FunctionToolset, ModelRetry, RunContext, Tool, ToolReturn
     from pydantic_ai.capabilities import AbstractCapability
     from pydantic_ai.exceptions import ToolFailed, UserError
@@ -150,7 +149,7 @@ from . import _code_tool as ct
 from . import _validate as v
 from ._langsmith import labels as _closed_set_labels
 from ._lost_call import TOLD_MARK, lost_call_message
-from ._transport import CancelHandle
+from ._transport import CancelHandle, to_thread
 from .aio import AsyncClient
 from .checkpoint import CheckpointConflictError, CheckpointStore, CheckpointStoreError
 from .client import Client, Session
@@ -349,7 +348,7 @@ class _ToolCall:
         self.tool_call_id, self.open = tool_call_id, True
 
 
-# Set by PlimsollWorkspace.wrap_tool_execute. A worker thread gets it too: anyio runs one in a copy of its caller's context.
+# Set by PlimsollWorkspace.wrap_tool_execute. A worker thread gets it too: to_thread runs one in a copy of its caller's context.
 _TOOL_CALL: ContextVar[Optional[_ToolCall]] = ContextVar("plimsoll_tool_call", default=None)
 
 
@@ -365,7 +364,7 @@ async def _to_its_end(fn: Callable[[], Any]) -> Any:
     which it raised at once while the thread went on: a run canceled while its first operation opened the session
     then ended, and PydanticAI recorded its ``workspace_ref``, before the ref existed, leaving the session open with
     nothing naming it (release-95)."""
-    call = asyncio.ensure_future(anyio.to_thread.run_sync(fn))
+    call = asyncio.ensure_future(to_thread(fn))
     canceled: Optional[BaseException] = None
     # Shielded, so an anyio scope's cancel waits outside as before (anyio sends one on every turn of the loop to a
     # task it reaches); asyncio's own arrives once per Task.cancel and is kept for after the call.
@@ -1748,7 +1747,7 @@ class PlimsollWorkspace(AbstractCapability[AgentDepsT]):
         try:
             # Abandoned on cancel, with the call cut: a command may run for its whole budget. A cut call may have
             # run, so the session then sends nothing more.
-            out = await anyio.to_thread.run_sync(partial(backend._shell, command, budget, handle), abandon_on_cancel=True)
+            out = await to_thread(backend._shell, command, budget, handle)
         except anyio.get_cancelled_exc_class():
             handle.cancel()
             raise
@@ -1812,9 +1811,7 @@ def plimsoll_code_tool(
     async def _run_code(code: Any = None, language: Any = None, input_files: Any = None) -> ToolReturn:
         handle = CancelHandle()
         try:
-            answer = await anyio.to_thread.run_sync(
-                partial(ct.run, executor, langs, max_chars, code, language, input_files, cancel=handle), abandon_on_cancel=True
-            )
+            answer = await to_thread(ct.run, executor, langs, max_chars, code, language, input_files, cancel=handle)
         except anyio.get_cancelled_exc_class():
             handle.cancel()
             raise

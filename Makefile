@@ -53,13 +53,13 @@ DOCKERCLOUD_SUITE_SKIP := TestDockerCloudGuardLive
 
 GATE_TOOLS := gate-tools.versions
 
-.PHONY: nemotron-verifier audit build vet modules test race lint generate buf vuln docker-images docker-suite docker-go-suite docker-py-suite docker-faults docker-suite-parts py-frameworks py-frameworks-key py-frameworks-python py-frameworks-lock py-newest py-newest-suite py-newest-range clients-suite mcp-suite e2b-suite e2b-guard-live e2b-session-live dockercloud-guard-live dockercloud-suite openshell-suite agentsandbox-suite wslc-suite wslc-gvisor-suite wslc-docker-check tools tools-check help
+.PHONY: nemotron-verifier audit build vet modules test race lint generate buf vuln docker-images docker-suite docker-go-suite docker-py-suite docker-faults docker-suite-parts py-frameworks py-frameworks-key py-frameworks-python py-frameworks-lock py-client py-vuln py-newest py-newest-suite py-newest-range py-newest-h11 py-newest-h11-suite py-newest-h11-locked clients-suite mcp-suite e2b-suite e2b-guard-live e2b-session-live dockercloud-guard-live dockercloud-suite openshell-suite agentsandbox-suite wslc-suite wslc-gvisor-suite wslc-docker-check tools tools-check help
 
-## audit: the full local gate (pinned-tool check, build, vet, race tests, lint, buf, govulncheck, plus the opt-in docker, e2b, dockercloud and openshell suites)
+## audit: the full local gate (pinned-tool check, build, vet, race tests, lint, buf, govulncheck, the Python lock's advisory check, plus the opt-in docker, e2b, dockercloud and openshell suites)
 ## audit prerequisites: node and cc on PATH, and a non-root user; runnerwire's
 ##   TestProjectRunnerAlwaysEmitsCompleteBoundedJSON and TestProjectRunnerReportsTruncationFlags
 ##   skip without node or as root (root defeats the runner guard they test)
-audit: tools-check build vet modules race lint buf vuln
+audit: tools-check build vet modules race lint buf vuln py-vuln
 	@if [ "$(DOCKER)" = "1" ]; then $(MAKE) docker-suite; else echo "skip docker-suite (set DOCKER=1 with a local daemon + images from 'make docker-images')"; fi
 	@if [ "$(DOCKER)" = "1" ]; then $(MAKE) wslc-docker-check; else echo "skip wslc-docker-check (set DOCKER=1)"; fi
 	@if [ "$(E2B)" = "1" ]; then $(MAKE) e2b-suite; else echo "skip e2b-suite (set E2B=1 with E2B_API_KEY)"; fi
@@ -195,6 +195,17 @@ publish-workflows:
 ## vuln: govulncheck against the pinned toolchain
 vuln:
 	govulncheck ./...
+
+# The Python side's advisory check. govulncheck reads Go's advisories only, and the Python
+# client's suite runs on a package of someone else's (h11, pinned in
+# clients/python/gate-requirements.txt). This asks the package index for each pinned release
+# and fails when it lists an advisory for one; it also asks for a release known to have one,
+# and fails when the index does not say so, so a quiet answer is never taken for a clean one
+# (clients/python/gatelock.py). It needs the network, as govulncheck does, installs nothing
+# and runs no package's code: two requests, about a third of a second.
+## py-vuln: fail when the package index lists a security advisory for a release pinned in clients/python/gate-requirements.txt (needs the network)
+py-vuln:
+	$(NO_PAID_KEYS) python3 -I clients/python/gatelock.py advisories
 
 ## docker-images: pull the snippet image and build the project images the docker suite runs against
 docker-images:
@@ -375,6 +386,7 @@ docker-go-suite:
 docker-py-suite:
 	@$(DOCKER_IMAGES_CURRENT)
 	@$(MAKE) --no-print-directory py-frameworks PY_FRAMEWORKS="$(DOCKER_PY_FRAMEWORKS)"
+	@$(MAKE) --no-print-directory py-client
 	@$(SUITE_BEGIN) SANDBOX_TEST_REQUIRE_DOCKER=1 SANDBOX_DOCKER_SECCOMP="$(SECCOMP)" \
 	     $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python -run '^($(DOCKER_PY_TESTS))$$' -count=1 -parallel $(DOCKER_PARALLEL) -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
 
@@ -423,6 +435,25 @@ py-frameworks:
 	   fi; \
 	 done
 
+# The environment the Python client's own suite runs in: tmp/py-client, with the client's one
+# dependency, h11, which reads every answer of a daemon (clients/python/src/plimsoll_client/
+# _exchange.py). It is installed from clients/python/gate-requirements.txt as the framework
+# environments are from their locks, with --require-hashes --no-deps, and built again from
+# nothing when the lock's stamp changes. h11 is pure Python, so any python3 the client
+# supports builds it. TestPython and the client's two checks on real docker sessions
+# (TestPythonWorkspaceDocker, TestPythonReattachDocker) run in it and fail, under clients-suite
+# and docker-py-suite, when it is missing or stale; a test never installs anything itself.
+## py-client: build tmp/py-client from clients/python/gate-requirements.txt, every package pinned with hashes (needs the network the first time)
+py-client:
+	@mkdir -p tmp
+	@req=clients/python/gate-requirements.txt; venv=tmp/py-client; stamp=$$(sha256sum $$req | cut -c1-64); \
+	 if [ "$$(cat $$venv/.requirements 2>/dev/null)" != "$$stamp" ]; then \
+	   echo "py-client: building $$venv"; \
+	   rm -rf $$venv && python3 -m venv $$venv && \
+	   $(NO_PAID_KEYS) $$venv/bin/pip install --quiet --disable-pip-version-check --require-hashes --no-deps -r $$req && \
+	   echo $$stamp > $$venv/.requirements || exit 1; \
+	 fi
+
 ## py-frameworks-python: print the Python the framework locks are compiled for (PY_FRAMEWORKS_PYTHON), which CI's jobs install; internal/maketest checks every lock's header names it
 py-frameworks-python:
 	@echo "$(PY_FRAMEWORKS_PYTHON)"
@@ -464,6 +495,23 @@ py-newest-suite:
 py-newest-range:
 	python3 -I clients/python/frameworks/newest.py range $(NEWEST_FRAMEWORKS)
 
+# The same weekly question for h11, which the gate pins exactly (clients/python/gate-requirements.txt)
+# and a user's install takes at whatever release is newest (the client requires h11>=0.16.0): every
+# raw-answer case through the reader, with the client's check of the installed h11, and through the
+# transport, on the newest release, and a failure when that release is not the pinned one, so
+# someone reads it and locks it. Not part of the gate, for py-newest's reasons.
+## py-newest-h11: build tmp/py-client-newest with the newest h11 release, unpinned and without hashes: run it where there is nothing to take
+py-newest-h11:
+	$(NO_PAID_KEYS) python3 -I clients/python/gatelock.py newest-install
+
+## py-newest-h11-suite: run the raw-answer suites (the reader alone, and through the transport) on what make py-newest-h11 installed; a missing environment, a skipped case or a suite of none FAILS
+py-newest-h11-suite:
+	@$(SUITE_BEGIN) PLIMSOLL_EXCHANGE_NEWEST=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python/ -run '^TestPythonExchangeAtNewest$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
+
+## py-newest-h11-locked: fail when the newest h11 release is not the one clients/python/gate-requirements.txt pins (reads the package index; installs nothing)
+py-newest-h11-locked:
+	python3 -I clients/python/gatelock.py newest-is-locked
+
 # Install the TypeScript client's lockfile and the Python framework environments, then
 # require the Python, Python framework adapter, TypeScript client and add-on suites.
 # The runner fails on any Go test skip in case a future test bypasses
@@ -477,12 +525,13 @@ py-newest-range:
 # GO_TEST_TIMEOUT (see above). The checks on real docker sessions (the framework ones, the example
 # programs) have since moved to docker-suite, and TestPython's growth was a working copy's own
 # test modules, which it has run apart since 2026-11-18.
-## clients-suite: install the TypeScript client's npm dependencies, build its dist, install the Python framework environments, then run the Python, framework adapter, TypeScript and add-on suites; missing prerequisites or a skipped Go test FAILS (the Python client's checks on real docker sessions, DOCKER_PY_TESTS, are docker-suite's, and the frameworks' newest releases are py-newest-suite's, so they are excluded here rather than skipped)
+## clients-suite: install the TypeScript client's npm dependencies, build its dist, install the Python framework environments and the Python client's own (py-client), then run the Python, framework adapter, TypeScript and add-on suites; missing prerequisites or a skipped Go test FAILS (the Python client's checks on real docker sessions, DOCKER_PY_TESTS, are docker-suite's, and the newest releases of the frameworks and of h11 are py-newest-suite's and py-newest-h11-suite's, so they are excluded here rather than skipped)
 clients-suite:
 	@$(MAKE) --no-print-directory py-frameworks
+	@$(MAKE) --no-print-directory py-client
 	@$(SUITE_BEGIN) (cd clients/typescript && $(NO_PAID_KEYS) npm ci --ignore-scripts --userconfig=/dev/null && \
 	    rm -rf dist && $(NO_PAID_KEYS) npm run build --userconfig=/dev/null) && \
-	   PLIMSOLL_REQUIRE_CLIENTS=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python/ ./clients/typescript/ -skip '^($(DOCKER_PY_TESTS)|TestPythonFrameworksAtNewest)$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
+	   PLIMSOLL_REQUIRE_CLIENTS=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python/ ./clients/typescript/ -skip '^($(DOCKER_PY_TESTS)|TestPythonFrameworksAtNewest|TestPythonExchangeAtNewest)$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
 
 # The capsule example is its own Go module (Go 1.27 and the capsule emitter's COSE
 # and CBOR dependencies), outside `go build ./...` at the root, so nothing else

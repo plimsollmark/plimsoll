@@ -163,7 +163,7 @@ func TestTheAccount(t *testing.T) {
 	t.Logf("%d cases in %d families; verdicts per client: go %d, python %d, typescript %d",
 		len(a.Cases), len(families), len(expected(a, "go")), len(expected(a, "python")), len(expected(a, "typescript")))
 	// The floors the per-file tests kept, now one account: fewer means a case left a file.
-	for family, min := range map[string]int{"golden/refused": 22, "golden/malformed": 4, "golden/qualifications": 31, "golden/meets": 49, "checkpoint/invalid": 45, "answers": 21, "unanswered": 3} {
+	for family, min := range map[string]int{"golden/refused": 22, "golden/malformed": 4, "golden/qualifications": 31, "golden/meets": 49, "checkpoint/invalid": 45, "answers": 21, "cut-answers": 24, "unanswered": 3} {
 		if families[family] < min {
 			t.Errorf("%s holds %d cases, fewer than the %d it had", family, families[family], min)
 		}

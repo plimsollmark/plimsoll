@@ -54,8 +54,9 @@ func TestAttachPreservesChainPolicyAndAccounting(t *testing.T) {
 	}
 	id, fp := opened.Msg.GetSessionId(), opened.Msg.GetSession()
 	e, _ := svc.sessions.get(id, "alice")
+	idle := idleMarkOf(e)
 	e.mu.Lock()
-	idleAt, idleGen, used, release := e.idleAt, e.idleGen, e.used, e.release != nil
+	used, release := e.used, e.release != nil
 	e.mu.Unlock()
 	a := attachReq(fp, 1, 0, "")
 	a.Msg.TraceId = "job:1"
@@ -68,8 +69,9 @@ func TestAttachPreservesChainPolicyAndAccounting(t *testing.T) {
 	if !proto.Equal(attached.Msg.GetSessionInfo(), info) {
 		t.Fatal("attach changed policy or identity")
 	}
+	unchanged := idleMarkOf(e) == idle
 	e.mu.Lock()
-	unchanged := e.idleAt == idleAt && e.idleGen == idleGen && e.used == used && (e.release != nil) == release && e.calls == 0 && e.last == "" && e.claimed
+	unchanged = unchanged && e.used == used && (e.release != nil) == release && e.calls == 0 && e.last == "" && e.claimed
 	e.mu.Unlock()
 	if !unchanged || len(p.Opened()) != 1 {
 		t.Fatal("attach changed idle time, usage, capacity, chain, or provider sessions")
@@ -474,18 +476,13 @@ func TestIdleTimerDueDuringAttachSuspendsAtRelease(t *testing.T) {
 	gp.mu.Lock()
 	g := gp.last
 	gp.mu.Unlock()
-	e.mu.Lock()
-	gen, idleAt := e.idleGen, e.idleAt
-	e.mu.Unlock()
+	armed := idleMarkOf(e)
 	g.armed.Store(true)
 	attached := make(chan error, 1)
 	go func() { _, err := svc.AttachSession(ctx, attachReq(e.fingerprint, 1, 0, "")); attached <- err }()
 	waitFor(t, g.reached, "the attach taking the turn")
-	svc.suspend(e, gen) // the idle timer's callback, as time.AfterFunc would run it
-	e.mu.Lock()
-	due := e.idleDue != nil
-	unchanged := e.idleGen == gen && e.idleAt == idleAt
-	e.mu.Unlock()
+	armed.fire(svc, e) // the idle timer's callback, as time.AfterFunc would run it
+	due, unchanged := idleParked(e), idleMarkOf(e) == armed
 	if !due || !unchanged || p.Opened()[0].Suspends() != 0 {
 		t.Fatal("the suspend did not wait for the attach, or the attach moved the idle deadline")
 	}
@@ -500,8 +497,9 @@ func TestIdleTimerDueDuringAttachSuspendsAtRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.mu.Lock()
-	suspended, pending := e.release == nil, e.idleDue != nil
+	suspended := e.release == nil
 	e.mu.Unlock()
+	pending := idleParked(e)
 	give()
 	if !suspended || pending || p.Opened()[0].Suspends() != 1 || p.Opened()[0].Err() != nil {
 		t.Fatalf("after release: suspended %v, another due %v, %d suspends", suspended, pending, p.Opened()[0].Suspends())
@@ -621,14 +619,11 @@ func TestAttachDoesNotResumeSuspendedSession(t *testing.T) {
 	}
 	e, _ := svc.sessions.get(o.Msg.GetSessionId(), "alice")
 	e.claim()
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen)
+	fireIdle(t, svc, e)
 	e.mu.Lock()
 	suspended := e.release == nil
-	idleAt, idleGen := e.idleAt, e.idleGen
 	e.mu.Unlock()
+	idle := idleMarkOf(e)
 	if !suspended || p.Opened()[0].Suspends() != 1 {
 		t.Fatal("fixture did not suspend")
 	}
@@ -637,8 +632,9 @@ func TestAttachDoesNotResumeSuspendedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.mu.Lock()
-	unchanged := e.release == nil && e.idleAt == idleAt && e.idleGen == idleGen
+	unchanged := e.release == nil
 	e.mu.Unlock()
+	unchanged = unchanged && idleMarkOf(e) == idle
 	if !unchanged || p.Opened()[0].Calls() != 0 || p.Opened()[0].Suspends() != 1 {
 		t.Fatal("attach resumed or changed suspended session")
 	}

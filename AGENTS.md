@@ -24,6 +24,10 @@ option is intentionally only process-tier.
 - Direct dependencies are Connect, protobuf, wazero, and `golang.org/x/net`;
   `x/sys` and `x/text` are indirect. Do not add dependencies casually: this is a
   hostile-code TCB.
+- The Python client's one dependency is `h11>=0.16.0`, which reads every answer of a daemon
+  ([_exchange.py](clients/python/src/plimsoll_client/_exchange.py)), loaded at the first call; the gate
+  pins it in [gate-requirements.txt](clients/python/gate-requirements.txt). The TypeScript client has
+  no runtime dependency. Add none to either casually.
 - **`github.com/fastschema/qjs` is banned.** Its `MemoryLimit` is a no-op. Drive
   wazero directly with `WithMemoryLimitPages` for a real per-run memory cap.
 
@@ -187,7 +191,8 @@ go test ./...     # paid live tests skip unless their make target's flag is 1; a
 ```
 
 `make audit` is the single local gate: build, vet, the nested modules' build and vet, race tests (`-short`: no docker),
-golangci-lint, `buf lint` plus a generated-code drift check, and `govulncheck`. The real
+golangci-lint, `buf lint` plus a generated-code drift check, `govulncheck`, and `py-vuln` (the package index's
+advisories for the releases the Python client's own suite is locked to, `clients/python/gate-requirements.txt`). The real
 infrastructure suites are opt-in: `make audit DOCKER=1` adds the docker, seccomp, broker and
 smoke tests (it needs the five images `make docker-images` provides, and refuses an image
 whose `io.plimsoll.inputs` label is not the current hash of `docker/`: after editing
@@ -213,7 +218,8 @@ parts under runsc in a separate workflow. No CI run exercises E2B,
 Docker Cloud, OpenShell or WSL containers: **never add an E2B key or a Docker token to repository
 secrets.** Third-party actions are pinned by commit SHA. One more workflow runs weekly:
 `newest-frameworks.yml` runs the CrewAI and LangChain suites on each framework's newest release inside
-the range its package accepts ([docs/releasing.md](docs/releasing.md)); it installs unread packages, so
+the range its package accepts ([docs/releasing.md](docs/releasing.md)), and the Python client's raw-answer cases (through its reader and
+its transport) on the newest h11 release, failing when that is not the pinned one; it installs unread packages, so
 it holds nothing that can write, and `internal/maketest` checks that.
 
 **Module identity.** `github.com/plimsollmark/plimsoll` resolves from `proxy.golang.org`

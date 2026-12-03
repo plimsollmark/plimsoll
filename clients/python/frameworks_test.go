@@ -18,8 +18,8 @@ import (
 // TestPythonFrameworks runs each framework adapter's suite, frameworks/<name>/, with
 // that framework installed: a virtual environment per framework at
 // tmp/py-frameworks/<name> (make clients-suite builds it from the directory's
-// requirements.txt), since the client itself has no dependencies and the frameworks'
-// own conflict. A framework is a directory, so adding one needs no change here.
+// requirements.txt), since the frameworks' own dependencies conflict (the client's one,
+// h11, every lock carries). A framework is a directory, so adding one needs no change here.
 //
 // The suites call each tool through the framework's own tool-call path, with no model,
 // against the daemons of internal/clientsuite's table, the ones every client driver
@@ -197,15 +197,15 @@ func TestAdaptersPinTheVersionTheirLockInstalls(t *testing.T) {
 	if err != nil || len(dirs) < 5 {
 		t.Fatalf("found %d framework packages under clients/python/*-plimsoll, fewer than the five there were (%v)", len(dirs), err)
 	}
-	// "." is plimsoll-client itself: no dependencies, and an extra per framework adapter.
+	// "." is plimsoll-client itself: one dependency, h11, and an extra per framework adapter.
 	for _, dir := range append(dirs, ".") {
 		pkg := dir
 		deps, extras := pyprojectRequirements(t, filepath.Join(dir, "pyproject.toml"))
 		switch {
 		case dir == ".":
 			pkg = "plimsoll-client"
-			if len(deps) != 0 {
-				t.Errorf("plimsoll-client declares the dependencies %q; it has none, and each framework comes through its extra", deps)
+			if !slices.Equal(deps, []string{"h11>=0.16.0"}) {
+				t.Errorf("plimsoll-client declares the dependencies %q; it has one, h11>=0.16.0, and each framework comes through its extra", deps)
 			}
 			if len(extras) < 8 {
 				t.Errorf("plimsoll-client declares %d extras, fewer than the eight there were: is the scan reading clients/python/pyproject.toml?", len(extras))
@@ -240,7 +240,7 @@ func TestAdaptersPinTheVersionTheirLockInstalls(t *testing.T) {
 				}
 			}
 		}
-		if len(deps) > 0 {
+		if len(deps) > 0 && dir != "." {
 			check(ownDependencies, strings.TrimSuffix(dir, "-plimsoll"), deps)
 		}
 		for extra, reqs := range extras {
@@ -319,6 +319,59 @@ func TestOnlyTwoPackagesAcceptARange(t *testing.T) {
 	}
 	if len(rangedAdapters) != 2 {
 		t.Errorf("%d packages accept a range; want crewai-plimsoll and langchain-plimsoll alone", len(rangedAdapters))
+	}
+}
+
+// TestEveryLockInstallsTheClientsDependency: the suites run the client from this checkout
+// (PYTHONPATH=src), with nothing resolved at install time, so what the client requires must be
+// in every lock that runs it: each framework's, and the client's own gate lock. The client
+// requires h11 at a floor (h11>=0.16.0, clients/python/pyproject.toml); each lock must install
+// h11 at that release or a later one. Most frameworks bring h11 through httpx; one that
+// installs no HTTP client names it in its requirements.in.
+func TestEveryLockInstallsTheClientsDependency(t *testing.T) {
+	deps, _ := pyprojectRequirements(t, "pyproject.toml")
+	if len(deps) != 1 {
+		t.Fatalf("plimsoll-client declares the dependencies %q; this test knows one, h11", deps)
+	}
+	m := regexp.MustCompile(`^h11>=([0-9]+)\.([0-9]+)\.([0-9]+)$`).FindStringSubmatch(deps[0])
+	if m == nil {
+		t.Fatalf("plimsoll-client's dependency %q is not h11 at a floor, h11>=MAJOR.MINOR.PATCH", deps[0])
+	}
+	floor := [3]int{}
+	for i := range floor {
+		floor[i], _ = strconv.Atoi(m[i+1])
+	}
+	locks, err := filepath.Glob(filepath.Join("frameworks", "*", "requirements.txt"))
+	if err != nil || len(locks) < 11 {
+		t.Fatalf("found %d framework locks, fewer than the eleven there were (%v)", len(locks), err)
+	}
+	gate, err := os.ReadFile("gate-requirements.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := lockedH11.FindSubmatch(gate)
+	if pinned == nil {
+		t.Fatal("gate-requirements.txt pins no h11 release")
+	}
+	installed := map[string]string{"gate-requirements.txt": string(pinned[1])}
+	for _, lock := range locks {
+		installed[lock] = lockedVersions(t, lock)["h11"]
+	}
+	for lock, version := range installed {
+		v := regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)$`).FindStringSubmatch(version)
+		if v == nil {
+			t.Errorf("%s installs h11 at %q: the client requires %s, and its suite there could make no call", lock, version, deps[0])
+			continue
+		}
+		for i := range floor {
+			n, _ := strconv.Atoi(v[i+1])
+			if n != floor[i] {
+				if n < floor[i] {
+					t.Errorf("%s installs h11 %s, below the client's floor (%s)", lock, version, deps[0])
+				}
+				break
+			}
+		}
 	}
 }
 
@@ -525,6 +578,7 @@ var frameworksDeclined = map[string]string{
 	"PLIMSOLL_UNBOUND_URL":        declinedClientsCheck,
 	"PLIMSOLL_EARLY_REFUSAL_URL":  declinedClientsCheck,
 	"PLIMSOLL_NO_PROCEDURE_URL":   declinedClientsCheck,
+	"PLIMSOLL_CUT_URL":            declinedClientsCheck,
 	"PLIMSOLL_TLS_URL":            "TLS is the client's transport (tests/); no adapter opens a connection of its own",
 	"PLIMSOLL_TLS_CA":             "TLS is the client's transport (tests/); no adapter opens a connection of its own",
 	"PLIMSOLL_REATTACH_URL":       declinedAttach,

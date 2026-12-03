@@ -118,7 +118,7 @@ if not {"op", "start_data", "run", "finish_data"} <= set(inspect.signature(Sandb
 from ._langsmith import KEYS as LABEL_KEYS
 from ._langsmith import labels as _closed_set_labels
 from ._tables import OUTCOME_NAMES
-from ._transport import CancelHandle, in_thread
+from ._transport import CancelHandle, in_thread, to_thread
 from .client import Client
 from .errors import InvalidRequestError, PlimsollError, retry_on
 from .types import ProjectResult, RunRecord
@@ -419,7 +419,7 @@ class PlimsollSandboxSession(BaseSandboxSession):
             raise ValueError("a plimsoll sandbox runs as one user: manifest users and groups are not supported")
 
     async def _shutdown_backend(self) -> None:
-        await asyncio.to_thread(self._close_quietly)
+        await to_thread(self._close_quietly)
 
     async def _after_shutdown(self) -> None:
         self._running = False
@@ -427,7 +427,7 @@ class PlimsollSandboxSession(BaseSandboxSession):
     async def _after_stop(self) -> None:
         # A stopped session is closed on the daemon: the snapshot the base class persisted
         # before this hook is what a resume restores.
-        await asyncio.to_thread(self._close_quietly)
+        await to_thread(self._close_quietly)
         self._running = False
 
     def _close_quietly(self) -> None:
@@ -591,7 +591,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
             return None
 
         try:
-            ws = await asyncio.to_thread(open_in_thread)
+            ws = await to_thread(open_in_thread)
         except asyncio.CancelledError:
             with lock:
                 abandoned = True
@@ -617,7 +617,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
         try:
             if manifest.root == _DEFAULT_MANIFEST_ROOT:
                 # The daemon decides the work directory; the SDK's default names another.
-                root = await asyncio.to_thread(lambda: workspace.root)
+                root = await to_thread(lambda: workspace.root)
                 manifest = manifest.model_copy(update={"root": root}, deep=True)
             session_id = uuid.uuid4()
             state = PlimsollSandboxSessionState(
@@ -632,7 +632,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
                 isolation=getattr(workspace.session, "isolation", "") or "",
             )
         except BaseException:
-            await asyncio.to_thread(lambda: _close_quietly(workspace))
+            await to_thread(lambda: _close_quietly(workspace))
             raise
         inner = PlimsollSandboxSession(state=state, workspace=workspace)
         return self._wrap_session(inner, instrumentation=self._instrumentation)
@@ -648,7 +648,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
         )
         workspace = await self._open_owned(options)
         try:
-            root = await asyncio.to_thread(lambda: workspace.root) if state.manifest.root == _DEFAULT_MANIFEST_ROOT else state.manifest.root
+            root = await to_thread(lambda: workspace.root) if state.manifest.root == _DEFAULT_MANIFEST_ROOT else state.manifest.root
             new_state = state.model_copy(
                 update={
                     "manifest": state.manifest.model_copy(update={"root": root}, deep=True),
@@ -659,7 +659,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
                 deep=True,
             )
         except BaseException:
-            await asyncio.to_thread(lambda: _close_quietly(workspace))
+            await to_thread(lambda: _close_quietly(workspace))
             raise
         inner = PlimsollSandboxSession(state=new_state, workspace=workspace)
         return self._wrap_session(inner, instrumentation=self._instrumentation)
@@ -668,7 +668,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
         inner = session._inner
         if not isinstance(inner, PlimsollSandboxSession):
             raise TypeError("PlimsollSandboxClient.delete expects a PlimsollSandboxSession")
-        await asyncio.to_thread(inner._close_quietly)
+        await to_thread(inner._close_quietly)
         inner._running = False
         return session
 

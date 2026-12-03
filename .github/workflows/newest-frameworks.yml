@@ -1,5 +1,5 @@
 # Once a week, the CrewAI and LangChain add-on packages on the newest release of their
-# framework.
+# framework, and the Python client's exchange suite on the newest release of h11.
 #
 # crewai-plimsoll and langchain-plimsoll accept a range of their framework's versions: from
 # the one their suite is locked to, up to the next minor release. The gate (audit.yml) tests
@@ -12,6 +12,13 @@
 # says how the release is chosen). A failed run is the whole report: nothing here opens an issue
 # or writes anywhere, and GitHub mails a failed scheduled run to whoever last changed the
 # schedule line, if their notification settings say so.
+#
+# The h11 job asks the same of the one package the client requires (h11>=0.16.0). The gate pins
+# h11 exactly, with hashes (clients/python/gate-requirements.txt), and a user's install takes
+# whatever release is newest. So every raw-answer case, through the reader with its check of
+# the installed h11 and through the transport, runs here on the newest release, and the job
+# fails when that release is not the pinned one, so that someone reads it and locks it
+# (clients/python/gatelock.py).
 #
 # The risk. This installs, with no hashes, releases nobody here has read, and runs their code
 # on the runner, so the job holds nothing that code could use to change anything:
@@ -70,7 +77,7 @@ jobs:
 
       # The daemons the suite calls are built from this checkout.
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -94,3 +101,40 @@ jobs:
       - name: The newest release of all is inside the range
         if: ${{ !cancelled() }}
         run: make py-newest-range
+
+  h11:
+    name: h11
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The suite is a Go test that runs the Python one.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: The Python the framework locks are for
+        id: locks
+        run: echo "python=$(make -s --no-print-directory py-frameworks-python)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.locks.outputs.python }}
+
+      - name: Install the newest h11
+        run: make py-newest-h11
+
+      - name: make py-newest-h11-suite
+        run: make py-newest-h11-suite
+
+      # Asked even when the suite failed: a newer release is its own news.
+      - name: The newest h11 is the pinned one
+        if: ${{ !cancelled() }}
+        run: make py-newest-h11-locked

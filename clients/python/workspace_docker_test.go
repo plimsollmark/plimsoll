@@ -35,12 +35,13 @@ func TestPythonWorkspaceDocker(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		skip("docker not available")
 	}
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		skip("python3 is not installed")
+	// The client's own environment, with h11: the check makes real calls.
+	python, _, problem := lockedPython(t)
+	if problem != "" {
+		skip("%s", problem)
 	}
 	if out, err := exec.Command(python, "-c", "import sys; sys.exit(sys.version_info < (3, 10))").CombinedOutput(); err != nil {
-		skip("python3 is older than 3.10: %v %s", err, out)
+		skip("the client's environment is older than Python 3.10: %v %s", err, out)
 	}
 	d := sandbox.DefaultDocker("")
 	d.Runtime = os.Getenv("SANDBOX_DOCKER_RUNTIME")

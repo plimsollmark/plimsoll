@@ -9,7 +9,7 @@ import (
 )
 
 // newestFaults is what is wrong with the weekly workflow that runs frameworks' newest
-// releases (.github/workflows/newest-frameworks.yml), read as text: it runs code nobody here
+// releases, and the newest h11's (.github/workflows/newest-frameworks.yml), read as text: it runs code nobody here
 // has read, so it names no secret and no token, can write nothing (one permissions block,
 // contents: read; no cache access; no credentials left in the checkout), uploads nothing,
 // pins its actions, starts on a weekly schedule or by hand and on nothing else, and fails
@@ -60,13 +60,23 @@ func newestFaults(workflow string) []string {
 			faults = append(faults, "uses an action it does not pin by commit, or one it need not trust: "+m[1])
 		}
 	}
-	must("a checkout that keeps no credentials", `uses: actions/checkout@[^\n]*\n        with:\n          persist-credentials: false\n`)
-	must("setup-go with its cache off", `uses: actions/setup-go@[^\n]*\n        with:\n          go-version-file: go\.mod\n          cache: false\n`)
+	// Every job's, not one job's: each checkout and each setup-go is the guarded form.
+	every := func(what, action, guarded string) {
+		n := len(regexp.MustCompile(`uses: `+action+`@`).FindAllString(text, -1))
+		if n == 0 || n != len(regexp.MustCompile(guarded).FindAllString(text, -1)) {
+			faults = append(faults, "lacks "+what)
+		}
+	}
+	every("a checkout that keeps no credentials", "actions/checkout", `uses: actions/checkout@[^\n]*\n        with:\n          persist-credentials: false\n`)
+	every("setup-go with its cache off", "actions/setup-go", `uses: actions/setup-go@[^\n]*\n        with:\n          go-version-file: go\.mod\n          cache: false\n`)
 	must("the install step", `(?m)^        run: make py-newest$`)
 	must("the suite step", `(?m)^        run: make py-newest-suite$`)
 	must("the range step, run even after a failed suite", `(?m)^        if: \$\{\{ !cancelled\(\) \}\}\n        run: make py-newest-range$`)
+	must("the newest h11's install step", `(?m)^        run: make py-newest-h11$`)
+	must("the newest h11's suite step", `(?m)^        run: make py-newest-h11-suite$`)
+	must("the newest h11's pinned step, run even after a failed suite", `(?m)^        if: \$\{\{ !cancelled\(\) \}\}\n        run: make py-newest-h11-locked$`)
 	// No other step has a condition.
-	if n := len(regexp.MustCompile(`(?m)^\s+(?:- )?if:`).FindAllString(text, -1)); n != 1 {
+	if n := len(regexp.MustCompile(`(?m)^\s+(?:- )?if:`).FindAllString(text, -1)); n != 2 {
 		faults = append(faults, "has a step that can be left out")
 	}
 	return faults
@@ -109,6 +119,11 @@ func TestNewestFrameworksWorkflow(t *testing.T) {
 		{"          persist-credentials: false\n", "", "keeps no credentials"},
 		{"          cache: false\n", "", "setup-go with its cache off"},
 		{"        run: make py-newest\n", "        run: make py-frameworks\n", "the install step"},
+		{"        run: make py-newest-h11\n", "        run: make py-client\n", "the newest h11's install step"},
+		{"        run: make py-newest-h11-suite\n", "        run: make py-newest-h11\n", "the newest h11's suite step"},
+		{"        if: ${{ !cancelled() }}\n        run: make py-newest-h11-locked\n", "        run: make py-newest-h11-locked\n", "the newest h11's pinned step"},
+		{"      - name: make py-newest-h11-suite\n", "      - name: make py-newest-h11-suite\n        if: ${{ always() }}\n", "can be left out"},
+		{"    timeout-minutes: 15\n", "    timeout-minutes: 15\n    needs: newest\n", "job condition or a job it waits for"},
 		{"        run: make py-newest-suite\n", "        run: make py-newest\n", "the suite step"},
 		{"        if: ${{ !cancelled() }}\n", "", "the range step"},
 		{"      - name: make py-newest-suite\n", "      - name: make py-newest-suite\n        if: ${{ always() }}\n", "can be left out"},
@@ -116,6 +131,22 @@ func TestNewestFrameworksWorkflow(t *testing.T) {
 		changed := strings.Replace(good, c.from, c.to, 1)
 		if changed == good || !strings.Contains(strings.Join(newestFaults(changed), "\n"), c.want) {
 			t.Errorf("%q for %q is not a fault naming %q: %q", c.to, c.from, c.want, newestFaults(changed))
+		}
+	}
+	// Each job's checkout and setup-go, not only the first: the line taken from any one of them is a fault.
+	for _, c := range []struct{ line, want string }{
+		{"          persist-credentials: false\n", "keeps no credentials"},
+		{"          cache: false\n", "setup-go with its cache off"},
+	} {
+		parts := strings.Split(good, c.line)
+		if len(parts) != 3 {
+			t.Fatalf("%q is in the workflow %d times, and it has two jobs", c.line, len(parts)-1)
+		}
+		for i := 1; i < len(parts); i++ {
+			changed := strings.Join(parts[:i], c.line) + strings.Join(parts[i:], c.line)
+			if !strings.Contains(strings.Join(newestFaults(changed), "\n"), c.want) {
+				t.Errorf("job %d without %q is not a fault naming %q: %q", i, c.line, c.want, newestFaults(changed))
+			}
 		}
 	}
 }

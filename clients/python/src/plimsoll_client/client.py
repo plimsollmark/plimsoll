@@ -1,4 +1,4 @@
-"""The plimsolld client: Connect's JSON protocol over HTTP/1.1, standard library only.
+"""The plimsolld client: Connect's JSON protocol over HTTP/1.1, each answer read with h11.
 
 It keeps the official Go client's promises (package ``client``): it states the
 protocol number on every request, checks every run record against what it sent
@@ -507,9 +507,9 @@ class Client:
         if daemon_name is not None and (not isinstance(daemon_name, str) or not _DAEMON_NAME.fullmatch(daemon_name)):
             raise InvalidOptionError("plimsoll: daemon_name is 1 to 64 of [A-Za-z0-9._-], never a URL")
         self.daemon_name: Optional[str] = daemon_name
-        # Visible ASCII only, as an HTTP bearer value: a token http.client cannot encode
-        # would surface as a UnicodeEncodeError carrying the whole header, token
-        # included. The message never repeats the token.
+        # Visible ASCII only, as an HTTP bearer value: no other token can be written
+        # in a request, and the transport would refuse it at every call. The message
+        # never repeats the token.
         if token is not None and (not isinstance(token, str) or not all(0x21 <= ord(c) <= 0x7E for c in token)):
             raise InvalidOptionError("plimsoll: the token must be a str of visible ASCII characters")
         if isinstance(request_timeout, bool) or not isinstance(request_timeout, (int, float)) or not 0 < request_timeout < math.inf:
@@ -1257,7 +1257,7 @@ class Session:
     @contextlib.contextmanager
     def _sending_unresolved(self) -> Iterator[None]:
         """Private to plimsoll's framework adapters: within it, this context's calls (those of
-        a thread ``asyncio.to_thread`` starts in it included) are sent while the session is
+        a worker thread an adapter starts from it included) are sent while the session is
         recovering, and leave it recovering (the store's record keeps the lost call's digest,
         so a worker that attaches from it is recovering too). For calls that only read, which
         an adapter answers while the model has not been told of the lost call yet, and only

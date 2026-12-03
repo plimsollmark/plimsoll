@@ -738,16 +738,10 @@ func TestIdleSuspendFindingTheTurnBusyTriesAgain(t *testing.T) {
 	e.mu.Lock()
 	e.idleTimeout = 20 * time.Millisecond
 	e.mu.Unlock()
-	e.mu.Lock()
-	gen := e.idleGen // the current timer's
-	idleAt := e.idleAt
-	e.mu.Unlock()
-	e.turn <- struct{}{} // a call holds the turn
-	svc.suspend(e, gen)  // the idle timer fires now
-	e.mu.Lock()
-	unchanged := e.idleAt == idleAt && e.idleGen == gen
-	e.mu.Unlock()
-	if !unchanged {
+	armed := idleMarkOf(e) // the current timer's
+	e.turn <- struct{}{}   // a call holds the turn
+	armed.fire(svc, e)     // the idle timer fires now
+	if idleMarkOf(e) != armed {
 		t.Fatal("a busy turn extended the idle deadline")
 	}
 	e.giveTurn() // the call gives the turn back
@@ -775,20 +769,15 @@ func TestStaleIdleTimerDoesNotSuspend(t *testing.T) {
 	if !ok {
 		t.Fatal("the session is not registered")
 	}
-	e.mu.Lock()
-	stale := e.idleGen // the timer that fires, before the call below
-	e.mu.Unlock()
+	stale := idleMarkOf(e) // the timer that fires, before the call below
 	if _, err := headRun(svc, ctx, callReq(open.Msg.GetSessionId(), "1")); err != nil {
 		t.Fatal(err)
 	}
-	svc.suspend(e, stale) // its callback runs only now
+	stale.fire(svc, e) // its callback runs only now
 	if n := p.Opened()[0].Suspends(); n != 0 {
 		t.Fatalf("a stale idle callback suspended a session used since: %d suspends", n)
 	}
-	e.mu.Lock()
-	current := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, current) // the current timer still suspends
+	fireIdle(t, svc, e) // the current timer still suspends
 	if n := p.Opened()[0].Suspends(); n != 1 {
 		t.Fatalf("the current idle timer: %d suspends, want 1", n)
 	}
@@ -1502,10 +1491,7 @@ func TestSessionsPerOwnerARefusedOpenClosesNothing(t *testing.T) {
 		}
 		claimSession(t, svc, alice, a.Msg.GetSessionId())
 		e, _ := svc.sessions.get(a.Msg.GetSessionId(), "alice")
-		e.mu.Lock()
-		gen := e.idleGen
-		e.mu.Unlock()
-		svc.suspend(e, gen) // a stopped sandbox gives its slot back
+		fireIdle(t, svc, e) // a stopped sandbox gives its slot back
 		for i := 0; i < 2; i++ {
 			if _, err := svc.OpenSession(bob, openReq()); err != nil {
 				t.Fatal(err)
@@ -1658,10 +1644,7 @@ func TestMeteredSessionsDrawOnTheAllowance(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ := svc.sessions.get(id, "alice")
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen)
+	fireIdle(t, svc, e)
 	if a, _ := svc.Spend.spent("alice"); a > 1 || e.paid.running() {
 		t.Fatalf("after the suspend: %v spent, running %v; want the open's fraction of a second, stopped", a, e.paid.running())
 	}
@@ -1714,10 +1697,7 @@ func TestMeteredSessionThatCannotSuspendOrPayIsClosed(t *testing.T) {
 	claimSession(t, svc, ctx, open.Msg.GetSessionId())
 	e, _ := svc.sessions.get(open.Msg.GetSessionId(), "alice")
 	clock = clock.Add(150 * time.Second) // 150 s ran: another 70 s does not fit in 190
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen)
+	fireIdle(t, svc, e)
 	select {
 	case <-e.gone:
 	case <-time.After(5 * time.Second):
@@ -1808,12 +1788,7 @@ func TestRefusedSessionCallKeepsTheSuspendDeadline(t *testing.T) {
 	}
 	id := open.Msg.GetSessionId()
 	e, _ := svc.sessions.get(id, "alice")
-	idleAt := func() time.Time {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return e.idleAt
-	}
-	before := idleAt()
+	before := idleDeadline(e)
 	if before.IsZero() {
 		t.Fatal("the open armed no idle timer")
 	}
@@ -1824,13 +1799,13 @@ func TestRefusedSessionCallKeepsTheSuspendDeadline(t *testing.T) {
 			t.Fatalf("a call past the allowance: %v; want refused, capacity", err)
 		}
 	}
-	if after := idleAt(); !after.Equal(before) {
+	if after := idleDeadline(e); !after.Equal(before) {
 		t.Fatalf("three refused calls moved the suspend from %v to %v; want it where it was", before, after)
 	}
 	if _, err := headRun(svc, ctx, timedCall(id, 5000)); err != nil {
 		t.Fatalf("a call within what is held: %v", err)
 	}
-	if after := idleAt(); !after.After(before) {
+	if after := idleDeadline(e); !after.After(before) {
 		t.Fatalf("a call that ran left the suspend at %v; want a fresh idle period after it", after)
 	}
 }
@@ -1996,10 +1971,7 @@ func TestAFailedUnclaimedCloseIsTriedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ := svc.sessions.get(open.Msg.GetSessionId(), "alice")
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen) // the first idle timeout
+	fireIdle(t, svc, e) // the first idle timeout
 	waitLog(t, &log, "session close gave up")
 	if n := strings.Count(log.String(), `"why":"unclaimed"`); n < 4 { // three failed tries and the give-up
 		t.Fatalf("%d lines name the unclaimed close; want each try's and the give-up:\n%s", n, log.String())
@@ -2028,10 +2000,7 @@ func TestAnUnclaimedMeteredSessionStopsBilling(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ := svc.sessions.get(open.Msg.GetSessionId(), "alice")
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen) // the first idle timeout
+	fireIdle(t, svc, e) // the first idle timeout
 	waitGone(t, e, "the unclaimed metered session")
 	if a, _ := svc.Spend.spent("alice"); a > 1 || e.paid.running() {
 		t.Fatalf("after the close: %v spent, running %v; want a fraction of a second, stopped", a, e.paid.running())

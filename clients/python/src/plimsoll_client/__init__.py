@@ -6,7 +6,8 @@
     r = c.run_javascript("console.log(6*7)", minimum_isolation="container")
     print(r.stdout_text, r.isolation, r.record.sha256)
 
-Standard library only. Every answered run's record is recomputed and checked, the
+One dependency, h11, which reads the daemon's answers and is loaded at the first
+call. Every answered run's record is recomputed and checked, the
 isolation floor is sent and the answer's tier checked against it, a session's
 chain of records is followed call by call, and refusals come back as typed errors
 that say whether anything ran. See README.md beside this package.

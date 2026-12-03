@@ -2980,17 +2980,18 @@ class D86Tests(FreshTurns, unittest.TestCase):
 
     def test_a_call_cancelled_before_its_worker_thread_starts_is_counted_out(self) -> None:
         # Review finding 5 of Google's copy: here the await counts it out (_InFlight).
-        import concurrent.futures
         import threading
 
+        from plimsoll_client import aio
+        from plimsoll_client._transport import to_thread
+
         async def go() -> None:
-            asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
             client = PlacedClient(1)
             env = PlimsollEnvironment(client, scope="session")  # type: ignore[arg-type]
             ctx = finished_ctx("one")
             await env.initialize(ctx=ctx)
             gate = threading.Event()
-            blocker = asyncio.ensure_future(asyncio.to_thread(gate.wait, 5))  # the one thread is taken
+            blocker = asyncio.ensure_future(to_thread(gate.wait, 5))  # the one thread is taken
             await asyncio.sleep(0.05)
             call = asyncio.ensure_future(env.execute("echo hi", ctx=ctx))
             await asyncio.sleep(0.05)
@@ -3004,7 +3005,14 @@ class D86Tests(FreshTurns, unittest.TestCase):
             self.assertEqual(client.session.commands(), [])
             await env.initialize(ctx=finished_ctx("new"))  # so the sandbox can be closed for room
             self.assertEqual([s.closed for s in client.sessions], [1, 0])
-        run(go())
+
+        aio.shutdown_threads()
+        aio.set_max_threads(1)  # the client's pool, where the adapter's calls run
+        try:
+            run(go())
+        finally:
+            aio.shutdown_threads()
+            aio.set_max_threads(aio.DEFAULT_MAX_THREADS)
 
 
 async def _events(agen: Any) -> List[Any]:

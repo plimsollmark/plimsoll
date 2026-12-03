@@ -132,7 +132,8 @@
   indirectly. Adding a fifth direct module is a decision about what plimsoll trusts, not
   a convenience: anything that parses input or runs code has to earn its place.</p>
   <p>The clients outside Go keep the same discipline. The Python client uses Python's
-  standard library only. The TypeScript client has no runtime dependencies; its two
+  standard library and one package, <code>h11</code>, which reads the HTTP/1.1 answers of a
+  daemon and opens no connection itself. The TypeScript client has no runtime dependencies; its two
   add-ons import the agent framework they plug into (the Vercel AI SDK's <code>ai</code>
   package, or Mastra's core),
   and the input schema of their <dfn>tool</dfn>, the named action each add-on offers an
@@ -409,6 +410,7 @@
     <li><a href="https://connectrpc.com/docs/" target="_blank" rel="noopener"><b>External · official docs ↗</b><strong>Connect</strong><small>The RPC framework this service is built on.</small></a></li>
     <li><a href="https://protobuf.dev/overview/" target="_blank" rel="noopener"><b>External · official docs ↗</b><strong>Protocol Buffers</strong><small>The schema and wire format underneath every request.</small></a></li>
     <li><a href="https://wazero.io/" target="_blank" rel="noopener"><b>External · official docs ↗</b><strong>wazero</strong><small>The zero-dependency WebAssembly runtime that runs the embedded engine and applies its memory cap.</small></a></li>
+    <li><a href="https://h11.readthedocs.io/en/latest/" target="_blank" rel="noopener"><b>External · official docs ↗</b><strong>h11</strong><small>The HTTP/1.1 library the Python client reads a daemon's answers with: it is given bytes and returns events, and opens no connection.</small></a></li>
     <li><a href="https://gvisor.dev/docs/" target="_blank" rel="noopener"><b>External · official docs ↗</b><strong>gVisor</strong><small>The user-space kernel behind the <code>runsc</code> runtime and the kernel tier.</small></a></li>
     <li><a href="https://github.com/quickjs-ng/quickjs" target="_blank" rel="noopener"><b>External · source repo ↗</b><strong>QuickJS-ng</strong><small>Home of the JavaScript engine that is compiled to WebAssembly and embedded by digest.</small></a></li>
   </ul>

@@ -112,7 +112,10 @@ export type ClientOptions = {
    * A fetch implementation; defaults to the global one. It must not retry a request: a
    * retried call can run twice. A failure through a fetch given here is never marked
    * not dispatched, since its error describes only the last attempt it made, and an
-   * earlier one may have delivered the code.
+   * earlier one may have delivered the code. It must also fail the read of a chunked
+   * body that ends before its last chunk, as Node's own fetch does: an answer cut short
+   * is believed in nothing, and fetch shows this client no chunked framing. A stated
+   * Content-Length the client checks itself, on an answer with no content coding.
    */
   fetch?: typeof fetch;
   /**
@@ -1605,7 +1608,11 @@ function closeCount(v: unknown): bigint {
 // Reads the answer under the call's signal itself, since a fetch implementation
 // need not tie its body to the signal it was given.
 async function readCapped(res: Response, signal: AbortSignal): Promise<string> {
-  if (!res.body) return "";
+  const stated = statedLength(res.headers);
+  if (!res.body) {
+    if (stated !== undefined && stated !== 0) throw new Error(`the answer's body is 0 bytes, and its stated length is ${stated}`);
+    return "";
+  }
   const reader = res.body.getReader();
   let onAbort = () => {};
   const aborted = new Promise<never>((_, reject) => {
@@ -1631,5 +1638,20 @@ async function readCapped(res: Response, signal: AbortSignal): Promise<string> {
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
+  // Node's fetch fails the read of a body cut short; a fetch given to the client may end
+  // one without an error, so a stated length is held to the bytes read here too.
+  if (stated !== undefined && n !== stated) throw new Error(`the answer's body is ${n} bytes, and its stated length is ${stated}`);
   return Buffer.concat(chunks).toString("utf8");
+}
+
+// The body length an answer states, when the bytes read can be held to it: one
+// Content-Length of digits, and no content coding, since fetch decodes a coded body and
+// keeps the Content-Length of the coded bytes beside it (the Fetch standard: "This makes
+// the `Content-Length` header unreliable").
+function statedLength(headers: Headers): number | undefined {
+  const coding = headers.get("Content-Encoding");
+  if (coding !== null && coding.trim().toLowerCase() !== "identity") return undefined;
+  const v = headers.get("Content-Length")?.trim();
+  if (v === undefined || !/^[0-9]{1,15}$/.test(v)) return undefined;
+  return Number(v);
 }

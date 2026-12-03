@@ -1,34 +1,45 @@
 """One unary Connect call with the JSON codec, over HTTP/1.1.
 
-It uses http.client (the layer urllib.request is built on) directly, for four
-reasons: a redirect is never followed (a Connect call has none, and following one
-would carry the bearer token and the code to another address); proxy settings in
-the environment are not consulted; the request timeout bounds the whole
-exchange, not each socket read, so a daemon that trickles its answer a byte at a
-time cannot hold the caller past it; and a :class:`CancelHandle` can end the
-exchange from another thread at any point.
+The transport makes its own sockets and does its own waiting, for four reasons: a
+redirect is never followed (a Connect call has none, and following one would carry
+the bearer token and the code to another address); proxy settings in the
+environment are not consulted; the request timeout bounds the whole exchange, not
+each socket read, so a daemon that trickles its answer a byte at a time cannot hold
+the caller past it; and a :class:`CancelHandle` can end the exchange from another
+thread at any point.
+
+The bytes of the exchange are :mod:`plimsoll_client._exchange`'s: the request is
+written whole before anything is connected, and every answer is read by its
+``AnswerReader`` (h11 under the answer profile stated there) and judged by its
+``judge``. Nothing here parses HTTP.
+
+That module imports h11, the client's one dependency, and it is imported at the
+first call, not with the package: the parts of the package that make no call (the
+answer-key tripwire, the record checks) load with the standard library alone.
 """
 
 from __future__ import annotations
 
 import asyncio
-import http.client
+import contextvars
+import functools
 import ipaddress
-import re
+import os
 import secrets
 import socket
 import ssl
-import sys
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TypeVar
+from concurrent.futures import ThreadPoolExecutor
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, TypeVar
 from urllib.parse import urlsplit
 
-from ._version import __version__
-from ._wire import NOT_BOUND, NOT_DISPATCHED_HEADER, REQUEST_ID_HEADER, Msg, dumps, error_from_wire, parse_response
-from .errors import AnswerNotBoundError, MalformedResponseError, RequestCanceledError, RequestTimeoutError, ResponseTooLargeError, TransportError
+from ._wire import Msg, dumps
+from .errors import RequestCanceledError, RequestTimeoutError, TransportError
 
-SERVICE = "plimsoll.v1.SandboxService"
+if TYPE_CHECKING:
+    from ._exchange import Answer, AnswerReader
 
 # MAX_RESPONSE_BYTES is above the largest legitimate project answer (bounded step output
 # plus the aggregate artifact cap), so a misbehaving daemon cannot make the client buffer
@@ -36,8 +47,7 @@ SERVICE = "plimsoll.v1.SandboxService"
 from ._tables import MAX_RESPONSE_BYTES  # noqa: E402
 
 _CHUNK = 1 << 16
-
-_DIGITS = re.compile(r"[0-9]+")
+"""The most one read of the socket takes."""
 
 T = TypeVar("T")
 
@@ -90,14 +100,82 @@ class CancelHandle:
             self._exchanges.discard(ex)
 
 
+# The asyncio faces (AsyncClient, the framework adapters) run each blocking call in a thread
+# of this pool, the client's own, one for the process whatever event loop awaits the call.
+# asyncio.to_thread would use the loop's default executor: min(32, CPUs + 4) threads shared
+# with the whole application, so the client's calls waited behind the application's thread
+# work, held it up in turn, and past that number waited with nothing saying so.
+#
+# DEFAULT_MAX_THREADS is the number of connections httpx and aiohttp each hold at once by
+# default: a thread here holds exactly one connection to the daemon. A call past the limit
+# waits for a free thread, in order; the pool starts a thread only when no idle one is free.
+DEFAULT_MAX_THREADS = 100
+
+_pool_lock = threading.Lock()
+_pool: Optional[ThreadPoolExecutor] = None
+_max_threads = DEFAULT_MAX_THREADS
+
+
+def set_max_threads(n: int) -> None:
+    """Sets how many of the client's blocking calls the asyncio faces run at once in
+    this process (:data:`DEFAULT_MAX_THREADS` until set). For before the first call:
+    once the pool has threads a different limit raises RuntimeError, until
+    :func:`shutdown_threads`."""
+    global _max_threads
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError(f"max threads must be a positive integer, not {n!r}")
+    with _pool_lock:
+        if _pool is not None and n != _max_threads:
+            raise RuntimeError("the pool has started: set the limit before the first call, or after shutdown_threads()")
+        _max_threads = n
+
+
+def shutdown_threads() -> None:
+    """Ends the pool's threads and returns once none is left: it waits for the calls in
+    them and the calls waiting for one, so it is not for the event loop's own thread while
+    calls are in flight. A later call starts the pool again. Without it the threads stay,
+    idle, for the next call, and end when the interpreter exits (it waits for a call still
+    in one)."""
+    global _pool
+    with _pool_lock:
+        old, _pool = _pool, None
+    if old is not None:
+        old.shutdown(wait=True)
+
+
+def _forget_pool() -> None:
+    # A forked child holds the pool object and none of its threads, and a lock another
+    # thread may have held: a call there would wait for a thread that does not exist.
+    global _pool, _pool_lock
+    _pool, _pool_lock = None, threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_pool)
+
+
+async def to_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """:func:`asyncio.to_thread`, context variables included, in a thread of the client's
+    own pool. Cancelling the await drops a call still waiting for a thread and does not
+    stop one that has started (:func:`in_thread` does)."""
+    global _pool
+    loop = asyncio.get_running_loop()
+    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    with _pool_lock:
+        if _pool is None:
+            _pool = ThreadPoolExecutor(_max_threads, thread_name_prefix="plimsoll-client")
+        waiting = loop.run_in_executor(_pool, call)
+    return await waiting
+
+
 async def in_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
-    """``await asyncio.to_thread(fn, *args, cancel=handle, **kwargs)`` with a fresh
+    """``await to_thread(fn, *args, cancel=handle, **kwargs)`` with a fresh
     handle that is cancelled when the await is: the call in the thread then stops
     too, instead of going on to send what it had not sent yet or waiting for an
     answer nobody reads."""
     handle = CancelHandle()
     try:
-        return await asyncio.to_thread(fn, *args, cancel=handle, **kwargs)
+        return await to_thread(fn, *args, cancel=handle, **kwargs)
     except asyncio.CancelledError:
         handle.cancel()
         raise
@@ -176,6 +254,18 @@ that waits as long."""
 _lookups = threading.Lock()
 _abandoned = 0
 """Lookups running whose request no longer waits for them; under _lookups."""
+
+
+def _new_lookups() -> None:
+    # A forked child holds the lock as it was at the fork, perhaps held by a thread it does
+    # not have, and counts abandoned lookups whose threads it does not have either, which
+    # would never end and give their count back.
+    global _lookups, _abandoned
+    _lookups, _abandoned = threading.Lock(), 0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_new_lookups)
 
 
 class _Lookup:
@@ -270,14 +360,32 @@ def _canceled(method: str, sent: bool) -> RequestCanceledError:
     return RequestCanceledError(f"plimsoll: {method} was canceled after it was sent; the daemon may have received it and run it")
 
 
+def _exchange() -> ModuleType:
+    """The module that writes the request and reads the answer, imported at the first
+    call because it imports h11. A client installed without h11 fails here, before
+    any socket exists: marked not dispatched, since nothing was sent."""
+    try:
+        from . import _exchange as module
+    except ImportError as e:
+        raise TransportError(
+            f"plimsoll: this client reads a daemon's answers with the h11 package (h11>=0.16.0), which cannot be imported here ({e}); install it (nothing was sent)",
+            not_dispatched="environment",
+        ) from None
+    return module
+
+
+def _reader() -> "AnswerReader":
+    """A fresh reader for one answer, under the limits every answer is read under."""
+    return _exchange().AnswerReader()
+
+
 class Transport:
     def __init__(self, base_url: str, token: Optional[str], timeout: float, ssl_context: Optional[ssl.SSLContext]) -> None:
         u = urlsplit(base_url)
         self._https = u.scheme == "https"
-        # An IPv6 literal goes to http.client in brackets: without them, and with no port
-        # of its own, it split the address at its last colon (review, 2026-10-26).
-        host = u.hostname or ""
-        self._host = f"[{host}]" if ":" in host else host
+        # The name looked up, connected to and, over TLS, checked against the daemon's
+        # certificate: the URL's host as written, an IPv6 literal without its brackets.
+        self._host = u.hostname or ""
         self._port = u.port
         self._prefix = u.path.rstrip("/")
         self._token = token
@@ -289,28 +397,47 @@ class Transport:
         """The bearer token, which keys the owner digest; never logged."""
         return self._token
 
-    def _connection(self) -> http.client.HTTPConnection:
-        if self._https:
-            return http.client.HTTPSConnection(self._host, self._port, timeout=self._timeout, context=self._ssl)
-        return http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
-
-    def _open(self, conn: http.client.HTTPConnection, ex: _Exchange, deadline: float) -> None:
-        """conn.connect(), with every socket it uses bound to ex: the TCP socket while
-        it connects, then the TLS socket while it shakes hands and carries the call."""
-        sys.audit("http.client.connect", conn, conn.host, conn.port)
-        sock = _connect(conn.host, conn.port, self._timeout, deadline, ex)
-        conn.sock = sock  # conn.close() closes whichever socket conn.sock holds
+    def _open(self, ex: _Exchange, deadline: float) -> socket.socket:
+        """The connected socket of one exchange, bound to ex at every step: the TCP
+        socket while it connects, then the TLS socket while it shakes hands and
+        carries the call. A socket that fails on the way is closed here, after ex has
+        let go of it."""
+        port = self._port if self._port is not None else (443 if self._https else 80)
+        sock = _connect(self._host, port, self._timeout, deadline, ex)
         try:
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass
-        if self._https:
-            assert self._ssl is not None  # set in __init__ for every https URL
-            tls = self._ssl.wrap_socket(sock, server_hostname=conn.host, do_handshake_on_connect=False)
-            conn.sock = tls
-            if not ex.bind(tls):
-                raise OSError("the exchange was aborted before the TLS handshake")
-            tls.do_handshake()
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            if self._https:
+                assert self._ssl is not None  # set in __init__ for every https URL
+                # The name checked is the URL's, never an address it resolved to.
+                sock = self._ssl.wrap_socket(sock, server_hostname=self._host, do_handshake_on_connect=False)
+                if not ex.bind(sock):
+                    raise OSError("the exchange was aborted before the TLS handshake")
+                sock.do_handshake()
+            return sock
+        except BaseException:
+            ex.bind(None)
+            sock.close()
+            raise
+
+    def _request(self, exchange: ModuleType, method: str, request_id: str, data: bytes) -> bytes:
+        """The whole request, written before anything is looked up or connected. The
+        installed h11 is checked first, once per process. A failure of either is
+        raised marked not dispatched: no socket exists yet, so nothing was sent."""
+        try:
+            exchange.self_check()
+            host = exchange.host_field(self._host, self._port, self._https)
+            target = exchange.request_target(self._prefix, method)
+            request: bytes = exchange.build_request(host, target, self._token or None, request_id, data)
+            return request
+        except exchange.SelfCheckFailed as e:
+            # Its own words name the installed h11 and say that no request is sent.
+            raise TransportError(f"{e} (nothing was sent)", not_dispatched="environment") from None
+        except exchange.RequestRefused as e:
+            # Never the token: a refusal's words name the part refused, not its value.
+            raise TransportError(f"plimsoll: {method}: {str(e).removeprefix('plimsoll: ')} (nothing was sent)", not_dispatched="environment") from None
 
     def call(self, method: str, body: Dict[str, Any], path: str, cancel: Optional[CancelHandle] = None) -> Msg:
         """POSTs body to the procedure and returns the answer as a message. A
@@ -318,19 +445,10 @@ class Transport:
         Connect answer raises TransportError. A cancel handle that is or becomes
         cancelled raises RequestCanceledError, marked not dispatched only while no
         byte of the request can have left."""
-        data = dumps(body)
         # A fresh ID per request; an answer counts only if it carries the ID back.
         request_id = secrets.token_hex(16)
-        headers = {
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "Accept-Encoding": "identity",
-            "User-Agent": f"plimsoll-client-python/{__version__}",
-            REQUEST_ID_HEADER: request_id,
-        }
-        if self._token:
-            headers["Authorization"] = f"Bearer {self._token}"
-        conn = self._connection()  # an object only: nothing is opened until _open
+        exchange = _exchange()
+        request = self._request(exchange, method, request_id, dumps(body))
         ex = _Exchange()
         if cancel is not None and not cancel._join(ex):
             raise _canceled(method, sent=False)
@@ -343,30 +461,29 @@ class Transport:
         # Whether any byte of the request may have left: set before the first one can.
         # A cancel seen before it is set leaves nothing to run; one after may not.
         sent = False
+        sock: Optional[socket.socket] = None
         try:
             try:
                 timer.start()
-                self._open(conn, ex, deadline)
+                sock = self._open(ex, deadline)
                 # A cancel or the deadline that came while connecting: nothing is sent.
                 if ex.aborted or (cancel is not None and cancel.cancelled):
                     raise socket.timeout("the exchange was aborted before the request was sent")
                 sent = True
                 try:
-                    conn.request("POST", f"{self._prefix}/{SERVICE}/{method}", body=data, headers=headers)
+                    sock.sendall(request)
                 except (BrokenPipeError, ConnectionResetError):
                     # The daemon can answer before the whole body is sent (a refusal
                     # needs no payload) and close its end; its answer, which may say
                     # nothing ran, is read below instead of being lost to the write.
                     if ex.aborted:
                         raise
-                _settimeout(conn, deadline)
-                resp = conn.getresponse()
-                raw, complete = _read_capped(conn, resp, deadline)
-                # An abort shuts the socket down, which ends a read early: an answer cut
-                # short is the abort's, but one read to its stated end is the answer.
-                if ex.aborted and not complete:
-                    raise socket.timeout("the exchange was cut short")
-            except (OSError, http.client.HTTPException) as e:
+                answer = _read(sock, ex, deadline)
+            except exchange.AnswerRefused as refusal:
+                # The reader's refusal of bytes the daemon's side sent, or of its closing
+                # early. The request was sent, so it carries no mark, whatever it refuses.
+                raise refusal.error(method) from None
+            except OSError as e:
                 if cancel is not None and cancel.cancelled:
                     raise _canceled(method, sent) from None
                 # Before the first byte could leave (a refused or hanging connect, a failed
@@ -382,20 +499,12 @@ class Transport:
             if cancel is not None:
                 cancel._leave(ex)
             ex.release()
-            conn.close()
-        # What an answer says about the call holds only for the request it answers: one
-        # without this request's ID (a daemon older than protocol 3, or an intermediary
-        # that served another request's answer or dropped the header) is believed in
-        # nothing, so a success may have run and an error states no mark.
-        bound = (resp.headers.get_all(REQUEST_ID_HEADER) or []) == [request_id]
-        if resp.status != 200:
-            raise error_from_wire(resp.status, raw, bound=bound, mark=resp.getheader(NOT_DISPATCHED_HEADER))
-        if not bound:
-            raise AnswerNotBoundError(f"plimsoll: {method}: {NOT_BOUND}; the call may have run")
-        ctype = (resp.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if ctype != "application/json":
-            raise MalformedResponseError(f"plimsoll: {method} answered with content type {ctype or 'none'!r}, not application/json")
-        return parse_response(raw, path)
+            if sock is not None:
+                sock.close()
+        # A whole answer is the answer, whatever came after its last byte: a deadline
+        # or a cancel that fired once it had arrived changes nothing.
+        message: Msg = exchange.judge(answer, request_id, method, path)
+        return message
 
 
 def _expire(ex: _Exchange, fired: threading.Event) -> None:
@@ -403,31 +512,26 @@ def _expire(ex: _Exchange, fired: threading.Event) -> None:
     ex.abort()
 
 
-def _settimeout(conn: http.client.HTTPConnection, deadline: float) -> None:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise socket.timeout("deadline passed")
-    if conn.sock is not None:
-        conn.sock.settimeout(remaining)
+def _read(sock: socket.socket, ex: _Exchange, deadline: float) -> "Answer":
+    """The whole answer, read through the exchange's reader, one socket read at a
+    time so the deadline is checked between reads. The reader says when the answer
+    is whole and reads nothing after it; the end of input is never an answer.
 
-
-def _read_capped(conn: http.client.HTTPConnection, resp: http.client.HTTPResponse, deadline: float) -> Tuple[bytes, bool]:
-    """The answer's body, and whether its stated length or final chunk was read.
-    A clean chunked end is complete; an end delimited only by closing is unknown."""
-    header = (resp.getheader("Content-Length") or "").strip()
-    # ASCII digits only: str.isdigit() also accepts "²", which int() refuses.
-    length = int(header) if _DIGITS.fullmatch(header) else None
-    if length is not None and length > MAX_RESPONSE_BYTES:
-        raise ResponseTooLargeError(f"plimsoll: the daemon's answer is {length} bytes, over the {MAX_RESPONSE_BYTES} byte limit")
-    chunks: List[bytes] = []
-    n = 0
+    An abort (the deadline's or a cancel's) shuts the socket down, which a read sees
+    as the end of input: that end is the abort's, raised as a timeout for the caller
+    to name, not the daemon cutting its answer short. Bytes that had arrived before
+    the abort are still read, so an answer that was whole is returned."""
+    reader = _reader()
     while True:
-        _settimeout(conn, deadline)
-        chunk = resp.read1(_CHUNK)  # one read at most, so the deadline is checked between reads
-        if not chunk:
-            break
-        n += len(chunk)
-        if n > MAX_RESPONSE_BYTES:
-            raise ResponseTooLargeError(f"plimsoll: the daemon's answer exceeds {MAX_RESPONSE_BYTES} bytes")
-        chunks.append(chunk)
-    return b"".join(chunks), (n == length) if length is not None else resp.chunked is True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout("deadline passed")
+        sock.settimeout(remaining)
+        data = sock.recv(_CHUNK)
+        if not data:
+            if ex.aborted:
+                raise socket.timeout("the exchange was cut short")
+            reader.end_of_input()
+        answer = reader.feed(data)
+        if answer is not None:
+            return answer

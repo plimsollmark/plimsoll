@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -8,9 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"os"
 	"slices"
 	"sync"
 
@@ -41,6 +44,8 @@ type exchange struct {
 	echo     []string
 	mark     string
 	status   int
+	// cut is why the answer's body is not whole (answerBody), or nil.
+	cut error
 	// dialed and wrote are what httptrace showed of every attempt the HTTP client made
 	// with this call's context: a connection sought, and request headers written.
 	dialed bool
@@ -89,7 +94,11 @@ func bindAnswers() connect.UnaryInterceptorFunc {
 
 // bindingHTTPClient records each answer's echo and mark from the raw HTTP answer:
 // connect-go keeps no header of an error answer whose body is not a Connect error (a
-// plain 404, say), so the interceptor alone could not read them.
+// plain 404, say), so the interceptor alone could not read them. It also learns whether
+// the answer's body is whole (answerBody), which connect-go does not say of an error
+// answer: it reads a failed read of one as a body that is not a Connect error and keeps
+// the HTTP status, and it does not read the body of an answer of another content type
+// at all (v1.20.0 protocol_connect.go, validateResponse).
 type bindingHTTPClient struct{ next connect.HTTPClient }
 
 func (b bindingHTTPClient) Do(r *http.Request) (*http.Response, error) {
@@ -98,20 +107,33 @@ func (b bindingHTTPClient) Do(r *http.Request) (*http.Response, error) {
 		r = r.WithContext(httptrace.WithClientTrace(r.Context(), ex.trace()))
 	}
 	resp, err := b.next.Do(r)
-	if ok {
-		ex.mu.Lock()
-		if resp != nil {
-			ex.answered = true
-			ex.echo = resp.Header.Values(protocol.RequestIDHeader)
-			ex.mark = resp.Header.Get(protocol.NotDispatchedHeader)
-			ex.status = resp.StatusCode
-		} else {
-			// A transport that reports no attempt through httptrace proves nothing, so
-			// its failure reads "may have run".
-			ex.unsent = failedBeforeSending(err) && ex.dialed && !ex.wrote
-		}
-		ex.mu.Unlock()
+	if !ok {
+		return resp, err
 	}
+	// With an error, the answer's body is already closed or absent (http.Client.Do).
+	if resp != nil && err == nil && resp.Body != nil {
+		body := &answerBody{ReadCloser: resp.Body, ex: ex, stated: resp.ContentLength}
+		resp.Body = body
+		if resp.StatusCode != http.StatusOK {
+			// An error answer states things in its headers, ahead of a body that may never
+			// arrive whole, so its body is read to its end here, before anything reads what
+			// the answer says. A 200 states nothing ahead of its body, which connect-go
+			// reads to its end or fails on.
+			resp.Body = io.NopCloser(bytes.NewReader(body.readAll()))
+		}
+	}
+	ex.mu.Lock()
+	if resp != nil {
+		ex.answered = true
+		ex.echo = resp.Header.Values(protocol.RequestIDHeader)
+		ex.mark = resp.Header.Get(protocol.NotDispatchedHeader)
+		ex.status = resp.StatusCode
+	} else {
+		// A transport that reports no attempt through httptrace proves nothing, so
+		// its failure reads "may have run".
+		ex.unsent = failedBeforeSending(err) && ex.dialed && !ex.wrote
+	}
+	ex.mu.Unlock()
 	return resp, err
 }
 
@@ -134,11 +156,75 @@ func failedBeforeSending(err error) bool {
 		errors.As(err, &authority) || errors.As(err, &hostname) || errors.As(err, &invalid) || errors.As(err, &roots)
 }
 
+// answerBody is an answer's body as this client reads it, whatever HTTP client delivered
+// it. It records on the exchange the first reason the body is not whole: a read that
+// failed (net/http fails the read of a body that ends before its stated length or before
+// a chunked body's final empty line, and a read the caller's deadline or cancellation
+// ended), or a stated length the bytes do not make, which it fails the read for itself.
+type answerBody struct {
+	io.ReadCloser
+	ex     *exchange
+	stated int64 // http.Response.ContentLength: negative when the answer states no length
+	read   int64
+}
+
+func (b *answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.read += int64(n)
+	if err == io.EOF && b.stated >= 0 && b.read != b.stated {
+		err = fmt.Errorf("the answer's body is %d bytes, and its stated length is %d: %w", b.read, b.stated, io.ErrUnexpectedEOF)
+	}
+	if err != nil && err != io.EOF {
+		b.cut(err)
+	}
+	return n, err
+}
+
+func (b *answerBody) cut(err error) {
+	b.ex.mu.Lock()
+	if b.ex.cut == nil {
+		b.ex.cut = err
+	}
+	b.ex.mu.Unlock()
+}
+
+// readAll reads the body to its end and closes it. It returns the body when it is whole
+// and within MaxResponseBytes, and nothing when it is not: nothing in such a body is
+// believed, so nothing of it is kept.
+func (b *answerBody) readAll() []byte {
+	whole, err := io.ReadAll(io.LimitReader(b, MaxResponseBytes+1))
+	_ = b.Close()
+	if err == nil && len(whole) > MaxResponseBytes {
+		b.cut(errAnswerTooLarge)
+	}
+	b.ex.mu.Lock()
+	defer b.ex.mu.Unlock()
+	if b.ex.cut != nil {
+		return nil
+	}
+	return whole
+}
+
 func (ex *exchange) settle(resp connect.AnyResponse, err error) (connect.AnyResponse, error) {
 	ex.mu.Lock()
 	answered, bound, mark, status := ex.answered, len(ex.echo) == 1 && ex.echo[0] == ex.id, ex.mark, ex.status
-	unsent := ex.unsent
+	unsent, cut := ex.unsent, ex.cut
 	ex.mu.Unlock()
+	if answered && cut != nil {
+		// An answer whose body is not whole is believed in nothing: a cut cannot write a
+		// header the daemon did not send, but what arrived is not the answer the daemon
+		// wrote, and the call may have run (finding hunt-quality-120).
+		if status != http.StatusOK {
+			return nil, connect.NewError(cutCode(cut), fmt.Errorf("%w (HTTP status %d): %w", errNotWhole, status, cut))
+		}
+		if err == nil {
+			// connect-go fails on a 200 whose body read failed, so this is a reader that
+			// dropped the failure: the success is not one this client read whole.
+			return nil, connect.NewError(connect.CodeDataLoss, fmt.Errorf("%w: %w", errUnreadableAnswer, cut))
+		}
+		// A 200 is settled below as before; its header's mark is not believed either.
+		mark = ""
+	}
 	if err == nil {
 		// A success this client did not see bound, for whatever reason (an answer the
 		// HTTP client never recorded included), is not one it can believe.
@@ -200,6 +286,30 @@ func (ex *exchange) settle(resp connect.AnyResponse, err error) (connect.AnyResp
 
 // errUnreadableAnswer is the error of a daemon's 200 answer this client could not read.
 var errUnreadableAnswer = errors.New("client: the daemon's answer could not be read, and the call may have run")
+
+// errNotWhole is the error of an error answer whose body this client did not read to the
+// end its framing states: cut short, unfinished at the caller's deadline, or past
+// MaxResponseBytes.
+var errNotWhole = errors.New("client: the daemon's error answer did not arrive whole, so nothing it says about the call is believed and the call may have run")
+
+// errAnswerTooLarge is why an error answer past MaxResponseBytes is not read whole.
+var errAnswerTooLarge = fmt.Errorf("the answer's body is larger than %d bytes", MaxResponseBytes)
+
+// cutCode is the code of an error answer that is not whole: the caller's own cancellation
+// or deadline when that is what ended the read, as connect-go reports a 200 it was
+// reading then; resource_exhausted past the cap, as for a 200; else unavailable, the
+// code of a call whose answer was lost on the way.
+func cutCode(cut error) connect.Code {
+	switch {
+	case errors.Is(cut, errAnswerTooLarge):
+		return connect.CodeResourceExhausted
+	case errors.Is(cut, context.Canceled):
+		return connect.CodeCanceled
+	case errors.Is(cut, context.DeadlineExceeded), errors.Is(cut, os.ErrDeadlineExceeded):
+		return connect.CodeDeadlineExceeded
+	}
+	return connect.CodeUnavailable
+}
 
 // errNullDetail is the error of an answer whose details list holds a JSON null.
 var errNullDetail = errors.New("client: the answer's error details hold a null, so nothing it says about the call is believed")

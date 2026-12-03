@@ -100,7 +100,6 @@ Needs Agent Framework and its shell tools (``pip install agent-framework-plimsol
 
 from __future__ import annotations
 
-import asyncio
 import errno
 import logging
 import math
@@ -144,7 +143,7 @@ from . import _code_tool as ct
 from . import _validate as v
 from ._langsmith import KEYS as LABEL_KEYS
 from ._langsmith import labels as _closed_set_labels
-from ._transport import CancelHandle, in_thread
+from ._transport import CancelHandle, in_thread, to_thread
 from .aio import AsyncClient
 from .client import Client, Session
 from .errors import InsufficientIsolationError, InvalidRequestError, PlimsollError, UnsupportedError
@@ -399,13 +398,13 @@ class PlimsollShellTool:
         session and raises :class:`~plimsoll_client.InsufficientIsolationError`, and no
         command is sent. Once a session is open, a second call does nothing, and so does
         a call after :meth:`close`: the tool never replaces the session it opened."""
-        await asyncio.to_thread(self._open)
+        await to_thread(self._open)
 
     async def close(self) -> None:
         """Closes the session: the sandbox and its files are gone, and every later
         command raises :class:`~plimsoll_client.SessionEndedError`. Safe to call twice,
         and before :meth:`start` (nothing to close)."""
-        await asyncio.to_thread(self._close)
+        await to_thread(self._close)
 
     def _close(self) -> None:
         # Under the open's lock: a close that races a start (or a start whose await was
@@ -750,8 +749,8 @@ class PlimsollFileStore(AgentFileStore):
         )
 
     async def _run(self, path: str, fn: Callable[[Workspace], Any]) -> Any:
-        # asyncio.to_thread, not in_thread: a cancel of the await never cuts a call in flight.
-        return await asyncio.to_thread(self._do, path, fn)
+        # to_thread, not in_thread: a cancel of the await never cuts a call in flight.
+        return await to_thread(self._do, path, fn)
 
     def _walk(self, w: Workspace, rel: str) -> Tuple[Optional[FilesStatAnswer], bool]:
         """Each part of ``rel`` from the first, by ``stat``, which names a link at the part it is

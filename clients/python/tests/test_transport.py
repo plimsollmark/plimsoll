@@ -4,8 +4,6 @@ answer can fail to be a Connect answer."""
 from __future__ import annotations
 
 import asyncio
-import http.client
-import io
 import json
 import socket
 import threading
@@ -13,10 +11,8 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
-from unittest.mock import patch
 
 from plimsoll_client._tables import RECORD_VERSION
-from plimsoll_client._transport import _read_capped
 
 from plimsoll_client import (
     MAX_RESPONSE_BYTES,
@@ -34,12 +30,15 @@ from plimsoll_client import (
 )
 from plimsoll_client._record import session_fingerprint, valid_text
 
+from ._cases import ROOT, verdict
+from ._env import setting
+
 Reply = Callable[[BaseHTTPRequestHandler], None]
 
 
 class Stub:
-    """A loopback HTTP server whose answer each test sets. Like the daemon, it echoes
-    the request's Plimsoll-Request-Id on every answer, unless ``echo`` is false."""
+    """A loopback HTTP/1.1 server whose answer each test sets. Like the daemon, it
+    echoes the request's Plimsoll-Request-Id on every answer, unless ``echo`` is false."""
 
     def __init__(self) -> None:
         self.reply: Reply = lambda h: None
@@ -48,6 +47,10 @@ class Stub:
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
+            # The standard library's handler answers in HTTP/1.0 unless told otherwise,
+            # and the client reads no answer that is not HTTP/1.1 (a daemon's always is).
+            protocol_version = "HTTP/1.1"
+
             def do_POST(self) -> None:
                 n = int(self.headers.get("Content-Length") or 0)
                 stub.seen.append({"path": self.path, "headers": dict(self.headers), "body": self.rfile.read(n)})
@@ -87,39 +90,38 @@ def describe_answer(protocol: int = PROTOCOL) -> bytes:
     return json.dumps({"sandbox": "stub", "isolation": "process", "protocol": protocol}).encode()
 
 
-class CappedRead(unittest.TestCase):
-    @staticmethod
-    def read(headers: bytes, body: bytes) -> tuple[bytes, bool]:
-        class BufferedSocket:
-            def makefile(self, mode: str) -> io.BytesIO:
-                return io.BytesIO(b"HTTP/1.1 200 OK\r\n" + headers + b"\r\n\r\n" + body)
+class SharedCutAnswers(unittest.TestCase):
+    """The cut answers every client reads alike (internal/clientsuite/testdata/
+    cut-answers.json), through this client's own HTTP stack from the cut daemon: an
+    error answer whose body ends before its framing says it does states nothing, where
+    the same answer whole says that nothing ran (finding hunt-quality-120)."""
 
-        # The real stdlib parser over fixed bytes: no server, sleeps, or cancel race.
-        with http.client.HTTPResponse(BufferedSocket()) as resp:  # type: ignore[arg-type]
-            resp.begin()
-            conn = http.client.HTTPConnection("unused")
-            with patch("plimsoll_client._transport.time.monotonic", return_value=0):
-                return _read_capped(conn, resp, 1)
-
-    def test_a_cleanly_ended_chunked_answer_is_complete(self) -> None:
-        self.assertEqual(self.read(b"Transfer-Encoding: chunked", b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), (b"abcde", True))
-        self.assertEqual(self.read(b"Transfer-Encoding: Chunked", b"0\r\n\r\n"), (b"", True))
-
-    def test_an_answer_cut_inside_a_chunk_raises_incomplete_read(self) -> None:
-        with self.assertRaises(http.client.IncompleteRead):
-            self.read(b"Transfer-Encoding: chunked", b"5\r\nabc")
-
-    def test_an_answer_missing_its_final_chunk_raises_incomplete_read(self) -> None:
-        with self.assertRaises(http.client.IncompleteRead):
-            self.read(b"Transfer-Encoding: chunked", b"3\r\nabc\r\n")
-
-    def test_content_length_completeness_is_unchanged(self) -> None:
-        self.assertEqual(self.read(b"Content-Length: 5", b"abcde"), (b"abcde", True))
-        self.assertEqual(self.read(b"Content-Length: 6", b"abcde"), (b"abcde", False))
-        self.assertEqual(self.read(b"Content-Length: 0", b""), (b"", True))
-
-    def test_a_close_delimited_answer_is_not_known_complete(self) -> None:
-        self.assertEqual(self.read(b"Connection: close", b"abcde"), (b"abcde", False))
+    def test_every_cut_answer_reads_as_the_file_says(self) -> None:
+        url = setting("PLIMSOLL_CUT_URL")
+        answers = json.loads((ROOT / "internal" / "clientsuite" / "testdata" / "cut-answers.json").read_text())["answers"]
+        self.assertGreaterEqual(len(answers), 10)
+        # A case this client answers otherwise by design is stated in the shared list of
+        # differences, and is held here to what that list says (internal/clientcases judges both).
+        stated = {
+            case: d["says"]
+            for d in json.loads((ROOT / "internal" / "clientcases" / "testdata" / "differences.json").read_text())["differences"]
+            if d["client"] == "python"
+            for case in d["cases"]
+            if case.startswith("cut-answers/")
+        }
+        for a in answers:
+            case = "cut-answers/" + a["name"]
+            with self.subTest(a["name"]):
+                with self.assertRaises(PlimsollError) as cm:
+                    Client(f"{url}/{a['path']}", request_timeout=20).describe()
+                e = cm.exception
+                got = {"code": e.code, "notDispatched": e.not_dispatched or ""}
+                verdict(case, "cut-answer", got)
+                if case in stated:
+                    self.assertEqual(got, stated[case])
+                    continue
+                self.assertEqual(got, a["expect"])
+                self.assertEqual(isinstance(e, TransportError), not a["whole"])
 
 
 class Transport(unittest.TestCase):
@@ -214,18 +216,52 @@ class Transport(unittest.TestCase):
         def reply(h: BaseHTTPRequestHandler) -> None:
             h.send_response(200)
             h.send_header("Content-Type", "application/json")
-            h.end_headers()  # no length: the body runs until the connection closes
+            h.send_header("Transfer-Encoding", "chunked")  # no length: the body runs on, chunk after chunk
+            h.end_headers()
             h.close_connection = True
             chunk = b" " * (1 << 20)
+            framed = b"%x\r\n" % len(chunk) + chunk + b"\r\n"
             try:
                 for _ in range(MAX_RESPONSE_BYTES // len(chunk) + 2):
-                    h.wfile.write(chunk)
+                    h.wfile.write(framed)
             except OSError:
                 pass
 
         self.stub.reply = reply
-        with self.assertRaises(ResponseTooLargeError):
+        with self.assertRaises(ResponseTooLargeError) as cm:
             Client(self.stub.url).describe()
+        self.assertIsNone(cm.exception.not_dispatched)
+
+    def test_an_answer_that_ends_only_by_closing_is_no_answer(self) -> None:
+        # Neither a length nor chunks: such an answer has no end but the connection's,
+        # and a cut connection would pass for a whole one. Refused at its header block,
+        # before a byte of its body is read, however much of it follows.
+        def reply(h: BaseHTTPRequestHandler) -> None:
+            h.send_response(200)
+            h.send_header("Content-Type", "application/json")
+            h.end_headers()
+            h.close_connection = True
+            try:
+                h.wfile.write(describe_answer())
+            except OSError:
+                pass
+
+        self.stub.reply = reply
+        with self.assertRaises(MalformedResponseError) as cm:
+            Client(self.stub.url).describe()
+        self.assertIsNone(cm.exception.not_dispatched)
+        self.assertIn("neither Content-Length nor Transfer-Encoding", str(cm.exception))
+
+    def test_an_http_1_0_answer_is_no_answer(self) -> None:
+        def reply(h: BaseHTTPRequestHandler) -> None:
+            h.protocol_version = "HTTP/1.0"
+            send(h, 200, describe_answer())
+
+        self.stub.reply = reply
+        with self.assertRaises(MalformedResponseError) as cm:
+            Client(self.stub.url).describe()
+        self.assertIsNone(cm.exception.not_dispatched)
+        self.assertIn("HTTP/1.0", str(cm.exception))
 
     def test_a_redirect_is_not_followed(self) -> None:
         def reply(h: BaseHTTPRequestHandler) -> None:

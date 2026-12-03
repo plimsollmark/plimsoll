@@ -303,10 +303,7 @@ func TestASuspendDropsTheKeptAnswer(t *testing.T) {
 	p := &sandboxtest.Sessions{}
 	svc, id, fp, cp, lost, _ := keptAnswerSession(t, p, 4<<20, false)
 	e := entryOf(t, svc, id)
-	e.mu.Lock()
-	gen := e.idleGen
-	e.mu.Unlock()
-	svc.suspend(e, gen)
+	fireIdle(t, svc, e)
 	if p.Opened()[0].Suspends() != 1 || keptAnswerOf(e) != nil {
 		t.Fatalf("after the idle timer: %d suspends, kept answer %v", p.Opened()[0].Suspends(), keptAnswerOf(e))
 	}

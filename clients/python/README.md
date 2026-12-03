@@ -3,8 +3,9 @@
 A Python client for `plimsolld`, the plimsoll sandbox daemon. It runs JavaScript
 snippets, multi-file projects and compiled simulators (module runs) on a daemon, opens
 sessions, and makes every check the Go client in [client/](https://github.com/plimsollmark/plimsoll/tree/main/client/) makes on
-what comes back. It uses the Python standard library only and needs Python 3.10 or
-later.
+what comes back. It needs Python 3.10 or later and one package beyond the standard
+library: [h11 (EXTERNAL · official docs ↗)](https://h11.readthedocs.io/en/latest/), the
+HTTP/1.1 library it reads every answer with.
 
 It speaks Connect's JSON protocol over HTTP/1.1: each call is one HTTP `POST` of a
 JSON message
@@ -24,6 +25,14 @@ pip install plimsoll-client
 Or from a checkout of this repository: `pip install ./clients/python`.
 
 The distribution is `plimsoll-client`; the import package is `plimsoll_client`.
+
+Either install brings h11 with it (`h11>=0.16.0`, the release that fixed h11's one
+security advisory, CVE-2025-43859; h11 itself needs no other package). The client uses it
+to read a daemon's answers and for nothing else, and loads it at the first call: importing
+`plimsoll_client`, the record checks and the answer-key tripwire need the standard library
+alone. Before its first request the client reads 17 known answers through the installed
+h11 and refuses to make calls if any is read otherwise than the release it was tested
+with reads it.
 
 ## Use
 
@@ -109,7 +118,7 @@ helper's script. The helper returns the checked `ProjectResult` unchanged, keeps
 typed errors and never retries or installs packages. Each call starts fresh.
 
 `AsyncClient` and `AsyncSession` in the same package take the same arguments and run
-each call in a worker thread (`asyncio.to_thread`), for async agent frameworks.
+each call in a worker thread, for async agent frameworks.
 Cancelling an awaiting task cancels its request too:
 
 - **Not sent yet** (a session call waiting for the one before it, say): it is never
@@ -126,6 +135,27 @@ Two calls run to their end instead. `open_session`: cutting it after the daemon 
 answered would leave a session nobody holds the ID of, holding its place until it
 expired, so the open finishes in its thread and a session it opens after the cancel is
 closed. And `AsyncSession.close`, which is what releases the session.
+
+The worker threads are the client's own: one pool for the process, used from every
+event loop and by the framework adapters' async paths, its threads named
+`plimsoll-client_N`. The client's calls therefore do not wait behind your application's
+`asyncio.to_thread` work, and do not take its threads (the event loop's default executor
+holds `min(32, CPUs + 4)`, for everything in the process).
+
+- **The limit.** At most 100 calls run at once. A thread here holds one connection to the
+  daemon, and 100 is the number of connections httpx and aiohttp each hold at once by
+  default. To change it, call `plimsoll_client.aio.set_max_threads(n)` before the first
+  call; once the pool has threads, a different limit raises `RuntimeError`.
+- **Past the limit.** A call waits for a free thread, in order. Nothing is raised, any
+  number of calls may wait, and a call's `request_timeout` starts when its thread does.
+  Cancelling a call while it waits sends nothing.
+- **Shutdown.** Idle threads stay for the next call. They end when the interpreter exits,
+  which waits for a call still in one. `plimsoll_client.aio.shutdown_threads()` ends them
+  sooner and returns when none is left; call it once your calls have returned, since it
+  waits for them. A later call starts the pool again.
+- **After a fork.** A child process starts a pool of its own at its first call, and has
+  locks of its own, so a fork while another thread is in a call does not leave the child's
+  calls waiting for that thread (the synchronous client's too).
 
 The synchronous client takes the same control explicitly: pass a `CancelHandle` as
 `cancel=` to `describe`, `run_javascript`, `run_project`, `run_module` or a session's
@@ -298,7 +328,7 @@ Two optional modules give an agent one code tool over `CodeExecutor` (`plimsoll_
 ([Agno toolkits (EXTERNAL · official docs ↗)](https://docs.agno.com/tools/creating-tools/toolkits)),
 and `plimsoll_client.crewai.PlimsollCodeTool`, a CrewAI tool
 ([CrewAI custom tools (EXTERNAL · official docs ↗)](https://docs.crewai.com/en/learn/create-custom-tools)).
-Each is imported only when used, so the client keeps no dependencies; install the
+Each is imported only when used, so the client itself requires no framework; install the
 framework with the extra of the same name:
 
 For CrewAI there is also a package of its own, `crewai-plimsoll`, named the way CrewAI's
@@ -1116,6 +1146,17 @@ Tested offline by `tests/test_tripwire.py`.
   client cannot read, a `KeyboardInterrupt`), so the session refuses every later call
   before sending it, marked not dispatched: open a new one. Leaving a `with` block on an
   exception closes the session without hiding that exception behind the close's.
+- **Every answer's framing.** One reader reads each answer, on h11, under rules narrower
+  than HTTP's: a daemon answers one request per connection, in HTTP/1.1, with a body whose
+  length is stated or chunked. Refused, as an answer this client cannot read
+  (`MalformedResponseError`): a version other than HTTP/1.1; an answer with both a
+  `Content-Length` and a `Transfer-Encoding`, or with neither (so no answer ends by the
+  connection closing); lengths that disagree or are not plain digits; a transfer coding
+  other than `chunked`; a malformed chunk; trailers after the last chunk; any `1xx` answer;
+  status 204, 205 or 304; a `Content-Encoding` other than identity; a header block or a
+  chunk-size line over 16 KiB; and bytes that arrived after the end of the answer. An
+  answer that ends before its stated length or its last chunk is refused as cut short
+  (`TransportError`), never handed over as a result. None of these says that nothing ran.
 - **The response size and the time.** An answer over 32 MiB is refused, and
   `request_timeout` (default 360 seconds, above the daemon's five-minute ceiling on a run)
   bounds the whole HTTP exchange, not each socket read. Redirects are never followed and
@@ -1181,10 +1222,11 @@ have executed, and `err.result` holds what came back):
 No usable answer (`TransportError`): the connection failed,
 `RequestTimeoutError` (the exchange outlived `request_timeout`),
 `ResponseTooLargeError` (over 32 MiB), or `MalformedResponseError` (not a well-formed
-message of the expected type). Marked not dispatched, reason `environment`, only when it
-failed before any byte of the request could leave (a refused or hanging connect, a failed
-TLS handshake); otherwise unmarked, since the daemon may have received the request and
-run it.
+message of the expected type, or not an HTTP answer this client reads). Marked not
+dispatched, reason `environment`, only when it failed before any byte of the request could
+leave (a refused or hanging connect, a failed TLS handshake, an installed h11 that is
+missing or reads the client's known answers otherwise than the tested release); otherwise
+unmarked, since the daemon may have received the request and run it.
 
 Stopped by a `CancelHandle` (`RequestCanceledError`, code `canceled`; not asyncio's
 `CancelledError`): marked not dispatched, reason `request`, when no byte of the request
@@ -1199,6 +1241,11 @@ had been sent; unmarked once it may have been, since the daemon may have run it.
   NaN's sign and payload do not reach the client.
 - **Text files only.** A project file's content is a protobuf `string`, so it must be
   text (`str`); captured artifacts come back as `bytes`.
+- **HTTP/1.1 answers with a stated end only.** Something between the client and the
+  daemon that answers in HTTP/1.0, or ends an answer by closing the connection, is refused
+  (see "Every answer's framing" above); a plimsoll daemon does neither. A stand-in server
+  for tests must answer in HTTP/1.1 with a `Content-Length` or in chunks: Python's
+  `http.server` answers in HTTP/1.0 unless its handler sets `protocol_version = "HTTP/1.1"`.
 - **No signing.** The Go module's `attest` package signs checked records outside the
   daemon; this client checks records and does not sign or store them.
 
@@ -1207,12 +1254,15 @@ had been sent; unmarked once it may have been, since the daemon may have run it.
 `go test ./clients/python` serves the real daemon handler (the wasm provider for single
 runs, an in-memory session provider for sessions, and test handlers that tamper with or
 misstate answers) and runs the whole Python suite against it, with a fixture of digests
-the Go `record` package computed. It needs `python3` 3.10 or later and no network. The
+the Go `record` package computed. It runs in `tmp/py-client`, a virtual environment
+`make py-client` builds from `gate-requirements.txt`, which pins h11 with its hashes (the
+first build downloads it; the suite itself needs no network), on Python 3.10 or later. The
 unit tests alone:
 
 ```sh
+make py-client
 cd clients/python
-PYTHONPATH=src python3 -m unittest discover -s tests -t .
+PYTHONPATH=src ../../tmp/py-client/bin/python -m unittest discover -s tests -t .
 ```
 
 The framework tools have a suite each in `frameworks/<name>/`, run by

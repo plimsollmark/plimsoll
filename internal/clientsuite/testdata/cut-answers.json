@@ -1,0 +1,246 @@
+{
+ "about": [
+  "Error answers whose body ends before its framing says it does, and the same answers whole,",
+  "which every client reads through its own HTTP stack from the cut daemon",
+  "(internal/clientsuite cut.go, PLIMSOLL_CUT_URL): the daemon reads a request for",
+  "<its URL>/<path>/..., sends the case's answer byte for byte with the request's own ID in",
+  "place of $ID, and closes its side cleanly. whole: whether the body reaches the end its",
+  "framing states (a test reads each answer with Go's HTTP reader and holds the file to it).",
+  "expect: the error's code and its not-dispatched mark, empty for none. An answer that is",
+  "not whole is believed in nothing: no mark from its header, none from a detail, and the",
+  "code of a call whose answer was lost, so the call may have run. Each whole answer says",
+  "nothing ran; cut short, none does."
+ ],
+ "answers": [
+  {
+   "name": "a page marked by its header, whole",
+   "path": "page-whole",
+   "whole": true,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nConnection: close\r\nContent-Length: 8\r\n\r\n404 page",
+   "expect": {
+    "code": "unimplemented",
+    "notDispatched": "unsupported"
+   }
+  },
+  {
+   "name": "a refusal marked by its header, whole",
+   "path": "early-whole",
+   "whole": true,
+   "answer": "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: request\r\nConnection: close\r\nContent-Length: 54\r\n\r\n{\"code\":\"invalid_argument\",\"message\":\"malformed body\"}",
+   "expect": {
+    "code": "invalid_argument",
+    "notDispatched": "request"
+   }
+  },
+  {
+   "name": "a refusal marked by a detail, whole",
+   "path": "detail-whole",
+   "whole": true,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nConnection: close\r\nContent-Length: 167\r\n\r\n{\"code\":\"unimplemented\",\"message\":\"this daemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
+   "expect": {
+    "code": "unimplemented",
+    "notDispatched": "protocol"
+   }
+  },
+  {
+   "name": "a chunked page marked by its header, whole",
+   "path": "page-chunked-whole",
+   "whole": true,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n404 page\r\n0\r\n\r\n",
+   "expect": {
+    "code": "unimplemented",
+    "notDispatched": "unsupported"
+   }
+  },
+  {
+   "name": "a chunked refusal marked by a detail, whole, with a trailer",
+   "path": "detail-chunked-whole",
+   "whole": true,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n28\r\n{\"code\":\"unimplemented\",\"message\":\"this \r\n7f\r\ndaemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}\r\n0\r\nX-Sum: 1\r\n\r\n",
+   "expect": {
+    "code": "unimplemented",
+    "notDispatched": "protocol"
+   }
+  },
+  {
+   "name": "a page marked by its header, 8 bytes of a stated 40",
+   "path": "page-short",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nContent-Length: 40\r\n\r\n404 page",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a page marked by its header, 8 bytes of a stated 40, on an answer that says it will close",
+   "path": "page-short-close",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nConnection: close\r\nContent-Length: 40\r\n\r\n404 page",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a refusal marked by its header, whole JSON 8 bytes short of its stated length",
+   "path": "early-short",
+   "whole": false,
+   "answer": "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: request\r\nContent-Length: 62\r\n\r\n{\"code\":\"invalid_argument\",\"message\":\"malformed body\"}",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a refusal marked by its header, whole JSON 8 bytes short of its stated length, on an answer that says it will close",
+   "path": "early-short-close",
+   "whole": false,
+   "answer": "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: request\r\nConnection: close\r\nContent-Length: 62\r\n\r\n{\"code\":\"invalid_argument\",\"message\":\"malformed body\"}",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a refusal marked by a detail, whole JSON 8 bytes short of its stated length",
+   "path": "detail-short",
+   "whole": false,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nContent-Length: 175\r\n\r\n{\"code\":\"unimplemented\",\"message\":\"this daemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a refusal marked by a detail, whole JSON 8 bytes short of its stated length, on an answer that says it will close",
+   "path": "detail-short-close",
+   "whole": false,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nConnection: close\r\nContent-Length: 175\r\n\r\n{\"code\":\"unimplemented\",\"message\":\"this daemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a refusal marked by its header and a detail, cut inside its JSON",
+   "path": "both-cut",
+   "whole": false,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: protocol\r\nContent-Length: 167\r\n\r\n{\"code\":\"unimplemented\",\"message\":\"this daemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatch",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a refusal marked by its header and a detail, cut inside its JSON, on an answer that says it will close",
+   "path": "both-cut-close",
+   "whole": false,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: protocol\r\nConnection: close\r\nContent-Length: 167\r\n\r\n{\"code\":\"unimplemented\",\"message\":\"this daemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatch",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked page marked by its header, missing its final empty line",
+   "path": "page-chunked-no-end",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n404 page\r\n0\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked page marked by its header, missing its final empty line, on an answer that says it will close",
+   "path": "page-chunked-no-end-close",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n404 page\r\n0\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked page marked by its header, missing its last chunk",
+   "path": "page-chunked-no-last",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n404 page\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked page marked by its header, missing its last chunk, on an answer that says it will close",
+   "path": "page-chunked-no-last-close",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n404 page\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked page marked by its header, ending after a trailer line",
+   "path": "page-chunked-trailer",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n404 page\r\n0\r\nX-Sum: 1\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked page marked by its header, ending after a trailer line, on an answer that says it will close",
+   "path": "page-chunked-trailer-close",
+   "whole": false,
+   "answer": "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: unsupported\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n404 page\r\n0\r\nX-Sum: 1\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked refusal marked by its header, whole JSON missing its final empty line",
+   "path": "early-chunked-no-end",
+   "whole": false,
+   "answer": "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: request\r\nTransfer-Encoding: chunked\r\n\r\n36\r\n{\"code\":\"invalid_argument\",\"message\":\"malformed body\"}\r\n0\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked refusal marked by its header, whole JSON missing its final empty line, on an answer that says it will close",
+   "path": "early-chunked-no-end-close",
+   "whole": false,
+   "answer": "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nPlimsoll-Not-Dispatched: request\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n36\r\n{\"code\":\"invalid_argument\",\"message\":\"malformed body\"}\r\n0\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked refusal marked by a detail, whole JSON missing its final empty line",
+   "path": "detail-chunked-no-end",
+   "whole": false,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nTransfer-Encoding: chunked\r\n\r\na7\r\n{\"code\":\"unimplemented\",\"message\":\"this daemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}\r\n0\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  },
+  {
+   "name": "a chunked refusal marked by a detail, whole JSON missing its final empty line, on an answer that says it will close",
+   "path": "detail-chunked-no-end-close",
+   "whole": false,
+   "answer": "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: $ID\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\na7\r\n{\"code\":\"unimplemented\",\"message\":\"this daemon serves protocol 8 and the request states 9; nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}\r\n0\r\n",
+   "expect": {
+    "code": "unavailable",
+    "notDispatched": ""
+   }
+  }
+ ]
+}

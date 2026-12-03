@@ -63,7 +63,7 @@ MUTATIONS = [
     # asyncio's own cancel waits for the operation's thread, so a run canceled while it opens records its ref.
     ("asyncio's cancel ends the await before the thread does", PA,
      "        return await _to_its_end(partial(self._in_thread, op, reads, recovering))\n",
-     "        return await anyio.to_thread.run_sync(self._in_thread, op, reads, recovering)\n"),
+     "        return await to_thread(self._in_thread, op, reads, recovering)\n"),
     ("the floor is not checked", PA, "            if not meets(getattr(session, \"isolation\", \"\") or \"\", cap.minimum_isolation):", "            if False:"),
     ("plimsoll's state directory is reachable", PA,
      "        if _in_state_dirs(env.state_dirs, path):\n            raise PermissionError", "        if False:\n            raise PermissionError"),
@@ -76,8 +76,8 @@ MUTATIONS = [
     ("the shell tool's description drops the sweep", PA, "a process left running in the background is stopped \"\n            \"when its command returns",
      "processes \"\n            \"may run"),
     ("the shell tool turns a call that may have run into a retry prompt", PA,
-     "            out = await anyio.to_thread.run_sync(partial(backend._shell, command, budget, handle), abandon_on_cancel=True)\n",
-     "            try:\n                out = await anyio.to_thread.run_sync(partial(backend._shell, command, budget, handle), abandon_on_cancel=True)\n"
+     "            out = await to_thread(backend._shell, command, budget, handle)\n",
+     "            try:\n                out = await to_thread(backend._shell, command, budget, handle)\n"
      "            except PlimsollOutcomeUnknownError as e:\n                raise ModelRetry(str(e)) from e\n"),
     # A call lost before a takeover (findings release-73, -75 and -76; lost call option 3, findings release-61,
     # -74, -83 and -84).

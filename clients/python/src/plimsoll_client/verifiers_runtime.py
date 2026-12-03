@@ -100,7 +100,7 @@ from verifiers.v1.runtimes import (
 
 from ._record import record_digest
 from ._tables import TRACE_ID_PATTERN
-from ._transport import in_thread
+from ._transport import in_thread, to_thread
 from .client import Client
 from .errors import PlimsollError
 from .types import RunRecord, meets
@@ -328,7 +328,7 @@ class PlimsollBackend(RuntimeBackend):
     async def start(self) -> None:
         # Opening runs to its answer even when the await is cancelled: a session the
         # daemon opened is one this process must close, so a late open is closed here.
-        task = asyncio.ensure_future(asyncio.to_thread(self._provision))
+        task = asyncio.ensure_future(to_thread(self._provision))
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:

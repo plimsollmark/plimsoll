@@ -551,9 +551,19 @@ func (s *SandboxService) sessionProvider() (sandbox.SessionProvider, bool) {
 	return sp, true
 }
 
-// minSessionIdle is the shortest idle timeout a caller may ask for. An idle suspend
-// that finds a call running tries again one idle timeout later, so a millisecond
-// would re-arm a timer a thousand times a second for the length of a long call.
+// minSessionIdle is the shortest idle timeout a session that suspends gets: a request
+// that asks for less is given this, and plimsolld refuses an operator's setting under
+// the same second where it loads it. The timeout is how soon after a call the daemon
+// asks the provider to suspend the session, and how soon after a suspend that failed
+// with the session still alive it asks again (suspend); with a millisecond, nearly every
+// call would be followed by a suspend and pay a resume, and a suspend that keeps failing
+// would be asked of the provider up to a thousand times a second. It is also the least
+// time a client has to name a session it opened before the daemon closes it as
+// unclaimed. It does not pace a wait for a busy turn: a timer that fires while the
+// session's turn is held is not armed again. It is kept and run once when the turn comes
+// back (giveTurn), or dropped when what held the turn stopped the timer, as a call and a
+// close do. (Until 2026-11-15 it was armed again for a whole idle timeout, which was the
+// one reason this comment gave.) One second is a judgment, not a measurement.
 const minSessionIdle = time.Second
 
 // shorter is the operator's duration, or the request's when it asks for less.
