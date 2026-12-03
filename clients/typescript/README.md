@@ -5,8 +5,20 @@ A TypeScript client for `plimsolld`, plus two add-ons that give an agent an
 and one for [Mastra](https://mastra.ai) agents. Both sit on the same client and the same
 per-conversation sandbox layer, so they behave the same way.
 
-The client has no runtime dependencies (Node >= 22.18). It speaks Connect's JSON
-protocol over `fetch` and keeps the promises the Go client keeps:
+The client has no runtime dependencies. It needs Node 22.23.0 or later on 22, 24.17.0 or
+later on 24, or 26.2.0 or later. An earlier Node's own `fetch` (undici before 6.26.0,
+7.26.0 and 8.3.0) reads an answer cut short as whole when the answer says it will close
+the connection, so the client could believe a mark that nothing ran on an answer it never
+fully got. On such a Node, building a client without a `fetch` option throws a
+`failed_precondition` error; passing the undici package's `fetch` (6.26.0, 7.26.0, 8.3.0 or
+later) as the `fetch` option is the way to run there:
+
+```ts
+import { fetch } from "undici";
+const plimsoll = new PlimsollClient({ baseUrl, token, fetch: fetch as unknown as typeof globalThis.fetch });
+```
+
+It speaks Connect's JSON protocol over `fetch` and keeps the promises the Go client keeps:
 
 - it states the protocol number on every request;
 - it checks every answer's **run record**: it recomputes the request and result digests

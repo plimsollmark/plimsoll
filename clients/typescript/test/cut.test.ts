@@ -18,16 +18,25 @@ const skip = url ? false : "run through `go test ./clients/typescript`";
 
 test("every cut answer reads as the file says", { skip }, async () => {
   assert.ok(answers.length >= 10, `only ${answers.length} answers`);
+  // Every answer is read and given its verdict before any is judged, so one wrong answer
+  // does not hide the rest (on Node 22.18 the first failure hid four more, 2026-12-03).
+  const wrong: string[] = [];
   for (const a of answers) {
     const e: unknown = await new PlimsollClient({ baseUrl: `${url}/${a.path}` }).describe().catch((e) => e);
-    assert.ok(e instanceof PlimsollError, `${a.name}: ${String(e)}`);
+    if (!(e instanceof PlimsollError)) {
+      wrong.push(`${a.name}: ${String(e)}`);
+      continue;
+    }
     const got = { code: e.code, notDispatched: e.notDispatched ?? "" };
     verdict(`cut-answers/${a.name}`, "cut-answer", got);
-    assert.deepEqual(got, a.expect, a.name);
+    if (got.code !== a.expect.code || got.notDispatched !== a.expect.notDispatched) {
+      wrong.push(`${a.name}: ${JSON.stringify(got)}, the file states ${JSON.stringify(a.expect)}`);
+    }
     // A cut is the read of the body failing, which fetch reports and this client does
     // not reword: the call was sent, so it may have run.
-    assert.equal(e.message.startsWith("plimsoll: reading the answer to Describe: "), !a.whole, `${a.name}: ${e.message}`);
+    if (e.message.startsWith("plimsoll: reading the answer to Describe: ") !== !a.whole) wrong.push(`${a.name}: ${e.message}`);
   }
+  assert.deepEqual(wrong, [], `on node ${process.version} (undici ${process.versions.undici})`);
 });
 
 // The same cut handed over as if whole by a fetch of the caller's own: the 8 bytes of a

@@ -4,7 +4,8 @@
 // the profile the operator configured on the daemon, and the description plimsoll-specgen
 // wrote for it. Each call runs in a sandbox of its own and can call the API's routes,
 // through plimsoll's broker outside the sandbox, which adds the API's key. It imports the
-// client's source, so it runs from a checkout with node alone (node >= 22.18):
+// client's source, so it runs from a checkout with node alone (22.23.0 or later on 22, 24.17.0
+// or later on 24, or 26.2.0 or later: the engines floor, where the client takes node's own fetch):
 //
 //   PLIMSOLL_URL=... PLIMSOLL_TOKEN=... PLIMSOLL_GRANT_DESCRIPTION_FILE=description.txt node examples/granted.ts
 //

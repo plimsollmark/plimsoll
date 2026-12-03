@@ -55,7 +55,18 @@ func TestTypeScript(t *testing.T) {
 			for i := range files {
 				files[i], _ = filepath.Rel(s.dir, files[i])
 			}
-			cmd := exec.Command(node, append([]string{"--test", "--test-concurrency=1", "--test-reporter=spec"}, files...)...)
+			args := []string{"--test", "--test-concurrency=1", "--test-reporter=spec"}
+			// PLIMSOLL_TS_CALLER_FETCH=1 runs the suites with every client a test builds
+			// without a fetch of its own given the undici package's (test/caller-fetch), the
+			// escape the client's refusal names on a Node whose own fetch reads a cut answer
+			// as whole; the tests of Node's own fetch skip themselves then.
+			if os.Getenv("PLIMSOLL_TS_CALLER_FETCH") == "1" {
+				if _, err := os.Stat(filepath.Join(s.dir, "node_modules", "undici")); err != nil {
+					t.Fatalf("PLIMSOLL_TS_CALLER_FETCH=1 needs the undici devDependency: run npm install in %s first", s.dir)
+				}
+				args = append(args, "--import", "./test/caller-fetch/register.mjs")
+			}
+			cmd := exec.Command(node, append(args, files...)...)
 			cmd.Dir = s.dir
 			cmd.Env = env
 			// The client's own suite writes its verdict on each shared case here, and the

@@ -132,7 +132,10 @@ test("requestTimeoutMs must be a positive number", () => {
 });
 
 // These inspect the real fetch cause as well as the public mark, so each code in
-// the client's closed list is witnessed on the Node running the suite.
+// the client's closed list is witnessed on the Node running the suite. They test Node's own
+// fetch, so they skip when the suite gives every client undici's (client_test.go,
+// PLIMSOLL_TS_CALLER_FETCH).
+const ownFetchOnly = process.env.PLIMSOLL_TS_CALLER_FETCH === "1" ? "tests Node's own fetch; this run gives every client undici's" : false;
 function unsentCode(code: string): (e: unknown) => boolean {
   return (e) => {
     assert.ok(e instanceof PlimsollError);
@@ -143,7 +146,7 @@ function unsentCode(code: string): (e: unknown) => boolean {
   };
 }
 
-test("a refused connection is marked environment by its ECONNREFUSED cause", async () => {
+test("a refused connection is marked environment by its ECONNREFUSED cause", { skip: ownFetchOnly }, async () => {
   // Fetch blocks port 1 before connecting and supplies no code, so it cannot prove
   // ECONNREFUSED. Keep that case conservative and use a closed port for the proof.
   await assert.rejects(new PlimsollClient({ baseUrl: "http://127.0.0.1:1" }).describe(), (e: unknown) => {
@@ -177,7 +180,7 @@ test("a fetch given in the options never earns the not-dispatched mark", async (
   });
 });
 
-test("TLS against a cleartext listener is marked by ERR_SSL_WRONG_VERSION_NUMBER", async () => {
+test("TLS against a cleartext listener is marked by ERR_SSL_WRONG_VERSION_NUMBER", { skip: ownFetchOnly }, async () => {
   const sockets = new Set<Socket>();
   const listener = createTCPServer((socket) => {
     sockets.add(socket);
@@ -195,7 +198,7 @@ test("TLS against a cleartext listener is marked by ERR_SSL_WRONG_VERSION_NUMBER
   }
 });
 
-test("an untrusted certificate is marked by DEPTH_ZERO_SELF_SIGNED_CERT", { skip }, async () => {
+test("an untrusted certificate is marked by DEPTH_ZERO_SELF_SIGNED_CERT", { skip: skip || ownFetchOnly }, async () => {
   assert.ok(process.env.PLIMSOLL_TLS_URL);
   await assert.rejects(new PlimsollClient({ baseUrl: process.env.PLIMSOLL_TLS_URL! }).describe(), unsentCode("DEPTH_ZERO_SELF_SIGNED_CERT"));
 });
@@ -257,7 +260,7 @@ async function listenOutsideEphemeral(server: ReturnType<typeof createTCPServer>
   throw new Error("no free port between 20000 and 29999");
 }
 
-test("a refused connection keeps the session usable", { skip }, async () => {
+test("a refused connection keeps the session usable", { skip: skip || ownFetchOnly }, async () => {
   // The client's own fetch has to see the refusal: a fetch given in the options earns
   // no mark. So the session talks through a proxy that is stopped for one call, every
   // connection it carried cut, and started again on the same port.

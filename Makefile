@@ -315,10 +315,12 @@ $(DOCKER_SUITE_PARTS): SUITE_DOCKER_RUN = 1
 docker-py-suite_FRAMEWORKS = $(DOCKER_PY_FRAMEWORKS)
 # A part whose tests run node names the node CI installs for it (<part>_NODE, empty for none):
 # docker-py-suite's example programs include the TypeScript client's granted example
-# (clients/typescript/examples/granted.ts), which node runs from source, and TypeScript without a
-# build needs node 22.18 or later. NODE_VERSION is that node, the one the clients job pins too
-# (internal/maketest's TestDockerSuiteParts holds the two equal); here a part runs the node on PATH.
-NODE_VERSION := 22.18.0
+# (clients/typescript/examples/granted.ts), which node runs from source. NODE_VERSION is the newest
+# 22.x at least two weeks old when set, on or past the client's engines floor (22.23.0 on 22: an
+# earlier node's fetch reads a cut answer as whole, and the client refuses it); the clients job
+# pins it too (internal/maketest's TestDockerSuiteParts holds the two equal); here a part runs the
+# node on PATH. 22.23.5 was released 2026-11-11 (nodejs.org/dist/index.json).
+NODE_VERSION := 22.23.5
 docker-py-suite_NODE = $(NODE_VERSION)
 
 ## docker-suite: both parts of the docker suite in turn (docker-go-suite, then docker-py-suite, each in required mode); it fails when either part does, after running both

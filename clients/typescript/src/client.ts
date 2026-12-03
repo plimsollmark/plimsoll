@@ -113,9 +113,12 @@ export type ClientOptions = {
    * retried call can run twice. A failure through a fetch given here is never marked
    * not dispatched, since its error describes only the last attempt it made, and an
    * earlier one may have delivered the code. It must also fail the read of a chunked
-   * body that ends before its last chunk, as Node's own fetch does: an answer cut short
-   * is believed in nothing, and fetch shows this client no chunked framing. A stated
-   * Content-Length the client checks itself, on an answer with no content coding.
+   * body that ends before its last chunk, as Node's own fetch does from Node 22.23.0,
+   * 24.17.0 and 26.2.0 (undici 6.26.0, 7.26.0 and 8.3.0): an answer cut short is believed
+   * in nothing, and fetch shows this client no chunked framing. A stated Content-Length
+   * the client checks itself, on an answer with no content coding. On an earlier Node,
+   * whose own fetch reads such a body as whole, the client refuses to be built without
+   * this option; the undici package's fetch, 6.26.0, 7.26.0, 8.3.0 or later, does.
    */
   fetch?: typeof fetch;
   /**
@@ -620,6 +623,39 @@ function fetchDidNotSend(error: unknown): boolean {
   return false;
 }
 
+// Node's own fetch, before undici 6.26.0, 7.26.0 and 8.3.0 (nodejs/undici#5273), reads a
+// chunked answer that ends before its last chunk as whole when the answer says it will close
+// the connection. This client sees no chunked framing through fetch, so on that fetch it
+// cannot tell a cut answer from a whole one and would believe a mark that nothing ran. Those
+// undici releases came with Node 22.23.0, 24.17.0 and 26.2.0, the package's engines floor.
+const FIXED_UNDICI: Readonly<Record<number, number>> = { 6: 26, 7: 26, 8: 3 };
+const FIXED_NODE: Readonly<Record<number, number>> = { 22: 23, 24: 17, 26: 2 };
+
+// Whether a version is at or past the fixed minor of its major in the table, or of a major
+// from anyFrom on; a version this cannot read is not.
+function fixedIn(version: string, table: Readonly<Record<number, number>>, anyFrom: number): boolean {
+  const m = /^(\d+)\.(\d+)\.\d+/.exec(version);
+  if (!m) return false;
+  const major = Number(m[1]);
+  if (major >= anyFrom) return true;
+  const minor = table[major];
+  return minor !== undefined && Number(m[2]) >= minor;
+}
+
+/**
+ * @internal What Node's own fetch is, named for an error, when it reads a cut answer as
+ * whole; undefined when it does not, or when this is not Node (no versions.node, or Bun or
+ * Deno, which state a Node version but have a fetch of their own). Decided by the bundled
+ * undici's version when Node states it, by Node's otherwise.
+ */
+export function wholeReadingNodeFetch(versions: Readonly<Record<string, string | undefined>> | undefined): string | undefined {
+  const node = versions?.node;
+  if (typeof node !== "string" || versions?.bun !== undefined || versions?.deno !== undefined) return undefined;
+  const undici = versions?.undici;
+  if (typeof undici === "string" && undici !== "") return fixedIn(undici, FIXED_UNDICI, 9) ? undefined : `Node ${node}'s built-in fetch (undici ${undici})`;
+  return fixedIn(node, FIXED_NODE, 27) ? undefined : `Node ${node}'s built-in fetch`;
+}
+
 export class PlimsollClient {
   private readonly base: string;
   private readonly token: string | undefined;
@@ -635,6 +671,17 @@ export class PlimsollClient {
   constructor(opts: ClientOptions) {
     this.base = validateBaseUrl(opts.baseUrl, opts.insecureHttp ?? false);
     this.token = opts.token;
+    if (opts.fetch === undefined) {
+      const broken = wholeReadingNodeFetch((globalThis as { process?: { versions?: Record<string, string | undefined> } }).process?.versions);
+      if (broken !== undefined) {
+        throw new PlimsollError(
+          "failed_precondition",
+          `plimsoll: ${broken} reads an answer cut short as whole when the answer says it will close, so this client could believe ` +
+            "a mark that nothing ran on an answer it never fully got. Use Node 22.23.0 or later on 22, 24.17.0 or later on 24, " +
+            "or 26.2.0 or later; or pass the fetch of the undici package, 6.26.0, 7.26.0, 8.3.0 or later, as the fetch option",
+        );
+      }
+    }
     this.fetchImpl = opts.fetch ?? fetch;
     this.ownFetch = opts.fetch === undefined;
     const rt = opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
