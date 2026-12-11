@@ -57,12 +57,45 @@ in TypeScript, `err.capacityLimit`.
 | `owner_sessions` | the open's owner is at its cap (`SANDBOX_MAX_SESSIONS_PER_OWNER`) and every one of that owner's sessions is running a call, or the open was warm-only | no: the daemon already closes the owner's idle session itself |
 | `runs` | the daemon's runs in flight are at their cap (`SANDBOX_MAX_CONCURRENT`) | it may: a running session holds one, a suspended one none |
 | `caller_runs` | the caller's runs in flight are at their cap (`SANDBOX_PER_KEY_CONCURRENT`) | it may, as for `runs` |
-| `rate` | the caller's runs per minute are spent (`SANDBOX_RATE_PER_MIN`) | no, only time gives them back |
+| `rate` | the caller's runs per minute are spent (`SANDBOX_RATE_PER_MIN`, also charged by a session's open and an attach), or its session calls per minute (`SANDBOX_SESSION_CALLS_PER_MIN`); the text says which | no, only time gives them back |
 | `paid_seconds` | today's paid seconds are spent, the caller's or the daemon's (`SANDBOX_PAID_SECONDS_PER_DAY`), until 00:00 UTC | no |
 | `queue` | a short line is full (requests being decoded, calls waiting for the ship scan, a call already waiting for its session's turn) | no; retry shortly |
 | `provider` | the provider's own capacity: a quota, a warm pool with no sandbox waiting, a provider shutting down | no |
 | `deadline` | the call's own time ran out (its deadline passed, or its caller canceled it) before any of it was sent: while it waited for its session's turn, or while the sandbox, its grant or the provider's checks were made ready; the error's code is `deadline_exceeded` or `canceled`, not `resource_exhausted` | no; retry with more time |
 | `unknown` | a daemon older than the limit field, which does not state it, or a limit this client has no name for | not known |
+
+### A rate refusal says when to come back
+
+A `rate` refusal also states how long until the caller's next token: the time the bucket
+takes to refill one, rounded up to the millisecond, so a caller that waits exactly that
+long is admitted. It is said the way gRPC and [Connect (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#connect) say it, a `google.rpc.RetryInfo`
+error detail beside the mark
+([the message's definition, EXTERNAL · source repo ↗](https://github.com/googleapis/googleapis/blob/master/google/rpc/error_details.proto)),
+and again as the HTTP header
+`Retry-After` in whole seconds, rounded up, for a program that reads only HTTP. No other
+refusal states a wait: only a rate knows when a place comes back. The wait is the
+daemon's own number; nothing of the request is in it.
+
+Every official client waits it out and sends the request again on its own, but only when
+the same answer, bound to its request by the echoed request ID, is marked not dispatched
+with reason `capacity`: a wait beside no mark, or beside any other reason, is ignored,
+since an unmarked error may have run. Each wait is the stated one plus up to a fifth more
+at random, so callers refused together do not come back in the same instant. Each send
+is a new request with a fresh request ID. By default a call is sent at most twice more
+and waits at most 30 seconds in all; a wait that would pass that, or the call's own
+deadline or timeout, is not begun, and the refusal comes back with its wait. Two waits
+fit well inside 30 seconds at the defaults: one run every 2 seconds at 30 a minute, one
+session call every 100 ms at 600 a minute.
+
+| Client | Setting (0 retries turns it off) | Where the wait is read |
+|---|---|---|
+| Go | `client.WithRateLimitRetries(retries, maxWait)` | `sandbox.RetryAfterOf(err)` |
+| Python | `Client(..., rate_limit_retries=, rate_limit_max_wait=)` (seconds) | `PlimsollError.retry_after` (seconds) |
+| TypeScript | `new PlimsollClient({ rateLimitRetries, rateLimitMaxWaitMs })` | `PlimsollError.retryAfterMs` |
+| Rust | `Client::with_rate_limit_retries(retries, max_wait)` | `CallError::retry_after()` |
+
+A router across daemons (package `placement`) would rather send a rate refusal to another
+daemon at once: build its clients with zero retries.
 
 **No mark means the run may have executed**, whatever the error code, so it is never a
 safe automatic retry. That is the conservative default: a refusal path that forgot to

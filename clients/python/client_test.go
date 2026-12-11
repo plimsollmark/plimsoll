@@ -303,10 +303,10 @@ func writeFixture(t *testing.T, path string) {
 		name string
 		rec  sandbox.RunRecord
 	}{
-		{"version 2 session call", sandbox.RunRecord{Version: 2, RequestSHA256: "r", ResultSHA256: "s", Provider: "openshell", Isolation: "container",
+		{"version 4 session call", sandbox.RunRecord{Version: 4, RequestSHA256: "r", ResultSHA256: "s", Provider: "openshell", Isolation: "container",
 			Environment: "e", Policy: "p", SoftwareIdentity: identities[0], SoftwareRuleID: "exact:" + identities[0],
 			Started: time.UnixMilli(-1), Ended: time.UnixMilli(math.MaxInt64), Session: "f", Sequence: math.MaxUint64, PreviousSHA256: "prev"}},
-		{"version 1 single run", sandbox.RunRecord{Version: 1, Provider: "wasm", Isolation: "process", Started: time.UnixMilli(1790000000000), Ended: time.UnixMilli(1790000000812)}},
+		{"version 6 single run", sandbox.RunRecord{Version: 6, Provider: "wasm", Isolation: "process", Started: time.UnixMilli(1790000000000), Ended: time.UnixMilli(1790000000812)}},
 	} {
 		c.rec.SHA256 = "not covered by its own digest"
 		f.Records = append(f.Records, fixtureCase{c.name, marshal(t, record.ToWire(c.rec)), record.Digest(c.rec)})

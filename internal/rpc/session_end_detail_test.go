@@ -58,3 +58,20 @@ func endDetail(t *testing.T, ce *connect.Error) string {
 	t.Fatal("no SessionEnded detail")
 	return ""
 }
+
+// A raw end detail longer than internalErrorLogBytes is cut in the log, as every kept text
+// is, and still never reaches the caller.
+func TestASessionEndsLongRawDetailIsCutInTheLog(t *testing.T) {
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(prev)
+
+	told := publicEndDetail(&sandbox.SessionEndedError{Reason: sandbox.SessionBoundaryFailed, Detail: strings.Repeat("x", internalErrorLogBytes+500)})
+	if strings.Contains(told, "xxxx") || !strings.Contains(told, "the daemon's log holds its detail (error ") {
+		t.Errorf("told the caller %q", told)
+	}
+	if strings.Count(logged.String(), "x") != internalErrorLogBytes || !strings.Contains(logged.String(), "...(cut)") {
+		t.Errorf("the log's copy was not cut to %d bytes: %d x's", internalErrorLogBytes, strings.Count(logged.String(), "x"))
+	}
+}

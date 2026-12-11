@@ -3019,5 +3019,196 @@ async def _events(agen: Any) -> List[Any]:
     return [e async for e in agen]
 
 
+def _known_defect(reason: str) -> Any:
+    """unittest.expectedFailure, with the reason kept on the test: a case that states the
+    correct behavior and fails against the code as it is, so the suite stays green until the
+    fix lands (its fix removes this mark, and an unexpected success fails the suite first)."""
+    def mark(fn: Any) -> Any:
+        fn.known_defect = reason
+        return unittest.expectedFailure(fn)
+    return mark
+
+
+class SharedLifecycleTests(unittest.TestCase):
+    """The default (shared) scope's open, close and calls racing one another, measured
+    against the five lifecycle items of finding hunt-quality-116: the real client over a
+    loopback server that counts every request (tests.test_cancel.Server), so how many
+    sessions were opened and closed is what a daemon would bill. Each case states the
+    correct behavior; one that fails today is marked with the finding's item."""
+
+    SID = "ef" * 16
+
+    def setUp(self) -> None:
+        from plimsoll_client import PROTOCOL
+        from plimsoll_client._record import session_fingerprint
+        from tests.test_cancel import Server
+
+        self.server = Server()
+        self.addCleanup(self.server.close)
+        self.fingerprint = session_fingerprint(self.SID)
+        self.server.answers["Describe"] = (200, json.dumps(
+            {"sandbox": "stub", "isolation": "container", "protocol": PROTOCOL, "supportsSessions": True}).encode())
+        self.server.answers["OpenSession"] = (200, json.dumps(
+            {"generation": "1", "sessionId": self.SID, "session": self.fingerprint, "sandbox": "stub",
+             "isolation": "container", "minimumIsolation": "container"}).encode())
+        self.closed_answer = (200, json.dumps(
+            {"session": self.fingerprint, "calls": "0", "lastRecordSha256": "", "ended": 1}).encode())
+        self.server.answers["CloseSession"] = self.closed_answer
+
+    def env(self, **kwargs: Any) -> PlimsollEnvironment:
+        return PlimsollEnvironment(Client(self.server.url), minimum_isolation="container", **kwargs)
+
+    def counts(self) -> Tuple[int, int]:
+        return self.server.count("OpenSession"), self.server.count("CloseSession")
+
+    @_known_defect("hunt-quality-116 (a): an initialize() cancelled after its open published keeps the session")
+    def test_an_initialize_cancelled_after_its_open_published_closes_the_session(self) -> None:
+        # Item (a). The open's worker thread finishes and publishes the session while the
+        # event loop is held (a synchronous wait in the loop's own thread), so the caller is
+        # cancelled before it resumes. Nobody was handed the session: it should be closed, as
+        # it is when the cancel comes before the open publishes (docs/google-adk.md).
+        from tests.test_cancel import wait_for
+
+        async def go() -> None:
+            self.server.held = {"OpenSession"}
+            env = self.env()
+            with mock.patch.object(w.Workspace, "root", "/work"):
+                task = asyncio.ensure_future(env.initialize())
+                while self.server.waiting == 0:
+                    await asyncio.sleep(0.01)
+                self.server.release.set()
+                self.assertTrue(wait_for(lambda: env.is_initialized, 2.0), "the open never published")
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            await asyncio.to_thread(wait_for, lambda: self.counts()[1] > 0, 0.5)
+            self.assertEqual(self.counts(), (1, 1), "the cancelled initialize left its session open")
+            self.assertIsNone(env.session)
+        run(go())
+
+    def test_close_waits_for_the_exchange_of_a_call_in_flight(self) -> None:
+        # Item (b). The environment does not count the default scope's calls, but the client
+        # serializes a session's calls and its close under one lock: a close() made while a
+        # call's request is on its way is sent only after that exchange has ended, and nothing
+        # of the call is sent after it; cancelled or not.
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                self.setUp()
+                self.server.held = {"SessionRun"}
+
+                async def go() -> None:
+                    env = self.env()
+                    with mock.patch.object(w.Workspace, "root", "/work"):
+                        await env.initialize()
+                    call = asyncio.ensure_future(env.execute("sleep 9"))
+                    while self.server.waiting == 0:
+                        await asyncio.sleep(0.01)
+                    if cancelled:
+                        call.cancel()
+                    closing = asyncio.ensure_future(env.close())
+                    await asyncio.sleep(0.3)
+                    if not cancelled:
+                        self.assertFalse(closing.done(), "close() returned while a call's exchange was open")
+                        self.assertEqual(self.server.count("CloseSession"), 0)
+                    self.server.release.set()
+                    await asyncio.gather(closing, call, return_exceptions=True)
+                    self.assertEqual(self.server.waiting, 0)
+                    requests = list(self.server.requests)
+                    self.assertEqual((requests.count("SessionRun"), requests.count("CloseSession")), (1, 1), requests)
+                    self.assertLess(requests.index("SessionRun"), requests.index("CloseSession"))
+                    self.assertEqual(requests[-1], "CloseSession", requests)
+                    self.assertEqual(self.server.hung_up, ["SessionRun"] if cancelled else [])
+                    self.assertIsNone(env.session)
+                run(go())
+
+    @_known_defect("hunt-quality-116 (c): the failed close of an open rolled back is dropped (close_quietly)")
+    def test_a_failed_close_of_a_session_that_failed_to_open_is_tried_again(self) -> None:
+        # Item (c). The open succeeds, the work directory's pwd gets no usable answer, and the
+        # close that rolls the open back is refused by a daemon momentarily unavailable. The
+        # session is still open on the daemon, so close() should try its close again.
+        unavailable = (503, json.dumps({"code": "unavailable", "message": "try again"}).encode())
+        self.server.answers["CloseSession"] = unavailable
+
+        async def go() -> None:
+            env = self.env()
+            with self.assertRaises(PlimsollError):
+                await env.initialize()  # no work directory stated: the pwd's answer has no run
+            self.assertEqual(self.counts(), (1, 1))
+            self.server.answers["CloseSession"] = self.closed_answer
+            await env.close()
+            self.assertEqual(self.counts(), (1, 2), "close() did not try the failed close again")
+        run(go())
+
+    @_known_defect("hunt-quality-116 (d): an initialize() made during an open opens again after a close() returned")
+    def test_a_close_made_during_an_open_is_not_followed_by_a_reopen(self) -> None:
+        # Item (d). Three calls in this order: initialize() A, whose open is on its way;
+        # initialize() B, made while A opens; close() C. The client's pool runs their worker
+        # threads in any order; here B's starts last, after C has closed what A opened. No
+        # session should outlive a close that has returned (PlimsollEnvironment.close), so B
+        # must not open a sandbox nothing will close. ADK 2.15.0's own toolset serializes
+        # initialize and close (tools/environment/_utils.py), so this order is reached by
+        # direct calls of the environment, not through EnvironmentToolset.
+        import concurrent.futures
+        import threading
+
+        from plimsoll_client import _transport
+
+        class LateSecond(concurrent.futures.ThreadPoolExecutor):
+            def __init__(self) -> None:
+                super().__init__(max_workers=4)
+                self.n = 0
+                self.gate = threading.Event()
+
+            def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+                self.n += 1
+                if self.n != 2:
+                    return super().submit(fn, *args, **kwargs)
+                gate = self.gate
+
+                def late() -> Any:
+                    gate.wait(5)
+                    return fn(*args, **kwargs)
+                return super().submit(late)
+
+        executor = LateSecond()
+        self.addCleanup(executor.shutdown)
+
+        async def go() -> None:
+            self.server.held = {"OpenSession"}
+            env = self.env()
+            with mock.patch.object(w.Workspace, "root", "/work"), mock.patch.object(_transport, "_pool", executor):
+                a = asyncio.ensure_future(env.initialize())
+                while self.server.waiting == 0:
+                    await asyncio.sleep(0.01)
+                b = asyncio.ensure_future(env.initialize())
+                await asyncio.sleep(0.05)
+                c = asyncio.ensure_future(env.close())
+                await asyncio.sleep(0.05)
+                self.server.release.set()
+                await asyncio.wait({c}, timeout=1.0)
+                self.assertTrue(c.done(), "close() did not return after the open it waited for")
+                executor.gate.set()
+                outcomes = await asyncio.gather(a, b, c, return_exceptions=True)
+            self.assertIsNone(outcomes[0])
+            self.assertIsNone(outcomes[2])
+            opened, closed = self.counts()
+            self.assertEqual((opened, closed), (1, 1), f"{opened - closed} session(s) open after close() returned")
+            self.assertIsNone(env.session)
+        run(go())
+
+    @_known_defect("hunt-quality-116 (e): a timeout too large for a float raises OverflowError, not ValueError")
+    def test_a_timeout_too_large_for_a_float_is_a_value_error(self) -> None:
+        # Item (e). Every other bad timeout is a ValueError, at construction and at a call.
+        with self.assertRaises(ValueError):
+            PlimsollEnvironment(FakeClient(), timeout=10**400)  # type: ignore[arg-type]
+
+        async def go() -> None:
+            env, session = await opened()
+            with self.assertRaises(ValueError):
+                await env.execute("true", timeout=10**400)
+            self.assertEqual(session.commands(), [])
+        run(go())
+
+
 if __name__ == "__main__":
     unittest.main()

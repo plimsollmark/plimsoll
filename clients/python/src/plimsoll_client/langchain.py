@@ -29,37 +29,21 @@ the run was dispatched, the outcome; never the code or its output):
 
 from __future__ import annotations
 
-from typing import Any, List, Literal, Optional, Sequence, Type
+from typing import Any, List, Optional, Sequence, Type
 
 try:
     from langchain_core.callbacks import AsyncCallbackManagerForToolRun, CallbackManagerForToolRun
     from langchain_core.tools import BaseTool
 except ImportError as e:  # pragma: no cover
     raise ImportError("plimsoll_client.langchain needs LangChain: pip install 'plimsoll-client[langchain]'") from e
-from pydantic import BaseModel, Field, PrivateAttr, create_model
+from pydantic import BaseModel, PrivateAttr
 
 from . import _code_tool as ct
+from ._code_input import InputFile, args_model
 from . import _langsmith as ls
 from .execution import CodeExecutor
 
 __all__ = ["PlimsollCodeTool", "InputFile"]
-
-
-class InputFile(BaseModel):
-    """One text file written into the sandbox before the code runs."""
-
-    path: str = Field(description=ct.PATH_HELP)
-    content: str = Field(description=ct.CONTENT_HELP)
-
-
-def _args_schema(languages: Sequence[str]) -> Type[BaseModel]:
-    # The language enum names exactly the languages this tool offers.
-    return create_model(
-        "PlimsollCodeInput",
-        code=(str, Field(description=ct.CODE_HELP)),
-        language=(Literal[tuple(languages)], Field(default=languages[0], description=f'{ct.LANGUAGE_HELP} Default "{languages[0]}".')),  # type: ignore[valid-type]
-        input_files=(Optional[List[InputFile]], Field(default=None, description=ct.FILES_HELP)),
-    )
 
 
 class PlimsollCodeTool(BaseTool):
@@ -81,7 +65,7 @@ class PlimsollCodeTool(BaseTool):
 
     name: str = ct.TOOL_NAME
     description: str = ct.description(ct.LANGUAGES)
-    args_schema: Type[BaseModel] = _args_schema(ct.LANGUAGES)  # type: ignore[assignment]
+    args_schema: Type[BaseModel] = args_model(ct.LANGUAGES)  # type: ignore[assignment]
 
     _executor: CodeExecutor = PrivateAttr()
     _languages: tuple = PrivateAttr()
@@ -103,7 +87,7 @@ class PlimsollCodeTool(BaseTool):
         if executor.grant is not None and "description" in kwargs:
             raise ValueError("plimsoll: a granted tool's description is plimsoll's, with the API's own; it tells the model what the code can call")
         kwargs.setdefault("description", ct.description(langs, executor.grant))
-        kwargs.setdefault("args_schema", _args_schema(langs))
+        kwargs.setdefault("args_schema", args_model(langs))
         super().__init__(**kwargs)
         self._executor = executor
         self._languages = langs

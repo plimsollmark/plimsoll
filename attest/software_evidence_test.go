@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,9 +75,9 @@ func TestVerifyBundleRefusesRuleIdentityMismatch(t *testing.T) {
 	}
 }
 
-// signV1 signs a version-1 record the way a v0.11.1 harness would, with the same
-// key: Sign refuses version 1 now, so the envelope is built directly.
-func signV1(t *testing.T, key ed25519.PrivateKey, rec sandbox.RunRecord) Envelope {
+// signDirect signs a record of any version with the same key, the envelope built
+// directly: Sign refuses every version but the current one.
+func signDirect(t *testing.T, key ed25519.PrivateKey, rec sandbox.RunRecord) Envelope {
 	t.Helper()
 	st := Statement{Type: StatementType,
 		Subject:       []Subject{{Name: SubjectName, Digest: map[string]string{"sha256": rec.SHA256}}},
@@ -92,37 +93,24 @@ func signV1(t *testing.T, key ed25519.PrivateKey, rec sandbox.RunRecord) Envelop
 			Sig: base64.StdEncoding.EncodeToString(sig)}}}
 }
 
-// A version-1 record states no software, and no bundle that verifies now (bundles
-// carry links since F7) can hold one, so none is accepted.
-// A record signed under an older release still verifies (since 2026-10-23): a
-// version 1 record, as v0.10.0 to v0.11.1 wrote them, is read by its own version's rules,
-// so it may not state the software fields version 1 never covered. A version no release
-// wrote is record.ErrVersion, "upgrade the verifier", never ErrStatement, "forged".
-func TestVerifyReadsVersionOneRecordsByTheirOwnRules(t *testing.T) {
+// A record of a retired version is refused as retired, whatever it states, even a field
+// its version never covered: the version is read first, from the signed payload. A version
+// no release wrote is record.ErrVersion, "upgrade the verifier"; neither is ErrStatement,
+// "forged".
+func TestVerifyRefusesRetiredAndUnknownVersionsByVersion(t *testing.T) {
 	key := newKey(t)
 	verifier := NewVerifier(key.Public().(ed25519.PublicKey))
-	req := &plimsollv1.RunRequest{Protocol: 1,
-		Payload: &plimsollv1.RunRequest_Javascript{Javascript: &plimsollv1.JavaScriptRun{Code: "one()"}}}
-	resp := &plimsollv1.RunResponse{Sandbox: "docker", Isolation: "kernel",
-		Result: &plimsollv1.RunResponse_Javascript{Javascript: &plimsollv1.JavaScriptResult{Stdout: []byte("1")}}}
-	rec := sandbox.RunRecord{Version: 1,
-		RequestSHA256: record.RunRequestDigest(req), ResultSHA256: record.ResultDigest(resp),
-		Provider: "docker", Isolation: "kernel",
+	rec := sandbox.RunRecord{Version: 1, RequestSHA256: strings.Repeat("a", 64), ResultSHA256: strings.Repeat("b", 64),
+		Provider: "docker", Isolation: "kernel", SoftwareIdentity: "oci-manifest:linux/amd64@sha256:aa",
 		Started: time.UnixMilli(1790000000000), Ended: time.UnixMilli(1790000000100)}
 	rec.SHA256 = record.Digest(rec)
-	if got, err := verifier.Verify(signV1(t, key, rec)); err != nil || got.SHA256 != rec.SHA256 {
-		t.Fatalf("a version 1 record: %v", err)
-	}
-	stating := rec
-	stating.SoftwareIdentity = "oci-manifest:linux/amd64@sha256:aa"
-	stating.SHA256 = record.Digest(stating)
-	if _, err := verifier.Verify(signV1(t, key, stating)); !errors.Is(err, ErrStatement) {
-		t.Fatalf("a version 1 record stating software: %v; want refused", err)
+	if _, err := verifier.Verify(signDirect(t, key, rec)); !errors.Is(err, record.ErrRetired) || errors.Is(err, ErrStatement) || errors.Is(err, record.ErrVersion) {
+		t.Fatalf("a version 1 record: %v; want record.ErrRetired alone", err)
 	}
 	future := rec
 	future.Version = record.Version + 1
 	future.SHA256 = record.Digest(future)
-	if _, err := verifier.Verify(signV1(t, key, future)); !errors.Is(err, record.ErrVersion) || errors.Is(err, ErrStatement) {
+	if _, err := verifier.Verify(signDirect(t, key, future)); !errors.Is(err, record.ErrVersion) || errors.Is(err, ErrStatement) {
 		t.Fatalf("a future version: %v; want record.ErrVersion alone", err)
 	}
 }

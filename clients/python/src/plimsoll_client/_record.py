@@ -16,11 +16,11 @@ from typing import Iterable, Optional, Tuple
 # The record's version, layouts and bounds, generated from the Go record and sandbox
 # packages by internal/wiretables. VERSION is the encoding version this client computes and
 # checks: every field, every time, for an answered call and an unanswered session call alike.
-from ._tables import DAEMON_VERSION_PATTERN, INSTANCE_PATTERN, LAST_WALL_CLOCK_END_VERSION, MAX_DAEMON_VERSION_BYTES, MAX_QUALIFICATION_BYTES, QUALIFICATION_FORBIDDEN, RECORD_FIELDS, REQUEST_DOMAINS, RESULT_DOMAINS, RETIRED_END_BEFORE_START_TEXT, TIERS, UNANSWERED_CODES
+from ._tables import DAEMON_VERSION_PATTERN, INSTANCE_PATTERN, LAST_RETIRED_RECORD_VERSION, MAX_DAEMON_VERSION_BYTES, MAX_QUALIFICATION_BYTES, QUALIFICATION_FORBIDDEN, RECORD_FIELDS, REQUEST_DOMAINS, RESULT_DOMAINS, RETIRED_RECORD_VERSION_TEXT, TIERS, UNANSWERED_CODES
 from ._tables import FILES_ENTRY_TYPES, FILES_ERRORS, FILES_SCOPES, FILES_WRITE_MODES
 from ._tables import RECORD_VERSION as VERSION
 from ._wire import INT32, INT64, OUTCOMES, UINT32, UINT64, Msg
-from .errors import IsolationEvidenceMismatchError, MalformedResponseError, NoRecordError, RecordMismatchError, RecordVersionError, ResultKindMismatchError
+from .errors import IsolationEvidenceMismatchError, MalformedResponseError, NoRecordError, RecordMismatchError, RecordRetiredError, RecordVersionError, ResultKindMismatchError
 from .types import RunRecord, SoftwareRule, meets
 
 
@@ -135,19 +135,16 @@ def request_digest(req: dict) -> str:
     m = Msg(req, "request")
     protocol = m.get_int("protocol", UINT32)
     domain = request_domain(protocol)
-    # A protocol 1 request (the records of version 1) has the first encoding: no software rule.
-    first = domain == "plimsoll.run-request.v1"
     e = _Encoder(domain)
     e.int("protocol", protocol)
     e.str("minimum_isolation", m.get_str("minimumIsolation"))
     e.int("timeout_ms", m.get_int("timeoutMs", INT32))
-    if not first:
-        rule = m.get_msg("softwareRule")
-        ids = rule.get_strs("identities") if rule else []
-        e.str("software_mode", rule.get_str("mode") if rule else "")
-        e.int("software_identities", len(ids))
-        for i in ids:
-            e.str("software_identity", i)
+    rule = m.get_msg("softwareRule")
+    ids = rule.get_strs("identities") if rule else []
+    e.str("software_mode", rule.get_str("mode") if rule else "")
+    e.int("software_identities", len(ids))
+    for i in ids:
+        e.str("software_identity", i)
     js, project, module, cell = m.get_msg("javascript"), m.get_msg("project"), m.get_msg("module"), m.get_msg("cell")
     files = m.get_msg("files")
     if js is not None:
@@ -396,33 +393,26 @@ _RECORD_BOOLS = frozenset({"warm"})
 # What a record field holds when it states nothing, so a record of a version that does
 # not cover a field can be told to state none (record.statesOnly).
 _RECORD_UNSET = {"warm": False, "started_unix_ms": 0, "ended_unix_ms": 0, "sequence": 0}
-# The published record versions that record only unanswered session calls (v0.15.0 to
-# v0.22.0's version 3, record.published), which record/record.go states as a flag beside
-# each version's fields.
-_UNANSWERED_ONLY_VERSIONS = frozenset({3})
 
 
 def _states_only(r: RunRecord) -> None:
-    """The fields a record's version does not cover are unset, it states a result digest
-    or, for an unanswered call, an error code, exactly one, and the code is one of the
-    closed set, its tier is one of TIERS (never "unknown" or empty, whatever floor the
-    request named), it does not end before it starts, answered or not, its qualification
-    and daemon version are in their bounds, and its instance is a typed reference
-    (record.statesOnly); the digest is checked after. The record of a call lost across a
-    takeover is checked by this alone, and an adapter tells a model whether that call
-    finished from which of the two it states."""
+    """The record is not of a retired version, the fields its version does not cover are
+    unset, it states a result digest or, for an unanswered call, an error code, exactly one,
+    and the code is one of the closed set, its tier is one of TIERS (never "unknown" or
+    empty, whatever floor the request named), it does not end before it starts, answered or
+    not, its qualification and daemon version are in their bounds, and its instance is a
+    typed reference (record.statesOnly); the digest is checked after. The record of a call
+    lost across a takeover is checked by this alone, and an adapter tells a model whether
+    that call finished from which of the two it states."""
+    # A record of versions 1 to 3 is refused as retired by the decision of 2026-12-10, neither
+    # as forged nor as an unknown version (record.LastRetiredVersion).
+    if 1 <= r.version <= LAST_RETIRED_RECORD_VERSION:
+        raise RecordRetiredError(f"plimsoll: a version {r.version} record: {RETIRED_RECORD_VERSION_TEXT}")
     for name, text in shown_fields(r):
         if not isinstance(text, str) or not valid_text(text):
             raise RecordMismatchError(f"plimsoll: the record's {name} is not UTF-8 or holds a control or bidirectional format character")
     covered = RECORD_FIELDS.get(r.version, ())
     unanswered = r.unanswered != ""
-    # Which calls the version records (record.published's answered and unanswered flags):
-    # a version whose fields lack "unanswered" records answered calls only (1 and 2), and
-    # version 3 records unanswered session calls only (finding release-85).
-    if unanswered and "unanswered" not in RECORD_FIELDS.get(r.version, RECORD_FIELDS[VERSION]):
-        raise RecordMismatchError(f"plimsoll: a version {r.version} record cannot record an unanswered call")
-    if not unanswered and r.version in _UNANSWERED_ONLY_VERSIONS:
-        raise RecordMismatchError(f"plimsoll: a version {r.version} record records only an unanswered call")
     for name in RECORD_FIELDS[VERSION]:
         if name not in covered and getattr(r, name) != _RECORD_UNSET.get(name, ""):
             raise RecordMismatchError(f"plimsoll: a version {r.version} record does not cover {name}, so it cannot state one")
@@ -432,10 +422,6 @@ def _states_only(r: RunRecord) -> None:
         raise RecordMismatchError(f"plimsoll: an unanswered call's record names {r.unanswered!r}, not a Connect code")
     if r.isolation not in TIERS:
         raise RecordMismatchError(f"plimsoll: the record's isolation {r.isolation!r} is not a tier ({', '.join(TIERS)})")
-    # A version 1 or 2 record that ends before it starts is refused as a retired reading, not
-    # as a forgery (record.LastWallClockEndVersion, retired 2026-11-21).
-    if r.ended_unix_ms < r.started_unix_ms and r.version <= LAST_WALL_CLOCK_END_VERSION:
-        raise RecordMismatchError("plimsoll: " + RETIRED_END_BEFORE_START_TEXT)
     if r.ended_unix_ms < r.started_unix_ms:
         raise RecordMismatchError("plimsoll: the record ends before it starts")
     if not valid_instance(r.instance):

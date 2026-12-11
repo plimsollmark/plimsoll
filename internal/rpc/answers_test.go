@@ -51,6 +51,11 @@ type answerCase struct {
 		// ("unknown" when none is stated or the client cannot name it); empty on every
 		// other answer.
 		CapacityLimit string `json:"capacityLimit"`
+		// RetryAfterMs is the wait, in milliseconds, a client reads off the answer: the
+		// google.rpc.RetryInfo detail of a bound answer marked not dispatched, reason
+		// capacity; 0 on every other answer, a wait beside no such mark included (queue
+		// item 26). A client sends the request again on its own only when it is above 0.
+		RetryAfterMs int64 `json:"retryAfterMs"`
 	} `json:"expect"`
 }
 
@@ -78,6 +83,20 @@ func withDetail(t *testing.T, code connect.Code, message, typeName string, raw [
 	m["details"] = []any{map[string]any{"type": typeName, "value": base64.RawStdEncoding.EncodeToString(raw)}}
 	b, _ := json.Marshal(m)
 	return status, string(b)
+}
+
+// withExtraDetail is body with one more detail of typeName whose value is raw bytes,
+// after the details it has.
+func withExtraDetail(t *testing.T, body, typeName string, raw []byte) string {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatal(err)
+	}
+	details, _ := m["details"].([]any)
+	m["details"] = append(details, map[string]any{"type": typeName, "value": base64.RawStdEncoding.EncodeToString(raw)})
+	b, _ := json.Marshal(m)
+	return string(b)
 }
 
 func detailBytes(t *testing.T, m proto.Message) []byte {
@@ -114,7 +133,46 @@ func buildAnswerCases(t *testing.T) []answerCase {
 	for _, l := range answerLimits(t) {
 		s, b = written(t, l.err)
 		limited("at capacity: "+l.name, s, b, l.limit)
+		if wait, ok := retryAfterOf(t, l.err); ok {
+			cases[len(cases)-1].Expect.RetryAfterMs = wait.Milliseconds()
+		}
 	}
+	// A rate refusal's wait (a minute, at one run a minute) is believed only on a bound
+	// answer marked capacity: not past a missing or wrong echo, not beside a mark for the
+	// request, not with no mark at all, and not when it does not decode.
+	rated := answerLimits(t)[0]
+	if rated.limit != "rate" {
+		t.Fatalf("the first limit is %s; the cases below want the rate's", rated.limit)
+	}
+	s, b = written(t, rated.err)
+	add("a rate refusal's wait, but the echo is missing", s, js, b, "missing", "", "resource_exhausted", "", "", true)
+	retryInfo60 := retryInfo(time.Minute).GetValue()
+	s, b = withDetail(t, connect.CodeResourceExhausted, "rate limit", "google.rpc.RetryInfo", retryInfo60)
+	add("a wait with no mark, which may have run", s, js, b, "match", "", "resource_exhausted", "", "", false)
+	s, b = written(t, refuse(connect.CodeResourceExhausted, sandbox.RefusalRequest, errors.New("too large")))
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", retryInfo60)
+	add("a wait beside a mark for the request", s, js, b, "match", "", "resource_exhausted", "request", "", false)
+	s, b = written(t, refuseCapacity(sandbox.CapacityRate, errors.New("rate limit")))
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", []byte{0x0a, 0x05, 0x08})
+	limited("a rate refusal whose wait does not decode", s, b, "rate")
+	s, b = written(t, refuseCapacity(sandbox.CapacityRate, errors.New("rate limit")))
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", retryInfo(-time.Second).GetValue())
+	limited("a rate refusal whose wait is negative", s, b, "rate")
+	s, b = written(t, refuseCapacity(sandbox.CapacityRate, errors.New("rate limit")))
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", append([]byte{0x10, 0x07}, retryInfo(1500*time.Millisecond).GetValue()...))
+	limited("a rate refusal whose wait has a field a newer daemon added", s, b, "rate")
+	cases[len(cases)-1].Expect.RetryAfterMs = 1500
+	// Of two waits, the first that decodes counts, as for every other detail: one that does
+	// not decode is passed over, and a negative one that decodes stands, stating no wait.
+	s, b = written(t, refuseCapacity(sandbox.CapacityRate, errors.New("rate limit")))
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", []byte{0x0a, 0x05, 0x08})
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", retryInfo(1500*time.Millisecond).GetValue())
+	limited("two waits, the first of which does not decode", s, b, "rate")
+	cases[len(cases)-1].Expect.RetryAfterMs = 1500
+	s, b = written(t, refuseCapacity(sandbox.CapacityRate, errors.New("rate limit")))
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", retryInfo(-time.Second).GetValue())
+	b = withExtraDetail(t, b, "google.rpc.RetryInfo", retryInfo(1500*time.Millisecond).GetValue())
+	limited("two waits, the first of which is negative", s, b, "rate")
 	// The call's own time, run out while it waited for its session's turn: answered as
 	// its timeout, deadline_exceeded, limit deadline (finding release-122), so a client
 	// reads the limit off a refusal that is not resource_exhausted too.
@@ -308,8 +366,10 @@ func answerLimits(t *testing.T) []answerLimit {
 		}
 		out = append(out, answerLimit{name, want.String(), ce})
 	}
-	// The rate: one run a minute, a second run and a second session call both refused.
-	l := NewCodeLimiter(4, 4, 1, 1)
+	// The rates: one run and one session call a minute, a second of each refused, the
+	// session call by its own bucket with the same limit on the wire.
+	// On a clock of the test's, so the wait each states (a minute) is the same on every run.
+	l, _ := limiterAt(Rate{PerMin: 1, Burst: 1}, Rate{PerMin: 1, Burst: 1})
 	rel, err := l.Acquire(context.Background(), "a")
 	if err != nil {
 		t.Fatal(err)
@@ -317,13 +377,16 @@ func answerLimits(t *testing.T) []answerLimit {
 	rel()
 	_, err = l.Acquire(context.Background(), "a")
 	got("the caller's runs per minute", sandbox.CapacityRate, err)
-	if err := l.Charge("a"); err == nil {
+	if err := l.Charge("a", SessionCalls); err != nil {
+		t.Fatalf("the first session call a minute was refused: %v", err)
+	}
+	if err := l.Charge("a", SessionCalls); err == nil {
 		t.Fatal("a session call past the rate was charged")
 	} else if wireLimit(err) != plimsollv1.CapacityLimit_CAPACITY_LIMIT_RATE {
 		t.Fatalf("a session call past the rate states %v", wireLimit(err))
 	}
 	// The daemon's runs in flight, and the caller's.
-	l = NewCodeLimiter(1, 1, 0, 0)
+	l = NewCodeLimiter(1, 1, Rate{}, Rate{})
 	rel, err = l.Hold("a")
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +394,7 @@ func answerLimits(t *testing.T) []answerLimit {
 	_, err = l.Hold("b")
 	got("the daemon's runs in flight", sandbox.CapacityRuns, err)
 	rel()
-	l = NewCodeLimiter(2, 1, 0, 0)
+	l = NewCodeLimiter(2, 1, Rate{}, Rate{})
 	if _, err := l.Hold("a"); err != nil {
 		t.Fatal(err)
 	}

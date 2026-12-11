@@ -31,6 +31,7 @@ var notSettings = map[string]string{
 	"SANDBOX_ENDPOINT_PROTOCOL_CONNECT":     "a Docker Cloud API value, not a variable",
 	"SANDBOX_ENDPOINT_PROTOCOL_UNIX_SOCKET": "a Docker Cloud API value, not a variable",
 	"SANDBOX_TEST_REQUIRE_DOCKER":           "a test suite's switch (sandbox/internal/dockertest), read by tests only",
+	"SANDBOX_TEST_PROJECT_IMAGE":            "a test suite's image for a branch's own build (sandbox/internal/dockertest), read by tests only",
 }
 
 // daemonRoots are the directories whose code plimsolld is built from. The other programs
@@ -183,6 +184,7 @@ var defaultNotInTheTable = map[string]string{
 	"SANDBOX_WSLC_NPROC":                        "the wslc provider's default",
 	"SANDBOX_PER_KEY_CONCURRENT":                "computed from SANDBOX_MAX_CONCURRENT (PerKeyConcurrentDefault)",
 	"SANDBOX_RATE_BURST":                        "computed from SANDBOX_RATE_PER_MIN",
+	"SANDBOX_SESSION_CALL_BURST":                "computed from SANDBOX_SESSION_CALLS_PER_MIN (cmd/plimsolld sessionCallBurstDefault)",
 }
 
 // statedDefault checks one setting's -h entry against the table's default for it: an

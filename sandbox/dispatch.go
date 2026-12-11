@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Refusal says why a run was refused before any code executed, in the terms a
@@ -178,7 +179,33 @@ type NotDispatchedError struct {
 	Reason Refusal
 	// Limit is the limit a RefusalCapacity refusal met; CapacityUnstated otherwise.
 	Limit CapacityLimit
-	Err   error
+	// RetryAfter is how long the refuser said to wait before sending the request again
+	// (a daemon's rate states the time until the caller's next token); zero when it said
+	// nothing. Set only on a RefusalCapacity refusal (WithRetryAfter).
+	RetryAfter time.Duration
+	Err        error
+}
+
+// WithRetryAfter states, on err's capacity refusal, the wait its refuser gave before the
+// request may be sent again. err is returned unchanged when it is not a marked capacity
+// refusal or wait is not positive: a wait on anything else would invite a retry of a call
+// that may have run.
+func WithRetryAfter(err error, wait time.Duration) error {
+	var nd *NotDispatchedError
+	if wait > 0 && errors.As(err, &nd) && nd.Reason == RefusalCapacity {
+		nd.RetryAfter = wait
+	}
+	return err
+}
+
+// RetryAfterOf is the wait a marked capacity refusal states (WithRetryAfter); false for
+// any other error, and for a capacity refusal that states none.
+func RetryAfterOf(err error) (time.Duration, bool) {
+	var nd *NotDispatchedError
+	if errors.As(err, &nd) && nd.Reason == RefusalCapacity && nd.RetryAfter > 0 {
+		return nd.RetryAfter, true
+	}
+	return 0, false
 }
 
 func (e *NotDispatchedError) Error() string { return e.Err.Error() }

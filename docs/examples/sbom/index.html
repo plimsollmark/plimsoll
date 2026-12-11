@@ -6425,15 +6425,15 @@ make sbom-suite</pre><p>Successful checks print PASS. Changed evidence or a mapp
     // The record version a live answer carries (record.Version).
     RECORD_VERSION: 6,
     // Each published record version's digest fields, in order (record.PublishedLayouts).
-    RECORD_FIELDS: Object.freeze({1: Object.freeze(["request_sha256", "result_sha256", "provider", "isolation", "environment", "policy", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"]), 2: Object.freeze(["request_sha256", "result_sha256", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"]), 3: Object.freeze(["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"]), 4: Object.freeze(["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "instance", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"]), 5: Object.freeze(["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"]), 6: Object.freeze(["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"])}),
+    RECORD_FIELDS: Object.freeze({4: Object.freeze(["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "instance", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"]), 5: Object.freeze(["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"]), 6: Object.freeze(["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"])}),
     // Each published record version's result domain, the one its result digests are computed under (record.ResultDomains).
-    RESULT_DOMAINS: Object.freeze({1: "plimsoll.run-result.v1", 2: "plimsoll.run-result.v1", 3: "plimsoll.run-result.v1", 4: "plimsoll.run-result.v1", 5: "plimsoll.run-result.v1", 6: "plimsoll.run-result.v2"}),
+    RESULT_DOMAINS: Object.freeze({4: "plimsoll.run-result.v1", 5: "plimsoll.run-result.v1", 6: "plimsoll.run-result.v2"}),
     // Each request domain by the first protocol hashed under it; a request takes the domain of the highest first protocol at or below its own (record.RequestDomains).
-    REQUEST_DOMAINS: Object.freeze({1: "plimsoll.run-request.v1", 2: "plimsoll.run-request.v2", 9: "plimsoll.run-request.v3"}),
-    // The last record version whose daemons stamped both times from the wall clock; reading such a record that ends before it starts is retired (record.LastWallClockEndVersion).
-    LAST_WALL_CLOCK_END_VERSION: 2,
-    // The refusal of a version 1 or 2 record that ends before it starts: a retired reading, not a forgery (record.RetiredEndBeforeStartText).
-    RETIRED_END_BEFORE_START_TEXT: "the record ends before it starts, and that reading is retired by the decision of 2026-11-21: records of versions 1 and 2 that end before they start are no longer read; daemons v0.10.0 to v0.12.0 could write one during a clock step",
+    REQUEST_DOMAINS: Object.freeze({2: "plimsoll.run-request.v2", 9: "plimsoll.run-request.v3"}),
+    // The last record version retired by the decision of 2026-12-10: a record of version 1 to this one is refused as retired, neither as forged nor as an unknown version (record.LastRetiredVersion).
+    LAST_RETIRED_RECORD_VERSION: 3,
+    // The refusal of a record of a retired version (record.RetiredVersionText).
+    RETIRED_RECORD_VERSION_TEXT: "records of versions 1 to 3, which plimsoll v0.10.0 to v0.22.0 wrote, are retired by the decision of 2026-12-10 and no longer read; plimsoll-attest v0.32.0 still checks them",
     // The codes an unanswered call's record may name (record.UnansweredCodes).
     UNANSWERED_CODES: Object.freeze(["aborted", "already_exists", "canceled", "data_loss", "deadline_exceeded", "failed_precondition", "internal", "invalid_argument", "not_found", "out_of_range", "permission_denied", "resource_exhausted", "unauthenticated", "unavailable", "unimplemented", "unknown"]),
     // The most bytes an isolation qualification may take (record.MaxQualificationBytes).
@@ -6460,6 +6460,8 @@ make sbom-suite</pre><p>Successful checks print PASS. Changed evidence or a mapp
     MAX_PROJECT_PATH_BYTES: 1024,
     // The most bytes one step's command may take (sandbox.MaxProjectStepBytes).
     MAX_PROJECT_STEP_BYTES: 16384,
+    // The most pieces one file join takes, each at most 4 MiB (sandbox.MaxFileJoinPieces).
+    MAX_FILE_JOIN_PIECES: 512,
     // The most parameter rows a module run may carry (sandbox.MaxModuleRows).
     MAX_MODULE_ROWS: 100000,
     // The most values one module row may carry (sandbox.MaxModuleRowWidth).
@@ -6531,9 +6533,8 @@ make sbom-suite</pre><p>Successful checks print PASS. Changed evidence or a mapp
     sum() { return hash(concat(this.parts)); }
   }
   // The request domain a request's protocol picks: that of the highest first protocol at or
-  // below it (tables.REQUEST_DOMAINS, record.RequestDomains). Protocol 1 requests used the
-  // first, which had no software rule; protocol 9 and later the third, which adds the files
-  // kind (record.requestDigest).
+  // below it (tables.REQUEST_DOMAINS, record.RequestDomains): protocol 9 and later the one
+  // that adds the files kind (record.requestDigest).
   function requestDomain(protocol) {
     const firsts = Object.keys(tables.REQUEST_DOMAINS).map(Number).sort((a, b) => a - b);
     const first = firsts.filter(n => n <= Number(protocol)).pop() ?? firsts[0];
@@ -6541,14 +6542,11 @@ make sbom-suite</pre><p>Successful checks print PASS. Changed evidence or a mapp
   }
   function requestDigest(q) {
     const domain = requestDomain(q.protocol);
-    const first = domain === 'plimsoll.run-request.v1';
     const e = new Encoder(domain);
     e.field('protocol', q.protocol).field('minimum_isolation', q.minimum_isolation).field('timeout_ms', q.timeout_ms);
-    if (!first) {
-      const rule = q.software_rule || {mode: '', identities: []};
-      e.field('software_mode', rule.mode).field('software_identities', rule.identities.length);
-      for (const id of rule.identities) e.field('software_identity', id);
-    }
+    const rule = q.software_rule || {mode: '', identities: []};
+    e.field('software_mode', rule.mode).field('software_identities', rule.identities.length);
+    for (const id of rule.identities) e.field('software_identity', id);
     const p = q.project;
     if (!p) throw new Error('Only project receipts are supported');
     e.field('kind', 'project').field('grant_profile', p.grant_profile).field('files', p.files.length);
@@ -6624,8 +6622,7 @@ make sbom-suite</pre><p>Successful checks print PASS. Changed evidence or a mapp
   // sentence, warm or a daemon version would carry evidence nothing signed. The live
   // version's layout names every field a record can state.
   const statesOnlyCovered = r => tables.RECORD_FIELDS[tables.RECORD_VERSION].every(f => layoutOf(r).includes(f) || !r[f]);
-  // No record ends before it starts, whatever its version (record.statesOnly; the reading of version 1 and 2 records
-  // that do was retired on 2026-11-21, and this checker reads no version below 4 anyway).
+  // No record ends before it starts, whatever its version (record.statesOnly).
   const timesOK = r => BigInt(r.ended_unix_ms ?? 0) >= BigInt(r.started_unix_ms ?? 0);
   const timestamp = ms => new Date(Number(ms)).toISOString();
   function attachments(bom) {

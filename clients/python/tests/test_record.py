@@ -19,6 +19,7 @@ import unittest
 from plimsoll_client import (
     NoRecordError,
     RecordMismatchError,
+    RecordRetiredError,
     RecordVersionError,
     ResultKindMismatchError,
     RunRecord,
@@ -41,7 +42,7 @@ from plimsoll_client._record import (
     result_digest,
     session_fingerprint,
 )
-from plimsoll_client._tables import RECORD_FIELDS, RETIRED_END_BEFORE_START_TEXT
+from plimsoll_client._tables import RECORD_FIELDS, RETIRED_RECORD_VERSION_TEXT
 from plimsoll_client._wire import Msg
 from plimsoll_client.types import meets
 
@@ -220,10 +221,22 @@ class GoldenVectors(unittest.TestCase):
                 got = states_only_says(RunRecord(**{**r.__dict__, "sha256": v["sha256"]}))
                 verdict("golden/refused/" + v["name"], "states-only", got)
                 self.assertEqual(got, "may_have_run/mismatch")
-                # A retired reading's refusal says so, and only it does (finding t6-core-1).
-                with self.assertRaises(RecordMismatchError) as refusal:
-                    _states_only(RunRecord(**{**r.__dict__, "sha256": v["sha256"]}))
-                self.assertEqual(str(refusal.exception) == "plimsoll: " + RETIRED_END_BEFORE_START_TEXT, v["why"] == "retired by the decision of 2026-11-21", str(refusal.exception))
+
+    def test_retired_records(self) -> None:
+        # Records of versions 1 to 3 (v0.10.0 to v0.22.0) were retired by the decision of
+        # 2026-12-10: golden.json's retired records, each as its release signed it, are refused
+        # as retired, neither as forged nor as an unknown version.
+        self.assertEqual(sorted(v["record"]["version"] for v in GOLDEN["retired"]), [1, 2, 3])
+        for v in GOLDEN["retired"]:
+            with self.subTest(v["name"]):
+                r = RunRecord(**{**record_from_wire(Msg(v["record"], "record")).__dict__, "sha256": v["sha256"]})
+                got = states_only_says(r)
+                verdict("golden/retired/" + v["name"], "states-only", got)
+                self.assertEqual(got, "may_have_run/retired")
+                with self.assertRaises(RecordRetiredError) as refusal:
+                    _states_only(r)
+                self.assertIn(RETIRED_RECORD_VERSION_TEXT, str(refusal.exception))
+                self.assertNotIsInstance(refusal.exception, (RecordMismatchError, RecordVersionError))
 
     def test_qualification_and_tier_vectors(self) -> None:
         # Written by record_v5.py from the docs; the Go record package, the TypeScript
@@ -243,7 +256,7 @@ class GoldenVectors(unittest.TestCase):
 
     def test_every_record_version_has_a_vector(self) -> None:
         # Every version this client digests is held by a vector a release made: golden.json
-        # (its version 1 record is one v0.11.1 signed) or a release's frozen file.
+        # (the live version) or a release's frozen file.
         files = (pathlib.Path(__file__).resolve().parents[3] / "record" / "testdata" / "published").glob("*-golden.json")
         held = {v["record"]["version"] for v in GOLDEN["records"]}
         for path in files:
@@ -539,29 +552,6 @@ class KindAndTimes(unittest.TestCase):
         s["record"]["endedUnixMs"] = str(int(s["record"]["startedUnixMs"]) - 1)
         with self.assertRaises(RecordMismatchError):
             check_single(request_digest(req), "javascript", None, Msg(s, "r"))
-
-
-def _sealed(**fields: object) -> RunRecord:
-    """A record of the given fields over the golden one, its own digest recomputed."""
-    r = RunRecord(**{**golden_record().__dict__, **fields})
-    return RunRecord(**{**r.__dict__, "sha256": record_digest(r)})
-
-
-class PerVersionKinds(unittest.TestCase):
-    # Finding release-85: which calls a record version records, as Go's record.statesOnly
-    # holds it (record.published's answered and unanswered flags): versions 1 and 2 record
-    # answered calls only, version 3 unanswered session calls only.
-    def test_a_version_records_only_its_kinds_of_call(self) -> None:
-        v3_fields = {"instance": "", "isolation_qualification": "", "warm": False, "daemon_version": ""}
-        answered_v3 = _sealed(version=3, unanswered="", **v3_fields)
-        with self.assertRaisesRegex(RecordMismatchError, "a version 3 record records only an unanswered call"):
-            _states_only(answered_v3)
-        _states_only(_sealed(version=3, unanswered="unavailable", result_sha256="", **v3_fields))
-        unanswered_v2 = _sealed(version=2, unanswered="unavailable", result_sha256="", **v3_fields)
-        with self.assertRaisesRegex(RecordMismatchError, "a version 2 record cannot record an unanswered call"):
-            _states_only(unanswered_v2)
-        _states_only(_sealed(version=2, **v3_fields))
-        self.assertEqual(states_only_says(_sealed(unanswered="unavailable", result_sha256="")), "accept", "version 5 records both")
 
 
 class WholeDecimals(unittest.TestCase):

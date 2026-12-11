@@ -123,3 +123,22 @@ func TestEscapeLabelValue(t *testing.T) {
 		t.Errorf("hostCallLabels route quote = %q, want %q", got, want)
 	}
 }
+
+func TestWriteRepeatHintMetricsRender(t *testing.T) {
+	var buf bytes.Buffer
+	writeRepeatHintMetrics(&buf, nil, nil)
+	if buf.Len() != 0 {
+		t.Fatalf("no hint given still rendered %q", buf.String())
+	}
+	writeRepeatHintMetrics(&buf, []string{"cell", "project"}, []int64{4, 1})
+	out := buf.String()
+	for _, want := range []string{"# TYPE plimsoll_session_repeat_hints_total counter",
+		`plimsoll_session_repeat_hints_total{kind="cell"} 4`, `plimsoll_session_repeat_hints_total{kind="project"} 1`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "sha256") || strings.Contains(out, "session=") {
+		t.Errorf("the series carries more than the call's kind:\n%s", out)
+	}
+}

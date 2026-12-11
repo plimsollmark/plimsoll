@@ -96,6 +96,12 @@ Part of the [plimsoll README](../README.md).
   so the single rule a granted run would get, the guard's `host:443`, would not keep the
   run's code at the guard. Use docker, E2B or OpenShell for granted runs
   ([INTERNAL · Docker Cloud guide →](dockercloud.md#host-api-grants)).
+- **One run lasts at most five minutes, or up to 59m50s on e2b and dockercloud.** The daemon
+  holds every run to five minutes, and each provider to its own ceiling under that (120 s
+  for a project on docker). On e2b and dockercloud `SANDBOX_MAX_RUN_TIMEOUT` sets the
+  ceiling (default 120 s; at most 270 s on Docker Cloud's REST API), and the daemon's limit
+  rises to meet it. A client must wait at least as long as the run
+  ([INTERNAL · Docker Cloud guide →](dockercloud.md#what-each-run-does)).
 - **An upload has 30 seconds to arrive.** The daemon's read timeout covers the request
   body, up to its 8 MiB limit, so a client slower than about 280 KB/s on a full-size
   project is cut off (8 MiB in 30 seconds); a faster link or a smaller project is the
@@ -174,6 +180,18 @@ Part of the [plimsoll README](../README.md).
   <dfn>*hypervisor*</dfn> (the program that runs virtual machines) or checks a kernel wall
   cryptographically. If your <dfn>*threat model*</dfn> (the attacks
   you must hold out against) needs attestation, no tier here supplies it.
+- **No tier is proof against a capable attacker, and capable AI models now count as one.**
+  On 2026-11-04 OpenAI reported that, while testing its own infrastructure, it disclosed and
+  patched vulnerabilities in <dfn>*Kata Containers*</dfn> (containers run inside lightweight virtual
+  machines), Moby (the open-source engine behind Docker) and gVisor, and that one of its
+  research agents found and exploited a flaw in QEMU's software emulator (a flaw already
+  fixed upstream but not in the build it tested; plimsoll does not run QEMU itself). Its
+  conclusion: "Frontier cyber-capable models can find vulnerabilities in testing
+  infrastructure" ([EXTERNAL · article ↗](https://openai.com/index/a-thousand-fewer-paths-to-root/)).
+  Those projects are walls some of plimsoll's tiers rest on: Moby under `docker`'s
+  `container` tier, gVisor under its `kernel` tier, Kata under `agentsandbox`'s `vm` tier. A
+  tier says which wall a run had, not that the wall holds: keep the runtime patched, and
+  for code written to attack the kernel, do not rest on one wall.
 - **The no-execute mark is a second layer, not a wall.** In a `docker` run or session, the
   writable folders `/tmp`, `/dev/shm` and `/work` are mounted <dfn>*noexec*</dfn> (a file
   stored there cannot be started as a program), a second layer behind the sandbox itself.

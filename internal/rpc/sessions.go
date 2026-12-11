@@ -52,6 +52,11 @@ type SessionConfig struct {
 	// its bytes back. Without it the daemon could hold MaxSessions times
 	// KeptAnswerBytes of guest output, which no memory budget counts.
 	KeptAnswersTotalBytes int64
+	// RepeatHint lets a caller ask for the repeat hint at open (SANDBOX_SESSION_REPEAT_HINT);
+	// off by default, and a caller's ask is then ignored. RepeatHintN is the streak at which
+	// the hint is given (SANDBOX_SESSION_REPEAT_HINT_N; a convention, not a measured best).
+	RepeatHint  bool
+	RepeatHintN int
 	// Pool is how many sandboxes the provider keeps ready for sessions
 	// (SANDBOX_SESSION_POOL), 0 = none: Describe states it, and a warm-only open is
 	// refused at once without one.
@@ -143,9 +148,15 @@ type sessionEntry struct {
 	keptTotal int64
 	keptPool  *atomic.Int64
 	keptSize  int64
-	release   func() // the held concurrency slot; nil while suspended or ended
-	idle      *time.Timer
-	idleDue   func() // a fired timer waiting for the current turn to finish
+	// repeatAfter is the streak at which this session's answers carry the repeat hint, 0
+	// for a session without it (set at open, only when the operator enabled the hint and
+	// the open asked). repeat is the streak state; memory only, gone with the entry.
+	// Protected by mu.
+	repeatAfter uint32
+	repeat      repeatStreak
+	release     func() // the held concurrency slot; nil while suspended or ended
+	idle        *time.Timer
+	idleDue     func() // a fired timer waiting for the current turn to finish
 	// idleAt is when the idle timer last armed was set to fire.
 	idleAt time.Time
 	// idleGen numbers the idle timers: stopping one or arming the next moves it on, so
@@ -688,7 +699,7 @@ func (s *SandboxService) OpenSession(ctx context.Context, req *connect.Request[p
 	// finishes must not hold a session place, a limiter slot and a paid reservation
 	// until the client disconnects, which the server's write timeout does not do
 	// (review, 2026-10-26).
-	edgeCtx, cancelEdge := runContext(ctx)
+	edgeCtx, cancelEdge := runContext(ctx, s.EdgeCeiling())
 	defer cancelEdge()
 	openCtx, openFailed := sandbox.WithCapacity(edgeCtx, release)
 	// A failed open whose sandbox could not be deleted reports here until when it bills;
@@ -775,6 +786,9 @@ func (s *SandboxService) OpenSession(ctx context.Context, req *connect.Request[p
 	}
 	if !m.GetKeepNoAnswer() {
 		e.keptCap = max(s.Sessions.KeptAnswerBytes, 0)
+	}
+	if m.GetRepeatHint() && s.Sessions.RepeatHint {
+		e.repeatAfter = uint32(max(s.Sessions.RepeatHintN, 2))
 	}
 	e.keptTotal, e.keptPool = max(s.Sessions.KeptAnswersTotalBytes, 0), &s.sessions.kept
 	e.fingerprint = record.SessionFingerprint(e.id)
@@ -934,7 +948,7 @@ func (s *SandboxService) admitOpen(ctx context.Context, principal string, victim
 	var err error
 	if src != nil {
 		if s.Limiter != nil {
-			err = s.Limiter.Charge(principal) // the slot is taken over; the start still counts
+			err = s.Limiter.Charge(principal, Runs) // the slot is taken over; the start still counts
 		}
 	} else {
 		release, err = s.limit(ctx)
@@ -1246,7 +1260,7 @@ func (s *SandboxService) SessionRun(ctx context.Context, req *connect.Request[pl
 		return nil, refuse(connect.CodeInvalidArgument, sandbox.RefusalRequest,
 			fmt.Errorf("%w: session call omitted the software rule established at open", sandbox.ErrInvalidRequest))
 	}
-	callTimeout := reservation(env.timeout, k.environment(target{software: e.software}).MaxTimeout, 0)
+	callTimeout := reservation(env.timeout, k.environment(target{software: e.software}).MaxTimeout, s.EdgeCeiling(), 0)
 	t := target{
 		qualification: e.qualification,
 		provider:      s.Sandbox.Name(),
@@ -1341,13 +1355,24 @@ func (s *SandboxService) SessionRun(ctx context.Context, req *connect.Request[pl
 	e.mu.Lock()
 	e.calls, e.last = seq, resp.Record.GetRecordSha256()
 	e.lastRecord = proto.Clone(resp.Record).(*plimsollv1.RunRecord)
+	var hint *plimsollv1.RepeatHint
+	if e.repeatAfter > 0 {
+		hint = e.repeat.observe(repeatable(k), record.SessionRunRequestDigest(m), resp.Record.GetResultSha256(), e.repeatAfter)
+	}
 	// Kept only when it fits: above the cap, or past the daemon's total, the record
 	// alone says what happened.
 	if !endedByCall {
 		e.keepLocked(resp)
 	}
 	e.mu.Unlock()
-	out := &plimsollv1.SessionRunResponse{Run: resp}
+	if hint != nil {
+		// Counts and the call's kind only: the digests stay on the answer.
+		s.repeatHints.observe(k.op())
+		s.logger().LogAttrs(ctx, slog.LevelInfo, "session repeat hint", append([]slog.Attr{
+			slog.String("caller", e.principal), slog.String("session", e.fingerprint), slog.String("op", k.op()),
+			slog.Uint64("count", uint64(hint.GetCount())), slog.Uint64("after", uint64(hint.GetAfter()))}, traceAttrs(env.traceID)...)...)
+	}
+	out := &plimsollv1.SessionRunResponse{Run: resp, RepeatHint: hint}
 	// Err, not Done: Done waits for the sandbox's delete, and a call that ended the
 	// session must say so in its own answer.
 	var se *sandbox.SessionEndedError
@@ -1360,8 +1385,9 @@ func (s *SandboxService) SessionRun(ctx context.Context, req *connect.Request[pl
 // admitCall is a session call's admission: a slot first when the session is
 // suspended (a capacity refusal there ran nothing and is safe to retry), then, on a
 // provider billed by the second, its paid time (the call's timeout, the idle time
-// after it, the teardown), then one run charged to the caller's rate, unless the ship
-// scan charged it already. The slot stays held until the session is suspended again or
+// after it, the teardown), then one token of the caller's rate of session calls
+// (SANDBOX_SESSION_CALLS_PER_MIN, never its rate of starts), unless the ship scan
+// charged it already. The slot stays held until the session is suspended again or
 // ends.
 func (s *SandboxService) admitCall(ctx context.Context, e *sessionEntry, timeout time.Duration) (func(), error) {
 	took := false
@@ -1405,7 +1431,7 @@ func (s *SandboxService) admitCall(ctx context.Context, e *sessionEntry, timeout
 		}
 	}
 	if s.Limiter != nil && !shipScanFrom(ctx).rateCharged() {
-		if err := s.Limiter.Charge(e.principal); err != nil {
+		if err := s.Limiter.Charge(e.principal, SessionCalls); err != nil {
 			giveBack()
 			if resuming {
 				e.paid.stop() // the session stays suspended: nothing ran, nothing bills
@@ -1459,7 +1485,7 @@ func (s *SandboxService) CloseSession(ctx context.Context, req *connect.Request[
 	e.dropKeptLocked()
 	e.mu.Unlock()
 	// The RPC edge's ceiling bounds a close as it bounds an open (review, 2026-10-26).
-	closeCtx, cancelClose := runContext(ctx)
+	closeCtx, cancelClose := runContext(ctx, s.EdgeCeiling())
 	defer cancelClose()
 	_ = e.sess.Close(closeCtx)
 	// Close starts the end and Done says the sandbox is gone, which takes the
@@ -1535,6 +1561,7 @@ func (s *SandboxService) unanswered(ctx context.Context, e *sessionEntry, m *pli
 		PreviousSHA256:         e.last,
 	}, ce.Code().String())
 	e.calls, e.last = seq, rec.GetRecordSha256()
+	e.repeat.reset()
 	e.lastRecord = proto.Clone(rec).(*plimsollv1.RunRecord)
 	e.mu.Unlock()
 	if detail, derr := connect.NewErrorDetail(&plimsollv1.UnansweredCall{Record: rec}); derr == nil {

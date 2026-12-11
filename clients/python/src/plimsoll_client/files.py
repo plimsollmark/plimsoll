@@ -32,6 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple, Union
 
+from ._tables import MAX_FILE_JOIN_PIECES
 from .types import RunEvidence
 
 __all__ = [
@@ -65,7 +66,7 @@ MAX_READ = 8 << 20
 """The most one read, and one read_many item, may return: 8 MiB."""
 MAX_WRITE = 4 << 20
 """The most one write may carry: 4 MiB."""
-MAX_JOIN_PIECES = 512
+MAX_JOIN_PIECES = MAX_FILE_JOIN_PIECES
 """The most pieces one join takes, each at most :data:`MAX_WRITE` bytes."""
 
 

@@ -128,9 +128,15 @@ process.stdout.write(JSON.stringify(acc));`
 	}
 	t.Run("session", func(t *testing.T) {
 		s := guardSession(t)
+		// The watcher writes a new file and renames it over the old one: the call's quiesce kills
+		// the interpreter at any instant, and a kill between writeFileSync's truncate and its write
+		// left watch.json empty (seen under gVisor, 2026-12-10), where a rename leaves the last
+		// whole pass.
 		if got := guardCell(t, s, procScanJS+`globalThis.plimsollWatch = plimsollNewScan();
 globalThis.plimsollWatchTimer = setInterval(() => { plimsollScan(globalThis.plimsollWatch);
-  require("node:fs").writeFileSync("/work/watch.json", JSON.stringify(globalThis.plimsollWatch)); }, 0);
+  const fs = require("node:fs");
+  fs.writeFileSync("/work/watch.json.part", JSON.stringify(globalThis.plimsollWatch));
+  fs.renameSync("/work/watch.json.part", "/work/watch.json"); }, 0);
 console.log("watching")`); got != "watching" {
 			t.Fatalf("the watcher cell: %q", got)
 		}

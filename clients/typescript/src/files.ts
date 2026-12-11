@@ -10,7 +10,7 @@
 // anything is sent (TextEncoder would have replaced it). A display form (pathText) is lossy
 // and always beside the bytes it shows.
 
-import { FILES_ENTRY_TYPE_NAMES, FILES_ERROR_NAMES, OUTCOME_NAMES } from "./tables.gen.ts";
+import { FILES_ENTRY_TYPE_NAMES, FILES_ERROR_NAMES, MAX_FILE_JOIN_PIECES, OUTCOME_NAMES } from "./tables.gen.ts";
 import { PlimsollError } from "./errors.ts";
 import { decodeFilesResult } from "./record.ts";
 import { UINT32, UINT64, type WireFilesResult, type WireFilesRun } from "./wire.ts";
@@ -92,7 +92,7 @@ export type FilesOutcome = {
 
 const MAX_READ = 8 << 20;
 /** The most pieces one join takes, each at most 4 MiB. */
-const MAX_JOIN_PIECES = 512;
+const MAX_JOIN_PIECES = MAX_FILE_JOIN_PIECES;
 
 const refuse = (why: string): PlimsollError => new PlimsollError("invalid_argument", `plimsoll: invalid file call: ${why}`, { notDispatched: "request" });
 

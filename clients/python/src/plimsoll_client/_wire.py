@@ -420,6 +420,57 @@ def decode_not_dispatched(b: bytes) -> Tuple[int, int]:
     return found[1], found[3]
 
 
+def decode_retry_info(b: bytes) -> Optional[float]:
+    """Decodes a ``google.rpc.RetryInfo`` detail (field 1, ``retry_delay``, a
+    ``google.protobuf.Duration``: field 1 its seconds, field 2 its nanoseconds) into
+    seconds, or None when it states no positive wait. Unknown fields are skipped; a known
+    field of the wrong wire type or a truncated value raises ValueError, and a Duration
+    out of protobuf's own range (seconds within 10,000 years, nanoseconds below 10^9 of
+    the seconds' sign) states nothing."""
+    delay: Optional[bytes] = None
+    i = 0
+    while i < len(b):
+        tag, i = _varint(b, i)
+        field, wire = tag >> 3, tag & 7
+        if field == 0:
+            raise ValueError("field number 0")
+        if field == 1:
+            if wire != 2:
+                raise ValueError("RetryInfo.retry_delay is not length-delimited")
+            n, i = _varint(b, i)
+            if i + n > len(b):
+                raise ValueError("length-delimited field overruns the message")
+            delay = b[i : i + n]
+            i += n
+        else:
+            i = _skip(b, i, wire)
+    if delay is None:
+        return None
+    found = {1: 0, 2: 0}
+    i = 0
+    while i < len(delay):
+        tag, i = _varint(delay, i)
+        field, wire = tag >> 3, tag & 7
+        if field == 0:
+            raise ValueError("field number 0")
+        if field in found:
+            if wire != 0:
+                raise ValueError(f"Duration field {field} is not a varint")
+            v, i = _varint(delay, i)
+            bits = 64 if field == 1 else 32
+            v &= (1 << bits) - 1
+            found[field] = v - (1 << bits) if v >= 1 << (bits - 1) else v
+        else:
+            i = _skip(delay, i, wire)
+    seconds, nanos = found[1], found[2]
+    if not -315576000000 <= seconds <= 315576000000 or not -999999999 <= nanos <= 999999999:
+        return None
+    if (seconds > 0 and nanos < 0) or (seconds < 0 and nanos > 0):
+        return None
+    wait = seconds + nanos / 1e9
+    return wait if wait > 0 else None
+
+
 _RECORD_STRINGS = {
     2: "requestSha256", 3: "resultSha256", 4: "provider", 5: "isolation", 6: "environment", 7: "policy",
     10: "session", 12: "previousSha256", 13: "recordSha256", 14: "softwareIdentity", 15: "softwareRuleId",
@@ -621,6 +672,8 @@ def error_from_wire(status: int, body: bytes, *, bound: bool, mark: Optional[str
     end: Optional[Tuple[str, str]] = None
     unanswered: Optional[Dict[str, Any]] = None
     head: Optional[Dict[str, Any]] = None
+    retry_after: Optional[float] = None
+    retry_seen = False  # the first RetryInfo that decodes counts, as for every other detail
     details = parsed.get("details")
     # A details list with an element that is not an object (a JSON null, a number) is not
     # a Connect error this client can read; the Go client panicked on a null (finding
@@ -655,12 +708,15 @@ def error_from_wire(status: int, body: bytes, *, bound: bool, mark: Optional[str
                 unanswered = decode_unanswered(raw)
             elif type_name == "plimsoll.v1.SessionHeadMismatch" and head is None:
                 head = decode_head_mismatch(raw)
+            elif type_name == "google.rpc.RetryInfo" and not retry_seen:
+                retry_after = decode_retry_info(raw)
+                retry_seen = True
         except (ValueError, UnicodeDecodeError):
             # An undecodable detail states nothing; in particular not that nothing ran.
             continue
 
     if not bound:
-        refusal, end, unanswered, head = None, None, None, None
+        refusal, end, unanswered, head, retry_after = None, None, None, None, None
         message = f"{message} ({NOT_BOUND})"
     elif refusal is None and not unreadable and mark in REFUSAL_NAMES and mark != "unknown":
         refusal = mark
@@ -669,6 +725,9 @@ def error_from_wire(status: int, body: bytes, *, bound: bool, mark: Optional[str
         # On every capacity refusal, whatever its code: one for the call's own deadline is
         # deadline_exceeded or canceled, limit deadline (finding release-122).
         kwargs["capacity_limit"] = limit
+        # The wait it states, believed only beside the capacity mark of a bound answer.
+        if retry_after is not None:
+            kwargs["retry_after"] = retry_after
     if refusal is None and unanswered is not None:
         kwargs["unanswered"] = unanswered
     said = message

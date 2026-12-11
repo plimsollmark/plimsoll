@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/plimsollmark/plimsoll/internal/settings"
 )
@@ -79,6 +80,10 @@ func Build(getenv func(string) string) (Provider, error) {
 	if settings.GuestUID.Set(getenv) && name != "docker" {
 		return Provider{}, fmt.Errorf("SANDBOX_GUEST_UID applies to the docker provider only, not %q: leave it unset", strings.TrimSpace(raw))
 	}
+	// Nor does a run ceiling only e2b and dockercloud read.
+	if settings.MaxRunTimeout.Set(getenv) && name != "e2b" && name != "dockercloud" {
+		return Provider{}, fmt.Errorf("%s applies to the e2b and dockercloud providers only, not %q: leave it unset", settings.MaxRunTimeout.Name, strings.TrimSpace(raw))
+	}
 	switch name {
 	case "docker":
 		d := DefaultDocker(settings.DockerImage.Get(getenv))
@@ -109,6 +114,9 @@ func Build(getenv func(string) string) (Provider, error) {
 	case "e2b":
 		e := &E2B{APIKey: settings.E2BAPIKey.Get(getenv), Template: settings.E2BTemplate.Get(getenv), GuardURL: settings.E2BGuardURL.Get(getenv),
 			SessionGrants: settings.E2BSessionGrants.Get(getenv)}
+		if e.MaxTimeout, err = CloudRunCeiling(getenv); err != nil {
+			return Provider{}, err
+		}
 		if err := validateE2BSessionGrants(e.SessionGrants, e.GuardURL); err != nil {
 			return Provider{}, err
 		}
@@ -140,6 +148,9 @@ func Build(getenv func(string) string) (Provider, error) {
 			return Provider{}, err
 		}
 		d.RequirePinnedImage = requirePinned
+		if d.MaxTimeout, err = CloudRunCeiling(getenv); err != nil {
+			return Provider{}, err
+		}
 		// CPU and memory are requested at create and verified after it; the API has
 		// no disk or process-count control, so those dimensions fail here.
 		d.MaxMemoryMB = res.MemoryMB
@@ -164,6 +175,27 @@ func Build(getenv func(string) string) (Provider, error) {
 		// who meant to enable a provider must not silently get the inert one.
 		return Provider{}, fmt.Errorf("SANDBOX_PROVIDER=%q is not recognized (known: %s; unset = disabled)", raw, strings.Join(ProviderNames(), ", "))
 	}
+}
+
+// MaxCloudRunCeiling bounds SANDBOX_MAX_RUN_TIMEOUT: E2B lets a sandbox run for one hour
+// on its base plan, and the sandbox of an e2b run lives 10 s past the run (E2B.create),
+// so 59m50s is the longest run that plan can create; a run on a
+// provider billed by the second reserves its whole timeout against the paid allowances
+// before it starts.
+const MaxCloudRunCeiling = time.Hour - 10*time.Second
+
+// CloudRunCeiling reads SANDBOX_MAX_RUN_TIMEOUT, the longest one e2b or dockercloud run
+// may take: 120 seconds when unset, and an error for a value that is malformed or
+// outside 1 second to MaxCloudRunCeiling, never a silently defaulted ceiling.
+func CloudRunCeiling(getenv func(string) string) (time.Duration, error) {
+	d, err := settings.MaxRunTimeout.Get(getenv)
+	if err != nil {
+		return 0, err
+	}
+	if d < time.Second || d > MaxCloudRunCeiling {
+		return 0, fmt.Errorf("%s=%v must be between 1s and %v", settings.MaxRunTimeout.Name, d, MaxCloudRunCeiling)
+	}
+	return d, nil
 }
 
 // ProviderNames lists the SANDBOX_PROVIDER values Build constructs. An embedder that

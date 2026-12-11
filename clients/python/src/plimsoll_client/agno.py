@@ -23,19 +23,12 @@ try:
     from agno.tools import Toolkit
 except ImportError as e:  # pragma: no cover
     raise ImportError("plimsoll_client.agno needs Agno: pip install 'plimsoll-client[agno]'") from e
-from pydantic import BaseModel, Field
 
 from . import _code_tool as ct
+from ._code_input import InputFile
 from .execution import CodeExecutor
 
 __all__ = ["PlimsollTools", "InputFile"]
-
-
-class InputFile(BaseModel):
-    """One text file written into the sandbox before the code runs."""
-
-    path: str = Field(description=ct.PATH_HELP)
-    content: str = Field(description=ct.CONTENT_HELP)
 
 
 class PlimsollTools(Toolkit):

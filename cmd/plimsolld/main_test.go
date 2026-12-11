@@ -248,8 +248,8 @@ func TestLoadLimiterConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lc.MaxConcurrent != 8 || lc.PerKey != 4 || lc.RatePerMin != 30 || lc.Burst != 30 {
-		t.Fatalf("defaults = %+v, want {8 4 30 30}", lc)
+	if lc != (limiterConfig{8, 4, 30, 30, 600, 60}) {
+		t.Fatalf("defaults = %+v, want {8 4 30 30 600 60}", lc)
 	}
 }
 
@@ -297,16 +297,42 @@ func TestLoadLimiterConfigChargesTheSessionPool(t *testing.T) {
 
 func TestLoadLimiterConfigExplicit(t *testing.T) {
 	lc, err := loadLimiterConfig(envMap(map[string]string{
-		"SANDBOX_MAX_CONCURRENT":     "16",
-		"SANDBOX_PER_KEY_CONCURRENT": "3",
-		"SANDBOX_RATE_PER_MIN":       "60",
-		"SANDBOX_RATE_BURST":         "10",
+		"SANDBOX_MAX_CONCURRENT":        "16",
+		"SANDBOX_PER_KEY_CONCURRENT":    "3",
+		"SANDBOX_RATE_PER_MIN":          "60",
+		"SANDBOX_RATE_BURST":            "10",
+		"SANDBOX_SESSION_CALLS_PER_MIN": "120",
+		"SANDBOX_SESSION_CALL_BURST":    "20",
 	}), "docker", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lc != (limiterConfig{16, 3, 60, 10}) {
-		t.Fatalf("lc = %+v, want {16 3 60 10}", lc)
+	if lc != (limiterConfig{16, 3, 60, 10, 120, 20}) {
+		t.Fatalf("lc = %+v, want {16 3 60 10 120 20}", lc)
+	}
+}
+
+// TestLoadLimiterConfigSessionCallBurst: the burst of session calls defaults to 60, or
+// to the rate when that is lower, so a lower rate set alone keeps the burst within one
+// minute's allowance; 0 turns the rate off and its default burst with it; a negative
+// value of either is refused.
+func TestLoadLimiterConfigSessionCallBurst(t *testing.T) {
+	for _, c := range []struct {
+		rate         string
+		calls, burst int
+	}{{"30", 30, 30}, {"60", 60, 60}, {"6000", 6000, 60}, {"0", 0, 0}} {
+		lc, err := loadLimiterConfig(envMap(map[string]string{"SANDBOX_SESSION_CALLS_PER_MIN": c.rate}), "docker", 0, 0)
+		if err != nil || lc.CallsPerMin != c.calls || lc.CallBurst != c.burst {
+			t.Errorf("SANDBOX_SESSION_CALLS_PER_MIN=%s: %+v, %v; want %d a minute, burst %d", c.rate, lc, err, c.calls, c.burst)
+		}
+	}
+	for _, env := range []map[string]string{
+		{"SANDBOX_SESSION_CALLS_PER_MIN": "-1"},
+		{"SANDBOX_SESSION_CALL_BURST": "-1"},
+	} {
+		if _, err := loadLimiterConfig(envMap(env), "docker", 0, 0); err == nil {
+			t.Errorf("%v was accepted", env)
+		}
 	}
 }
 

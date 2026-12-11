@@ -249,7 +249,7 @@ func TestAttachCancellationExpiryAndOverflow(t *testing.T) {
 
 func TestAttachRateRefusalDoesNotClaimOrTransfer(t *testing.T) {
 	svc, _ := sessionService()
-	svc.Limiter = NewCodeLimiter(1, 1, 1, 1)
+	svc.Limiter = NewCodeLimiter(1, 1, Rate{PerMin: 1, Burst: 1}, Rate{})
 	ctx := authenticatedContext("static")
 	o, err := svc.OpenSession(ctx, openReq())
 	if err != nil {
@@ -266,7 +266,7 @@ func TestAttachRateRefusalDoesNotClaimOrTransfer(t *testing.T) {
 	}
 	// Replenish only the rate bucket; the session still holds the sole slot.
 	svc.Limiter.mu.Lock()
-	svc.Limiter.buckets["static"].tokens = 1
+	svc.Limiter.runs.buckets["static"].tokens = 1
 	svc.Limiter.mu.Unlock()
 	_, err = svc.AttachSession(ctx, attachReq(o.Msg.GetSession(), 1, 0, ""))
 	if err != nil {
@@ -464,7 +464,7 @@ func TestQueuedRunAndCloseAreStaleAfterARealAttach(t *testing.T) {
 // the turn and runs when the attach gives it back, once, with no fresh idle period.
 func TestIdleTimerDueDuringAttachSuspendsAtRelease(t *testing.T) {
 	svc, p := sessionService()
-	svc.Limiter = NewCodeLimiter(1, 1, 0, 0) // the session holds a slot, which a suspend gives back
+	svc.Limiter = NewCodeLimiter(1, 1, Rate{}, Rate{}) // the session holds a slot, which a suspend gives back
 	gp := &gatedProvider{Sessions: p}
 	svc.Sandbox = gp
 	ctx := authenticatedContext("alice")
@@ -611,7 +611,7 @@ func TestAttachCannotSkipAnUnansweredRecord(t *testing.T) {
 
 func TestAttachDoesNotResumeSuspendedSession(t *testing.T) {
 	svc, p := sessionService()
-	svc.Limiter = NewCodeLimiter(1, 1, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 1, Rate{}, Rate{})
 	ctx := authenticatedContext("alice")
 	o, err := svc.OpenSession(ctx, openReq())
 	if err != nil {
@@ -771,7 +771,7 @@ func TestAttachAfterExpiryIsNotFound(t *testing.T) {
 // nothing, or finds another caller's session, costs what a good one costs.
 func TestAttachUnknownAndOtherCallerCostARateToken(t *testing.T) {
 	svc, _ := sessionService()
-	svc.Limiter = NewCodeLimiter(4, 4, 2, 2) // two runs a minute per caller, both available now
+	svc.Limiter = NewCodeLimiter(4, 4, Rate{PerMin: 2, Burst: 2}, Rate{}) // two runs a minute per caller, both available now
 	alice, bob := authenticatedContext("alice"), authenticatedContext("bob")
 	o, err := svc.OpenSession(alice, openReq())
 	if err != nil {

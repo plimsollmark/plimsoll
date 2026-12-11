@@ -7,8 +7,10 @@ reads it with the next. PlimsollFileStore, through harness_options, gives the sa
 framework's file tools on the same session: what the file tools write the shell reads, and the
 reverse; and each of the store's refusals holds against what a guest can make in BusyBox (a link to
 /etc, a link to a file outside the work directory, a sparse file past the cap), against a folder
-swapped for a link out by the guest's own kept interpreter while the store reads through it, and a
-search of 5,000 files and a listing and search of 60,000 names end inside the framework's bound.
+swapped for a link out by the guest's own kept interpreter while the store reads through it, a
+search of 5,000 files ends inside the framework's bound, a listing and search of 60,000 names are
+whole in a fixed number of file calls, and a search past the framework's bound is answered with the
+framework's own error while the session stays in step.
 Every store operation is a file call carried out by plimsoll's helper in the sandbox.
 
 What each probe printed is written to standard output, which the Go test logs. A CLI the image
@@ -334,37 +336,76 @@ class FileStoreSearchesATreeInTime(unittest.TestCase):
         self.assertIn("d50/f100.txt", many)
         self.assertEqual(odd, ["plain"])
 
-    def test_sixty_thousand_names_are_listed_inside_the_frameworks_bound_and_searched(self) -> None:
+    def test_sixty_thousand_names_are_listed_and_searched_whole_and_a_search_past_the_bound_is_the_frameworks_answer(self) -> None:
         # One listing of 60,000 short names was past one step's output for the old scripts (OSError
-        # EFBIG, 2026-11-26); the helper pages a listing, and readmany takes 1,024 files a call, so a
-        # search of them is 59 readmany calls. Measured 2026-11-27: 7.4 to 8.5 s under runc and 9.3
-        # to 10 s under gVisor, at the framework's 10-second bound (under gVisor its pattern's own
-        # deadline cut one run), so the search's time is printed, not held to the bound (it runs
-        # through the store's search with a plain pattern, without the framework's deadline); the
-        # listing is held to it.
+        # EFBIG, 2026-11-26); the helper pages a listing, and the store reads the files in readmany
+        # calls of up to 16,384. Held here: the listing is whole, over more than one page, and the
+        # search is a fixed number of file calls, which is what the store controls.
+        #
+        # Not held: a wall-clock time. The framework bounds one search, its listing and reads
+        # together, at 10 seconds (_SEARCH_TIMEOUT_SECONDS in agent_framework/_harness/
+        # _file_access.py), and past it answers the model with its own ValueError, "Search did not
+        # complete within 10 seconds ... a store too slow to read this many files in time. Narrow
+        # the pattern, or search a smaller directory": it bounds the search, not a tree's size, and
+        # expects a store to pass it on a tree large enough. Nearly all of this search's time is
+        # the helper's own work in the sandbox, about one file-system call per name and a few per
+        # file read, so it follows the sandbox's speed: under gVisor at the docker provider's one
+        # CPU, the listing took 2.6 s and the search 7.8 s on a laptop, and the listing alone 6.7 to
+        # 16.9 s on CI's hosted runners (2026-12-03 and 2026-12-10); at a quarter CPU it took 10.4 s
+        # here. So the past-the-bound path is run on every host instead, with the framework's bound
+        # set where no host meets it: the store must give the framework's own answer, and the
+        # session must stay in step (the store's call in flight finishes; the next operation runs).
+        from agent_framework._harness import _file_access
+
         shell = tool()
         store = PlimsollFileStore(shell)
+        sent: List[str] = []
 
-        async def main() -> Tuple[float, float, int, List[str]]:
+        async def main() -> Tuple[float, float, int, List[str], List[str], str, Optional[str]]:
             async with shell:
                 made = await PlimsollShellTool.run(shell, (
                     "mkdir big && cd big && for d in $(seq 10 69); do mkdir d$d && (cd d$d && seq 1000 1999 | sed 's/.*/file&.txt/' | xargs touch) "
                     "|| exit 1; done && echo 'the needle' > d69/file1999.txt"), timeout=300)
                 self.assertEqual(made.exit_code, 0, made.stderr)
+                session = shell.session
+                run_files = session.run_files
+
+                def counted(op: Any, **kw: Any) -> Any:
+                    sent.append(type(op).__name__)
+                    return run_files(op, **kw)
+
+                session.run_files = counted
                 start = time.monotonic()
                 names = await store.find_matching_files("big", "", recursive=True)
                 listed = time.monotonic() - start
+                listing = list(sent)
+                sent.clear()
                 start = time.monotonic()
-                # A plain pattern: the framework's compiled one carries the 10-second deadline too.
+                # The framework's own search, its bound left at 10 s, would fail on a slow host:
+                # the store's search with a plain pattern, without the framework's deadline.
                 found = await store._search("big", re.compile("needle", re.IGNORECASE), None, True)
                 searched = time.monotonic() - start
-                return listed, searched, len(names), [r.file_name for r in found]
+                searching = list(sent)
+                bound = _file_access._SEARCH_TIMEOUT_SECONDS
+                _file_access._SEARCH_TIMEOUT_SECONDS = 0.05  # the framework's message says its tests patch it
+                try:
+                    with self.assertRaises(ValueError) as cut:
+                        await store.search("big", "needle", recursive=True)
+                finally:
+                    _file_access._SEARCH_TIMEOUT_SECONDS = bound
+                after = await store.read("big/d69/file1999.txt")
+                return listed, searched, len(names), [r.file_name for r in found], listing + ["|"] + searching, str(cut.exception), after
 
-        listed, searched, count, found = asyncio.run(main())
-        print(f"\n  60,000 names: listed in {listed:.2f} s, searched in {searched:.2f} s")
+        listed, searched, count, found, calls, answer, after = asyncio.run(main())
+        print(f"\n  60,000 names: listed in {listed:.2f} s, searched in {searched:.2f} s; file calls: {' '.join(calls)}")
         self.assertEqual(count, 60_000)  # the listing is whole
+        listing, searching = calls[:calls.index("|")], calls[calls.index("|") + 1:]
+        self.assertEqual(listing[0], "FilesStat")  # the folder's link check
+        self.assertGreater(listing.count("FilesList"), 1, "the listing was not paged")
+        self.assertEqual(searching, listing + ["FilesReadMany"] * 4)
         self.assertEqual(found, ["d69/file1999.txt"])
-        self.assertLess(listed, 10.0)
+        self.assertIn("Search did not complete within", answer)
+        self.assertEqual(after, "the needle\n")
 
 
 class FileStoreNeverFollowsASwappedLinkOut(unittest.TestCase):

@@ -43,7 +43,8 @@ const maxUnreadNamed = 8
 
 // scans bounds the scans running at once: half the daemon's cores in all, and a
 // quarter of those for any one caller. A scan runs before admission, so no slot has
-// applied yet, and only the rate token it takes first (shipScan); its work is bounded
+// applied yet, and only the rate token it takes first (shipScan, from the bucket of the
+// call's kind); its work is bounded
 // by the request and by the archive
 // bounds (at most withheld.MaxValueRuns hashes per run of letters and digits in each
 // of a part's views, as written, escapes decoded and base64 decoded, and the same in
@@ -220,9 +221,16 @@ func (s *SandboxService) shipScan(ctx context.Context, env envelope, k kind, t t
 	// reaches admission and one admission refuses has been scanned already. So a caller
 	// whose rate is spent is refused here at constant cost, and a call the scan refuses
 	// has spent its token. Taken after the place at the gate, so a call refused for the
-	// wait spends none; admission then takes the slot alone (rateCharged).
+	// wait spends none; admission then takes the slot alone (rateCharged). The token is
+	// from the bucket of the call's kind: a session call's from SANDBOX_SESSION_CALLS_PER_MIN,
+	// a run's from SANDBOX_RATE_PER_MIN, each once, so a loop through a session under a
+	// withheld set spends its own rate as it does without one.
 	if s.Limiter != nil {
-		if err := s.Limiter.Charge(caller); err != nil {
+		b := Runs
+		if t.session {
+			b = SessionCalls
+		}
+		if err := s.Limiter.Charge(caller, b); err != nil {
 			turn.leave()
 			return ctx, err
 		}

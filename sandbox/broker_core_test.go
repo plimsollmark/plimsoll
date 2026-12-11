@@ -83,6 +83,14 @@ func TestBrokerCoreRejectsEveryApproveWireMismatch(t *testing.T) {
 	}
 	defer core.Close()
 
+	// Control: the canonical target of the same route does reach the upstream, so the zero
+	// upstream calls below mean the mismatches were refused and not that nothing can pass.
+	core.Call(context.Background(), brokerCall{Method: "GET", RawTarget: "/v1/items/x"})
+	if upstreamCalls != 1 {
+		t.Fatalf("control: the approved target reached the upstream %d times, want once", upstreamCalls)
+	}
+	upstreamCalls = 0
+
 	for _, target := range []string{
 		"/v1/items/x?admin=1",
 		"/v1/items/x#fragment",
@@ -104,8 +112,8 @@ func TestBrokerCoreRejectsEveryApproveWireMismatch(t *testing.T) {
 		t.Fatalf("mismatched targets reached the upstream %d times", upstreamCalls)
 	}
 	trace := core.traceSnapshot()
-	if trace == nil || trace.Denied != 10 || len(trace.Calls) != 0 {
-		t.Fatalf("trace = %+v, want ten redacted denials", trace)
+	if trace == nil || trace.Denied != 10 || len(trace.Calls) != 1 {
+		t.Fatalf("trace = %+v, want ten redacted denials beside the control's one call", trace)
 	}
 }
 

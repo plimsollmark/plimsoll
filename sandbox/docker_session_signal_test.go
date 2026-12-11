@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,9 @@ import (
 // and node opens its debugger on SIGUSR1 at 127.0.0.1:9229, which the sandbox's loopback
 // reaches (finding rust-native-helper-26). A debugger in the sweep could make it exit clean
 // with a process of the guest's left running; in the quiesce, start a call with one. Every
-// such program starts with --disable-sigusr1 (sessionkit.NodeArgv).
+// such program starts with --disable-sigusr1 (sessionkit.NodeArgv). On docker the sweep and the
+// quiesce are no longer node programs (the native helper's commands, sessionkit.NativeSweeper,
+// which have no debugger to open); the node programs left between calls are the cell relays.
 //
 // A timer in the JavaScript interpreter scans for node processes that are not its own as
 // fast as it can, signals each again on every pass while it lives, and tries the debugger
@@ -31,7 +34,8 @@ import (
 // the session makes cells in both languages (each followed by a sweep; the Python one starts
 // an interpreter and its relay, whose identities the check confirms) and a project call (the
 // quiesce, which kills the timer with its interpreter). Every call must report its own
-// result, no debugger may open, and the timer must have reached the sweep and the quiesce.
+// result, no debugger may open, the timer must have reached a relay, and no node program may
+// run the sweep's or the quiesce's script.
 //
 // What it cannot reach: the identity check runs as another user (checkerUser), so its
 // signals are refused (EPERM), which the log records; the lister runs once, in a container
@@ -120,9 +124,10 @@ func TestDockerSessionCodeBetweenCallsCannotOpenAControlProgramDebugger(t *testi
 		reached[name] += e.Sent + " "
 	}
 	t.Logf("node programs the guest signalled between calls: %v", reached)
+	sandbox.AttackMarkerSeen(t, strings.Count(reached["relay"], "sent "), fmt.Sprintf("the guest timer's signal to a relay (%v; without one the test did not reach what it defends)", reached))
 	for _, name := range []string{"sweep", "quiesce"} {
-		if !strings.Contains(reached[name], "sent") {
-			t.Errorf("the guest's timer never signalled the %s (%v): the test did not reach what it defends", name, reached)
+		if reached[name] != "" {
+			t.Errorf("the %s ran as a node program (%v); a docker session runs the native helper's", name, reached)
 		}
 	}
 	if strings.Contains(reached["check"], "sent") {

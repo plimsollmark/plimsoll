@@ -25,6 +25,10 @@ type limiterConfig struct {
 	PerKey        int
 	RatePerMin    int
 	Burst         int
+	// CallsPerMin and CallBurst are the per-caller rate of session calls, a bucket of
+	// its own (SANDBOX_SESSION_CALLS_PER_MIN, SANDBOX_SESSION_CALL_BURST).
+	CallsPerMin int
+	CallBurst   int
 }
 
 // minimumIsolationWith parses the daemon-wide startup floor. IsolationNone is
@@ -78,6 +82,11 @@ func tierKnownBeforeChecks(sb sandbox.Sandbox) bool {
 	f := providers[sb.Name()].tierFromChecks
 	return f == nil || !f(sb)
 }
+
+// sessionCallBurstDefault is SANDBOX_SESSION_CALL_BURST unset (with a rate of at least
+// as much): 60 cells or snippets cost the host about what the run limit's default burst
+// of 30 fresh runs does (docs/sessions.md, "The rate of session calls").
+const sessionCallBurstDefault = 60
 
 // loadLimiterConfig resolves the limiter envelope from getenv (injectable for tests).
 // providerName and perRunMemMB drive the SANDBOX_TOTAL_MEMORY_MB clamp: a count is not
@@ -138,7 +147,21 @@ func loadLimiterConfig(getenv func(string) string, providerName string, perRunMe
 	if err := validateLimiterConfig(maxConcurrent, perKey, ratePerMin, burst); err != nil {
 		return limiterConfig{}, err
 	}
-	return limiterConfig{MaxConcurrent: maxConcurrent, PerKey: perKey, RatePerMin: ratePerMin, Burst: burst}, nil
+	callsPerMin, err := settings.SessionCallsPerMin.Get(getenv)
+	if err != nil {
+		return limiterConfig{}, err
+	}
+	// The burst defaults to 60, or to the rate when that is lower, so a lower rate set
+	// alone never gives a burst past one minute's allowance (which hardened mode refuses).
+	callBurst, err := settings.SessionCallBurst.GetOr(getenv, min(sessionCallBurstDefault, max(callsPerMin, 0)))
+	if err != nil {
+		return limiterConfig{}, err
+	}
+	if callsPerMin < 0 || callBurst < 0 {
+		return limiterConfig{}, errors.New("SANDBOX_SESSION_CALLS_PER_MIN and SANDBOX_SESSION_CALL_BURST must be non-negative")
+	}
+	return limiterConfig{MaxConcurrent: maxConcurrent, PerKey: perKey, RatePerMin: ratePerMin, Burst: burst,
+		CallsPerMin: callsPerMin, CallBurst: callBurst}, nil
 }
 
 // tlsConfigFromEnv resolves the optional server certificate pair
@@ -268,8 +291,10 @@ type hardenedFacts struct {
 	GuestGuard       string
 	GuestGuardProven bool
 	MaxConcurrent    int               // effective global concurrency cap
-	RatePerMin       int               // effective per-caller rate limit
-	Burst            int               // effective per-caller rate burst
+	RatePerMin       int               // effective per-caller rate limit of starts
+	Burst            int               // effective per-caller rate burst of starts
+	CallsPerMin      int               // effective per-caller rate limit of session calls
+	CallBurst        int               // effective per-caller burst of session calls
 	PerCaller        int               // effective per-caller concurrency cap; 0 = none
 	Sessions         rpc.SessionConfig // the session settings in force
 	// Metered: the provider bills by the second (sandbox.Metered); Uncapped names the
@@ -422,6 +447,16 @@ func enforceHardenedPolicy(getenv func(string) string, f hardenedFacts) error {
 		// once than the rate admits in a minute, which is what the limit is for.
 		fail("hardened mode requires SANDBOX_RATE_BURST (%d) to be at most SANDBOX_RATE_PER_MIN (%d), one minute's allowance", f.Burst, f.RatePerMin)
 	}
+	// Session calls are charged to a bucket of their own, so the rate of starts above does
+	// not bound them; with it off, a caller's loop through a session would be bounded by
+	// nothing but its concurrency.
+	if f.CallsPerMin <= 0 {
+		fail("hardened mode requires a per-caller rate of session calls: SANDBOX_SESSION_CALLS_PER_MIN must be positive")
+	} else if f.CallBurst <= 0 {
+		fail("hardened mode requires a positive burst of session calls: SANDBOX_SESSION_CALL_BURST must be greater than zero")
+	} else if f.CallBurst > f.CallsPerMin {
+		fail("hardened mode requires SANDBOX_SESSION_CALL_BURST (%d) to be at most SANDBOX_SESSION_CALLS_PER_MIN (%d), one minute's allowance", f.CallBurst, f.CallsPerMin)
+	}
 	// A rate limit bounds what a caller starts, not what it holds: without a
 	// concurrency cap one caller can hold every slot with long runs or running
 	// sessions. A suspended session holds no slot, so the session cap below bounds
@@ -533,7 +568,17 @@ func loadSessionConfig(getenv func(string) string) (rpc.SessionConfig, error) {
 	if err != nil {
 		return rpc.SessionConfig{}, err
 	}
+	repeatHint, err := settings.SessionRepeatHint.Get(getenv)
+	if err != nil {
+		return rpc.SessionConfig{}, err
+	}
+	repeatN, err := settings.SessionRepeatHintN.Get(getenv)
+	if err != nil {
+		return rpc.SessionConfig{}, err
+	}
 	switch {
+	case repeatN < 2 || repeatN > 1000:
+		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_SESSION_REPEAT_HINT_N=%d must be between 2 and 1000", repeatN)
 	case max < 0:
 		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_MAX_SESSIONS=%d must not be negative", max)
 	case perCaller < 0:
@@ -554,7 +599,8 @@ func loadSessionConfig(getenv func(string) string) (rpc.SessionConfig, error) {
 		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_SESSION_KEPT_ANSWERS_TOTAL_BYTES=%d must be between 0 (keep none) and %d (1 TiB)", keptTotal, maxKeptAnswersTotalBytes)
 	}
 	return rpc.SessionConfig{MaxSessions: max, MaxPerCaller: perCaller, MaxPerOwner: perOwner, Lifetime: lifetime, IdleTimeout: idle,
-		DiskBytes: int64(diskMB) << 20, KeptAnswerBytes: kept, KeptAnswersTotalBytes: int64(keptTotal)}, nil
+		DiskBytes: int64(diskMB) << 20, KeptAnswerBytes: kept, KeptAnswersTotalBytes: int64(keptTotal),
+		RepeatHint: repeatHint, RepeatHintN: repeatN}, nil
 }
 
 // loadSessionPool reads SANDBOX_SESSION_POOL, the sandboxes kept ready for sessions:

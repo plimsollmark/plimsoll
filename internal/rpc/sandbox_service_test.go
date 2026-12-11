@@ -609,7 +609,7 @@ func TestUnsupportedAndDisabledNotCountedAsFailed(t *testing.T) {
 }
 
 func TestLimiterShedsLoadAtCapacity(t *testing.T) {
-	l := NewCodeLimiter(1, 0, 0, 0) // global cap 1, no per-key, no rate
+	l := NewCodeLimiter(1, 0, Rate{}, Rate{}) // global cap 1, no per-key, no rate
 	release, err := l.Acquire(context.Background(), "k")
 	if err != nil {
 		t.Fatalf("first acquire failed: %v", err)
@@ -628,7 +628,7 @@ func TestLimiterShedsLoadAtCapacity(t *testing.T) {
 // TestLimiterPerKeyConcurrency: one principal cannot hold more than its per-key cap
 // even when the global pool has room, and a different principal is unaffected.
 func TestLimiterPerKeyConcurrency(t *testing.T) {
-	l := NewCodeLimiter(10, 1, 0, 0) // global 10, per-key 1
+	l := NewCodeLimiter(10, 1, Rate{}, Rate{}) // global 10, per-key 1
 	relA, err := l.Acquire(context.Background(), "a")
 	if err != nil {
 		t.Fatalf("a #1 acquire failed: %v", err)
@@ -657,7 +657,7 @@ func TestLimiterPerKeyConcurrency(t *testing.T) {
 // starts (releasing concurrency between them) and is then rate-limited, since the
 // bucket does not refill meaningfully within the test.
 func TestLimiterRateBurstBounded(t *testing.T) {
-	l := NewCodeLimiter(10, 0, 60, 2) // 60/min sustained, burst 2
+	l := NewCodeLimiter(10, 0, Rate{PerMin: 60, Burst: 2}, Rate{}) // 60/min sustained, burst 2
 	for i := 0; i < 2; i++ {
 		rel, err := l.Acquire(context.Background(), "k")
 		if err != nil {
@@ -673,21 +673,76 @@ func TestLimiterRateBurstBounded(t *testing.T) {
 	}
 }
 
+// TestLimiterSessionCallsHaveTheirOwnBucket: session calls are charged to a bucket of
+// their own. A caller's session calls past its rate of starts are admitted up to the
+// call burst and then refused with the rate's capacity mark, counted apart from the
+// starts; and they spend none of its starts, nor its starts any of its calls.
+func TestLimiterSessionCallsHaveTheirOwnBucket(t *testing.T) {
+	l := NewCodeLimiter(10, 0, Rate{PerMin: 2, Burst: 2}, Rate{PerMin: 600, Burst: 5})
+	for i := range 5 {
+		if err := l.Charge("k", SessionCalls); err != nil {
+			t.Fatalf("session call %d within the call burst was refused: %v", i+1, err)
+		}
+	}
+	err := l.Charge("k", SessionCalls)
+	if err == nil {
+		t.Fatal("a session call past the call burst was admitted")
+	}
+	if reason, marked := notDispatchedOf(err); !marked || reason != plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_CAPACITY {
+		t.Fatalf("a refused session call is not marked not dispatched, reason capacity: %v", err)
+	}
+	if got := wireLimit(err); got != plimsollv1.CapacityLimit_CAPACITY_LIMIT_RATE {
+		t.Fatalf("a refused session call states the limit %v, want rate", got)
+	}
+	if !strings.Contains(err.Error(), "600 session calls/min") {
+		t.Errorf("the refusal does not name the session-call rate: %v", err)
+	}
+	// The starts are untouched by the calls: both runs of the burst are there.
+	for i := range 2 {
+		rel, err := l.Acquire(context.Background(), "k")
+		if err != nil {
+			t.Fatalf("start %d after the calls was refused: %v", i+1, err)
+		}
+		rel()
+	}
+	if err := l.Charge("k", Runs); err == nil {
+		t.Fatal("a third start was admitted past a burst of 2")
+	}
+	// And another caller's calls are its own.
+	if err := l.Charge("other", SessionCalls); err != nil {
+		t.Fatalf("another caller's session call was refused: %v", err)
+	}
+	if st := l.Stats(); st.SessionCallsLimited != 1 || st.RateLimited != 1 {
+		t.Errorf("stats = %+v, want one session call and one start shed", st)
+	}
+}
+
+// TestLimiterSessionCallRateOff: a rate of 0 session calls a minute charges nothing,
+// whatever the rate of starts.
+func TestLimiterSessionCallRateOff(t *testing.T) {
+	l := NewCodeLimiter(10, 0, Rate{PerMin: 1, Burst: 1}, Rate{})
+	for range 100 {
+		if err := l.Charge("k", SessionCalls); err != nil {
+			t.Fatalf("a session call was refused with the rate off: %v", err)
+		}
+	}
+}
+
 func TestLimiterDoesNotResetPartiallyRefilledIdleBucket(t *testing.T) {
-	l := NewCodeLimiter(10, 0, 1, 1000)
+	l := NewCodeLimiter(10, 0, Rate{PerMin: 1, Burst: 1000}, Rate{})
 	start := time.Unix(1_000, 0)
-	l.lastTrim = start
-	l.buckets["caller"] = &bucket{tokens: 0, last: start}
+	l.runs.lastTrim = start
+	l.runs.buckets["caller"] = &bucket{tokens: 0, last: start}
 
 	// Three minutes at one token/minute refills only three of the 1000-token
 	// burst. The trim pass must preserve that debt instead of deleting the bucket
 	// and recreating it full.
 	l.mu.Lock()
-	if !l.takeTokenLocked("caller", start.Add(3*time.Minute)) {
+	if _, ok := l.runs.takeTokenLocked("caller", start.Add(3*time.Minute)); !ok {
 		l.mu.Unlock()
 		t.Fatal("partially refilled bucket should have one token available")
 	}
-	remaining := l.buckets["caller"].tokens
+	remaining := l.runs.buckets["caller"].tokens
 	l.mu.Unlock()
 	if remaining >= 999 {
 		t.Fatalf("idle bucket reset to a full burst: remaining=%v", remaining)
@@ -713,7 +768,7 @@ func TestClampTimeoutMs(t *testing.T) {
 		{"int32 max clamped", maxInt32, maxRunTimeout},
 	}
 	for _, c := range cases {
-		if got := clampTimeoutMs(c.in); got != c.want {
+		if got := clampTimeoutMs(c.in, maxRunTimeout); got != c.want {
 			t.Errorf("%s: clampTimeoutMs(%d) = %v, want %v", c.name, c.in, got, c.want)
 		}
 	}
@@ -734,7 +789,7 @@ func TestRPCDeadlineReachesTheProvider(t *testing.T) {
 }
 
 func TestRunContextHasIndependentGlobalCeiling(t *testing.T) {
-	ctx, cancel := runContext(context.Background())
+	ctx, cancel := runContext(context.Background(), maxRunTimeout)
 	defer cancel()
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -902,7 +957,7 @@ func (f *holdingSandbox) RunJavaScript(ctx context.Context, req sandbox.Request)
 func TestRunSlotFollowsTheProvidersHold(t *testing.T) {
 	p := &holdingSandbox{}
 	svc := NewSandboxService(p)
-	svc.Limiter = NewCodeLimiter(1, 0, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
 	ctx := authenticatedContext("alice")
 	if _, err := svc.Run(ctx, jsReq("1")); err != nil {
 		t.Fatal(err)

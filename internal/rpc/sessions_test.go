@@ -368,7 +368,7 @@ func TestSessionRequestsStateTheProtocol(t *testing.T) {
 // suspends it, and takes one again for the next call.
 func TestSessionSlotsFollowSuspend(t *testing.T) {
 	svc, p := sessionService()
-	svc.Limiter = NewCodeLimiter(1, 0, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
 	svc.Sessions.IdleTimeout = 50 * time.Millisecond
 	ctx := authenticatedContext("alice")
 	open, err := svc.OpenSession(ctx, openReq())
@@ -402,7 +402,7 @@ func TestSessionSlotsFollowSuspend(t *testing.T) {
 func TestPausedSessionKeepsItsSlot(t *testing.T) {
 	svc, p := sessionService()
 	p.SuspendHoldsMemory = true
-	svc.Limiter = NewCodeLimiter(1, 0, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
 	svc.Sessions.IdleTimeout = 50 * time.Millisecond
 	ctx := authenticatedContext("alice")
 	open, err := svc.OpenSession(ctx, openReq())
@@ -607,11 +607,14 @@ func TestSessionCallsGetTheDaemonCeiling(t *testing.T) {
 // of v0.10.0, finding 3, 2026-09-28).
 func TestARateRefusedCallGivesBackTheSlotItTook(t *testing.T) {
 	svc, p := sessionService()
-	svc.Limiter = NewCodeLimiter(1, 0, 1, 1) // the open spends the only run this minute
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{PerMin: 1, Burst: 1}, Rate{PerMin: 1, Burst: 1}) // one start and one session call a minute
 	svc.Sessions.IdleTimeout = 50 * time.Millisecond
 	ctx := authenticatedContext("alice")
 	open, err := svc.OpenSession(ctx, openReq())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Limiter.Charge("alice", SessionCalls); err != nil { // spends the only session call this minute
 		t.Fatal(err)
 	}
 	claimSession(t, svc, ctx, open.Msg.GetSessionId())
@@ -1139,7 +1142,7 @@ func TestSessionLanguageHint(t *testing.T) {
 func TestEndedSessionKeepsItsSlotUntilItsSandboxIsGone(t *testing.T) {
 	svc, p := sessionService()
 	p.HoldDeletes = true
-	svc.Limiter = NewCodeLimiter(1, 0, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
 	ctx := authenticatedContext("alice")
 	open, err := svc.OpenSession(ctx, openReq())
 	if err != nil {
@@ -1217,7 +1220,7 @@ func TestSessionSoftwareRuleIsCheckedAgainstTheOpenedSession(t *testing.T) {
 func TestAFailedIdleSuspendIsTriedAgain(t *testing.T) {
 	svc, p := sessionService()
 	p.FailedSuspends = 1
-	svc.Limiter = NewCodeLimiter(1, 0, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
 	svc.Sessions.IdleTimeout = 50 * time.Millisecond
 	open, err := svc.OpenSession(authenticatedContext("alice"), openReq())
 	if err != nil {
@@ -1242,7 +1245,7 @@ func TestAFailedIdleSuspendIsTriedAgain(t *testing.T) {
 func TestAPanickingOpenGivesItsPlaceBack(t *testing.T) {
 	svc, p := sessionService()
 	svc.Sessions.MaxSessions = 1
-	svc.Limiter = NewCodeLimiter(1, 0, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
 	svc.Logger = slog.New(slog.DiscardHandler)
 	p.BeforeOpen = func() error { panic("the provider broke while opening") }
 	ctx := authenticatedContext("alice")
@@ -1372,7 +1375,7 @@ func TestSessionsPerOwnerCapRefusesWhenEveryOneIsBusy(t *testing.T) {
 func TestSessionsPerOwnerReplacedPlacePassesToTheOpen(t *testing.T) {
 	svc, p := sessionService()
 	p.HoldDeletes = true
-	svc.Limiter = NewCodeLimiter(2, 2, 0, 0)
+	svc.Limiter = NewCodeLimiter(2, 2, Rate{}, Rate{})
 	svc.Sessions.MaxSessions = 2
 	svc.Sessions.MaxPerOwner = 2
 	alice, bob := authenticatedContext("alice"), authenticatedContext("bob")
@@ -1458,7 +1461,7 @@ func TestSessionsPerOwnerARefusedOpenClosesNothing(t *testing.T) {
 			return gone
 		},
 		"rate spent": func(svc *SandboxService, _ *sandboxtest.Sessions) context.Context {
-			svc.Limiter = NewCodeLimiter(4, 4, 1, 1) // the first open spends the one start a minute
+			svc.Limiter = NewCodeLimiter(4, 4, Rate{PerMin: 1, Burst: 1}, Rate{}) // the first open spends the one start a minute
 			return authenticatedContext("alice")
 		},
 	}
@@ -1483,7 +1486,7 @@ func TestSessionsPerOwnerARefusedOpenClosesNothing(t *testing.T) {
 		svc, p := sessionService()
 		svc.Sessions.MaxSessions = 8
 		svc.Sessions.MaxPerOwner = 1
-		svc.Limiter = NewCodeLimiter(2, 2, 0, 0)
+		svc.Limiter = NewCodeLimiter(2, 2, Rate{}, Rate{})
 		alice, bob := authenticatedContext("alice"), authenticatedContext("bob")
 		a, err := svc.OpenSession(alice, ownerOpen("u1"))
 		if err != nil {
@@ -1533,7 +1536,7 @@ func TestSessionsPerOwnerAFailedCloseKeepsTheVictim(t *testing.T) {
 	svc.Sandbox = &closeFailing{p}
 	svc.Sessions.MaxSessions = 4
 	svc.Sessions.MaxPerOwner = 1
-	svc.Limiter = NewCodeLimiter(2, 2, 0, 0)
+	svc.Limiter = NewCodeLimiter(2, 2, Rate{}, Rate{})
 	alice, bob := authenticatedContext("alice"), authenticatedContext("bob")
 	a, err := svc.OpenSession(alice, ownerOpen("u1"))
 	if err != nil {
@@ -1845,7 +1848,7 @@ func TestAnUnclaimedSessionIsClosedAtItsFirstIdleTimeout(t *testing.T) {
 	svc, p := sessionService()
 	var log lockedLog
 	svc.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	svc.Limiter = NewCodeLimiter(1, 0, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
 	svc.Sessions.MaxPerCaller = 1
 	svc.Sessions.IdleTimeout = time.Second // the shortest the daemon takes (minSessionIdle)
 	ctx := authenticatedContext("alice")
@@ -1893,11 +1896,14 @@ func TestAnUnclaimedSessionIsClosedAtItsFirstIdleTimeout(t *testing.T) {
 // the first idle timeout suspends it, and nothing ends it as unclaimed.
 func TestACallRefusedBeforeItRanClaimsTheSession(t *testing.T) {
 	svc, p := sessionService()
-	svc.Limiter = NewCodeLimiter(1, 0, 1, 1) // the open spends the only run this minute
-	svc.Sessions.IdleTimeout = time.Second   // the shortest the daemon takes (minSessionIdle)
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{PerMin: 1, Burst: 1}, Rate{PerMin: 1, Burst: 1}) // one start and one session call a minute
+	svc.Sessions.IdleTimeout = time.Second                                                   // the shortest the daemon takes (minSessionIdle)
 	ctx := authenticatedContext("alice")
 	open, err := svc.OpenSession(ctx, openReq())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Limiter.Charge("alice", SessionCalls); err != nil { // spends the only session call this minute
 		t.Fatal(err)
 	}
 	if _, err := headRun(svc, ctx, callReq(open.Msg.GetSessionId(), "1")); !refusedCapacity(err) {

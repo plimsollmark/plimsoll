@@ -58,12 +58,19 @@ def invalid(message: str) -> InvalidRequestError:
 
 
 def _is_loopback(host: str) -> bool:
+    """Go's isLoopbackHost: localhost, or an address net.IP.IsLoopback calls loopback,
+    an IPv4-mapped IPv6 address (::ffff:127.0.0.1) by its IPv4 address. The mapped
+    address is unwrapped here, since ipaddress reads it as loopback only from Python
+    3.13 on (finding hunt-quality-96, point e)."""
     if host.lower() == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(host)
     except ValueError:
         return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
 
 
 def validate_base_url(raw: Any, insecure_http: bool) -> str:

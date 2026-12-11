@@ -578,7 +578,7 @@ func TestAnOlderReaderAndAnUnknownStatement(t *testing.T) {
 // The bundles the published releases wrote still verify, and every session in them reads
 // as closed by the daemon: the new ending changes nothing for them.
 func TestPublishedBundlesReadAsClosed(t *testing.T) {
-	for _, dir := range []string{"v0.22.0-sessions", "v0.27.1-sessions", "v0.27.1-agentsandbox"} {
+	for _, dir := range []string{"v0.27.1-sessions", "v0.27.1-agentsandbox", "v0.29.0-wasm"} {
 		entries, v := publishedBundle(t, dir)
 		rep, err := VerifyBundle(entries, v)
 		if err != nil {

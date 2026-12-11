@@ -8,7 +8,7 @@
 //	plimsoll-attest run -daemon http://127.0.0.1:8080 -key harness.key -bundle runs.jsonl request.json
 //	plimsoll-attest verify -pub harness.pub runs.jsonl
 //	plimsoll-attest replay -daemon http://127.0.0.1:8080 -pub harness.pub runs.jsonl
-//	plimsoll-attest verify-record -pub harness.pub -line 1 old-runs.jsonl
+//	plimsoll-attest verify-record -pub harness.pub -line 1 runs.jsonl
 //
 // replay sends each single run again, and each recorded session's calls, in
 // order, into a fresh session.
@@ -73,8 +73,8 @@ const usage = `usage:
                                                 session's ending line, its link and statement
   plimsoll-attest verify-record -pub FILE -line N BUNDLE
                                                 check one call line's signature and its stored
-                                                request and response alone, with no link: for a
-                                                line from before links (v0.10.0 to v0.17.x); it
+                                                request and response alone, reading no link: for
+                                                a line held apart from its bundle; it
                                                 proves the exchange, not the line's place
   plimsoll-attest replay -daemon URL -pub FILE [-with-grants] BUNDLE
                                                 verify the bundle as verify does, then run each
@@ -949,7 +949,7 @@ func readLine(path string, n int) (attest.Entry, error) {
 }
 
 // readCallLine reads line n as readLine does, but without ReadBundle's link
-// requirement, since a line from before links has none (verify-record). The line is
+// requirement, since verify-record reads a line with no link too. The line is
 // still exactly the harness's encoding of its entry.
 func readCallLine(path string, n int) (attest.Entry, error) {
 	line, err := readRawLine(path, n)
@@ -969,7 +969,7 @@ func readCallLine(path string, n int) (attest.Entry, error) {
 	return e, nil
 }
 
-// verifyRecord checks one call line with no link: a line from before links, or a
+// verifyRecord checks one call line with no link, or a
 // linked line whose link is not read here.
 func verifyRecord(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("verify-record", flag.ContinueOnError)

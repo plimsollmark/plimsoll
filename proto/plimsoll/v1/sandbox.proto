@@ -591,6 +591,12 @@ message OpenSessionRequest {
   // cannot be changed per call. It is no way to keep a secret from the daemon: every
   // answer passes through it.
   bool keep_no_answer = 10;
+  // Ask for the repeat hint on this session's answers (SessionRunResponse.repeat_hint).
+  // Off unless the operator also enabled it (SANDBOX_SESSION_REPEAT_HINT): a daemon
+  // without it ignores the field, and OpenSessionResponse.repeat_hint_after says
+  // whether the session has the hint. Advice only, so it did not move the protocol
+  // number: a daemon that predates it drops the field and gives no hint.
+  bool repeat_hint = 11;
 }
 
 message OpenSessionResponse {
@@ -625,6 +631,10 @@ message OpenSessionResponse {
   // folder a file call's WORK scope resolves from and the working directory of every
   // call; empty when the provider states none.
   string work_dir = 13;
+  // The streak length at which this session's answers carry a repeat hint
+  // (SessionRunResponse.repeat_hint); 0 when the session has none, because the open did
+  // not ask or the operator has not enabled it.
+  uint32 repeat_hint_after = 15;
 }
 
 // SessionCheckpoint is public chain state, never a credential: the ownership
@@ -997,6 +1007,22 @@ message SessionRunResponse {
   // boundary between calls could not be established); later calls are refused.
   SessionEnd ended = 2;
   string end_detail = 3;
+  // Set only on a session opened with repeat_hint on a daemon that enables it, on the
+  // call that makes the session's streak (consecutive answered calls with the same
+  // request digest and the same result digest) reach at least repeat_hint_after. Advice:
+  // it never changes, stops or slows a run, sits outside run and so outside the result
+  // digest, and is not kept for an attach to replay. Numbers and digests only.
+  RepeatHint repeat_hint = 4;
+}
+
+// RepeatHint says a session made the same call, with the same result, count times in a
+// row. It claims nothing about whether the caller is stuck: a poll may repeat
+// legitimately. The count and the threshold are conventions, not measured values.
+message RepeatHint {
+  uint32 count = 1; // the streak, including this call
+  uint32 after = 2; // the threshold the session was opened with
+  string request_sha256 = 3; // the request digest every call of the streak shares
+  string result_sha256 = 4; // the result digest every call of the streak shares
 }
 
 message CloseSessionRequest {

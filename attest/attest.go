@@ -227,8 +227,9 @@ func (v *Verifier) Verify(env Envelope) (sandbox.RunRecord, error) {
 	}
 	// The version comes first, from the signed payload: a newer record adds fields this
 	// release does not know, which the strict reading below refuses, so a version this
-	// release does not read is record.ErrVersion ("upgrade the verifier") before that
-	// reading can call it an invalid statement. A known version is read strictly as before.
+	// release does not read is record.ErrVersion ("upgrade the verifier"), and a retired one
+	// record.ErrRetired, before that reading can call it an invalid statement. A known
+	// version is read strictly as before.
 	if version, ok := predicateVersion(payload); ok {
 		if err := record.CheckVersion(version); err != nil {
 			return sandbox.RunRecord{}, err
@@ -245,8 +246,8 @@ func (v *Verifier) Verify(env Envelope) (sandbox.RunRecord, error) {
 	rec := st.Predicate.record()
 	// Any published record version verifies: evidence signed under an older release
 	// still checks (record.CheckStored). One no release wrote is record.ErrVersion, not
-	// ErrStatement, so a caller can tell "upgrade the verifier" from "forged". A record
-	// refused by a retired reading (record.ErrRetired) is not called forged either.
+	// ErrStatement, so a caller can tell "upgrade the verifier" from "forged". A record of a
+	// retired version (record.ErrRetired) is not called forged either.
 	if err := record.CheckStored(rec); err != nil {
 		if errors.Is(err, record.ErrVersion) || errors.Is(err, record.ErrRetired) {
 			return sandbox.RunRecord{}, err

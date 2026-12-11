@@ -82,7 +82,7 @@ func TestHandlerRefusalsCarryNotDispatched(t *testing.T) {
 	wantNotDispatched(t, "floor above evidence", err, isolation)
 
 	limited := NewSandboxService(&fakeSandbox{jsResult: sandbox.Result{Sandbox: "fake"}})
-	limited.Limiter = NewCodeLimiter(0, 0, 1, 1)
+	limited.Limiter = NewCodeLimiter(0, 0, Rate{PerMin: 1, Burst: 1}, Rate{})
 	if _, err := limited.Run(ctx, jsReq("1")); err != nil {
 		t.Fatalf("first run under the rate limit: %v", err)
 	}

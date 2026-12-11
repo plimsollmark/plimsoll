@@ -1,0 +1,7 @@
+# The toolchain this crate is built and tested with, pinned. 1.99.1 (2026-10-15) was the
+# newest stable point release more than two weeks old when the crate was started
+# (2026-11-19). rustup reads this file and uses that toolchain inside this directory.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

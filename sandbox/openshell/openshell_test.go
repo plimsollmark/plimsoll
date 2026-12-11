@@ -102,6 +102,55 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
+// TestGatewayStateDirLeavesRoomForTheDriverSocket: a state directory too long for the v0.1.11 docker
+// driver's Unix socket is refused at startup (New and Preflight) with its length and the limit, in place
+// of the gateway's "SUN_LEN" refusal; one that fits, and one not stated, are not.
+func TestGatewayStateDirLeavesRoomForTheDriverSocket(t *testing.T) {
+	t.Parallel()
+	good := Config{GatewayURL: "https://127.0.0.1:17670", CAFile: "ca", CertFile: "c", KeyFile: "k", Image: "plimsoll/sandbox:latest"}
+	// The longest directory that fits with the id the v0.1.11 driver gives its socket's directory: six letters and
+	// digits in all 9 starts measured on 2026-12-08 (for example "Xkhl5K"), so 107 - 22 - 6 - 12 = 67 bytes.
+	const measuredIDLen = 6
+	room := maxSocketPath - len(driverSocketMid) - measuredIDLen - len(driverSocketName)
+	fits := good
+	fits.GatewayStateDir = "/" + strings.Repeat("s", room-1)
+	if len(fits.GatewayStateDir) != room {
+		t.Fatalf("test setup: %d bytes, want %d", len(fits.GatewayStateDir), room)
+	}
+	if err := fits.validate(); err != nil {
+		t.Fatalf("a directory of %d bytes (the longest that fits): %v", room, err)
+	}
+	if err := good.validate(); err != nil {
+		t.Fatalf("no directory stated: %v", err)
+	}
+	long := good
+	long.GatewayStateDir = fits.GatewayStateDir + "x"
+	err := long.validate()
+	if err == nil {
+		t.Fatalf("a directory of %d bytes was accepted", room+1)
+	}
+	for _, want := range []string{fmt.Sprintf("is %d bytes", room+1), fmt.Sprintf("takes %d", maxSocketPath+1), fmt.Sprintf("past the %d", maxSocketPath), "SUN_LEN", "XDG_STATE_HOME"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", err, want)
+		}
+	}
+	if _, err := New(long); err == nil {
+		t.Error("New accepted it")
+	}
+	p := &Provider{cfg: long}
+	if err := p.Preflight(context.Background()); err == nil || !strings.Contains(err.Error(), "SUN_LEN") {
+		t.Errorf("Preflight = %v, want the same refusal", err)
+	}
+	// The setting reaches the config from the environment.
+	env := map[string]string{
+		"SANDBOX_OPENSHELL_GATEWAY_URL": good.GatewayURL, "SANDBOX_OPENSHELL_CA_FILE": "ca", "SANDBOX_OPENSHELL_CERT_FILE": "c",
+		"SANDBOX_OPENSHELL_KEY_FILE": "k", "SANDBOX_OPENSHELL_IMAGE": good.Image, "SANDBOX_OPENSHELL_GATEWAY_STATE_DIR": long.GatewayStateDir,
+	}
+	if _, err := FromEnv(func(k string) string { return env[k] }); err == nil || !strings.Contains(err.Error(), "SUN_LEN") {
+		t.Errorf("FromEnv = %v, want the refusal", err)
+	}
+}
+
 // TestPolicyHashMatchesTheGateway pins policyHash to hashes the v0.1.2 gateway itself
 // reported in GetSandboxConfig on 2026-09-28, for four policies: the run policy, the
 // gateway's own default, and two design probes (one with a process section). A
@@ -1569,14 +1618,14 @@ func TestProposalsWithNoValueAreOffOnlyOnAMeasuredRelease(t *testing.T) {
 	unset := map[string]*sandboxv1.EffectiveSetting{agentProposalsSetting: {}}
 	off := map[string]*sandboxv1.EffectiveSetting{agentProposalsSetting: {Value: &sandboxv1.SettingValue{Value: &sandboxv1.SettingValue_BoolValue{BoolValue: false}}}}
 	version := func(v string) func() (string, error) { return func() (string, error) { return v, nil } }
-	for _, v := range []string{"0.1.2", "v0.1.2", "0.1.2+fake", "0.1.2+build.7", "0.1.10", "v0.1.10"} {
+	for _, v := range []string{"0.1.2", "v0.1.2", "0.1.2+fake", "0.1.2+build.7", "0.1.10", "v0.1.10", "0.1.11", "v0.1.11"} {
 		if err := proposalsOff(unset, version(v)); err != nil {
 			t.Errorf("no value on %q: %v", v, err)
 		}
 	}
 	// A prerelease of the measured release was never measured itself (review, 2026-10-24).
 	// The releases between the two measured ones were never measured, nor was any later.
-	for _, v := range []string{"0.1.3", "0.1.9", "0.1.11", "0.1.100", "0.2.0", "", "unknown", "0.1.2-rc.1", "0.1.10-rc.1", "0.1.2-dev+changed-default"} {
+	for _, v := range []string{"0.1.3", "0.1.9", "0.1.12", "0.1.100", "0.1.11-rc.1", "0.2.0", "", "unknown", "0.1.2-rc.1", "0.1.10-rc.1", "0.1.2-dev+changed-default"} {
 		if err := proposalsOff(unset, version(v)); err == nil {
 			t.Errorf("no value on %q was taken as off", v)
 		}

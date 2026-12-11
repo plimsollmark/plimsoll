@@ -48,6 +48,11 @@ if not URL:
     pytest.fail("PLIMSOLL_DOCKER_SESSIONS_URL is not set: run through TestPydanticAIDocker (make docker-suite)", pytrace=False)
 
 
+# The test daemon's proxy runs a session call whose request carries this text and cuts its connection before the
+# answer (clientsuite.DropAnswerMarker).
+DROP_ANSWER_MARKER = "plimsoll-drop-the-answer"
+
+
 def capability(**kw: Any) -> PlimsollWorkspace:
     return PlimsollWorkspace(client=Client(URL, TOKEN, daemon_name="plimsoll"), minimum_isolation=FLOOR, lifetime=600, **kw)
 
@@ -376,6 +381,49 @@ def test_a_lost_command_is_not_run_again_by_the_next_process() -> None:
         second.session.resolve_lost_call()
         out = second._shell("cat lost.log 2>/dev/null; echo next", 30.0, CancelHandle())
         assert out.stdout_text.count("ran") <= 1 and out.stdout_text.endswith("next\n"), out.stdout_text
+    finally:
+        close_everywhere(caps)
+
+
+def test_the_next_processs_agent_is_given_the_output_of_a_lost_command_whose_answer_the_daemon_kept() -> None:
+    # The other half of the crash question, on a real sandbox: the command ran to its end on the daemon and a proxy
+    # cut the connection before its answer reached the first process (the marker in the command is what the test
+    # daemon's proxy cuts on). The daemon kept the answer, so the takeover returns it, checked against the lost
+    # record. The agent in the next process repeats the command as its first call: nothing is sent, the model is told
+    # the record's account and the command's own output, and the run goes on. The command ran once.
+    store = MemoryCheckpointStore()
+    logs: Tuple[List[Any], List[Any]] = ([], [])
+    caps = [capability(checkpoint_store=store, checkpoint_key=lambda ctx: "user-1/conv-4", record_sink=log.append) for log in logs]
+    command = f"echo ran >> dropped.log; echo dropped-output-7431 # {DROP_ANSWER_MARKER}"
+    try:
+        first = caps[0].backend(key="user-1/conv-4")
+        run(Workspace(first).write_text("start.txt", "x"))
+        ref = first.ref
+        assert ref is not None
+        with pytest.raises(PlimsollOutcomeUnknownError):
+            first._shell(command, caps[0].timeout, CancelHandle())
+        record = store.load("user-1/conv-4")
+        assert record is not None and record.state == "pending" and record.request_sha256
+        second = caps[1].backend(ref, key="user-1/conv-4")
+        script = Scripted(("plimsoll_shell", {"command": command}),
+                          ("plimsoll_shell", {"command": "cat dropped.log"}))
+        result = run(Agent(script.model, capabilities=[caps[1]]).run("go", workspace=second))
+        told, after = (str(a) for a in script.returned("plimsoll_shell"))
+        print("the model was told:", told)
+        resolved = second.resolved_lost_call
+        assert resolved is not None and resolved.record is not None, "the takeover returned no lost record"
+        lost = resolved.record
+        assert lost.request_sha256 == record.request_sha256 and lost.result_sha256 and not lost.unanswered, lost
+        assert resolved.answer is not None, "the daemon's kept answer did not come back"
+        assert resolved.answer.record is not None and resolved.answer.record.sha256 == lost.sha256
+        assert "dropped-output-7431" in told, f"the model was not given the lost command's output: {told}"
+        assert after.count("ran") == 1, f"the lost command ran {after.count('ran')} times: {after!r}"
+        assert result.output == "done", "the run did not go on to its answer"
+        chain = logs[0] + logs[1]
+        assert logs[1][0].sha256 == lost.sha256, "the second process's log does not start with the lost call's record"
+        assert [r.sequence for r in chain] == list(range(1, len(chain) + 1)), [r.sequence for r in chain]
+        summary = caps[1].destroy(ref)
+        assert summary is not None and (summary.calls, summary.last_record_sha256) == (len(chain), chain[-1].sha256), summary
     finally:
         close_everywhere(caps)
 

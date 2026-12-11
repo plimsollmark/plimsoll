@@ -122,7 +122,7 @@ func (s *SandboxService) run(ctx context.Context, env envelope, k kind, t target
 	if t.teardown > 0 && s.Spend != nil && s.supports(k) {
 		p, _ := PrincipalFrom(ctx)
 		reserved := time.Now()
-		whole = reservation(env.timeout, k.environment(t).MaxTimeout, t.teardown)
+		whole = reservation(env.timeout, k.environment(t).MaxTimeout, s.EdgeCeiling(), t.teardown)
 		var err error
 		if settle, err = s.Spend.reserve(auditCaller(ctx), p.PaidSecondsPerDay, whole); err != nil {
 			return nil, err
@@ -140,7 +140,7 @@ func (s *SandboxService) run(ctx context.Context, env envelope, k kind, t target
 	defer release()
 
 	s.runsTotal.Add(1)
-	runCtx, cancel := runContext(ctx)
+	runCtx, cancel := runContext(ctx, s.EdgeCeiling())
 	defer cancel()
 	// A microVM the provider could not delete bills on until the provider's own
 	// lifetime for it ends: the run is charged its whole reservation, and owes until
@@ -301,12 +301,12 @@ type evidence struct {
 type trailer interface{ trailingAttrs() []slog.Attr }
 
 // reservation is what a run on a metered provider reserves: its timeout as it will be
-// clamped (the provider's ceiling, itself at most the RPC ceiling, when the request
-// leaves it to the provider's default, which is at most that), plus the provider's
-// teardown bound.
-func reservation(requested, ceiling, teardown time.Duration) time.Duration {
-	if ceiling <= 0 || ceiling > maxRunTimeout {
-		ceiling = maxRunTimeout
+// clamped (the provider's ceiling, itself at most edge, the RPC ceiling, when the
+// request leaves it to the provider's default, which is at most that), plus the
+// provider's teardown bound.
+func reservation(requested, ceiling, edge, teardown time.Duration) time.Duration {
+	if ceiling <= 0 || ceiling > edge {
+		ceiling = edge
 	}
 	if requested <= 0 || requested > ceiling {
 		requested = ceiling

@@ -382,6 +382,10 @@ class AnswerReader:
 # --- what a whole answer says ------------------------------------------------------
 
 
+# The Content-Type values connect-go v1.20.0 reads an error answer's body under, exactly.
+_JSON_ERROR_TYPES = (["application/json"], ["application/json; charset=utf-8"])
+
+
 def judge(answer: Answer, request_id: str, method: str, path: str) -> Msg:
     """The message a whole answer carries, or the error it states.
 
@@ -392,12 +396,19 @@ def judge(answer: Answer, request_id: str, method: str, path: str) -> Msg:
     bound = answer.values(REQUEST_ID_HEADER) == [request_id]
     if answer.status != 200:
         marks = answer.values(NOT_DISPATCHED_HEADER)
-        raise error_from_wire(answer.status, answer.body, bound=bound, mark=", ".join(marks) if marks else None)
+        # connect-go reads an error's body only when its one content type is exactly one
+        # of these; of any other the code is the HTTP status's and no detail is read
+        # (status-answers.json in internal/clientsuite/testdata, finding rust-client-5).
+        body = answer.body if answer.values("Content-Type") in _JSON_ERROR_TYPES else b""
+        raise error_from_wire(answer.status, body, bound=bound, mark=", ".join(marks) if marks else None)
     if not bound:
         raise AnswerNotBoundError(f"plimsoll: {method}: {NOT_BOUND}; the call may have run")
     ctype = ", ".join(answer.values("Content-Type")).split(";", 1)[0].strip().lower()
     if ctype != "application/json":
-        raise MalformedResponseError(f"plimsoll: {method} answered with content type {ctype or 'none'!r}, not application/json")
+        # data_loss, as the Go client reads it: an answer this client could not read, sent
+        # after the request, so the call may have run (status-answers.json in
+        # internal/clientsuite/testdata, finding hunt-quality-96).
+        raise MalformedResponseError(f"plimsoll: {method} answered with content type {ctype or 'none'!r}, not application/json", code="data_loss")
     return parse_response(answer.body, path)
 
 

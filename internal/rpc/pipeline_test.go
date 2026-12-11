@@ -325,7 +325,7 @@ func TestRefusalsBeforeAdmissionSpendNoRateToken(t *testing.T) {
 			t.Run(name+"/"+refusal, func(t *testing.T) {
 				f := &isolationFake{fakeSandbox: &fakeSandbox{modResult: sandbox.ModuleResult{Outcome: sandbox.ProjectOutcomeCompleted}}, isolation: sandbox.IsolationContainer}
 				svc := NewSandboxService(f)
-				svc.Limiter = NewCodeLimiter(10, 10, 1, 1)
+				svc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 1, Burst: 1}, Rate{})
 				refused := build()
 				change(refused)
 				if _, err := svc.Run(ctx, connect.NewRequest(refused)); err == nil {
@@ -342,10 +342,10 @@ func TestRefusalsBeforeAdmissionSpendNoRateToken(t *testing.T) {
 }
 
 // A cell refused for its floor or its software rule spends no rate token either.
-// Opening takes one of two tokens; the refused cells take none.
+// Opening takes a start; the refused cells take none of the one session call.
 func TestRefusedCellsSpendNoRateToken(t *testing.T) {
 	svc, _ := sessionService()
-	svc.Limiter = NewCodeLimiter(10, 10, 1, 2)
+	svc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 1, Burst: 1}, Rate{PerMin: 1, Burst: 1})
 	ctx := authenticatedContext("alice")
 	opened, err := svc.OpenSession(ctx, openReq())
 	if err != nil {
@@ -414,7 +414,12 @@ func TestSessionCallsRefusedBeforeTheyRanAreNotChained(t *testing.T) {
 		setup func(svc *SandboxService)
 		call  func(id string) *connect.Request[plimsollv1.SessionRunRequest]
 	}{
-		{"over the caller's rate", func(svc *SandboxService) { svc.Limiter = NewCodeLimiter(10, 10, 1, 1) }, func(id string) *connect.Request[plimsollv1.SessionRunRequest] {
+		{"over the caller's rate", func(svc *SandboxService) {
+			svc.Limiter = NewCodeLimiter(10, 10, Rate{}, Rate{PerMin: 1, Burst: 1})
+			if err := svc.Limiter.Charge("alice", SessionCalls); err != nil { // the only session call this minute
+				panic(err)
+			}
+		}, func(id string) *connect.Request[plimsollv1.SessionRunRequest] {
 			return callReq(id, "1")
 		}},
 		{"a sandbox the provider could not read back", func(svc *SandboxService) {

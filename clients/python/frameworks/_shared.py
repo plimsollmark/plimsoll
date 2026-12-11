@@ -548,9 +548,11 @@ class ToolCases:
                 echo_release()
 
         tc.assertLess(asyncio.run(main()), PROMPT)
-        # asyncio.run has waited for the worker thread, so a Run it was going to send
-        # once Describe answered has been sent and answered by now.
-        tc.assertTrue(executor.done.is_set())
+        # asyncio.run returning does not mean the worker thread has finished: under agno
+        # it had not, three times under load (2026-12-03, 12-09, 12-10). Wait for it,
+        # bounded; once it has finished, a Run it was going to send once Describe
+        # answered has been sent and answered, so the count below is final.
+        tc.assertTrue(executor.done.wait(10), "the worker thread did not finish within 10 s of the cancel")
         tc.assertEqual(echo_holds()["run_requests"], before["run_requests"], "a Run reached the daemon after the cancel")
         tc.assertIsInstance(executor.error, RequestCanceledError)
         assert isinstance(executor.error, PlimsollError)

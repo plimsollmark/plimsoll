@@ -94,6 +94,12 @@ func checkNodeSignalResult(t *testing.T, res ProjectResult) nodeSignalReport {
 	if err := json.Unmarshal([]byte(s.Stdout), &rep); err != nil || s.ExitCode != 0 {
 		t.Fatalf("the signal report %q (exit %d, stderr %q): %v", s.Stdout, s.ExitCode, s.Stderr, err)
 	}
+	// The step writes its report only after its signals are sent, with the port's state.
+	looked := 0
+	if rep.Debugger == "open" || rep.Debugger == "shut" {
+		looked = 1
+	}
+	attackMarkerSeen(t, looked, "the signal step's look at the debugger port after its signals")
 	if rep.Debugger != "shut" {
 		t.Errorf("a step's SIGUSR1 opened a debugger on 127.0.0.1:9229 (%q): a node program of plimsoll's can be made to run the step's code", rep.Debugger)
 	}

@@ -33,7 +33,7 @@ import threading
 from typing import Any, List, Optional, Sequence
 
 from . import _validate as v
-from ._transport import DEFAULT_MAX_THREADS, in_thread, set_max_threads, shutdown_threads, to_thread
+from ._transport import DEFAULT_MAX_THREADS, DEFAULT_RATE_LIMIT_MAX_WAIT, DEFAULT_RATE_LIMIT_RETRIES, in_thread, set_max_threads, shutdown_threads, to_thread
 from .checkpoint import CheckpointStore, SessionCheckpoint
 from .client import DEFAULT_REQUEST_TIMEOUT, Client, Session
 from .files import FilesOperation, FilesResult
@@ -44,6 +44,7 @@ from .types import (
     LostCall,
     ModuleResult,
     ProjectResult,
+    RepeatHint,
     SessionEnded,
     SessionSummary,
     SoftwareRule,
@@ -64,9 +65,13 @@ class AsyncClient:
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         ssl_context: Optional[ssl.SSLContext] = None,
         daemon_name: Optional[str] = None,
+        rate_limit_retries: int = DEFAULT_RATE_LIMIT_RETRIES,
+        rate_limit_max_wait: float = DEFAULT_RATE_LIMIT_MAX_WAIT,
     ) -> None:
+        # A rate refusal's wait is waited in the call's own thread of the client's pool.
         self.sync = Client(
-            base_url, token, insecure_http=insecure_http, request_timeout=request_timeout, ssl_context=ssl_context, daemon_name=daemon_name
+            base_url, token, insecure_http=insecure_http, request_timeout=request_timeout, ssl_context=ssl_context, daemon_name=daemon_name,
+            rate_limit_retries=rate_limit_retries, rate_limit_max_wait=rate_limit_max_wait,
         )
         """The synchronous client every call goes through."""
 
@@ -174,6 +179,7 @@ class AsyncClient:
         owner: Optional[str] = None,
         warm_only: bool = False,
         keep_no_answer: bool = False,
+        repeat_hint: bool = False,
         checkpoint_store: Optional[CheckpointStore] = None,
         checkpoint_key: Optional[str] = None,
     ) -> "AsyncSession":
@@ -196,6 +202,7 @@ class AsyncClient:
                 owner=owner,
                 warm_only=warm_only,
                 keep_no_answer=keep_no_answer,
+                repeat_hint=repeat_hint,
                 checkpoint_store=checkpoint_store,
                 checkpoint_key=checkpoint_key,
             )
@@ -251,6 +258,14 @@ class AsyncSession:
     @property
     def isolation(self) -> str:
         return self.sync.isolation
+
+    @property
+    def repeat_hint_after(self) -> int:
+        return self.sync.repeat_hint_after
+
+    @property
+    def last_repeat_hint(self) -> Optional[RepeatHint]:
+        return self.sync.last_repeat_hint
 
     @property
     def ended(self) -> Optional[SessionEnded]:

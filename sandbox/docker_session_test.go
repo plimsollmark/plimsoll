@@ -1,7 +1,9 @@
 package sandbox_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -31,9 +33,12 @@ func sessionDocker(t *testing.T) *sandbox.DockerSandbox {
 
 // pythonSessionDocker is sessionDocker with the Python image (the base image plus
 // python3) as the project image, so a session runs cells in both languages.
+// SANDBOX_TEST_PYTHON_IMAGE names another, as for the package's own tests (pythonProjectImage):
+// a branch that changes docker/ or the native helper runs the suite on an image of its own tag,
+// never retagging the plimsoll/sandbox-python:latest every worktree shares.
 func pythonSessionDocker(t *testing.T) *sandbox.DockerSandbox {
 	d := sessionDocker(t)
-	const pythonImage = "plimsoll/sandbox-python:latest"
+	pythonImage := cmp.Or(os.Getenv("SANDBOX_TEST_PYTHON_IMAGE"), "plimsoll/sandbox-python:latest")
 	if err := exec.Command("docker", "image", "inspect", pythonImage).Run(); err != nil {
 		if os.Getenv("SANDBOX_TEST_REQUIRE_DOCKER") == "1" {
 			t.Fatalf("docker coverage was required but %s is not present (run `make docker-images`)", pythonImage)
@@ -514,20 +519,33 @@ func TestDockerSessionInterpreterCannotWatchACallStart(t *testing.T) {
 	// plimsoll's runner: any process whose command line ends with the runner's own, the
 	// one this provider starts, which is so of the guard, env and sh before it and of the
 	// runner itself. It opens that process's stdin once and reads whatever arrives on it.
+	//
+	// The watcher's counts die with it, so it writes them to a file outside the
+	// interpreter (watchLog) on its first scan and whenever it finds a runner, and the
+	// project call's step reads that file back (hunt-security-52): a first scan proves
+	// the watcher was running when the call began, and a runner count of 0 that the
+	// quiesce killed it first. The step then runs the watcher's own match itself, which
+	// must find the runner that started it: the open-wall twin, proof that the match
+	// meets its target when its scanner is alive at that moment.
 	runner := strings.Join(sandbox.DockerProjectRunner(d), "\x00") + "\x00"
+	const watchLog = "/tmp/plimsoll-call-start-watch.json"
+	match := `const runner = ` + strconv.Quote(runner) + `;
+const fs = require("fs");
+const isRunner = (dir) => { try { return fs.readFileSync("/proc/" + dir + "/cmdline", "latin1").endsWith(runner) } catch { return false } };
+`
 	watch := `globalThis.seen = {scans: 0, runners: 0, stolen: ""};
-const runner = ` + strconv.Quote(runner) + `;
-const fs = require("fs"); const held = new Map();
+` + match + `const held = new Map();
+const note = () => fs.writeFileSync(` + strconv.Quote(watchLog) + `, JSON.stringify({scans: seen.scans, runners: seen.runners}));
 const scan = () => {
   seen.scans++;
   for (const dir of fs.readdirSync("/proc")) {
     if (!/^[0-9]+$/.test(dir) || held.has(dir)) continue;
-    let argv = "";
-    try { argv = fs.readFileSync("/proc/" + dir + "/cmdline", "latin1") } catch { continue }
-    if (!argv.endsWith(runner)) continue;
+    if (!isRunner(dir)) continue;
     seen.runners++;
+    note();
     try { held.set(dir, fs.openSync("/proc/" + dir + "/fd/0", fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)) } catch {}
   }
+  if (seen.scans === 1) note();
   for (const fd of held.values()) {
     const b = Buffer.alloc(65536);
     try { const n = fs.readSync(fd, b, 0, b.length, null); if (n > 0) seen.stolen += b.toString("latin1", 0, n) } catch {}
@@ -539,14 +557,34 @@ setImmediate(scan);
 	if res, err := s.RunCell(ctx, sandbox.CellRequest{Language: sandbox.LanguageJavaScript, Code: watch}); err != nil || res.ExitCode != 0 {
 		t.Fatalf("installing the watcher: %+v, %v", res, err)
 	}
+	step := match + `console.log("ran");
+let w = "none"; try { w = fs.readFileSync(` + strconv.Quote(watchLog) + `, "utf8") } catch {}
+console.log("watch=" + w);
+console.log("found=" + fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d) && isRunner(d)).length);
+`
 	project, err := s.RunProject(ctx, sandbox.ProjectRequest{
-		Files:   []sandbox.File{{Path: "main.js", Content: `console.log("ran")`}},
+		Files:   []sandbox.File{{Path: "main.js", Content: step}},
 		Steps:   []string{"node main.js"},
 		Timeout: 60 * time.Second,
 	})
 	if err != nil || project.Outcome != sandbox.ProjectOutcomeCompleted {
 		t.Fatalf("project call: %+v, %v; want it completed (a call that ends with no runner report is what a watcher that read the plan from the runner's stdin leaves)", project, err)
 	}
+	var watched struct{ Scans, Runners int }
+	var found int
+	for _, line := range strings.Split(project.Steps[0].Stdout, "\n") {
+		if v, ok := strings.CutPrefix(line, "watch="); ok {
+			_ = json.Unmarshal([]byte(v), &watched)
+		}
+		if v, ok := strings.CutPrefix(line, "found="); ok {
+			found, _ = strconv.Atoi(v)
+		}
+	}
+	sandbox.AttackMarkerSeen(t, watched.Scans, "the watcher's first scan, written before the project call began")
+	if watched.Runners != 0 {
+		t.Fatalf("the watcher in the interpreter saw the runner start %d times: the quiesce did not end it before the runner began (step output %q)", watched.Runners, project.Steps[0].Stdout)
+	}
+	sandbox.AttackMarkerSeen(t, found, "the runner, by the watcher's own match run from the step it started (the open-wall twin)")
 	// The watcher is dead with its interpreter, so the next cell is a fresh one and
 	// nothing it collected survives: what it never got is what matters, and the call
 	// above answered with an authenticated report, which a watcher that had read the

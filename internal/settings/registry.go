@@ -340,11 +340,19 @@ SANDBOX_DISK_MB fail startup: the image sets the size`})
 
 // openshell settings.
 var (
-	OpenshellGatewayURL = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_GATEWAY_URL", Doc: `the gateway, https://host:port with no path`})
-	OpenshellCAFile     = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CA_FILE", Doc: `PEM CA the gateway's certificate must chain to`})
-	OpenshellCertFile   = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CERT_FILE", Doc: `PEM client certificate and key`})
-	OpenshellKeyFile    = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_KEY_FILE", DocWith: "SANDBOX_OPENSHELL_CERT_FILE"})
-	OpenshellImage      = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_IMAGE", Doc: `the image every sandbox boots; it must carry node, sh,
+	OpenshellGatewayURL      = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_GATEWAY_URL", Doc: `the gateway, https://host:port with no path`})
+	OpenshellCAFile          = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CA_FILE", Doc: `PEM CA the gateway's certificate must chain to`})
+	OpenshellCertFile        = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CERT_FILE", Doc: `PEM client certificate and key`})
+	OpenshellKeyFile         = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_KEY_FILE", DocWith: "SANDBOX_OPENSHELL_CERT_FILE"})
+	OpenshellGatewayStateDir = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_GATEWAY_STATE_DIR", Doc: `optional: the directory the gateway keeps its state
+under ($XDG_STATE_HOME as the gateway sees it, usually
+~/.local/state), when the operator knows it. v0.1.11's docker
+driver listens on a Unix socket beneath it, and a path
+too long for one stops the gateway with "path must be
+shorter than SUN_LEN"; with this set, startup refuses a
+directory whose socket path cannot fit and names its
+length and the limit`})
+	OpenshellImage = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_IMAGE", Doc: `the image every sandbox boots; it must carry node, sh,
 /usr/bin/env and the project runner,
 /usr/local/libexec/plimsoll-helper (the native
 helper of this release), as plimsoll/sandbox does
@@ -476,10 +484,17 @@ unread bytes acknowledges a gap, not that they are clean.`})
 
 // Limits settings.
 var (
-	MaxConcurrent     = sectionLimits.int(Meta{Name: "SANDBOX_MAX_CONCURRENT", Default: "8", Doc: `global max in-flight runs (default 8)`})
-	PerKeyConcurrent  = sectionLimits.int(Meta{Name: "SANDBOX_PER_KEY_CONCURRENT", Doc: `max in-flight runs per caller (default max/2)`})
-	RatePerMin        = sectionLimits.int(Meta{Name: "SANDBOX_RATE_PER_MIN", Default: "30", Doc: `per-caller runs per minute (default 30; 0 = disabled)`})
-	RateBurst         = sectionLimits.int(Meta{Name: "SANDBOX_RATE_BURST", Doc: `per-caller token-bucket burst (default = rate)`})
+	MaxConcurrent    = sectionLimits.int(Meta{Name: "SANDBOX_MAX_CONCURRENT", Default: "8", Doc: `global max in-flight runs (default 8)`})
+	PerKeyConcurrent = sectionLimits.int(Meta{Name: "SANDBOX_PER_KEY_CONCURRENT", Doc: `max in-flight runs per caller (default max/2)`})
+	RatePerMin       = sectionLimits.int(Meta{Name: "SANDBOX_RATE_PER_MIN", Default: "30", Doc: `per-caller starts per minute: runs, session opens and
+attaches (default 30; 0 = disabled)`})
+	RateBurst          = sectionLimits.int(Meta{Name: "SANDBOX_RATE_BURST", Doc: `per-caller token-bucket burst (default = rate)`})
+	SessionCallsPerMin = sectionLimits.int(Meta{Name: "SANDBOX_SESSION_CALLS_PER_MIN", Default: "600", Doc: `per-caller calls into open sessions per minute
+(cells, file calls, snippets, projects), a bucket of
+their own, not SANDBOX_RATE_PER_MIN's (default 600,
+above one closed loop's measured ceiling; 0 = disabled)`})
+	SessionCallBurst = sectionLimits.int(Meta{Name: "SANDBOX_SESSION_CALL_BURST", Doc: `per-caller burst of session calls (default 60, or
+the rate when it is lower)`})
 	PaidSecondsPerDay = sectionLimits.int(Meta{Name: "SANDBOX_PAID_SECONDS_PER_DAY", Default: "0", Doc: `e2b and dockercloud, which bill by the second: the
 daemon's allowance of microVM wall time per UTC day
 (default 0: none); each caller's own is its
@@ -526,6 +541,17 @@ for one, prefer_warm) and is removed when it ends,
 never reused; an idle one is replaced after 30m.
 Each counts as one run against
 SANDBOX_TOTAL_MEMORY_MB.`})
+	MaxRunTimeout = sectionLimits.duration(Meta{Name: "SANDBOX_MAX_RUN_TIMEOUT", Default: "120s", Doc: `the longest one e2b or dockercloud run may take
+(default 120s, the ceiling before it could be set;
+1s to 59m50s; any other provider refuses it). A
+request asking for more gets this, and the daemon's
+own edge ceiling (5m) rises to meet it. 59m50s: E2B
+lets a sandbox live 1h on its base plan, and an e2b
+run's sandbox lives 10s past the run. A run billed by
+the second reserves its whole timeout against the
+paid allowances before it starts, and one that leaves
+its timeout to the default reserves this ceiling.
+dockercloud on the REST API refuses more than 270s`})
 	SessionLifetime = sectionLimits.duration(Meta{Name: "SANDBOX_SESSION_LIFETIME", Default: "30m", Doc: `a session's absolute lifetime (default 30m, at most
 12h); a request may ask for less`})
 	SessionIdle = sectionLimits.duration(Meta{Name: "SANDBOX_SESSION_IDLE", Default: "5m", Doc: `suspend a session idle this long (default 5m; 0 =
@@ -560,4 +586,16 @@ is not kept (its record still is), and a dropped
 answer gives its bytes back. Without it the daemon
 could hold SANDBOX_MAX_SESSIONS times
 SANDBOX_SESSION_KEPT_ANSWER_BYTES of guest output`})
+	SessionRepeatHint = sectionLimits.bool(Meta{Name: "SANDBOX_SESSION_REPEAT_HINT", Doc: `=1 lets a caller ask, when it opens a session
+(repeat_hint), for a hint on the answers of that session: the
+call that makes the session's streak of the same request
+with the same result reach SANDBOX_SESSION_REPEAT_HINT_N
+carries the count and the two digests. Off unless set; a
+caller's ask is ignored without it. Advice only: it never
+changes, stops or slows a run. The daemon keeps the last
+request and result digests and a count per session, in
+memory, freed with the session; never code or output`})
+	SessionRepeatHintN = sectionLimits.int(Meta{Name: "SANDBOX_SESSION_REPEAT_HINT_N", Default: "3", Doc: `the streak at which the repeat hint is given
+(default 3, from what comparable tools use, not a measured best;
+2 to 1000)`})
 )

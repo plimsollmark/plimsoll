@@ -173,6 +173,11 @@ func buildProvider(getenv func(string) string) (sandbox.Provider, error) {
 		return sandbox.Provider{}, fmt.Errorf("SANDBOX_PROVIDER=%q is not recognized (known: %s; unset = disabled)",
 			raw, strings.Join(append(sandbox.ProviderNames(), daemonProviderNames()...), ", "))
 	case d.build != nil:
+		// sandbox.Build refuses a run ceiling for a provider that does not read it; a
+		// daemon-built one never passes through Build, so it is refused here.
+		if settings.MaxRunTimeout.Set(getenv) {
+			return sandbox.Provider{}, fmt.Errorf("%s applies to the e2b and dockercloud providers only, not %q: leave it unset", settings.MaxRunTimeout.Name, strings.TrimSpace(raw))
+		}
 		return d.build(getenv)
 	}
 	return sandbox.Build(getenv)

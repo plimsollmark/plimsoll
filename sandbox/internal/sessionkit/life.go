@@ -126,10 +126,10 @@ type Hooks struct {
 	// which refuses the call and keeps the session.
 	ReadBack func(ctx context.Context) error
 
-	// Sweep runs argv (SweepArgv) in the sandbox as one of plimsoll's own programs and
+	// Sweep runs argv (Sweeper.SweepArgv) in the sandbox as one of plimsoll's own programs and
 	// returns what it exited with. Its exit status is the boundary between calls.
 	Sweep func(ctx context.Context, argv []string) (ExecResult, error)
-	// Quiesce, where the provider needs one, runs argv (QuiesceArgv) the same way,
+	// Quiesce, where the provider needs one, runs argv (Sweeper.QuiesceArgv) the same way,
 	// before plimsoll starts a process in the sandbox: its exit status says that
 	// nothing of the session's is left running. A provider needs it when a process of the
 	// session could read a starting process of plimsoll's own (docker: the same uid,
@@ -137,6 +137,8 @@ type Hooks struct {
 	// processes away from the others' (openshell, whose gateway does, proven by
 	// sandbox.SessionSmokeTest) leaves it nil.
 	Quiesce func(ctx context.Context, argv []string) (ExecResult, error)
+	// Sweeper is the program the sweep and the quiesce run as; the zero value is node.
+	Sweeper Sweeper
 	// Measure and Dirs are how the sweep measures the session's files against its disk
 	// budget.
 	Measure Measure
@@ -493,7 +495,7 @@ func (l *Life) Quiesce(ctx context.Context) error {
 	l.mu.Unlock()
 	qctx, cancel := context.WithTimeout(ctx, SweepBudget)
 	defer cancel()
-	out, err := l.h.Quiesce(qctx, QuiesceArgv(l.Interps.Own(baseline)))
+	out, err := l.h.Quiesce(qctx, l.h.Sweeper.QuiesceArgv(l.Interps.Own(baseline)))
 	switch {
 	case err == nil && out.Exited && out.ExitCode == QuiesceClean:
 		// Their processes are dead; what the host still holds is their relays, which
@@ -536,7 +538,7 @@ func (l *Life) boundary() {
 	disk := l.disk
 	l.mu.Unlock()
 	ctx, cancel := context.WithTimeout(l.ctx, SweepBudget)
-	out, err := l.h.Sweep(ctx, SweepArgv(disk, l.h.Measure, l.h.Dirs, l.Keep()))
+	out, err := l.h.Sweep(ctx, l.h.Sweeper.SweepArgv(disk, l.h.Measure, l.h.Dirs, l.Keep()))
 	cancel()
 	if l.Err() != nil {
 		return

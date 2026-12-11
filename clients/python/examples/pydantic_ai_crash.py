@@ -63,9 +63,9 @@ Daemon:   a plimsolld with sessions on, the Python project image, and a token (a
           development mode). From a checkout, after `make docker-images` (docs/getting-started.md has every step):
               export PLIMSOLL_TOKEN=$(openssl rand -hex 16)   # 32 characters, the daemon's minimum
               SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \\
-              SANDBOX_MAX_SESSIONS=4 SANDBOX_RATE_PER_MIN=120 PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
-          SANDBOX_RATE_PER_MIN=120 because one run makes about 25 calls in a few seconds and the daemon allows 30 a
-          minute per caller by default: a second run in the same minute would be refused as over capacity.
+              SANDBOX_MAX_SESSIONS=4 PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
+          One run makes about 25 session calls in a few seconds, inside the daemon's default rate of session calls
+          (SANDBOX_SESSION_CALLS_PER_MIN, 600 a minute with a burst of 60 per caller).
 Run:      in a shell with the same PLIMSOLL_TOKEN exported:
               PLIMSOLL_URL=http://127.0.0.1:8746 python pydantic_ai_crash.py             # the crash
               PLIMSOLL_URL=http://127.0.0.1:8746 python pydantic_ai_crash.py --freeze    # the returning worker

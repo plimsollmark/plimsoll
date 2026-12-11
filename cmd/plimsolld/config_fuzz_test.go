@@ -42,6 +42,9 @@ func FuzzDaemonConfigEnv(f *testing.F) {
 			if verr := validateLimiterConfig(lc.MaxConcurrent, lc.PerKey, lc.RatePerMin, lc.Burst); verr != nil {
 				t.Fatalf("loadLimiterConfig accepted an envelope validate rejects: %+v: %v", lc, verr)
 			}
+			if lc.CallsPerMin < 0 || lc.CallBurst < 0 {
+				t.Fatalf("loadLimiterConfig accepted a negative session-call rate: %+v", lc)
+			}
 		}
 
 		want, required, err := minimumIsolationWith(getenv)
@@ -62,11 +65,14 @@ func FuzzDaemonConfigEnv(f *testing.F) {
 
 		// The policy itself must never panic on arbitrary env/fact combinations.
 		_ = enforceHardenedPolicy(getenv, hardenedFacts{
-			Provider:   provider,
-			Isolation:  sandbox.ParseIsolationClass(minIso),
-			Addr:       maxc, // arbitrary string; loopbackAddr must cope
-			RatePerMin: lc.RatePerMin,
-			PerCaller:  lc.PerKey,
+			Provider:    provider,
+			Isolation:   sandbox.ParseIsolationClass(minIso),
+			Addr:        maxc, // arbitrary string; loopbackAddr must cope
+			RatePerMin:  lc.RatePerMin,
+			Burst:       lc.Burst,
+			CallsPerMin: lc.CallsPerMin,
+			CallBurst:   lc.CallBurst,
+			PerCaller:   lc.PerKey,
 		})
 	})
 }

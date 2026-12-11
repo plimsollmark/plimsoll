@@ -1,6 +1,6 @@
 module github.com/plimsollmark/plimsoll/examples/sbom
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/CycloneDX/cyclonedx-go v0.12.0
@@ -11,9 +11,9 @@ require (
 
 require (
 	github.com/tetratelabs/wazero v1.12.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 )
 
 replace github.com/plimsollmark/plimsoll => ../..

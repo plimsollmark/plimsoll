@@ -39,7 +39,7 @@ func TestLiveE2BDaemonClosesAnUnclaimedSession(t *testing.T) {
 	const idle = 10 * time.Second
 	svc := rpc.NewSandboxService(e)
 	svc.Sessions = rpc.SessionConfig{MaxSessions: 2, MaxPerCaller: 1, Lifetime: 5 * time.Minute, IdleTimeout: idle}
-	svc.Limiter = rpc.NewCodeLimiter(2, 0, 0, 0)
+	svc.Limiter = rpc.NewCodeLimiter(2, 0, rpc.Rate{}, rpc.Rate{})
 	svc.Spend = rpc.NewSpendCap(900) // a daemon allowance, as a metered deployment sets
 	mux := http.NewServeMux()
 	path, h := rpc.NewHandler(svc, connect.WithInterceptors(rpc.AuthInterceptor(nil)))

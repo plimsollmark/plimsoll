@@ -121,7 +121,8 @@ environment = PlimsollEnvironment(client, minimum_isolation="kernel", scope="ses
   It does so only for a limit a close can cure, as the refusal states it
   (`AtCapacityError.limit`): `sessions` and `caller_sessions` (the daemon's or the caller's
   session places), `runs` and `caller_runs` (runs in flight, which a running session holds).
-  For the rate limit (`rate`, 30 runs a minute per caller by default), which only time gives
+  For the rate limits (`rate`: 30 starts a minute per caller by default, which an open spends,
+  and 600 session calls a minute), which only time gives
   back, and for every other limit, nothing is closed: an app that retries rate refusals loses
   no conversation's files to them. A daemon older than the limit field states none (`unknown`), so
   against one nothing is closed for room. One sandbox at most for each open, since an open

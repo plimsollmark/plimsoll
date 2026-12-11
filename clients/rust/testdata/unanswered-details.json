@@ -1,0 +1,103 @@
+{
+  "about": "Written by clients/rust/testdata/unanswered.go with Go's protobuf encoder: each record as the plimsoll.v1.UnansweredCall detail a daemon attaches (standard base64), beside the record's JSON form.",
+  "details": [
+    {
+      "name": "record",
+      "detail": "CvsDCAYSQDg5NGJlYzJiYWYxYjUyNjEyYzJmMDYwYmEyYWE5MDgwMjczMjk0ZTczN2JhZTVmM2E2NWZmNjYxYjUwNDgxZDAaQGJmYjk3NTZlMGQzOGFjMzljN2ZmZDUyMzI3OGU1YzMyYjYzYzVkYjc2ZWM1MTYyYjdkMWZmYmUzNjNkMGFkNmYiCW9wZW5zaGVsbCoJY29udGFpbmVyMhlvcGVuc2hlbGwtaW1hZ2U6c2hhMjU2OmFiOhpvcGVuc2hlbGwtcG9saWN5OnNoYTI1NjpjZECA2MGijDRI8vjBoow0UkA1OTQ3ZDdjMzNkNzgzZjk0YjNiNGMxYTk2ZWJjODk5MWVkMjhmMWIwNjliNzFlMDMzNzZjYmE4Y2FhOThhNzIwWAJiQDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDGKATBrOHMtcG9kLXVpZDo3ZjNlOWMyYS01YjFkLTRlOGYtOWEwYy0yZDZiOGU0ZjFhMzeSAVRBIHNlbnRlbmNlIGl0cyB2ZW5kb3IgcmVxdWlyZXMgYmVzaWRlIHRoZSB0aWVyLCB3aXRoIGJ5dGVzIHBhc3QgQVNDSUk6IGNhZsOpLCDiiaUgMi6iAQd2MC4yOC4w",
+      "record": {
+        "version": 6,
+        "requestSha256": "894bec2baf1b52612c2f060ba2aa9080273294e737bae5f3a65ff661b50481d0",
+        "resultSha256": "bfb9756e0d38ac39c7ffd523278e5c32b63c5db76ec5162b7d1ffbe363d0ad6f",
+        "provider": "openshell",
+        "isolation": "container",
+        "environment": "openshell-image:sha256:ab",
+        "policy": "openshell-policy:sha256:cd",
+        "startedUnixMs": "1790000000000",
+        "endedUnixMs": "1790000004210",
+        "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+        "sequence": "2",
+        "previousSha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "instance": "k8s-pod-uid:7f3e9c2a-5b1d-4e8f-9a0c-2d6b8e4f1a37",
+        "isolationQualification": "A sentence its vendor requires beside the tier, with bytes past ASCII: café, ≥ 2.",
+        "daemonVersion": "v0.28.0"
+      }
+    },
+    {
+      "name": "unanswered record",
+      "detail": "Cs8CCAYSQDg5NGJlYzJiYWYxYjUyNjEyYzJmMDYwYmEyYWE5MDgwMjczMjk0ZTczN2JhZTVmM2E2NWZmNjYxYjUwNDgxZDAiCW9wZW5zaGVsbCoJY29udGFpbmVyMhlvcGVuc2hlbGwtaW1hZ2U6c2hhMjU2OmFiOhpvcGVuc2hlbGwtcG9saWN5OnNoYTI1NjpjZECA2MGijDRI8vjBoow0UkA1OTQ3ZDdjMzNkNzgzZjk0YjNiNGMxYTk2ZWJjODk5MWVkMjhmMWIwNjliNzFlMDMzNzZjYmE4Y2FhOThhNzIwWAJiQDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDGCAQt1bmF2YWlsYWJsZZIBD1N0YXRlZCBhdCBvcGVuLqIBByhkZXZlbCk=",
+      "record": {
+        "version": 6,
+        "requestSha256": "894bec2baf1b52612c2f060ba2aa9080273294e737bae5f3a65ff661b50481d0",
+        "provider": "openshell",
+        "isolation": "container",
+        "environment": "openshell-image:sha256:ab",
+        "policy": "openshell-policy:sha256:cd",
+        "startedUnixMs": "1790000000000",
+        "endedUnixMs": "1790000004210",
+        "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+        "sequence": "2",
+        "previousSha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "unanswered": "unavailable",
+        "isolationQualification": "Stated at open.",
+        "daemonVersion": "(devel)"
+      }
+    },
+    {
+      "name": "warm record",
+      "detail": "CtUBCAYSQDNhYzUyMWMwMGQwMTRkMTFlN2RmYWZmM2FkYThhOGI1NjRhMGFjOTNlYWRjNzI1NTVhOTkyZmFhYzdiODExMmYaQDNhNTc1OTBmNTYwYTVkZTI5ZDQ5MTU5NWJmYjI2NGZmMDcyZTA2ZDRkMGZjY2NjNWFiMmQ0YjNkZTQxMGQzN2QiBmRvY2tlcioGa2VybmVsQIDYwaKMNEis3sGijDSYAQGiASt2MC4yOC4xLTAuMjAyNjExMTcyMTAyNDItNGNhOGZiNGQzMzBlK2RpcnR5",
+      "record": {
+        "version": 6,
+        "requestSha256": "3ac521c00d014d11e7dfaff3ada8a8b564a0ac93eadc72555a992faac7b8112f",
+        "resultSha256": "3a57590f560a5de29d491595bfb264ff072e06d4d0fcccc5ab2d4b3de410d37d",
+        "provider": "docker",
+        "isolation": "kernel",
+        "startedUnixMs": "1790000000000",
+        "endedUnixMs": "1790000000812",
+        "warm": true,
+        "daemonVersion": "v0.28.1-0.20261117210242-4ca8fb4d330e+dirty"
+      }
+    },
+    {
+      "name": "wslc record",
+      "detail": "CrkECAYSQDNhYzUyMWMwMGQwMTRkMTFlN2RmYWZmM2FkYThhOGI1NjRhMGFjOTNlYWRjNzI1NTVhOTkyZmFhYzdiODExMmYaQDNhNTc1OTBmNTYwYTVkZTI5ZDQ5MTU5NWJmYjI2NGZmMDcyZTA2ZDRkMGZjY2NjNWFiMmQ0YjNkZTQxMGQzN2QiBHdzbGMqAnZtMlJ3c2xjLWltYWdlOnNoYTI1NjplZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlQIDYwaKMNEis3sGijDSSAbkCSHlwZXItViBWTSBwZXIgcnVuIChvbmUgV1NMQyBzZXNzaW9uIHBlciBydW4pLiBNaWNyb3NvZnQgc3RhdGVzIHRoYXQgV1NMIGlzIG5vdCBhIHNlY3VyaXR5IHNhbmRib3ggZm9yIHJ1bm5pbmcgdW50cnVzdGVkIGNvZGU7IHRoZSBWTSB3YWxsIGlzIEh5cGVyLVYncywgYW5kIHRoZSBXaW5kb3dzIGNvbXBvbmVudHMgYXJvdW5kIGl0IChuZXR3b3JrIHJlbGF5LCBzaGFyZXMsIGludGVyb3ApIHJ1biB3aXRoIHRoZSB1c2VyJ3MgcmlnaHRzLiBUaGUgb3BlcmF0b3Igb2YgdGhpcyBkYWVtb24gc2V0IFNBTkRCT1hfV1NMQ19BQ0NFUFRfVk1fVElFUj0xLqIBB3YwLjI4LjA=",
+      "record": {
+        "version": 6,
+        "requestSha256": "3ac521c00d014d11e7dfaff3ada8a8b564a0ac93eadc72555a992faac7b8112f",
+        "resultSha256": "3a57590f560a5de29d491595bfb264ff072e06d4d0fcccc5ab2d4b3de410d37d",
+        "provider": "wslc",
+        "isolation": "vm",
+        "environment": "wslc-image:sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "startedUnixMs": "1790000000000",
+        "endedUnixMs": "1790000000812",
+        "isolationQualification": "Hyper-V VM per run (one WSLC session per run). Microsoft states that WSL is not a security sandbox for running untrusted code; the VM wall is Hyper-V's, and the Windows components around it (network relay, shares, interop) run with the user's rights. The operator of this daemon set SANDBOX_WSLC_ACCEPT_VM_TIER=1.",
+        "daemonVersion": "v0.28.0"
+      }
+    },
+    {
+      "name": "every field at the edge of its type",
+      "detail": "CqMBCP////8PEgNyZXEaA3JlcyIGZG9ja2VyKgZrZXJuZWwyA2VudjoDcG9sQICAgICAgICAgAFI////////////AVIEc2Vzc1j///////////8BYgRwcmV2agNvd25yAmlkegRydWxlggERZGVhZGxpbmVfZXhjZWVkZWSKAQ1rOHMtcG9kLXVpZDp4kgEKaXQgc2F5cyDDqZgBAaIBBnYxLjIuMw==",
+      "record": {
+        "version": 4294967295,
+        "requestSha256": "req",
+        "resultSha256": "res",
+        "provider": "docker",
+        "isolation": "kernel",
+        "environment": "env",
+        "policy": "pol",
+        "startedUnixMs": "-9223372036854775808",
+        "endedUnixMs": "-1",
+        "session": "sess",
+        "sequence": "18446744073709551615",
+        "previousSha256": "prev",
+        "softwareIdentity": "id",
+        "softwareRuleId": "rule",
+        "unanswered": "deadline_exceeded",
+        "instance": "k8s-pod-uid:x",
+        "isolationQualification": "it says é",
+        "warm": true,
+        "daemonVersion": "v1.2.3",
+        "recordSha256": "own"
+      }
+    }
+  ]
+}

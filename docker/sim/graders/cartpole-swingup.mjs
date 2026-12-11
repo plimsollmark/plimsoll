@@ -13,6 +13,7 @@
 // 1 - t_up / t_end, so a faster swing-up scores higher. Hard failure: the cart
 // leaves the track (|x| > 2.4 m at any tick, or x not a number) and the run scores 0. A run that never
 // holds upright scores 0 with failure never_upright.
+// A trajectory that is not the 20 s horizon long (2000 ticks at h = 0.01) is not a run: score 0, failure incomplete.
 // Trivial policies: F = 0 leaves the pole hanging (never_upright, 0); F = +20
 // forever drives the cart off the track (off_track, 0).
 import { readFileSync } from 'node:fs';
@@ -25,6 +26,11 @@ const buf = readFileSync(path);
 const rec = new Float64Array(buf.buffer, buf.byteOffset, buf.byteLength / 8);
 const ticks = Math.floor(rec.length / stride);
 const tEnd = ticks * h;
+// The run's length is the grader's to check, not the judge's: a stopped run (a trajectory of fewer ticks) would
+// otherwise be scored over its own shorter horizon and a pole upright at its last tick would pass. The horizon is the
+// environment's 20 s; any other length is not a run of it.
+const T_END = 20, ticksWant = Math.round(T_END / h);
+if (ticks !== ticksWant) { console.log(JSON.stringify({ score: 0, failure: 'incomplete', ticks, want: ticksWant })); process.exit(0); }
 
 let offTrackAt = null, maxAbsX = 0;
 let upFrom = null; // start tick of the current upright stretch

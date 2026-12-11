@@ -236,6 +236,7 @@ func TestRelayedCellForgedFramesAfterTheCodeWasSent(t *testing.T) {
 		if !out.Ended || !out.Raised {
 			t.Fatalf("forged %s: outcome %+v; want the interpreter ended, the result unknown", forged, out)
 		}
+		attackMarkerSeen(t, int(runs.Load()), "the code's send, after which the forged frame came")
 		if n := runs.Load(); n != 1 {
 			t.Fatalf("forged %s: the code was sent %d times", forged, n)
 		}
@@ -465,5 +466,15 @@ func TestWarmKeepsOnlyWhatItConfirms(t *testing.T) {
 			t.Fatal("a relay whose stream ended still counts as attached")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// attackMarkerSeen is the positive control of an attack-style test of this package (the lint of package
+// sandbox, TestHostileTestsAssertAStartMarker, requires a call to it): the attack's own effect was seen,
+// so a verdict of "not accepted" cannot mean the attack never ran.
+func attackMarkerSeen(t *testing.T, seen int, what string) {
+	t.Helper()
+	if seen == 0 {
+		t.Fatalf("positive control: %s was never observed, so the attack never started", what)
 	}
 }

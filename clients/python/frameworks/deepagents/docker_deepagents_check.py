@@ -21,7 +21,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables.config import var_child_runnable_config
 from langchain_tests.integration_tests import SandboxIntegrationTests
 
-from plimsoll_client import CancelHandle, CheckpointConflictError, Client, MemoryCheckpointStore, RecoveringError, RequestCanceledError
+from plimsoll_client import CancelHandle, CheckpointConflictError, Client, MemoryCheckpointStore, PlimsollError, RecoveringError, RequestCanceledError
 from plimsoll_client.deepagents import PlimsollSandbox
 
 URL = os.environ.get("PLIMSOLL_DOCKER_SESSIONS_URL", "")
@@ -62,6 +62,11 @@ def _expected_to_fail(name: str, why: str) -> Any:
 
     case.__name__ = name
     return pytest.mark.xfail(strict=True, raises=AssertionError, reason=why)(case)
+
+
+# The test daemon's proxy runs a session call whose request carries this text and cuts its connection before the
+# answer (clientsuite.DropAnswerMarker).
+DROP_ANSWER_MARKER = "plimsoll-drop-the-answer"
 
 
 def client() -> Client:
@@ -170,6 +175,46 @@ def test_a_thread_resumed_on_another_worker_gets_the_same_sandbox() -> None:
         assert second.execute("cat /work/notes.txt").output == "from the first worker"
     finally:
         second.close()
+
+
+def test_the_next_workers_agent_is_given_the_output_of_a_lost_command_whose_answer_the_daemon_kept() -> None:
+    # A command ran to its end on the daemon and a proxy cut the connection before its answer reached the first
+    # worker (the marker in the command is what the test daemon's proxy cuts on). The daemon kept the answer; the
+    # takeover returns it, checked against the lost record. The next worker's agent repeats the command: nothing is
+    # sent, the model is told the record's account and the command's own output, and the next execute runs. The
+    # command ran once.
+    store = MemoryCheckpointStore()
+    key = "user-1/thread-dropped"
+    command = f"echo ran >> /work/dropped.log; echo dropped-output-7431 # {DROP_ANSWER_MARKER}"
+    first = PlimsollSandbox.open(client(), minimum_isolation=FLOOR, checkpoint_store=store, checkpoint_key=key)
+    second = None
+    try:
+        with pytest.raises(PlimsollError) as cut:
+            first._execute(command, None, CancelHandle())
+        assert not isinstance(cut.value, RequestCanceledError) and cut.value.not_dispatched is None, cut.value
+        held = store.load(key)
+        assert held is not None and held.state == "pending" and held.request_sha256, held
+        second = PlimsollSandbox.attach(client(), key, store=store, minimum_isolation=FLOOR)
+        lost = second.session.lost_call
+        assert lost is not None and lost.record is not None and lost.record.result_sha256 and not lost.record.unanswered, lost
+        assert lost.answer is not None, "the daemon's kept answer did not come back"
+        assert lost.answer.record is not None and lost.answer.record.sha256 == lost.record.sha256
+        model = Scripted(messages=iter(calls({"tool": "execute", "args": {"command": command}},
+                                             {"tool": "execute", "args": {"command": "cat /work/dropped.log"}})))
+        agent = create_deep_agent(model=model, backend=second)
+        out = agent.invoke({"messages": [{"role": "user", "content": "go"}]})
+        told, after = [m for m in out["messages"] if isinstance(m, ToolMessage)]
+        print("the model was told:", told.content)
+        assert "plimsoll found that the last call sent to this sandbox" in str(told.content), told.content
+        assert "dropped-output-7431" in str(told.content), f"the model was not given the lost command's output: {told.content}"
+        assert second.session.lost_call is None, "the tool call did not resolve the session"
+        assert str(after.content).count("ran") == 1, f"the lost command ran more than once: {after.content!r}"
+        assert after.status != "error", after.content
+    finally:
+        if second is not None:
+            second.close()
+        else:
+            first.close()
 
 
 def test_reads_while_recovering_run_nothing_left_in_the_shells_saved_state() -> None:

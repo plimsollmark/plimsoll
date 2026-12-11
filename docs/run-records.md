@@ -82,7 +82,7 @@ states which confinement its call had, and no record of a sandbox-scope call, th
 
 | Field | Meaning |
 |---|---|
-| `version` | The encoding version. A daemon writes `6`, for every record, a call answered or one that may have run but ended in an error (below), and signers sign `6` only; a live answer must carry it. A verifier of stored evidence (`attest`, `record.CheckExchange`) also reads every version an earlier release wrote, by that version's own layout and result domain (below): `1` (v0.10.0 to v0.11.1), `2` (answered calls, v0.12.0 to v0.22.0), `3` (unanswered session calls, v0.15.0 to v0.22.0), `4` (v0.23.0 to v0.27.x) and `5` (v0.28.0 to v0.29.x), so evidence signed under an older release checks without its release's binary. A version no release wrote is `record.ErrVersion`: upgrade the verifier, not "forged". |
+| `version` | The encoding version. A daemon writes `6`, for every record, a call answered or one that may have run but ended in an error (below), and signers sign `6` only; a live answer must carry it. A verifier of stored evidence (`attest`, `record.CheckExchange`) also reads every version an earlier release wrote, by that version's own layout and result domain (below): `4` (v0.23.0 to v0.27.x) and `5` (v0.28.0 to v0.29.x), so evidence signed under an older release checks without its release's binary. Versions `1` to `3` (v0.10.0 to v0.22.0) are retired (below): a record of one is refused as retired (`record.ErrRetired`), not as forged. A version no release wrote is `record.ErrVersion`: upgrade the verifier, not "forged". |
 | `request_sha256` | Digest of what the caller sent: protocol number, isolation <dfn>*floor*</dfn> (the weakest tier the caller accepts), timeout, software rule and payload. |
 | `result_sha256` | Digest of the result as sent: exit codes or outcome, output, truncation flags, steps, artifacts, module rows. |
 | `provider` | The provider that ran it (the response's `sandbox`). It is shown to a reader beside the tier, so it holds to the qualification's character rule (below) in every version: valid UTF-8 with no control character and none of the bidirectional controls or line and paragraph separators. A record whose provider holds one is refused, and a daemon refuses every call, before anything runs, when its provider's name holds one. Since 2026-11-21; before, such a name passed every reader's check and was signed. |
@@ -95,12 +95,12 @@ states which confinement its call had, and no record of a sandbox-scope call, th
 | `instance` | The sandbox instance that ran the call, as the response states it: a typed reference, a kind of lowercase letters, digits and `-`, a colon, and an ID of letters, digits and `. _ : -`, at most 160 bytes in all, such as `k8s-pod-uid:` and the UID the Kubernetes API server gave the pod. Empty when the provider names none (so far every provider but the [agent-sandbox (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#agent-sandbox) one). It is an opaque join key, never a name or a path: it lets evidence kept outside plimsoll, such as a log of everything the pod's code asked its kernel to do, be tied to this run. |
 | `warm` | `true` when a waiting pool sandbox ran the call (a `Run` of interpreter code with `prefer_warm`, [sessions.md](sessions.md)), as the response states it; `false` otherwise, and on every unanswered call's record. From version 5. |
 | `daemon_version` | The answering daemon's plimsoll module version, from the build information Go writes into the binary, as the response states it: a release tag such as `v0.28.0`, a Go pseudo-version for a build from a commit no tag names (the next patch version above the latest release tag the commit's repository holds, then `-0.`, a time and the commit), or `(devel)` when the build states none, as `go test` and a build from a directory replacement do. A repository without plimsoll's release tags gives a pseudo-version above whatever tags it does hold. The example programs and the steps that regenerate their published pages build plimsolld with `-buildvcs=false`, so their records state `(devel)`; the pull-request recipe does the same except when it builds from the top of a plimsoll clone, unchanged, whose checkout holds a release tag naming its commit, where its daemon states that release: the tag itself must be in the checkout (the recipe's workflow fetches the release tags that name the one commit it is set to use), and a checkout without it states `(devel)`. Empty when the daemon could read no build information, or when the version it read is outside the form below. It must be `(devel)` or a `v` and three numbers with optional `-` and `+` parts of letters, digits, `.` and `-`, at most 128 bytes. The daemon's own statement about itself, like every evidence field, and only as true as Go's build stamping: a daemon built inside a git worktree nested in another checkout can state that outer checkout's commit, and `modified` false, as its pseudo-version (seen 2026-11-17). A release built from its tag states its tag. From version 5. |
-| `started_unix_ms`, `ended_unix_ms` | When the daemon received the request and when it finished the result. A record that ends before it starts is refused, whether or not the call was answered; for a version 1 or 2 record that reading was retired on 2026-11-21 (below). |
+| `started_unix_ms`, `ended_unix_ms` | When the daemon received the request and when it finished the result. A record that ends before it starts is refused, whether or not the call was answered. |
 | `session`, `sequence`, `previous_sha256` | A call's place in its session and its chain: the SHA-256 of the session ID (the ID works like a password for the session, so it is never recorded), the call's number counting from 1, and the previous call's `record_sha256`. Empty or zero for a single run. |
 | `unanswered` | On the record of a call that may have run but got no answer: the status code of the error it ended with (`unknown`, `deadline_exceeded`, `unavailable`, ...), the daemon's own word, never error text. `result_sha256` is then empty. |
 | `record_sha256` | Digest of every field above. |
 
-**Retired on 2026-11-21: version 1 and 2 records that end before they start.** Daemons v0.10.0 to v0.12.0 read a record's start and its end from the wall clock separately, so a clock step between the two readings could write a genuine record whose end is before its start (from v0.13.0 the end is the start plus the time measured on a monotonic clock). A version 2 record does not say which daemon wrote it, so the retirement covers all of versions 1 and 2. From v0.28.0 every verifier (`record`, `attest` and `plimsoll-attest verify-record`, the Python and TypeScript clients; the bill of materials checker reads no version below 4) refuses such a record, with the text "the record ends before it starts, and that reading is retired by the decision of 2026-11-21" (`record.ErrRetired`, which `attest` does not call an invalid statement), so the refusal reads as a retirement, not as a forgery. Every other version 1 and 2 record still verifies, and a record of version 3 or later that ends before it starts is refused as before.
+**Retired on 2026-12-10: records of versions 1 to 3.** Releases v0.10.0 to v0.22.0 wrote versions 1, 2 and 3. From v0.33.0 no verifier reads them: `record`, `attest`, `plimsoll-attest`, the Python, TypeScript and Rust clients refuse such a record (the bill of materials checker never read a version below 4) with the text "records of versions 1 to 3, which plimsoll v0.10.0 to v0.22.0 wrote, are retired by the decision of 2026-12-10 and no longer read; plimsoll-attest v0.32.0 still checks them" (`record.ErrRetired`, which `attest` does not call an invalid statement; the Python client's `RecordRetiredError`). The refusal says the record may be genuine; it is not a forgery and not an unknown version. A live answer of one of these versions is refused as any old version is (`record.ErrVersion`). Keep plimsoll-attest v0.32.0 or earlier to check such a record. Versions 4, 5 and 6 verify as before.
 
 Left out on purpose: the **trace id** (the caller's own ID for matching this run to
 its logs; it changes nothing that runs, and leaving it out keeps one request's digest the
@@ -138,12 +138,11 @@ A domain string names one encoding for good. Any change to what it covers, a new
 kind included, takes a new domain string, so a digest under a given domain string always
 means one byte layout. Nothing in a result says which result domain hashed it: the
 record's version fixes that, so a new result domain comes with a new record version.
-Records of versions 1 to 5 state results hashed under `plimsoll.run-result.v1`, which
+Records of versions 4 and 5 state results hashed under `plimsoll.run-result.v1`, which
 covers the four kinds listed under it and no other (the `cell` kind joined it on
 2026-10-01, before this rule was written down); records of version 6 state results hashed
 under `plimsoll.run-result.v2`, which covers those four and `files`. A request's domain is
-fixed the same way by the protocol number it states: `plimsoll.run-request.v1` below 2,
-`plimsoll.run-request.v2` from 2 to 8, `plimsoll.run-request.v3` (the same encoding with
+fixed the same way by the protocol number it states: `plimsoll.run-request.v2` up to 8, `plimsoll.run-request.v3` (the same encoding with
 the `files` kind) from 9. Under a domain that does not cover the `files` kind, a files
 payload or result is encoded as no kind (`kind` empty, nothing after it), and every
 verifier refuses a record of a files call stated under a version before 6 or a protocol
@@ -252,7 +251,7 @@ the attach has the lost call's request digest, not its request. The shared cases
 `files-answer` family (`internal/clientcases/testdata/records.json`) hold one case for each
 shape refused and every client runs them.
 
-`plimsoll.run-result.v1` (records of versions 1 to 5) is the same encoding without the
+`plimsoll.run-result.v1` (records of versions 4 and 5) is the same encoding without the
 `files` kind.
 
 A cell's result depends on what earlier cells of its session left in the interpreter,
@@ -272,29 +271,22 @@ Version 6 encodes every field, every time, empty strings, zeros and `false` incl
 an empty `unanswered`; an unanswered call's has an empty `result_sha256`. Its
 `result_sha256` is over `plimsoll.run-result.v2`.
 
-The earlier versions, which verifiers still read, state results hashed under
+Versions 4 and 5, which verifiers still read, state results hashed under
 `plimsoll.run-result.v1`, and record no files call. Version 5 encodes the same fields as
 version 6, in the same order (v0.28.0 to v0.29.x; its vectors are frozen in
-`record/testdata/published/v0.29.0-golden.json`). The ones before it encode fewer fields,
-in this order, and a record of one may state no field its version leaves out (so no record
-before version 5 states a qualification, `warm` as `true` or a daemon version):
+`record/testdata/published/v0.29.0-golden.json`). Version 4 encodes fewer fields, in this
+order, and a record of it may state no field it leaves out (so no version 4 record states a
+qualification, `warm` as `true` or a daemon version):
 
-- version 1: `request_sha256`, `result_sha256`, `provider`, `isolation`, `environment`,
-  `policy`, `started_unix_ms`, `ended_unix_ms`, `session`, `sequence`, `previous_sha256`.
-  Answered calls only; its `environment` was never checked against the response's.
-- version 2: version 1's fields with `software_identity` and `software_rule_id` after
-  `policy`. Answered calls only.
-- version 3: version 2's fields with `unanswered` after `result_sha256`. Unanswered
-  session calls only.
 - version 4: `request_sha256`, `result_sha256`, `unanswered`, `provider`, `isolation`,
   `environment`, `policy`, `software_identity`, `software_rule_id`, `instance`,
   `started_unix_ms`, `ended_unix_ms`, `session`, `sequence`, `previous_sha256`. Both kinds
   of call. Published version 4 evidence (bundles, the bills of materials on the example
   pages) is read as it is and not remade.
 
-A request sent under protocol 1 (the records of version 1) has domain
-`plimsoll.run-request.v1` and no software fields; every later protocol has the encoding
-above. The approved-set rule ID is SHA-256 over its unique identities sorted in byte
+The protocol 1 request encoding (domain `plimsoll.run-request.v1`, no software fields)
+was retired with the records of version 1 that used it.
+The approved-set rule ID is SHA-256 over its unique identities sorted in byte
 order and joined with a zero byte. Identity syntax excludes zero bytes. The
 `RunResponse` repeats the outer environment and selected software identities,
 and the official client checks that both agree with the record. It also checks
@@ -306,10 +298,10 @@ form, and, from version 5, that its `isolation_qualification`, `warm` and
 
 ## Reference implementation
 
-This Python computes a version 1 JavaScript request digest from the specification alone. It
-gives `585a1b46c55ebacc1dfdd4336e302328c32ed3e2e7e8a8b460d252d0454be8fc`, the first
-golden vector (a fixed input kept in a test with the digest it must produce) in
-`record/record_test.go`, where the other kinds' vectors are fixed too (all of them were
+This Python computes the digest of a JavaScript request sent under protocol 4 from the
+specification alone. It gives `3ac521c00d014d11e7dfaff3ada8a8b564a0ac93eadc72555a992faac7b8112f`,
+the first golden vector (a fixed input kept in a test with the digest it must produce) in
+`record/testdata/golden.json`, where the other kinds' vectors are fixed too (all of them were
 cross-checked against an independent Python implementation of this page).
 
 ```python
@@ -326,8 +318,9 @@ def digest(domain, fields):
         value(v if isinstance(v, bytes) else str(v).encode())
     return h.hexdigest()
 
-print(digest("plimsoll.run-request.v1", [
-    ("protocol", 1), ("minimum_isolation", "container"), ("timeout_ms", 5000),
+print(digest("plimsoll.run-request.v2", [
+    ("protocol", 4), ("minimum_isolation", "container"), ("timeout_ms", 5000),
+    ("software_mode", ""), ("software_identities", 0),
     ("kind", "javascript"), ("code", "console.log(1+1)"), ("grant_profile", ""),
 ]))
 ```
@@ -592,7 +585,7 @@ PLIMSOLL_CALLER_TOKEN=... go run ./cmd/plimsoll-attest run \
   -daemon http://127.0.0.1:8746 -key harness.key -bundle runs.jsonl request.json
 go run ./cmd/plimsoll-attest verify -pub harness.pub runs.jsonl
 go run ./cmd/plimsoll-attest verify-entry -pub harness.pub -line 3 runs.jsonl
-go run ./cmd/plimsoll-attest verify-record -pub harness.pub -line 1 old-runs.jsonl
+go run ./cmd/plimsoll-attest verify-record -pub harness.pub -line 1 runs.jsonl
 go run ./cmd/plimsoll-attest replay -daemon http://127.0.0.1:8746 -pub harness.pub runs.jsonl
 ```
 
@@ -616,9 +609,8 @@ and prints what the statement says, naming the second as the harness's word and 
 daemon's.
 
 `verify-record` checks one call line with no link at all (`attest.VerifyCall`): its
-signature, and its stored request and response against the signed record. It is how a
-record from before links (v0.10.0 to v0.17.x, whose bundles no reader accepts whole) is
-still checked, one line at a time. It proves the recorded exchange, not the line's place:
+signature, and its stored request and response against the signed record. It is for a
+line held apart from its bundle. It proves the recorded exchange, not the line's place:
 a holder could have dropped or reordered such lines unseen, which is what links were
 added to prevent.
 

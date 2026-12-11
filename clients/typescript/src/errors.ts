@@ -68,6 +68,15 @@ export class PlimsollError extends Error {
    * from one no close cures ("rate"); undefined on every other error.
    */
   readonly capacityLimit: CapacityLimit | undefined;
+  /**
+   * On a capacity refusal, the wait in milliseconds its refuser stated before the request
+   * may be sent again (a daemon's rate states the time until the caller's next token, as a
+   * google.rpc.RetryInfo detail); undefined when it states none and on every other error
+   * (Go: sandbox.RetryAfterOf). The client already waits it out and sends the request
+   * again on its own, within its rateLimitRetries and rateLimitMaxWaitMs, so an error that
+   * carries it is one the client gave up on.
+   */
+  readonly retryAfterMs: number | undefined;
   /** Set when a session call was refused because its session had ended. */
   readonly sessionEnded: { reason: SessionEnd; detail: string } | undefined;
   /**
@@ -103,6 +112,7 @@ export class PlimsollError extends Error {
     opts: {
       notDispatched?: Refusal;
       capacityLimit?: CapacityLimit;
+      retryAfterMs?: number;
       sessionEnded?: { reason: SessionEnd; detail: string };
       result?: unknown;
       unanswered?: WireRecord;
@@ -115,6 +125,10 @@ export class PlimsollError extends Error {
     this.code = code;
     this.notDispatched = opts.notDispatched;
     this.capacityLimit = opts.notDispatched === "capacity" ? (opts.capacityLimit ?? "unknown") : undefined;
+    // Only beside the capacity mark: a wait on anything else would invite sending again a
+    // call that may have run.
+    this.retryAfterMs =
+      opts.notDispatched === "capacity" && opts.retryAfterMs !== undefined && opts.retryAfterMs > 0 ? opts.retryAfterMs : undefined;
     this.sessionEnded = opts.sessionEnded;
     this.result = opts.result;
     this.unanswered = opts.unanswered;
@@ -252,6 +266,53 @@ function decodeDetail(b: Uint8Array): { reason: number; detail: string; limit: n
     }
   }
   return { reason, detail, limit };
+}
+
+// Decodes a google.rpc.RetryInfo detail (field 1, retry_delay, a google.protobuf.Duration:
+// field 1 its seconds, an int64, field 2 its nanoseconds, an int32) into milliseconds, or
+// undefined when it states no positive wait or a Duration out of protobuf's own range.
+// Unknown fields are skipped, as Go and Python skip them.
+export function decodeRetryInfo(b: Uint8Array): number | undefined {
+  let delay: Uint8Array | undefined;
+  let i = 0;
+  while (i < b.length) {
+    const [tag, j] = varint(b, i);
+    const field = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (field === 0) throw new Error("field number 0");
+    if (field === 1) {
+      if (wire !== 2) throw new Error("RetryInfo.retry_delay is not length-delimited");
+      const [n, k] = varint(b, j);
+      if (k + n > b.length) throw new Error("bad length");
+      delay = b.subarray(k, k + n);
+      i = k + n;
+    } else {
+      i = skipField(b, j, wire);
+    }
+  }
+  if (delay === undefined) return undefined;
+  let seconds = 0n;
+  let nanos = 0n;
+  i = 0;
+  while (i < delay.length) {
+    const [tag, j] = varint(delay, i);
+    const field = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (field === 0) throw new Error("field number 0");
+    if (field === 1 || field === 2) {
+      if (wire !== 0) throw new Error("a Duration field is not a varint");
+      const [v, k] = bigVarint(delay, j);
+      if (field === 1) seconds = BigInt.asIntN(64, v);
+      else nanos = BigInt.asIntN(32, v);
+      i = k;
+    } else {
+      i = skipField(delay, j, wire);
+    }
+  }
+  if (seconds < -315576000000n || seconds > 315576000000n || nanos < -999999999n || nanos > 999999999n) return undefined;
+  if ((seconds > 0n && nanos < 0n) || (seconds < 0n && nanos > 0n)) return undefined;
+  const ms = Number(seconds) * 1000 + Number(nanos) / 1e6;
+  return ms > 0 ? ms : undefined;
 }
 
 // Reads one varint at b[i] as a bigint (an int64 or uint64 field); returns [value,
@@ -426,6 +487,8 @@ export function errorFromWire(httpStatus: number, body: WireError | undefined, a
   let sessionEnded: { reason: SessionEnd; detail: string } | undefined;
   let unanswered: WireRecord | undefined;
   let head: SessionHead | undefined;
+  let retryAfterMs: number | undefined;
+  let retrySeen = false; // the first RetryInfo that decodes counts, as for every other detail
   for (const d of (unreadable ? [] : details) as { type?: string; value?: string }[]) {
     try {
       const bytes = wireBytes(d.value);
@@ -443,6 +506,9 @@ export function errorFromWire(httpStatus: number, body: WireError | undefined, a
         unanswered = decodeUnanswered(bytes);
       } else if (d.type === "plimsoll.v1.SessionHeadMismatch") {
         head = decodeHeadMismatch(bytes);
+      } else if (d.type === "google.rpc.RetryInfo" && !retrySeen) {
+        retryAfterMs = decodeRetryInfo(bytes);
+        retrySeen = true;
       }
     } catch {
       // An undecodable detail states nothing; in particular not that nothing ran.
@@ -452,7 +518,8 @@ export function errorFromWire(httpStatus: number, body: WireError | undefined, a
     const named = REFUSAL_NAMES.find((r) => r !== "unknown" && r === answer.mark);
     if (named) notDispatched = named;
   }
-  const opts = { notDispatched, capacityLimit, sessionEnded, unanswered: notDispatched ? undefined : unanswered };
+  // The wait is believed only beside the capacity mark (the constructor drops it elsewhere).
+  const opts = { notDispatched, capacityLimit, retryAfterMs, sessionEnded, unanswered: notDispatched ? undefined : unanswered };
   // The ownership refusals of a session's run, close or attach (protocol 6): reason
   // permission is a stale worker; reason request with the daemon's constant text is a
   // checkpoint that is not the head: an attach's, or, with the daemon's head as a

@@ -585,6 +585,7 @@ func TestGrantPoolIgnoresForgedDemand(t *testing.T) {
 	fw.mu.Lock()
 	peak, tokens := fw.peak, len(fw.tokens)
 	fw.mu.Unlock()
+	attackMarkerSeen(t, peak, "a forwarded stream opened under the forged demand")
 	if peak > maxForwardConns || tokens > maxForwardConns/perTokenConns {
 		t.Fatalf("%d streams at once (cap %d), %d tokens (cap %d)", peak, maxForwardConns, tokens, maxForwardConns/perTokenConns)
 	}
@@ -689,6 +690,7 @@ func TestGrantPoolBacksOffForgedDemandPoolWide(t *testing.T) {
 	fw.mu.Lock()
 	refused := fw.refused
 	fw.mu.Unlock()
+	attackMarkerSeen(t, refused, "a refused stream under the forged demand")
 	// At least a few refusals, as in the refusing-gateway test above, so the gateway was
 	// dialed at all and the upper bound is not met by a pool that never tries (measured:
 	// 18, the burst of maxForwardConns, in 5 of 5 runs on 2026-09-29).
@@ -772,5 +774,15 @@ func TestForwardPoolCapsDialsPerRun(t *testing.T) {
 	}
 	if got := dialCap(&sandbox.HostAPIGrant{MaxCalls: 4}); got != 4+maxForwardConns {
 		t.Fatalf("dialCap for a budget of 4 is %d", got)
+	}
+}
+
+// attackMarkerSeen is the positive control of an attack-style test of this package (the lint of package
+// sandbox, TestHostileTestsAssertAStartMarker, requires a call to it): the attack's own effect was seen,
+// so a verdict of "not accepted" cannot mean the attack never ran.
+func attackMarkerSeen(t *testing.T, seen int, what string) {
+	t.Helper()
+	if seen == 0 {
+		t.Fatalf("positive control: %s was never observed, so the attack never started", what)
 	}
 }

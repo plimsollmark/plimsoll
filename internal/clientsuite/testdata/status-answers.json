@@ -1,0 +1,118 @@
+{
+  "about": [
+    "Whole answers to Describe whose HTTP status or content type is not a success's (200,",
+    "application/json), and the success beside them, which every client reads through its own",
+    "HTTP stack from the cut daemon (internal/clientsuite cut.go, PLIMSOLL_CUT_URL): the daemon",
+    "reads a request for <its URL>/<path>/... and answers with the case's status, content type",
+    "and body, the request's own ID echoed, its length stated and its side closed. $PROTOCOL in",
+    "a body is the protocol number this module speaks, $OTHER_PROTOCOL the next one. expect:",
+    "accepted for a description returned, or the error's code and its not-dispatched mark,",
+    "empty for none. A Connect success is a 200 of application/json and nothing else: any other",
+    "2xx is an error whose code is unknown, and a 200 of another content type is data_loss, an",
+    "answer the client could not read; neither is marked, so the call may have run (finding",
+    "hunt-quality-96, point a, decided 2026-12-03; hunt-quality-92 for the 200). An error",
+    "answer's body is read only when its one content type is exactly application/json or",
+    "application/json; charset=utf-8, as connect-go v1.20.0 reads it",
+    "(connectValidateUnaryResponseContentType); of any other content type the code is the HTTP",
+    "status's and no detail is read, so a not-dispatched detail in it is not believed (finding",
+    "rust-client-5)."
+  ],
+  "answers": [
+    {
+      "name": "a description, 200 application/json",
+      "path": "status-200-json",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": "accepted"
+    },
+    {
+      "name": "a description, 200 application/json with a charset",
+      "path": "status-200-json-charset",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": "accepted"
+    },
+    {
+      "name": "a description stating another protocol",
+      "path": "status-200-other-protocol",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$OTHER_PROTOCOL}",
+      "expect": "accepted"
+    },
+    {
+      "name": "a description, 201 application/json",
+      "path": "status-201-json",
+      "status": 201,
+      "contentType": "application/json",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": {"code": "unknown", "notDispatched": ""}
+    },
+    {
+      "name": "a description, 201 text/html",
+      "path": "status-201-html",
+      "status": 201,
+      "contentType": "text/html",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": {"code": "unknown", "notDispatched": ""}
+    },
+    {
+      "name": "a description, 299 application/json",
+      "path": "status-299-json",
+      "status": 299,
+      "contentType": "application/json",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": {"code": "unknown", "notDispatched": ""}
+    },
+    {
+      "name": "a description, 200 text/html",
+      "path": "status-200-html",
+      "status": 200,
+      "contentType": "text/html",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": {"code": "data_loss", "notDispatched": ""}
+    },
+    {
+      "name": "a description, 200 with no content type",
+      "path": "status-200-none",
+      "status": 200,
+      "contentType": "",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": {"code": "data_loss", "notDispatched": ""}
+    },
+    {
+      "name": "a refusal marked by a detail alone, 501 application/json; charset=utf-8",
+      "path": "status-501-detail-json-charset",
+      "status": 501,
+      "contentType": "application/json; charset=utf-8",
+      "body": "{\"code\":\"unimplemented\",\"message\":\"nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
+      "expect": {"code": "unimplemented", "notDispatched": "protocol"}
+    },
+    {
+      "name": "a refusal marked by a detail alone, 501 text/html",
+      "path": "status-501-detail-html",
+      "status": 501,
+      "contentType": "text/html",
+      "body": "{\"code\":\"unimplemented\",\"message\":\"nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
+      "expect": {"code": "unknown", "notDispatched": ""}
+    },
+    {
+      "name": "a refusal marked by a detail alone, 501 Application/JSON",
+      "path": "status-501-detail-json-upper",
+      "status": 501,
+      "contentType": "Application/JSON",
+      "body": "{\"code\":\"unimplemented\",\"message\":\"nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
+      "expect": {"code": "unknown", "notDispatched": ""}
+    },
+    {
+      "name": "a refusal marked by a detail alone, 501 with no content type",
+      "path": "status-501-detail-none",
+      "status": 501,
+      "contentType": "",
+      "body": "{\"code\":\"unimplemented\",\"message\":\"nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
+      "expect": {"code": "unknown", "notDispatched": ""}
+    }
+  ]
+}

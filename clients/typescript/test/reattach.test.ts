@@ -379,6 +379,36 @@ test("a recovering checkpoint taken over across a later lost call keeps recoveri
   await d.close();
 });
 
+test("a session opened with repeatHint is told on the third identical answer, and a different request resets", { skip }, async () => {
+  const project = (marker: string) => ({ files: [{ path: "a.txt", content: marker }], steps: ["true"] });
+  const a = await client().openSession({ repeatHint: true });
+  assert.equal(a.repeatHintAfter, 3);
+  for (let n = 1; n <= 4; n++) {
+    await a.runProject(project("x"));
+    const h = a.lastRepeatHint;
+    if (n < 3) assert.equal(h, undefined, `call ${n}`);
+    else {
+      assert.equal(h?.count, n);
+      assert.equal(h?.after, 3);
+      assert.equal(h?.requestSha256.length, 64);
+      assert.equal(h?.resultSha256.length, 64);
+    }
+  }
+  await a.runProject(project("y"));
+  assert.equal(a.lastRepeatHint, undefined, "a different request resets the streak");
+  const b = await client().openSession({});
+  for (let n = 0; n < 4; n++) await b.runProject(project("x"));
+  assert.equal(b.repeatHintAfter, 0);
+  assert.equal(b.lastRepeatHint, undefined, "a session that did not ask got a hint");
+  const silent: typeof fetch = async () => assert.fail("an open with a repeatHint that is not a boolean was sent");
+  await assert.rejects(
+    client(reattachUrl, { daemonName: DAEMON, fetch: silent }).openSession({ repeatHint: "yes" as unknown as boolean }),
+    (e: unknown) => e instanceof PlimsollError && e.code === "invalid_argument" && e.notDispatched === "request",
+  );
+  await a.close();
+  await b.close();
+});
+
 test("a session opened with keepNoAnswer gives the lost call back without its answer", { skip }, async () => {
   const opens: unknown[] = [];
   const spy: typeof fetch = async (input, init) => {

@@ -12,15 +12,19 @@ agent-authored code with an explicitly reported isolation tier, callable over RP
 Hostile production deployments require the verified kernel or VM tiers; the WASM
 option is intentionally only process-tier.
 
-- Go module `github.com/plimsollmark/plimsoll`. The **canonical build pins the 1.26.11
-  toolchain** (`go 1.26.11`, the line a `go install` of a release obeys) and `golang.org/x/net` v0.62.0: `govulncheck ./...` is
-  clean there, modules included (v0.60.0 has GO-2026-6860 and GO-2026-6866, in its HTML parser,
-  which plimsoll does not call). 1.26.10 has GO-2026-6859 (an HTTP/1 server panic when a handler reading a
+- Go module `github.com/plimsollmark/plimsoll`. The **canonical build pins the 1.26.12
+  toolchain** (`go 1.26.12`, the line a `go install` of a release obeys) and `golang.org/x/net` v0.64.0: `govulncheck ./...` finds
+  nothing plimsoll calls there (v0.62.0 has GO-2026-7052, excessive CPU in its HTTP/2 path when
+  many trailers are forwarded, published 2026-12-08 and reached from `sandbox/internal/wsconn`;
+  v0.60.0 has GO-2026-6860 and GO-2026-6866, in its HTML parser, which plimsoll does not call;
+  the standard library's GO-2026-7038, in `encoding/json`, is fixed only in 1.27.5 so far and
+  plimsoll's code does not reach it). 1.26.10 has GO-2026-6859 (an HTTP/1 server panic when a handler reading a
   `MaxBytesReader` body sets a header, published 2026-11-11; the RPC layer caps every request
   body with one), 1.26.9 has GO-2026-6809 (crypto/x509 distrusting compromised intermediate
   certificates, published 2026-10-21), and 1.26.6 had eleven stdlib advisories published on
   2026-10-08, among them an HTTP/2 server crash and HTTP/2 memory exhaustion in paths this
-  TCB calls. Build plimsolld with >= 1.26.11.
+  TCB calls. 1.26.12 (released 2026-12-08) carries security fixes to `net/http`, `mime` and
+  `mime/multipart`, among them GO-2026-7052's standard-library half. Build plimsolld with >= 1.26.12.
 - Direct dependencies are Connect, protobuf, wazero, and `golang.org/x/net`;
   `x/sys` and `x/text` are indirect. Do not add dependencies casually: this is a
   hostile-code TCB.
@@ -212,7 +216,7 @@ The three tools the gate shells out to are pinned in
 are pinned by go.mod `tool` directives.
 
 **CI** ([.github/workflows/](.github/workflows/)) runs `make audit`, `make clients-suite`,
-`make capsule-suite`, `make sbom-suite`, `make mcp-suite` and each part of `make docker-suite`
+`make capsule-suite`, `make sbom-suite`, `make mcp-suite`, `make rust-suite` and each part of `make docker-suite`
 (`DOCKER_SUITE_PARTS`, one job per part, from `docker-suite.yml`) under runc, and the same
 parts under runsc in a separate workflow. No CI run exercises E2B,
 Docker Cloud, OpenShell or WSL containers: **never add an E2B key or a Docker token to repository
@@ -299,13 +303,14 @@ spent tags: never reuse one). **Do not re-add a `GONOSUMDB` exemption for this m
   compat shims (legacy fallbacks, deprecated aliases, nil-means-old-behavior branches).
   Delete old fields/functions rather than deprecating them; prefer the correct model
   over an additive, compatible one. The one exception: **a verifier of stored evidence
-  reads every published run record version** (`record.published`), each frozen and
+  reads every published run record version not retired** (`record.published`: versions 4
+  to 6), each frozen and
   pinned by what its own release produced (`record/testdata/published/`,
   `attest/testdata/published/`), because a record's value is that it can be checked
   later. Writers write the current version only, and a live answer must carry it. A
-  published version is retired only by a dated, announced decision. Bundles from before
-  links (v0.10.0 to v0.17.x) are not read whole: their records verify one line at a time
-  (`plimsoll-attest verify-record`, `attest.VerifyCall`).
+  published version is retired only by a dated, announced decision: versions 1 to 3
+  (v0.10.0 to v0.22.0) were retired by the decision of 2026-12-10, and every verifier
+  refuses a record of one as retired (`record.ErrRetired`), not as forged.
   A second exception: **the Python client calls a framework's own in-tree adapter depends
   on stay compatible within 0.x**, because that framework pins a version range and its users
   upgrade the client with their daemon. Today that is everything the Google ADK environment

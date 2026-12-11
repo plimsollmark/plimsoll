@@ -24,13 +24,14 @@ const {changeOneCharacter} = globalThis.PlimsollReceipt;
     if (/in the provider/.test(v.why)) assert.equal(globalThis.PlimsollReceipt.validText(v.record.provider), false, v.name);
   }
   assert.ok(golden.refused.filter(v => /in the provider/.test(v.why)).length >= 6, 'the refused provider names');
-  // An end before the start is refused, as every other reader refuses it (finding t6-core-2): the current versions'
-  // vectors and the version 1 and 2 records whose reading was retired on 2026-11-21 (this checker reads no version
-  // below 4, so it gives no separate retirement text).
-  const ends = golden.refused.filter(v => v.why === 'ends before it starts' || v.why === 'retired by the decision of 2026-11-21');
+  // An end before the start is refused, as every other reader refuses it (finding t6-core-2).
+  const ends = golden.refused.filter(v => v.why === 'ends before it starts');
   assert.ok(ends.some(v => v.name === 'a record that ends before it starts'), 'the refused end-before-start vector');
-  assert.equal(ends.filter(v => v.why.startsWith('retired')).length, 2, 'the retired version 1 and 2 records');
   for (const v of ends) assert.equal(globalThis.PlimsollReceipt.timesOK(snake(v.record)), false, v.name);
+  // A record of a retired version (1 to 3, by the decision of 2026-12-10) is not read: this checker reads no version
+  // below 4, the first a bill of materials holds.
+  assert.equal(golden.retired.length, 3, 'the retired version 1 to 3 records');
+  for (const v of golden.retired) assert.equal(globalThis.PlimsollWireTables.RECORD_FIELDS[v.record.version], undefined, v.name);
   for (const v of golden.records) {
     assert.equal(globalThis.PlimsollReceipt.timesOK(snake(v.record)), true, v.name);
     assert.equal(globalThis.PlimsollReceipt.recordShapeOK(snake(v.record)), true, v.name);

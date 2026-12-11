@@ -1,0 +1,12 @@
+body {"code":"internal","code":"not_found"}
+body {"code":"internal","code":"not_found"}, marked capacity
+body {"code":"internal","details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE","type":"plimsoll.v1.SessionEnded"}]}
+body {"code":"internal","details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE","type":"plimsoll.v1.SessionEnded"}]}, marked capacity
+body {"code":"internal","details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE"}],"details":[{"type":"plimsoll.v1.NotDispatched","value":"CAI"}]}
+body {"code":"internal","details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE"}],"details":[{"type":"plimsoll.v1.NotDispatched","value":"CAI"}]}, marked capacity
+body {"code":"not_found","message":"\ud800","details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE"}]}
+body {"code":"not_found","message":"\ud800","details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE"}]}, marked capacity
+body {"code":"not_found","zzz":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE"}]}
+body {"code":"not_found","zzz":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"details":[{"type":"plimsoll.v1.NotDispatched","value":"CAE"}]}, marked capacity
+invalid UTF-8 in the message
+invalid UTF-8 in the message, marked capacity

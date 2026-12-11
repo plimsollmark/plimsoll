@@ -470,12 +470,13 @@ func (p *Provider) checkConfig(cfg *sandboxv1.GetSandboxConfigResponse, release 
 
 // omittedMeansOff are the gateway releases measured to report agentProposalsSetting with
 // no value when nothing set it, and to default it to false: v0.1.2 (crates/openshell-core/
-// src/settings.rs; measured 2026-09-29) and v0.1.10 (the supervisor's
+// src/settings.rs; measured 2026-09-29) v0.1.10 (the supervisor's
 // agent_proposals_enabled_from_settings reads no value as false; measured 2026-11-25 by
 // TestOpenShellProposalsOffByDefaultLive: no policy_advisor skill in the sandbox, and
-// policy.local answers 404 feature_disabled). A release joins only by the same
+// policy.local answers 404 feature_disabled) and v0.1.11 (the same test, 2026-12-07,
+// through the launched docker driver). A release joins only by the same
 // measurement; the releases between the two were never measured.
-var omittedMeansOff = map[string]bool{"0.1.2": true, "0.1.10": true}
+var omittedMeansOff = map[string]bool{"0.1.2": true, "0.1.10": true, "0.1.11": true}
 
 // proposalsOff proves agentProposalsSetting off, failing closed: only an explicit
 // boolean false, or the key reported with no value by a gateway release in

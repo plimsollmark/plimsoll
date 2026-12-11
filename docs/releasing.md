@@ -51,8 +51,9 @@ the exemption to that work and remove it with the tag.
 The TypeScript client (`@plimsollmark/client` on npm) and the Python client
 (`plimsoll-client` on PyPI, first uploaded at 0.19.0 on 2026-10-05) carry the version of
 the plimsoll release they ship in, without the `v`. `TestClientVersionsAgree` in
-`clients/typescript` fails when `package.json`, its lockfile, `pyproject.toml` and the
-Python client's `_version.py` disagree, so a release sets all four before its tag.
+`clients/typescript` fails when `package.json`, its lockfile, `pyproject.toml`, the
+Python client's `_version.py`, each adapter package's version and the client version it requires, and the Rust crate's
+`Cargo.toml` and `Cargo.lock` disagree, so a release sets all of them before its tag.
 
 The npm package is published by
 [publish-npm.yml](../.github/workflows/publish-npm.yml) when a GitHub release is
@@ -115,7 +116,7 @@ fails it. One test, `TestAdaptersPinTheVersionTheirLockInstalls`, fails when a f
 `clients/python/*-plimsoll` declares a framework version other than exactly the one its suite's lock file installs, with
 two exceptions. `crewai-plimsoll` and `langchain-plimsoll` accept a range, so a user's project can take the framework's
 patch releases without waiting for a plimsoll release: from the locked version up to, not including, the next minor
-release (`crewai>=1.15.47,<1.16`, `langchain-core>=1.8.5,<1.9`). The same test fails when the range starts anywhere but
+release (`crewai>=1.15.47,<1.16`, `langchain-core>=1.9.2,<1.10`). The same test fails when the range starts anywhere but
 the locked version, ends anywhere but the next minor release, or has no end. Raising either lock moves the range with it.
 
 What is newer than the lock inside a range is not tested before a release. Every Monday the
@@ -146,16 +147,75 @@ PydanticAI first: PydanticAI's conformance suite runs against that version in re
 (`TestPydanticAIDocker`), with every rule it skips compared with the list the package does not promise, and a test
 fails when the package and the suite's lock name different versions.
 
+## The Rust crate
+
+The Rust client is the crate `plimsoll-client` in `clients/rust` (the name was free on
+crates.io on 2026-12-06), published from v0.33.0 on by
+[publish-crate.yml](../.github/workflows/publish-crate.yml). It carries the version of the
+release it ships in, without the `v`, as the other clients do: a release sets it in
+`Cargo.toml` and runs `cargo update --offline -w` in `clients/rust` so `Cargo.lock` names the
+new version (every cargo command of the suite passes `--locked`, which refuses a lock file
+that names another). `TestClientVersionsAgree` checks both, and fails on a `publish = false`
+line. `check-deps.sh` reads the version from `Cargo.toml`; the README's dependency line names
+the release line (`version = "0.33"`) and is updated with each new minor version. docs.rs builds the documentation with the `tls`
+feature (`[package.metadata.docs.rs]` in `Cargo.toml`). `make rust-suite` is the crate's whole suite (rustfmt, clippy with every
+warning an error, `cargo audit` and `cargo deny`, the tests with a live daemon over http and
+https, and the shared cases judged by `go test ./clients/rust`); it needs the
+toolchain version `clients/rust/rust-toolchain.toml` names. It runs in the maintainer's gate and in CI, as the
+`rust` job of [audit.yml](../.github/workflows/audit.yml) (read-only, no secret; it downloads the packages
+`Cargo.lock` lists from crates.io, by checksum, and installs `cargo-audit` and `cargo-deny` at the versions
+`clients/rust/check-deps.sh` names).
+
+**Pushing that job needs the maintainer's `workflow`-scope login.** GitHub refuses a push that adds or changes a
+file under `.github/workflows/` unless the token carries the `workflow` scope, so the release that first
+publishes the `rust` job (and `publish-crate.yml`) runs `gh auth refresh -h github.com -s workflow` first, an
+interactive step only the maintainer can take, and the job's first run is read on the pushed commit before the
+release is tagged.
+
+Before a release, check what would ship: `cargo package --locked` in `clients/rust` (what the
+workflow's first job runs) packs only `src/`, `Cargo.toml`, `README.md` and `LICENSE` (the
+`include` list; the tests read the repository's shared test files, so they run
+from a checkout and not from the package) and builds the package.
+
+**The first version is published once by hand.** crates.io's trusted publishing is added
+to a crate that already exists: its documentation lists as a prerequisite that "your crate
+must already be published to crates.io (initial publish requires an API token)", and a
+proposal to allow trusted publishing of a first version was still only a proposal on
+2026-11-21. So the first release does this, in a terminal that is not a workflow:
+
+1. On crates.io, create an API token with the scope `publish-new`, limited to the crate name
+   `plimsoll-client`, expiring in a day.
+2. `cargo login` and paste the token at its prompt (never in a command line, a file in the
+   repository or a repository secret), then, in `clients/rust` at the release's tagged
+   commit, `cargo publish --locked`, then `cargo logout`, and revoke the token on crates.io.
+3. In the crate's Settings, Trusted Publishing, add a GitHub publisher: owner `plimsollmark`,
+   repository `plimsoll`, workflow `publish-crate.yml`, environment `crates` (create that
+   environment in the repository's settings, with a required reviewer if wanted). Turn on
+   "Require trusted publishing" for the crate once a publish has gone through it.
+
+Every later version is published by the workflow when a GitHub release is published: its
+first job checks that the crate's version is the release's tag and that `clients/rust` is the
+tag's, and that `publish = false` is gone; its second job, the only one holding the identity
+token, exchanges it with `rust-lang/crates-io-auth-action` for a token that expires in 30
+minutes and runs `cargo publish --locked`. The crate has no dependency in its default build,
+so no third-party code runs beside that token (`clients/rust/check-deps.sh` enforces it).
+
+Sources: crates.io's [trusted publishing documentation](https://crates.io/docs/trusted-publishing)
+(its source: [the page](https://github.com/rust-lang/crates.io/blob/main/svelte/src/routes/docs/trusted-publishing/%2Bpage.svelte)),
+[rust-lang/crates-io-auth-action](https://github.com/rust-lang/crates-io-auth-action), and the
+[proposal to allow a first version](https://internals.rust-lang.org/t/pre-pre-rfc-allow-trusted-publishing-of-first-version-on-crates-io/24829).
+
 ## Freezing the record vectors at a release
 
 A <dfn>*run record*</dfn> (the daemon's signed statement of what it ran and where, which
 comes back with every result) is worth keeping only if it can be checked later, so every
-record version a release has written stays readable (AGENTS.md, the one exception to no
-backward compatibility), and each is tied to what its own release produced. The first
+record version a release has written stays readable until a dated decision retires it
+(AGENTS.md, the one exception to no backward compatibility; versions 1 to 3 were retired on
+2026-12-10), and each is tied to what its own release produced. The first
 release that writes a new record version freezes its vectors: copy that release's
 `record/testdata/golden.json` to `record/testdata/published/<tag>-golden.json` and a
 bundle it wrote to `attest/testdata/published/<tag>-<name>/`, with the public key that
 signed it, and run
 `go test ./record ./attest`: `TestPublishedVectors` requires a frozen vector for every
-published version below the live one (version 1's is the v0.11.1 bundle). Until then the
+published version below the live one. Until then the
 live version's only vector is `golden.json`, which changes with the encoding.

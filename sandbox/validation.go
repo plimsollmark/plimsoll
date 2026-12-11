@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
 var ErrInvalidRequest = errors.New("invalid sandbox request")
@@ -19,6 +21,9 @@ const (
 	MaxProjectArtifacts = 100
 	MaxProjectPathBytes = 1024
 	MaxProjectStepBytes = 16 << 10
+	// MaxFileJoinPieces is the most pieces one file join takes: the native helper's own bound
+	// (sessionkit.MaxFileJoin), stated here for internal/wiretables, which writes it into every client.
+	MaxFileJoinPieces = sessionkit.MaxFileJoin
 )
 
 // ValidateRequest refuses a snippet request that must not run. Its error is marked

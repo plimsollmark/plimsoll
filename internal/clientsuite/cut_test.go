@@ -55,6 +55,43 @@ func TestCutAnswersAreCutAsTheySay(t *testing.T) {
 	}
 }
 
+// Each status answer is whole, says it will close, carries the status and content type the
+// file states, and its body is the file's with the protocol numbers in; its name and path
+// are its own, and only a 200 of application/json is expected to be accepted.
+func TestStatusAnswersAreWholeAndSayWhatTheFileStates(t *testing.T) {
+	names, paths := map[string]bool{}, map[string]bool{}
+	for _, a := range CutAnswers(t) {
+		paths[a.Path] = true
+	}
+	answers := StatusAnswers(t)
+	if len(answers) < 8 {
+		t.Fatalf("only %d status answers", len(answers))
+	}
+	for _, a := range answers {
+		if a.Name == "" || names[a.Name] || a.Path == "" || paths[a.Path] || a.Path == CutSilent || strings.ContainsAny(a.Path, "/?#") {
+			t.Errorf("%q (path %q): an answer needs a name and a one-segment path of its own", a.Name, a.Path)
+		}
+		names[a.Name], paths[a.Path] = true, true
+		resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(strings.ReplaceAll(a.Bytes(), "$ID", "abc123"))), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Errorf("%s: %v", a.Name, err)
+			continue
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != a.Status || resp.Header.Get("Content-Type") != a.ContentType || resp.Header.Get("Plimsoll-Request-Id") != "abc123" || !resp.Close {
+			t.Errorf("%s: read %v, status %d, type %q, echo %q, close %v", a.Name, err, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Plimsoll-Request-Id"), resp.Close)
+		}
+		if strings.Contains(string(body), "$") {
+			t.Errorf("%s: the body still holds a placeholder: %s", a.Name, body)
+		}
+		accepted := string(a.Expect) == `"accepted"`
+		success := a.Status == http.StatusOK && strings.HasPrefix(a.ContentType, "application/json")
+		if accepted != success {
+			t.Errorf("%s: a %d of %q is expected %s", a.Name, a.Status, a.ContentType, a.Expect)
+		}
+	}
+}
+
 // The cut daemon sends an answer's bytes as the file holds them, with the request's ID,
 // and then closes its side; under /silent/ it sends the same and says nothing more.
 func TestTheCutDaemonSendsEachAnswerByteForByte(t *testing.T) {

@@ -61,9 +61,10 @@ fails part of the upstream conformance suite must say so:
   :func:`check_record_log` lists as ``incomplete``.
 - **Calls cost more than a docker exec**: about 290 ms a command under runc and 400 ms
   under gVisor against about 36 ms on verifiers' docker runtime (medians, one development
-  machine, 2026-10-27), nearly all of it the daemon's project call. The daemon's default
-  rate limit (``SANDBOX_RATE_PER_MIN``, 30 a minute per caller) admits about two attempts
-  a minute; evaluation traffic needs it raised.
+  machine, 2026-10-27), nearly all of it the daemon's project call. Each attempt's session
+  open is a start (``SANDBOX_RATE_PER_MIN``, 30 a minute per caller by default) and each
+  command a session call (``SANDBOX_SESSION_CALLS_PER_MIN``, 600 a minute, a burst of 60);
+  evaluation traffic past 30 attempts a minute needs the first raised.
 """
 
 from __future__ import annotations

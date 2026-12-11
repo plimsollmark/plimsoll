@@ -73,7 +73,7 @@ var Daemons = []Daemon{
 	{"scripted", []string{"PLIMSOLL_SCRIPTED_URL", "PLIMSOLL_SCRIPTED_SOFTWARE"},
 		"a provider that runs nothing and answers with the values a JSON client is most likely to get wrong (bytes that are not UTF-8, negative zero, extreme doubles, NaN), stating the software identity the second variable holds", serveScripted},
 	{"liar", []string{"PLIMSOLL_LIAR_URL"},
-		"a handler that breaks the protocol in the ways a client must catch: another protocol, weaker evidence than the floor, no record, a result of another kind, an unmarked failure, a session whose fingerprint is not its ID (an open with trace ID bad-fingerprint) or whose open answer states another floor or rule than the open sent (bad-floor, bad-rule), and unanswered records stating evidence the session did not", serveLiar},
+		"a handler that breaks the protocol in the ways a client must catch: another protocol, weaker evidence than the floor, no record, a result of another kind, an unmarked failure, a session whose fingerprint is not its ID (an open with trace ID bad-fingerprint; with bad-fingerprint-stalled-close its close is never answered) or whose open answer states another floor or rule than the open sent (bad-floor, bad-rule), and unanswered records stating evidence the session did not", serveLiar},
 	{"sessions", []string{"PLIMSOLL_SESSIONS_URL"},
 		"the in-memory session provider; POST /test/end-last?reason=expired|disk_exceeded ends the newest session, POST /test/end-sessions ends every open one, as a lifetime would", serveSessions},
 	{"owner-cap", []string{"PLIMSOLL_OWNER_CAP_URL"},
@@ -121,9 +121,15 @@ var Daemons = []Daemon{
 	{"files", []string{"PLIMSOLL_FILES_URL"},
 		"sessions whose file calls an in-memory work folder answers, for the shared file-call cases (internal/clientcases/testdata/files-calls.json): a call whose path is cut fails unmarked after it reached the provider, and a SessionRun with trace ID forge-files-<name> gets the honest answer with one thing forged (files.go, FilesForgeries)", serveFiles},
 	{"cut", []string{"PLIMSOLL_CUT_URL"},
-		"a bare listener that answers a request for <URL>/<path>/... with that shared cut answer byte for byte (testdata/cut-answers.json: error answers whose body ends before its framing says it does, and the same answers whole) and closes its side cleanly; under <URL>/silent/<path> it says nothing more instead (cut.go)", func(t *testing.T) []string { return []string{ServeCut(t)} }},
+		"a bare listener that answers a request for <URL>/<path>/... with that shared cut answer byte for byte (testdata/cut-answers.json: error answers whose body ends before its framing says it does, and the same answers whole; or a shared status answer, testdata/status-answers.json) and closes its side cleanly; under <URL>/silent/<path> it says nothing more instead (cut.go)", func(t *testing.T) []string { return []string{ServeCut(t)} }},
 	{"tls", []string{"PLIMSOLL_TLS_URL", "PLIMSOLL_TLS_CA"},
 		"the wasm provider over TLS; its self-signed certificate (for 127.0.0.1, ::1 and example.com) is in the PEM file the second variable names, the only authority a client must trust to reach it", serveTLSDaemon},
+	{"rate", []string{"PLIMSOLL_RATE_URL"},
+		"the wasm provider whose callers may start 60 runs a minute with a burst of 1: a run sent right after another is refused, marked capacity, limit rate, with a google.rpc.RetryInfo wait of at most 1 s (a rate slow enough that two runs sent one after the other on a loaded machine are never a refill apart), which a client waits out and sends again (queue item 26)", serveOne(func() plimsollv1connect.SandboxServiceHandler {
+			svc := Quiet(rpc.NewSandboxService(sandboxtest.Wasm()))
+			svc.Limiter = rpc.NewCodeLimiter(8, 8, rpc.Rate{PerMin: 60, Burst: 1}, rpc.Rate{})
+			return svc
+		})},
 }
 
 // Env serves every daemon of the table for t and returns its variables as NAME=value.
@@ -407,7 +413,7 @@ const liarSessionID = "00112233445566778899aabbccddeeff"
 // snippet's code picks the lie: weak-evidence (the tier container), no-record,
 // wrong-kind (a project's result), other-protocol (a protocol refusal); anything else
 // fails unmarked after dispatch. A session opens as provider liar at container, with
-// another session's fingerprint when the open's trace ID is bad-fingerprint, and another
+// another session's fingerprint when the open's trace ID is bad-fingerprint (or LiarStalledClose), and another
 // floor or rule than the open sent when it is bad-floor or bad-rule, and answers
 // every call with the record of a call that may have run, stating evidence the session did
 // not state at open: "weaker" names the tier process, anything else another provider.
@@ -452,10 +458,21 @@ func (liar) Run(_ context.Context, req *connect.Request[plimsollv1.RunRequest]) 
 	}
 }
 
+// LiarStalledClose is the trace ID of an open the liar answers with another session's
+// fingerprint, as for bad-fingerprint, under a session ID of its own whose close the liar
+// never answers: it holds the close until the caller goes away.
+const LiarStalledClose = "bad-fingerprint-stalled-close"
+
+// liarStalledSessionID is the session ID of a LiarStalledClose open.
+const liarStalledSessionID = "ffeeddccbbaa99887766554433221100"
+
 func (liar) OpenSession(_ context.Context, req *connect.Request[plimsollv1.OpenSessionRequest]) (*connect.Response[plimsollv1.OpenSessionResponse], error) {
-	fingerprint := record.SessionFingerprint(liarSessionID)
-	if req.Msg.GetTraceId() == "bad-fingerprint" {
+	id, fingerprint := liarSessionID, record.SessionFingerprint(liarSessionID)
+	switch req.Msg.GetTraceId() {
+	case "bad-fingerprint":
 		fingerprint = record.SessionFingerprint("another session")
+	case LiarStalledClose:
+		id, fingerprint = liarStalledSessionID, record.SessionFingerprint("another session")
 	}
 	// The floor and rule the open sent are echoed, as the daemon echoes them, except when
 	// the trace ID asks for another floor (bad-floor) or rule (bad-rule).
@@ -466,7 +483,7 @@ func (liar) OpenSession(_ context.Context, req *connect.Request[plimsollv1.OpenS
 	case "bad-rule":
 		rule = &plimsollv1.SoftwareRule{Mode: "exact", Identities: []string{"oci-manifest:other"}}
 	}
-	return connect.NewResponse(&plimsollv1.OpenSessionResponse{Generation: 1, SessionId: liarSessionID, Session: fingerprint, Sandbox: "liar", Isolation: "container",
+	return connect.NewResponse(&plimsollv1.OpenSessionResponse{Generation: 1, SessionId: id, Session: fingerprint, Sandbox: "liar", Isolation: "container",
 		ExpiresUnixMs: time.Now().Add(time.Minute).UnixMilli(), MinimumIsolation: floor, SoftwareRule: rule}), nil
 }
 
@@ -488,7 +505,16 @@ func (liar) SessionRun(_ context.Context, req *connect.Request[plimsollv1.Sessio
 	return nil, err
 }
 
-func (liar) CloseSession(context.Context, *connect.Request[plimsollv1.CloseSessionRequest]) (*connect.Response[plimsollv1.CloseSessionResponse], error) {
+func (liar) CloseSession(ctx context.Context, req *connect.Request[plimsollv1.CloseSessionRequest]) (*connect.Response[plimsollv1.CloseSessionResponse], error) {
+	if req.Msg.GetSessionId() == liarStalledSessionID {
+		// Until the caller goes away, or a minute, past any budget a client gives the
+		// close, so a client that never gives up does not hold the server's Close for good.
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Minute):
+		}
+		return nil, connect.NewError(connect.CodeDeadlineExceeded, errors.New("the close was held"))
+	}
 	return connect.NewResponse(&plimsollv1.CloseSessionResponse{
 		Session: record.SessionFingerprint(liarSessionID), Ended: plimsollv1.SessionEnd_SESSION_END_CLOSED,
 	}), nil

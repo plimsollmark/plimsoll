@@ -39,9 +39,8 @@
     sum() { return hash(concat(this.parts)); }
   }
   // The request domain a request's protocol picks: that of the highest first protocol at or
-  // below it (tables.REQUEST_DOMAINS, record.RequestDomains). Protocol 1 requests used the
-  // first, which had no software rule; protocol 9 and later the third, which adds the files
-  // kind (record.requestDigest).
+  // below it (tables.REQUEST_DOMAINS, record.RequestDomains): protocol 9 and later the one
+  // that adds the files kind (record.requestDigest).
   function requestDomain(protocol) {
     const firsts = Object.keys(tables.REQUEST_DOMAINS).map(Number).sort((a, b) => a - b);
     const first = firsts.filter(n => n <= Number(protocol)).pop() ?? firsts[0];
@@ -49,14 +48,11 @@
   }
   function requestDigest(q) {
     const domain = requestDomain(q.protocol);
-    const first = domain === 'plimsoll.run-request.v1';
     const e = new Encoder(domain);
     e.field('protocol', q.protocol).field('minimum_isolation', q.minimum_isolation).field('timeout_ms', q.timeout_ms);
-    if (!first) {
-      const rule = q.software_rule || {mode: '', identities: []};
-      e.field('software_mode', rule.mode).field('software_identities', rule.identities.length);
-      for (const id of rule.identities) e.field('software_identity', id);
-    }
+    const rule = q.software_rule || {mode: '', identities: []};
+    e.field('software_mode', rule.mode).field('software_identities', rule.identities.length);
+    for (const id of rule.identities) e.field('software_identity', id);
     const p = q.project;
     if (!p) throw new Error('Only project receipts are supported');
     e.field('kind', 'project').field('grant_profile', p.grant_profile).field('files', p.files.length);
@@ -132,8 +128,7 @@
   // sentence, warm or a daemon version would carry evidence nothing signed. The live
   // version's layout names every field a record can state.
   const statesOnlyCovered = r => tables.RECORD_FIELDS[tables.RECORD_VERSION].every(f => layoutOf(r).includes(f) || !r[f]);
-  // No record ends before it starts, whatever its version (record.statesOnly; the reading of version 1 and 2 records
-  // that do was retired on 2026-11-21, and this checker reads no version below 4 anyway).
+  // No record ends before it starts, whatever its version (record.statesOnly).
   const timesOK = r => BigInt(r.ended_unix_ms ?? 0) >= BigInt(r.started_unix_ms ?? 0);
   const timestamp = ms => new Date(Number(ms)).toISOString();
   function attachments(bom) {

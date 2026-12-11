@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -85,7 +87,7 @@ func TestSharedCases(t *testing.T) {
 			w.WriteHeader(a.Status)
 			_, _ = w.Write([]byte(a.Body))
 		}))
-		_, err := newRemote(t, srv.URL).Describe(ctx)
+		_, err := newRemote(t, srv.URL, WithRateLimitRetries(0, 0)).Describe(ctx)
 		srv.Close()
 		if err == nil {
 			say("answers/"+a.Name, clientcases.PathErrorAnswer, "accepted")
@@ -101,7 +103,7 @@ func TestSharedCases(t *testing.T) {
 		}
 		say("answers/"+a.Name, clientcases.PathErrorAnswer, map[string]any{
 			"code": connect.CodeOf(err).String(), "notDispatched": nd, "sessionEnded": end, "answerNotBound": errors.Is(err, ErrAnswerNotBound),
-			"capacityLimit": capacityLimitName(err),
+			"capacityLimit": capacityLimitName(err), "retryAfterMs": retryAfterMs(err),
 		})
 	}
 
@@ -249,9 +251,96 @@ func TestSharedCases(t *testing.T) {
 	// files daemon.
 	vs = append(vs, filesCallVerdicts(t)...)
 
+	// The status answers, the caller's inputs and the rejected open's close.
+	vs = append(vs, agreementVerdicts(t, cutURL)...)
+
 	a, err := clientcases.Load("..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	clientcases.Judge(t, a, "go", vs, "client/shared_cases_test.go")
+}
+
+// agreementVerdicts runs the cases of finding hunt-quality-96 (the decision of 2026-12-03):
+// each status answer read through Describe from the cut daemon, each base URL given to New,
+// each unreachable loopback port asked for its description, each length of time as an open
+// and a run send it, and a session refused at its open whose close is never answered.
+func agreementVerdicts(t *testing.T, cutURL string) []clientcases.Verdict {
+	t.Helper()
+	var vs []clientcases.Verdict
+	say := func(id, path string, says any) { vs = append(vs, clientcases.Say(id, path, says)) }
+	ctx := context.Background()
+
+	// The bodies are JSON, as the Python and TypeScript clients send and read every message,
+	// so this client reads them with Connect's JSON codec.
+	for _, a := range clientsuite.StatusAnswers(t) {
+		_, err := newRemote(t, cutURL+"/"+a.Path, WithConnectOptions(connect.WithProtoJSON())).Describe(ctx)
+		if err == nil {
+			say(clientcases.StatusAnswerID(a.Name), clientcases.PathAnswerStatus, "accepted")
+			continue
+		}
+		say(clientcases.StatusAnswerID(a.Name), clientcases.PathAnswerStatus, map[string]string{"code": connect.CodeOf(err).String(), "notDispatched": markOf(err)})
+	}
+
+	b, err := os.ReadFile(filepath.Join("..", clientcases.InputsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inputs struct {
+		BaseURLs []struct {
+			Name, URL string
+			Insecure  bool
+		} `json:"baseUrls"`
+		Unreachable []struct{ Name, URL string } `json:"unreachable"`
+		Durations   []struct {
+			Name string
+			MS   float64 `json:"ms"`
+		} `json:"durations"`
+	}
+	if err := json.Unmarshal(b, &inputs); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range inputs.BaseURLs {
+		var opts []Option
+		if u.Insecure {
+			opts = append(opts, WithInsecureHTTP())
+		}
+		got := "accepted"
+		if _, err := New(u.URL, opts...); err != nil {
+			got = "refused"
+		}
+		say(clientcases.BaseURLPrefix+u.Name, clientcases.PathBaseURL, got)
+	}
+	for _, u := range inputs.Unreachable {
+		_, err := newRemote(t, u.URL).Describe(ctx)
+		got := "accepted"
+		if err != nil {
+			got = "may_have_run"
+			if reason, marked := sandbox.NotDispatchedReason(err); marked {
+				got = "not_dispatched:" + reason.String()
+			}
+		}
+		say(clientcases.UnreachablePrefix+u.Name, clientcases.PathUnreachable, got)
+	}
+	for _, d := range inputs.Durations {
+		dur := time.Duration(math.Round(d.MS * float64(time.Millisecond)))
+		say(clientcases.DurationPrefix+d.Name, clientcases.PathSessionDuration, durationMs(dur))
+		say(clientcases.DurationPrefix+d.Name, clientcases.PathRunTimeout, timeoutMs(dur))
+	}
+
+	// The close of a session refused at its open waits its own budget, here 300 ms, and
+	// not the request's 20 s.
+	old := rejectedCloseBudget
+	rejectedCloseBudget = 300 * time.Millisecond
+	defer func() { rejectedCloseBudget = old }()
+	const requestTimeout = 20 * time.Second
+	liar := newRemote(t, clientsuite.ServeLiar(t), WithHTTPClient(&http.Client{Timeout: requestTimeout}))
+	start := time.Now()
+	_, err = liar.OpenSession(NewTraceContext(ctx, clientsuite.LiarStalledClose), SessionOptions{})
+	waited := "budget"
+	if time.Since(start) >= requestTimeout/2 {
+		waited = "request-timeout"
+	}
+	say(clientcases.RejectedOpenStalledClose, clientcases.PathRejectedClose, map[string]string{"code": connect.CodeOf(err).String(), "waited": waited})
+	return vs
 }

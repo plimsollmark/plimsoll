@@ -457,7 +457,8 @@ class FakeClient(Client):
 
     def open_session(self, *, minimum_isolation: Optional[str] = None, software: Any = None, lifetime: Optional[float] = None,
                      idle_timeout: Optional[float] = None, trace_id: Optional[str] = None, languages: Optional[Sequence[str]] = None,
-                     owner: Optional[str] = None, warm_only: bool = False, keep_no_answer: bool = False, checkpoint_store: Any = None,
+                     owner: Optional[str] = None, warm_only: bool = False, keep_no_answer: bool = False, repeat_hint: bool = False,
+                     checkpoint_store: Any = None,
                      checkpoint_key: Optional[str] = None) -> Any:
         opened: Dict[str, Any] = {"minimum_isolation": minimum_isolation, "lifetime": lifetime, "languages": languages, "owner": owner}
         if checkpoint_store is not None or checkpoint_key is not None:

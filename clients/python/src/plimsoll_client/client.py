@@ -38,7 +38,7 @@ from ._record import (
 )
 from ._tables import CHECKPOINT_VERSION, DAEMON_NAME_PATTERN, RECOVERING_TEXT
 from ._tables import FILES_ENTRY_TYPE_NAMES, FILES_ENTRY_TYPES, FILES_ERROR_NAMES, FILES_ERRORS, FILES_SCOPE_NAMES, FILES_SCOPES
-from ._transport import CancelHandle, Transport
+from ._transport import DEFAULT_RATE_LIMIT_MAX_WAIT, DEFAULT_RATE_LIMIT_RETRIES, CancelHandle, Transport
 from .checkpoint import (
     CheckpointConflictError,
     CheckpointStore,
@@ -77,6 +77,7 @@ from .errors import (
     StaleOwnerError,
 )
 from .types import (
+    RepeatHint,
     CellResult,
     AdviceFinding,
     Artifact,
@@ -107,6 +108,10 @@ __all__ = ["PROTOCOL", "Client", "Session"]
 DEFAULT_REQUEST_TIMEOUT = 360.0
 """Seconds one HTTP exchange may take: the Go client's six minutes, above the
 daemon's five-minute ceiling on a run."""
+
+_REJECTED_CLOSE_BUDGET = 10.0
+"""Seconds the close of a session refused at its open may take (Go: rejectedCloseBudget),
+when the request timeout is longer."""
 
 # --- mapping answers to results -------------------------------------------------
 
@@ -479,13 +484,22 @@ class Client:
     """A client for one plimsolld.
 
     ``base_url`` is the daemon's absolute http or https URL. Cleartext http is
-    accepted only to a loopback host (``localhost``, ``127.0.0.0/8``, ``::1``)
-    unless ``insecure_http=True``, a development-only opt-in: without it the
+    accepted only to a loopback host (``localhost``, ``127.0.0.0/8``, ``::1``, or
+    ``127.0.0.0/8`` mapped into IPv6 as ``::ffff:127.0.0.1``) unless ``insecure_http=True``, a development-only opt-in: without it the
     bearer token and the submitted code would cross the network unencrypted.
     ``token`` is a bearer token with the ``code:run`` scope; omit it for a
     development daemon without authentication. ``request_timeout`` bounds each
     HTTP exchange, in seconds. ``ssl_context`` replaces the default certificate
     verification, for a daemon whose certificate a private authority issued.
+
+    A refusal marked not dispatched, reason capacity, that states a wait (a daemon's rate
+    states the time until the caller's next token) is waited out and sent again, as a new
+    request with a fresh ID, up to ``rate_limit_retries`` more times (default 2) and
+    ``rate_limit_max_wait`` seconds of waiting in all (default 30); each wait is the stated
+    one plus up to a fifth more at random, and a wait that would pass the budget is not
+    begun. ``rate_limit_retries=0`` turns this off; the refusal's ``retry_after`` then
+    says how long to wait. Nothing else is sent again: an error without the mark may have
+    run. Go: ``client.WithRateLimitRetries``.
 
     A Client holds no connection between calls and may be shared by threads.
     """
@@ -499,6 +513,8 @@ class Client:
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         ssl_context: Optional[ssl.SSLContext] = None,
         daemon_name: Optional[str] = None,
+        rate_limit_retries: int = DEFAULT_RATE_LIMIT_RETRIES,
+        rate_limit_max_wait: float = DEFAULT_RATE_LIMIT_MAX_WAIT,
     ) -> None:
         url = v.validate_base_url(base_url, insecure_http)
         # The application's own name for this daemon, never a URL: a session's checkpoint
@@ -514,8 +530,12 @@ class Client:
             raise InvalidOptionError("plimsoll: the token must be a str of visible ASCII characters")
         if isinstance(request_timeout, bool) or not isinstance(request_timeout, (int, float)) or not 0 < request_timeout < math.inf:
             raise InvalidOptionError("plimsoll: request_timeout must be a positive, finite number of seconds")
+        if isinstance(rate_limit_retries, bool) or not isinstance(rate_limit_retries, int) or rate_limit_retries < 0:
+            raise InvalidOptionError("plimsoll: rate_limit_retries must be an int of 0 or more")
+        if isinstance(rate_limit_max_wait, bool) or not isinstance(rate_limit_max_wait, (int, float)) or not 0 <= rate_limit_max_wait < math.inf:
+            raise InvalidOptionError("plimsoll: rate_limit_max_wait must be a finite number of seconds, 0 or more")
         self.base_url = url
-        self._transport = Transport(url, token or None, float(request_timeout), ssl_context)
+        self._transport = Transport(url, token or None, float(request_timeout), ssl_context, rate_limit_retries, float(rate_limit_max_wait))
 
     def __repr__(self) -> str:
         return f"Client({self.base_url!r})"
@@ -694,6 +714,7 @@ class Client:
         owner: Optional[str] = None,
         warm_only: bool = False,
         keep_no_answer: bool = False,
+        repeat_hint: bool = False,
         checkpoint_store: Optional[CheckpointStore] = None,
         checkpoint_key: Optional[str] = None,
     ) -> "Session":
@@ -748,6 +769,10 @@ class Client:
             raise TypeError("keep_no_answer must be a bool")
         if keep_no_answer:
             req["keepNoAnswer"] = True
+        if not isinstance(repeat_hint, bool):
+            raise TypeError("repeat_hint must be a bool")
+        if repeat_hint:
+            req["repeatHint"] = True
         if owner is not None:
             if not isinstance(owner, str):
                 raise TypeError("owner must be a string")
@@ -774,6 +799,8 @@ class Client:
         m = self._transport.call("OpenSession", req, "OpenSessionResponse")
         session_id = m.get_str("sessionId")
         s = Session(self._transport, session_id, m, rule, floor, self.daemon_name)
+        if repeat_hint:
+            s.repeat_hint_after = m.get_int("repeatHintAfter", UINT32)
         if s._generation != 1:
             # Every daemon opens a session at generation 1, so that is the number its
             # close must carry, whatever this answer said.
@@ -1112,6 +1139,15 @@ class Session:
         self.work_dir: str = m.get_str("workDir")
         """The absolute path of the session's work folder as the open stated it, the folder a
         ``work`` path resolves from; "" when it stated none."""
+        self.repeat_hint_after: int = 0
+        """The streak at which the daemon gives this session the repeat hint
+        (``last_repeat_hint``), 0 when the session has none: ``open_session`` did not ask
+        with ``repeat_hint=True``, or the operator has not enabled it on the daemon, which
+        ignores the ask then."""
+        self.last_repeat_hint: Optional[RepeatHint] = None
+        """The repeat hint the last answered call carried, or None. Advice: the run it came
+        with is whole without it. Kept only when the session asked for it and it names the
+        call's own request and result digests."""
         self._lock = threading.Lock()
         self._calls = 0
         self._last = ""
@@ -1567,7 +1603,27 @@ class Session:
             self._ended = SessionEnded(reason=name, detail=m.get_str("endDetail"))
         # A file call's answer must be of the operation the request asked (its record's rule).
         op = files_op(Msg(req["files"], "files")) if kind == "files" else ""
-        return _finish(kind, run, lambda: self._checked_chain(kind, digest, rule, run, floor, op), floor)
+        hint = m.get_msg("repeatHint")
+
+        def checked() -> RunRecord:
+            r = self._checked_chain(kind, digest, rule, run, floor, op)
+            self._take_repeat_hint(hint, digest, r.result_sha256)
+            return r
+
+        return _finish(kind, run, checked, floor)
+
+    def _take_repeat_hint(self, hint: Optional[Msg], request_sha256: str, result_sha256: str) -> None:
+        self.last_repeat_hint = None
+        if hint is None or self.repeat_hint_after == 0:
+            return
+        count, after = hint.get_int("count", UINT32), hint.get_int("after", UINT32)
+        if (
+            hint.get_str("requestSha256") == request_sha256
+            and hint.get_str("resultSha256") == result_sha256
+            and after == self.repeat_hint_after
+            and count >= after
+        ):
+            self.last_repeat_hint = RepeatHint(count, after, request_sha256, result_sha256)
 
     def _checked_chain(self, kind: str, digest: str, rule: Optional[SoftwareRule], run: Msg, floor: str, op: str = "") -> RunRecord:
         try:
@@ -1602,6 +1658,11 @@ class Session:
         this client did not make ran in the session. Closing again returns the same
         summary (or raises the same error) without another request; a close that got no
         count back (lost in transit, timed out, refused) is sent again."""
+        return self._close(None)
+
+    def _close(self, timeout: Optional[float]) -> SessionSummary:
+        """close, its exchange bounded by ``timeout`` seconds when given (the
+        transport's request timeout otherwise)."""
         with self._lock:
             if self._close_error is not None:
                 raise self._close_error
@@ -1618,7 +1679,8 @@ class Session:
             self._close_pending = None
             try:
                 m = self._transport.call(
-                    "CloseSession", {"protocol": PROTOCOL, "sessionId": self._id, "generation": str(self._generation)}, "CloseSessionResponse"
+                    "CloseSession", {"protocol": PROTOCOL, "sessionId": self._id, "generation": str(self._generation)}, "CloseSessionResponse",
+                    timeout=timeout,
                 )
             except BaseException as e:
                 if isinstance(e, StaleOwnerError):
@@ -1662,7 +1724,11 @@ class Session:
             pass  # the session is closed; a record left pending finds no session to attach
 
     def _close_quietly(self) -> None:
+        """Closes a session refused at its open, within _REJECTED_CLOSE_BUDGET, not the
+        whole request timeout: the caller is waiting for the refusal, and the daemon
+        ends a session it never hears from again at its lifetime (Go: closeRejected,
+        rejectedCloseBudget; finding hunt-quality-96, point c)."""
         try:
-            self.close()
+            self._close(_REJECTED_CLOSE_BUDGET)
         except Exception:  # the open already failed; that error is the one to report
             pass

@@ -139,9 +139,6 @@ export const RECORD_VERSION = 6;
 
 /** Each published record version's digest fields, in order (record.PublishedLayouts). */
 export const RECORD_FIELDS: Readonly<Record<number, readonly string[]>> = {
-  1: ["request_sha256", "result_sha256", "provider", "isolation", "environment", "policy", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"],
-  2: ["request_sha256", "result_sha256", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"],
-  3: ["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"],
   4: ["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "instance", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"],
   5: ["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"],
   6: ["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"],
@@ -149,9 +146,6 @@ export const RECORD_FIELDS: Readonly<Record<number, readonly string[]>> = {
 
 /** Each published record version's result domain, the one its result digests are computed under (record.ResultDomains). */
 export const RESULT_DOMAINS: Readonly<Record<number, string>> = {
-  1: "plimsoll.run-result.v1",
-  2: "plimsoll.run-result.v1",
-  3: "plimsoll.run-result.v1",
   4: "plimsoll.run-result.v1",
   5: "plimsoll.run-result.v1",
   6: "plimsoll.run-result.v2",
@@ -159,16 +153,15 @@ export const RESULT_DOMAINS: Readonly<Record<number, string>> = {
 
 /** Each request domain by the first protocol hashed under it; a request takes the domain of the highest first protocol at or below its own (record.RequestDomains). */
 export const REQUEST_DOMAINS: Readonly<Record<number, string>> = {
-  1: "plimsoll.run-request.v1",
   2: "plimsoll.run-request.v2",
   9: "plimsoll.run-request.v3",
 };
 
-/** The last record version whose daemons stamped both times from the wall clock; reading such a record that ends before it starts is retired (record.LastWallClockEndVersion). */
-export const LAST_WALL_CLOCK_END_VERSION = 2;
+/** The last record version retired by the decision of 2026-12-10: a record of version 1 to this one is refused as retired, neither as forged nor as an unknown version (record.LastRetiredVersion). */
+export const LAST_RETIRED_RECORD_VERSION = 3;
 
-/** The refusal of a version 1 or 2 record that ends before it starts: a retired reading, not a forgery (record.RetiredEndBeforeStartText). */
-export const RETIRED_END_BEFORE_START_TEXT = "the record ends before it starts, and that reading is retired by the decision of 2026-11-21: records of versions 1 and 2 that end before they start are no longer read; daemons v0.10.0 to v0.12.0 could write one during a clock step";
+/** The refusal of a record of a retired version (record.RetiredVersionText). */
+export const RETIRED_RECORD_VERSION_TEXT = "records of versions 1 to 3, which plimsoll v0.10.0 to v0.22.0 wrote, are retired by the decision of 2026-12-10 and no longer read; plimsoll-attest v0.32.0 still checks them";
 
 /** The codes an unanswered call's record may name (record.UnansweredCodes). */
 export const UNANSWERED_CODES = ["aborted", "already_exists", "canceled", "data_loss", "deadline_exceeded", "failed_precondition", "internal", "invalid_argument", "not_found", "out_of_range", "permission_denied", "resource_exhausted", "unauthenticated", "unavailable", "unimplemented", "unknown"] as const;
@@ -208,6 +201,9 @@ export const MAX_PROJECT_PATH_BYTES = 1024;
 
 /** The most bytes one step's command may take (sandbox.MaxProjectStepBytes). */
 export const MAX_PROJECT_STEP_BYTES = 16384;
+
+/** The most pieces one file join takes, each at most 4 MiB (sandbox.MaxFileJoinPieces). */
+export const MAX_FILE_JOIN_PIECES = 512;
 
 /** The most parameter rows a module run may carry (sandbox.MaxModuleRows). */
 export const MAX_MODULE_ROWS = 100000;

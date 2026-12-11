@@ -87,12 +87,12 @@ func frameworkDockerAs(t *testing.T, name, projectImage, token string) (python, 
 		floor = "kernel"
 	}
 	svc := clientsuite.Quiet(rpc.NewSandboxService(d))
-	svc.Sessions = rpc.SessionConfig{MaxSessions: 4, Lifetime: 20 * time.Minute, IdleTimeout: 5 * time.Minute}
+	svc.Sessions = clientsuite.KeptAnswers(rpc.SessionConfig{MaxSessions: 4, Lifetime: 20 * time.Minute, IdleTimeout: 5 * time.Minute})
 	var verifier rpc.TokenVerifier
 	if token != "" {
 		verifier = frameworkDockerToken(token)
 	}
-	return python, clientsuite.Serve(t, svc, verifier, nil), floor
+	return python, clientsuite.ServeDropped(t, svc, verifier), floor
 }
 
 // frameworkDockerCheck runs a framework's unittest docker check (module, under
@@ -198,8 +198,9 @@ var unittestNotRun = regexp.MustCompile(`(?m)\.\.\. (skipped|expected failure|un
 // scripted harness agent's two commands share a file, the agent's file tools over
 // PlimsollFileStore and its shell see one tree, each of the store's refusals holds against
 // links, a sparse file and the workspace's state made in BusyBox, a folder swapped for a link
-// out by the session's kept interpreter is never read through, and a recursive search of 5,000
-// files and a listing and search of 60,000 names end inside the framework's 10-second bound.
+// out by the session's kept interpreter is never read through, a recursive search of 5,000 files
+// ends inside the framework's 10-second bound, a listing and search of 60,000 names are whole in
+// a fixed number of file calls, and a search past the bound is the framework's own answer.
 func TestAgentFrameworkDocker(t *testing.T) {
 	t.Parallel()
 	for _, image := range []string{"plimsoll/sandbox:latest", "plimsoll/sandbox-python:latest"} {

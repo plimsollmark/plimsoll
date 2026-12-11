@@ -180,6 +180,44 @@ func TestACheckpointCarriesTheRecoveringState(t *testing.T) {
 	}
 }
 
+// A session opened with RepeatHint on a daemon that enables it is told on the third identical
+// answer, and a different request resets the streak; one that did not ask is told nothing.
+func TestRepeatHintComesOnTheNthIdenticalAnswer(t *testing.T) {
+	d := clientsuite.ServeReattach(t)
+	ctx := context.Background()
+	project := func(marker string) sandbox.ProjectRequest {
+		return sandbox.ProjectRequest{Files: []sandbox.File{{Path: "a.txt", Content: marker}}, Steps: []string{"true"}}
+	}
+	a, err := reattachRemote(t, d.URL).OpenSession(ctx, SessionOptions{RepeatHint: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.RepeatHintAfter() != 3 {
+		t.Fatalf("RepeatHintAfter = %d, want 3", a.RepeatHintAfter())
+	}
+	for i := 1; i <= 4; i++ {
+		if _, err := a.RunProject(ctx, project("x")); err != nil {
+			t.Fatal(err)
+		}
+		h := a.LastRepeatHint()
+		if (i < 3) != (h == nil) || (h != nil && (h.Count != uint32(i) || h.After != 3 || len(h.RequestSHA256) != 64 || len(h.ResultSHA256) != 64)) {
+			t.Fatalf("call %d: hint %+v", i, h)
+		}
+	}
+	if _, err := a.RunProject(ctx, project("y")); err != nil || a.LastRepeatHint() != nil {
+		t.Fatalf("a different request kept the streak: %+v, %v", a.LastRepeatHint(), err)
+	}
+	b, err := reattachRemote(t, d.URL).OpenSession(ctx, SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		if _, err := b.RunProject(ctx, project("x")); err != nil || b.LastRepeatHint() != nil || b.RepeatHintAfter() != 0 {
+			t.Fatalf("a session that did not ask: hint %+v after %d, %v", b.LastRepeatHint(), b.RepeatHintAfter(), err)
+		}
+	}
+}
+
 // A session opened with KeepNoAnswer gets the lost call's record back and no answer.
 func TestKeepNoAnswerReturnsTheRecordAlone(t *testing.T) {
 	d := clientsuite.ServeReattach(t)

@@ -45,7 +45,7 @@ func TestCellBudgetIsTheArithmeticItReplaced(t *testing.T) {
 	values := []time.Duration{-time.Second, 0, time.Millisecond, 30 * time.Second, maxRunTimeout - 1, maxRunTimeout, maxRunTimeout + 1, time.Hour}
 	for _, requested := range values {
 		for _, stated := range values {
-			if got, want := cellBudget(requested, stated), old(requested, stated); got != want {
+			if got, want := cellBudget(requested, stated, maxRunTimeout), old(requested, stated); got != want {
 				t.Errorf("cellBudget(%v, %v) = %v; the copy it replaced gave %v", requested, stated, got, want)
 			}
 		}

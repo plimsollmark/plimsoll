@@ -1,4 +1,4 @@
-"""Fresh execution helper checks through the real RPC handler."""
+"""Fresh execution helper checks through the real RPC handler, or, run alone, a stand-in daemon (tests/_standin.py)."""
 
 import unittest
 from unittest.mock import patch
@@ -6,7 +6,21 @@ from unittest.mock import patch
 from plimsoll_client import Client
 from plimsoll_client.errors import InsufficientIsolationError, InvalidRequestError, PlimsollError, TransportError, UnsupportedError
 from plimsoll_client.execution import CodeExecutor
+from . import _env, _standin
 from ._env import setting
+
+
+def setUpModule():
+    # Run alone, the daemons these tests need are the stand-ins of tests/_standin.py, started here
+    # and stopped below. Under `go test ./clients/python` the settings name the real daemons.
+    if not _env.REQUIRED:
+        _env.fleet = _standin.Fleet()
+
+
+def tearDownModule():
+    if _env.fleet is not None:
+        _env.fleet.stop()
+        _env.fleet = None
 
 
 class ExecutionTests(unittest.TestCase):
@@ -159,8 +173,11 @@ class GrantedExecutionTests(unittest.TestCase):
 
     def test_a_daemon_that_cannot_carry_a_grant_refuses_the_executor_when_it_is_built(self):
         for url, floor in (("PLIMSOLL_TOOL_ECHO_URL", "container"), ("PLIMSOLL_WASM_URL", "process")):
+            # The setting is read before the assertion: run alone it skips, and a skip raised inside assertRaises
+            # leaves `caught` without an exception, which was an error (not a skip) on a machine with only h11.
+            address = setting(url)
             with self.subTest(url=url), self.assertRaises(UnsupportedError) as caught:
-                CodeExecutor(Client(setting(url)), minimum_isolation=floor, grant_profile="echo-api", api_description=API)
+                CodeExecutor(Client(address), minimum_isolation=floor, grant_profile="echo-api", api_description=API)
             self.assertEqual(caught.exception.not_dispatched, "unsupported")
         with self.assertRaises(TransportError) as dead:
             CodeExecutor(Client("http://127.0.0.1:9"), grant_profile="echo-api", api_description=API)

@@ -182,8 +182,12 @@ What the file store does and refuses:
   labels (each call still has its run record in the session's chain). A search lists the files in scope, a page of
   about 1 MiB a call, and reads them up to 16,384 files and about 8 MiB a call; the pattern is matched in the agent's process
   with the framework's own compiler, never in the sandbox. 5,000 small files take about 1.0 s under runc and 1.1 s
-  under gVisor; 60,000 take about 7.2 s under gVisor, inside the framework's 10-second bound for one search, in 4
-  read calls of up to 16,384 files (measured 2026-11-27 on docker; at 1,024 files a call it was 59 calls and 10.5 s). Each operation costs one call per part of its path beside its own (a file at
+  under gVisor (measured 2026-11-27 on docker). 60,000 are 4 read calls of up to 16,384 files beside the listing's
+  calls; most of a search's time is the work inside the sandbox, so it follows the sandbox's speed: at the docker
+  provider's one CPU, 2.3 s under runc and 7.8 s under gVisor on a laptop (measured 2026-12-10), while on CI's hosted
+  runners the listing alone took 6.7 to 16.9 s under gVisor. The framework bounds one search at 10 seconds; past it,
+  the file tool tells the model the search did not complete and to narrow the pattern or search a smaller directory
+  (the framework's own answer), the store's call in flight finishes, and the session goes on. Each operation costs one call per part of its path beside its own (a file at
   `notes/today.txt` is three calls; a read three parts deep took about 0.4 s under runc, 0.3 s under gVisor). Agent Framework marks its file store experimental, and
   importing the package prints its warning once.
 

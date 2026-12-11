@@ -315,6 +315,8 @@ func main() {
 		MaxConcurrent:   maxConcurrent,
 		RatePerMin:      ratePerMin,
 		Burst:           burst,
+		CallsPerMin:     lc.CallsPerMin,
+		CallBurst:       lc.CallBurst,
 		PerCaller:       perKey,
 		Sessions:        sc,
 		Metered:         metered,
@@ -418,13 +420,21 @@ func main() {
 
 	svc := rpc.NewSandboxService(sb)
 	svc.Resources = res
+	// A cloud provider configured for runs longer than the daemon's own edge ceiling
+	// raises it to meet them; buildProvider refused the setting for any other provider,
+	// so unset it reads as the 120 s default, under the edge, which changes nothing.
+	if svc.RunCeiling, err = sandbox.CloudRunCeiling(os.Getenv); err != nil {
+		slog.Error("invalid sandbox configuration", "error", err)
+		os.Exit(1)
+	}
 	// Hardened mode's isolation rule, held on every run as well as at startup: a
 	// provider can find a weaker boundary on a later dispatch than the one startup
 	// proved (agentsandbox reads its runtime class again on each), so the daemon's
 	// floor joins every request's minimum and the provider refuses such a sandbox
 	// before code runs. None outside hardened mode.
 	svc.Floor = isolationFloor(hardened, want)
-	svc.Limiter = rpc.NewCodeLimiter(maxConcurrent, perKey, ratePerMin, burst)
+	svc.Limiter = rpc.NewCodeLimiter(maxConcurrent, perKey,
+		rpc.Rate{PerMin: ratePerMin, Burst: burst}, rpc.Rate{PerMin: lc.CallsPerMin, Burst: lc.CallBurst})
 	// A provider billed by the second draws each run on the caller's daily allowance
 	// (paid_seconds_per_day in PLIMSOLL_CLIENTS_FILE) and on the daemon's.
 	svc.Spend = rpc.NewSpendCap(paidPerDay)
@@ -498,6 +508,7 @@ func main() {
 	}
 
 	srv := newHTTPServer(addr, rpcMux(svc, verifier, maxConcurrent, sb), tlsConf)
+	srv.WriteTimeout = rpcWriteBound(svc.EdgeCeiling())
 	var guardSrv *http.Server
 	if guardLn != nil {
 		guardSrv = newHTTPServer(guardAddr, guardHandler(guard, guardPath, maxConcurrent), tlsConf)
@@ -576,6 +587,8 @@ func main() {
 			"per_key_concurrent", perKey,
 			"rate_per_min", ratePerMin,
 			"rate_burst", burst,
+			"session_calls_per_min", lc.CallsPerMin,
+			"session_call_burst", lc.CallBurst,
 		}
 		if log := providers[sb.Name()].resourceLog; log != nil {
 			args = append(args, log(sb, res)...)
@@ -605,7 +618,7 @@ func main() {
 	// Drain rather than kill: in-flight runs finish on their own goroutines, so
 	// their deferred cleanup (containers, e2b microVMs, temp dirs) actually runs
 	// instead of leaking on an abrupt exit.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), rpcWriteBound(svc.EdgeCeiling()))
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("graceful shutdown timed out; forcing close", "error", err)
@@ -761,6 +774,12 @@ const readyzLogEvery = 30 * time.Second
 // request body (a refusal, a 404, a health check sent a body) closes the connection
 // instead of first waiting for that body, which a slow client could hold back until
 // the read timeout.
+// rpcWriteBound is how long the RPC listener gives one answer, and the drain at
+// shutdown gives the runs in flight: the edge ceiling on a run plus a minute for the
+// sandbox's teardown and the answer's write. At the 5 minute edge it is the 6 minutes
+// these always were; a provider configured for longer runs raises it with them.
+func rpcWriteBound(edge time.Duration) time.Duration { return edge + time.Minute }
+
 func newHTTPServer(addr string, handler http.Handler, tlsConf *tls.Config) *http.Server {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
@@ -882,6 +901,7 @@ func writeMetrics(w http.ResponseWriter, svc *rpc.SandboxService) {
 	fmt.Fprintf(w, "plimsoll_shed_total{reason=\"at_capacity\"} %d\n", st.AtCapacity)
 	fmt.Fprintf(w, "plimsoll_shed_total{reason=\"per_key\"} %d\n", st.PerKeyFull)
 	fmt.Fprintf(w, "plimsoll_shed_total{reason=\"rate\"} %d\n", st.RateLimited)
+	fmt.Fprintf(w, "plimsoll_shed_total{reason=\"session_call_rate\"} %d\n", st.SessionCallsLimited)
 	paidCaller, paidDaemon := svc.Spend.Refused()
 	fmt.Fprintf(w, "plimsoll_shed_total{reason=\"paid_caller\"} %d\n", paidCaller)
 	fmt.Fprintf(w, "plimsoll_shed_total{reason=\"paid_daemon\"} %d\n", paidDaemon)
@@ -893,6 +913,8 @@ func writeMetrics(w http.ResponseWriter, svc *rpc.SandboxService) {
 	fmt.Fprintf(w, "# TYPE plimsoll_session_close_gave_up_total counter\n")
 	fmt.Fprintf(w, "plimsoll_session_close_gave_up_total %d\n", closeGaveUp)
 	writeFileCallMetrics(w, svc)
+	repeatKinds, repeatCounts := svc.RepeatHintCounts()
+	writeRepeatHintMetrics(w, repeatKinds, repeatCounts)
 	writeHostCallMetrics(w, svc.HostCallStats())
 	writeAdviceMetrics(w, svc.AdviceStats())
 }
@@ -909,6 +931,19 @@ func writeFileCallMetrics(w io.Writer, svc *rpc.SandboxService) {
 	for i, s := range series {
 		fmt.Fprintf(w, "plimsoll_file_calls_total{op=\"%s\",outcome=\"%s\",error=\"%s\"} %d\n",
 			escapeLabelValue(s.Op), escapeLabelValue(s.Outcome), escapeLabelValue(s.Error), counts[i])
+	}
+}
+
+// writeRepeatHintMetrics renders the answers that carried the repeat hint, one series per call kind (a word
+// of a closed set). Counts only: never a digest, a session or a caller.
+func writeRepeatHintMetrics(w io.Writer, kinds []string, counts []int64) {
+	if len(kinds) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "# HELP plimsoll_session_repeat_hints_total Answers of sessions that carried the repeat hint, by the call's kind.\n")
+	fmt.Fprintf(w, "# TYPE plimsoll_session_repeat_hints_total counter\n")
+	for i, k := range kinds {
+		fmt.Fprintf(w, "plimsoll_session_repeat_hints_total{kind=\"%s\"} %d\n", escapeLabelValue(k), counts[i])
 	}
 }
 

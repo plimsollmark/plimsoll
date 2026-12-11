@@ -17,7 +17,8 @@ Steps 2 to 4 need only your machine: no docker, no cloud account, and no network
 `127.0.0.1`. Cloning and building may download code. Step 5 needs docker, and its last
 part needs root. Nothing on this page costs money, because it uses no cloud service.
 
-You need git and Go 1.26.11 or newer. On 1.26.11, Go's vulnerability scanner
+You need git and Go 1.26.12 or newer. 1.26.12 carries security fixes to the
+HTTP server and to reading MIME and multipart bodies. On 1.26.11 and later, Go's vulnerability scanner
 (`govulncheck`) reports no known vulnerabilities in the standard library code the daemon
 calls; 1.26.10 has one that lets a request crash an HTTP/1 server (GO-2026-6859), 1.26.9
 one in certificate verification (GO-2026-6809), and earlier 1.26
@@ -273,10 +274,10 @@ go install github.com/plimsollmark/plimsoll/cmd/plimsolld@latest
 go install github.com/plimsollmark/plimsoll/cmd/plimsoll-clients@latest
 ```
 
-Both commands build with Go 1.26.11 or later, whatever Go you have installed: the module's
-`go` line names 1.26.11, so an older Go fetches that toolchain first (Go's default
+Both commands build with Go 1.26.12 or later, whatever Go you have installed: the module's
+`go` line names 1.26.12, so an older Go fetches that toolchain first (Go's default
 `GOTOOLCHAIN=auto`). Earlier 1.26 releases carry security advisories in HTTP code the daemon
-calls. With `GOTOOLCHAIN=local` set, an older Go refuses to build instead; install 1.26.11 or
+calls. With `GOTOOLCHAIN=local` set, an older Go refuses to build instead; install 1.26.12 or
 later then. Check what built the daemon with `go version -m $(go env GOPATH)/bin/plimsolld`.
 
 There are no prebuilt binaries and no daemon container image yet. `go install` builds

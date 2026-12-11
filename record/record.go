@@ -38,67 +38,54 @@ import (
 // any published version.
 const Version = 6
 
-// LastWallClockEndVersion is the last record version whose daemons stamped both times from
-// the wall clock: daemons v0.10.0 to v0.12.0, so a clock step between the two readings
-// could write a genuine record that ends before it starts (5d6270398 measured one 1.3 s
-// early and made the end the start plus monotonic elapsed time, from v0.13.0). Version 2
-// states no daemon version, so all of versions 1 and 2 are covered. Reading such a record
-// was retired by the decision of 2026-11-21 (docs/run-records.md): every reader
-// refuses it, with RetiredEndBeforeStartText rather than the text that a current
-// record's refusal gives, so the refusal reads as a retirement and not as a forgery. Every
-// reader takes the number and the text from internal/wiretables, so they agree
-// (record/testdata/retired/clock-step-v1-v2.json).
-const LastWallClockEndVersion = 2
+// LastRetiredVersion is the last record version retired by the decision of 2026-12-10
+// (docs/run-records.md): versions 1 to 3, which daemons v0.10.0 to v0.22.0 wrote, are no
+// longer read. Every reader refuses a record of one with RetiredVersionText, as retired
+// rather than as forged or as a version no release wrote, so its holder knows to check it
+// with an older verifier. Every reader takes the number and the text from
+// internal/wiretables, so they agree.
+const LastRetiredVersion = 3
 
-// RetiredEndBeforeStartText is the refusal of a version 1 or 2 record that ends before it
-// starts.
-const RetiredEndBeforeStartText = "the record ends before it starts, and that reading is retired by the decision of 2026-11-21: records of versions 1 and 2 that end before they start are no longer read; daemons v0.10.0 to v0.12.0 could write one during a clock step"
+// RetiredVersionText is the refusal of a record of a retired version.
+const RetiredVersionText = "records of versions 1 to 3, which plimsoll v0.10.0 to v0.22.0 wrote, are retired by the decision of 2026-12-10 and no longer read; plimsoll-attest v0.32.0 still checks them"
 
-// ErrRetired marks a refusal by a retired reading (RetiredEndBeforeStartText): the record
-// may be genuine, and is refused by a dated, announced decision, not as forged. The error
-// is ErrMismatch too, so a caller that only asks whether the record was refused still sees
-// it refused, but its text is the retirement's alone.
-var ErrRetired = errors.New("record: refused by a retired reading")
+// ErrRetired marks the refusal of a record of a retired version (RetiredVersionText): the
+// record may be genuine, and is refused by a dated, announced decision, neither as forged
+// (ErrMismatch) nor as a version no release wrote (ErrVersion).
+var ErrRetired = errors.New("record: a retired record version")
 
-// retiredEndBeforeStart is the refusal of a version 1 or 2 record that ends before it starts.
-type retiredEndBeforeStart struct{}
+// retiredVersion is the refusal of a record of a retired version.
+type retiredVersion int
 
-func (retiredEndBeforeStart) Error() string { return "record: " + RetiredEndBeforeStartText }
-func (retiredEndBeforeStart) Is(target error) bool {
-	return target == ErrRetired || target == ErrMismatch
+func (v retiredVersion) Error() string {
+	return fmt.Sprintf("record: a version %d record: %s", int(v), RetiredVersionText)
 }
+func (retiredVersion) Is(target error) bool { return target == ErrRetired }
 
-// published holds every record version a release has written, frozen: the fields its
-// digest covers, in order, and what a record of it may state. Writers write Version only,
-// and every verifier of stored evidence reads them all, so a record signed under an older
-// release still checks without its release's binary (2026-10-23: the
+// Retired says whether version is a retired record version.
+func Retired(version int) bool { return version >= 1 && version <= LastRetiredVersion }
+
+// published holds every record version a verifier reads, frozen: the fields its digest
+// covers, in order, and the result domain its result digests are under. Writers write
+// Version only, and every verifier of stored evidence reads them all, so a record signed
+// under an older release still checks without its release's binary (2026-10-23: the
 // no-backward-compatibility rule binds writers, not the verification of evidence already
-// signed). Version 4 removed this reading for a day, under that rule. A version leaves
-// this table only by a dated, announced decision. Each is pinned by what its own release
-// produced: record/testdata/published/ and attest/testdata/published/.
+// signed). A version leaves this table only by a dated, announced decision: versions 1 to
+// 3 left it by the decision of 2026-12-10 (LastRetiredVersion). Each is pinned by what its
+// own release produced: record/testdata/published/ and attest/testdata/published/. Every
+// version here records both kinds of call, answered and unanswered, and its environment,
+// selected software and admission rule are checked against the response and the request.
 var published = map[int]spec{
-	// v0.10.0 to v0.11.1: answered calls only, with no software admission and no check
-	// of the environment against the response.
-	1: {fields: []string{"request_sha256", "result_sha256", "provider", "isolation", "environment", "policy",
-		"started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"}, answered: true},
-	// v0.12.0 to v0.22.0, answered calls.
-	2: {fields: []string{"request_sha256", "result_sha256", "provider", "isolation", "environment", "policy",
-		"software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence",
-		"previous_sha256"}, answered: true, evidence: true},
-	// v0.15.0 to v0.22.0, unanswered session calls only.
-	3: {fields: []string{"request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment",
-		"policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence",
-		"previous_sha256"}, unanswered: true, evidence: true},
 	// v0.23.0 to v0.27.x: both kinds, and the instance.
 	4: {fields: []string{"request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment",
 		"policy", "software_identity", "software_rule_id", "instance", "started_unix_ms", "ended_unix_ms", "session",
-		"sequence", "previous_sha256"}, answered: true, unanswered: true, evidence: true},
+		"sequence", "previous_sha256"}},
 	// From v0.28.0: version 4 with the sentence the provider states beside the tier, whether
 	// a waiting pool sandbox ran the call, and the daemon's own version.
 	5: {fields: []string{"request_sha256", "result_sha256", "unanswered", "provider", "isolation",
 		"isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm",
 		"daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"},
-		answered: true, unanswered: true, evidence: true, result: resultV1},
+		result: resultV1},
 	// From protocol 9: version 5's fields, written out again so version 5 stays frozen,
 	// with results hashed under the second result domain, which adds the files kind.
 	// Nothing in a result names its domain, so the domain is the record version's
@@ -106,20 +93,14 @@ var published = map[int]spec{
 	6: {fields: []string{"request_sha256", "result_sha256", "unanswered", "provider", "isolation",
 		"isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm",
 		"daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"},
-		answered: true, unanswered: true, evidence: true, result: resultV2},
+		result: resultV2},
 }
 
 // spec is one published record version.
 type spec struct {
-	fields     []string // the record digest's fields, in order
-	answered   bool     // may record an answered call
-	unanswered bool     // may record an unanswered session call
-	// evidence: the environment, the selected software and the admission rule are checked
-	// against the response and the request. Version 1 records named an environment but
-	// were never checked against the response's.
-	evidence bool
+	fields []string // the record digest's fields, in order
 	// result is the result domain this version's result digests are computed under;
-	// resultV1 (the zero value) for every version before 6.
+	// resultV1 (the zero value) for versions 4 and 5.
 	result resultEncoding
 }
 
@@ -166,11 +147,11 @@ var recordFields = map[string]recordField{
 }
 
 // Each encoding opens with its domain string, so a digest of one kind can never
-// equal a digest of another, whatever the fields hold. A request sent under protocol 1
-// (v0.10.0 to v0.11.1, read for their records) has the first request encoding: no
-// software rule.
+// equal a digest of another, whatever the fields hold. The first request encoding,
+// plimsoll.run-request.v1 (protocol 1, no software rule), was read only for the records of
+// version 1 and was retired with them by the decision of 2026-12-10: record version 4 came
+// with protocol 4, so no record still read states an earlier protocol.
 const (
-	requestDomainV1 = "plimsoll.run-request.v1"
 	requestDomainV2 = "plimsoll.run-request.v2"
 	requestDomainV3 = "plimsoll.run-request.v3"
 	resultDomainV1  = "plimsoll.run-result.v1"
@@ -179,22 +160,19 @@ const (
 
 // FirstFilesProtocol is the first protocol whose requests are hashed under
 // plimsoll.run-request.v3, the request domain that covers the files kind: a request's
-// protocol number picks its domain (v1 below 2, v2 from 2 to 8, v3 from 9).
+// protocol number picks its domain (v2 below 9, v3 from 9).
 const FirstFilesProtocol = 9
 
 // requestDomainFor is the request domain a request stating protocol is hashed under.
 func requestDomainFor(protocol uint32) string {
-	switch {
-	case protocol < 2:
-		return requestDomainV1
-	case protocol < FirstFilesProtocol:
+	if protocol < FirstFilesProtocol {
 		return requestDomainV2
 	}
 	return requestDomainV3
 }
 
 // resultEncoding is one result domain: plimsoll.run-result.v1 (the javascript, project,
-// module and cell kinds, records of versions 1 to 5) or plimsoll.run-result.v2 (those and
+// module and cell kinds, records of versions 4 and 5) or plimsoll.run-result.v2 (those and
 // files, from record version 6).
 type resultEncoding int
 
@@ -231,10 +209,10 @@ func ResultDomains() map[int]string {
 
 // RequestDomains returns each request domain by the first protocol hashed under it: the
 // table internal/wiretables writes into the Python and TypeScript clients. A request is
-// hashed under the domain of the highest first protocol at or below its own (a protocol 0
-// request, which no daemon runs, under the first).
+// hashed under the domain of the highest first protocol at or below its own (a request
+// below protocol 2, which no daemon whose records are still read runs, under the first).
 func RequestDomains() map[int]string {
-	return map[int]string{1: requestDomainV1, 2: requestDomainV2, FirstFilesProtocol: requestDomainV3}
+	return map[int]string{2: requestDomainV2, FirstFilesProtocol: requestDomainV3}
 }
 
 // encoder streams an encoding into SHA-256. Every value, the domain included, is
@@ -325,17 +303,14 @@ func requestDigest(protocol uint32, floor string, timeoutMs int32, rule *plimsol
 	js *plimsollv1.JavaScriptRun, p *plimsollv1.ProjectRun, mod *plimsollv1.ModuleRun, cell *plimsollv1.CellRun,
 	files *plimsollv1.FilesRun) string {
 	domain := requestDomainFor(protocol)
-	first := domain == requestDomainV1
 	e := newEncoder(domain)
 	e.uint("protocol", uint64(protocol))
 	e.str("minimum_isolation", floor)
 	e.int("timeout_ms", int64(timeoutMs))
-	if !first {
-		e.str("software_mode", rule.GetMode())
-		e.int("software_identities", int64(len(rule.GetIdentities())))
-		for _, id := range rule.GetIdentities() {
-			e.str("software_identity", id)
-		}
+	e.str("software_mode", rule.GetMode())
+	e.int("software_identities", int64(len(rule.GetIdentities())))
+	for _, id := range rule.GetIdentities() {
+		e.str("software_identity", id)
 	}
 	switch {
 	case js != nil:
@@ -664,9 +639,9 @@ func Digest(r sandbox.RunRecord) string {
 
 // CheckStored verifies what a stored record states on its own: a version this package
 // reads (ErrVersion otherwise, which says to upgrade the verifier rather than calling the
-// record forged), a kind of call that version records, no field the version does not
-// cover, a typed instance reference, and its own digest. Checking it against the request
-// and response it came with is CheckExchange's.
+// record forged; ErrRetired for a retired version), a result digest or an error code,
+// exactly one, no field the version does not cover, a typed instance reference, and its
+// own digest. Checking it against the request and response it came with is CheckExchange's.
 func CheckStored(r sandbox.RunRecord) error {
 	s, err := readable(r.Version, false)
 	if err != nil {
@@ -676,31 +651,36 @@ func CheckStored(r sandbox.RunRecord) error {
 }
 
 // CheckVersion is ErrVersion for a record version this package does not read as stored
-// evidence, and nil for a published one. A verifier asks it before reading a record's
-// fields, since a newer version may state fields this release does not know.
+// evidence, ErrRetired for a retired one, and nil for a published one. A verifier asks it
+// before reading a record's fields, since a newer version may state fields this release
+// does not know.
 func CheckVersion(version int) error {
 	_, err := readable(version, false)
 	return err
 }
 
 // readable returns the spec of a record version a verifier accepts: every published
-// version for stored evidence, Version alone for a live answer.
+// version for stored evidence, Version alone for a live answer. A stored record of a
+// retired version is refused as retired; a live answer of one, as any version but the
+// current is.
 func readable(version int, live bool) (spec, error) {
 	s, ok := published[version]
 	switch {
+	case Retired(version) && !live:
+		return spec{}, retiredVersion(version)
+	case live && version != Version && (ok || Retired(version)):
+		return spec{}, fmt.Errorf("%w: the daemon answered with version %d; this client requires version %d of a live answer", ErrVersion, version, Version)
 	case !ok:
 		return spec{}, fmt.Errorf("%w: version %d; this verifier reads versions %s (a higher number means a newer plimsoll wrote it, so upgrade the verifier; zero or less, no release did)", ErrVersion, version, publishedList())
-	case live && version != Version:
-		return spec{}, fmt.Errorf("%w: the daemon answered with version %d; this client requires version %d of a live answer", ErrVersion, version, Version)
 	}
 	return s, nil
 }
 
-// statesOnly checks that r is a kind of call its version records, states no field the
-// version does not cover, names one of the five tiers (none, process, container, kernel,
-// vm: never "unknown" or empty, whatever floor the request named), does not end before it
-// starts, answered or not (at or below LastWallClockEndVersion, as a retired reading), names a typed instance, states a bounded qualification and a
-// daemon version of the module version form, and matches its own digest.
+// statesOnly checks that r states a result digest or an error code, exactly one, states no
+// field its version does not cover, names one of the five tiers (none, process, container,
+// kernel, vm: never "unknown" or empty, whatever floor the request named), does not end
+// before it starts, answered or not, names a typed instance, states a bounded qualification
+// and a daemon version of the module version form, and matches its own digest.
 func (s spec) statesOnly(r sandbox.RunRecord) error {
 	for _, f := range ShownFields(r) {
 		if !ValidText(f[1]) {
@@ -708,18 +688,12 @@ func (s spec) statesOnly(r sandbox.RunRecord) error {
 		}
 	}
 	switch unanswered := r.Unanswered != ""; {
-	case unanswered && !s.unanswered:
-		return fmt.Errorf("%w: a version %d record cannot record an unanswered call", ErrMismatch, r.Version)
-	case !unanswered && !s.answered:
-		return fmt.Errorf("%w: a version %d record records only an unanswered call", ErrMismatch, r.Version)
 	case unanswered == (r.ResultSHA256 != ""):
 		return fmt.Errorf("%w: a record states a result or, for an unanswered call, an error code, exactly one", ErrMismatch)
 	case unanswered && !unansweredCodes[r.Unanswered]:
 		return fmt.Errorf("%w: an unanswered call's record names %q, not a Connect code", ErrMismatch, r.Unanswered)
 	case sandbox.ParseIsolationClass(r.Isolation) == sandbox.IsolationUnknown:
 		return fmt.Errorf("%w: the record's isolation %q is not a tier (none, process, container, kernel or vm)", ErrMismatch, r.Isolation)
-	case r.Ended.Before(r.Started) && r.Version <= LastWallClockEndVersion:
-		return retiredEndBeforeStart{}
 	case r.Ended.Before(r.Started):
 		return fmt.Errorf("%w: the record ends before it starts", ErrMismatch)
 	case !sandbox.ValidInstance(r.Instance):
@@ -1060,7 +1034,7 @@ func check(requestDigest, kind string, files *plimsollv1.FilesRun, protocol uint
 	if err := s.answerStates(r, resp); err != nil {
 		return nil, err
 	}
-	if s.evidence && (r.SoftwareRuleID != rule.ID() || !rule.Allows(r.SoftwareIdentity)) {
+	if r.SoftwareRuleID != rule.ID() || !rule.Allows(r.SoftwareIdentity) {
 		return nil, fmt.Errorf("%w: selected software or admission rule differs from the request and response", ErrMismatch)
 	}
 	if err := sandbox.CheckResultIsolation(sandbox.ParseIsolationClass(r.Isolation), minimum); err != nil {
@@ -1093,7 +1067,7 @@ func (s spec) answerStates(r sandbox.RunRecord, resp *plimsollv1.RunResponse) er
 	switch {
 	case r.Provider != resp.GetSandbox() || r.Isolation != resp.GetIsolation():
 		return fmt.Errorf("%w: the record names %s at %q, the response %s at %q", ErrMismatch, r.Provider, r.Isolation, resp.GetSandbox(), resp.GetIsolation())
-	case s.evidence && r.Environment != resp.GetEnvironment():
+	case r.Environment != resp.GetEnvironment():
 		return fmt.Errorf("%w: record environment differs from response", ErrMismatch)
 	case s.covers("instance") && r.Instance != resp.GetInstance():
 		return fmt.Errorf("%w: the record's instance %q is not the response's", ErrMismatch, r.Instance)
@@ -1103,7 +1077,7 @@ func (s spec) answerStates(r sandbox.RunRecord, resp *plimsollv1.RunResponse) er
 		return fmt.Errorf("%w: the record states warm %t, the response %t", ErrMismatch, r.Warm, resp.GetWarm())
 	case s.covers("daemon_version") && r.DaemonVersion != resp.GetDaemonVersion():
 		return fmt.Errorf("%w: the record's daemon version %q is not the response's %q", ErrMismatch, r.DaemonVersion, resp.GetDaemonVersion())
-	case s.evidence && r.SoftwareIdentity != resp.GetSoftwareIdentity():
+	case r.SoftwareIdentity != resp.GetSoftwareIdentity():
 		return fmt.Errorf("%w: selected software or admission rule differs from the request and response", ErrMismatch)
 	}
 	return nil

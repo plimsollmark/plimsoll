@@ -44,11 +44,12 @@ import (
 //     outside (finding guest-guard-34), stop or end process 1 under gVisor (35), and keep a
 //     SIGTERM pending so an outside docker stop waits its timeout (36). Close does not use
 //     docker stop: removeContainer is docker rm -f, which does not wait.
-//   - The sweep runs non-dumpable under the runner guard, so once the guard has loaded
-//     no process of a call can attach to it and forge its exit status. From its exec
-//     until then (env, sh, then node's loader) it is dumpable, and what refuses an
-//     attach in that moment is Yama: docker exec starts it outside the ancestry of
-//     every process of the session's, and the baseline refuses a host whose
+//   - The sweep and the quiesce are the native helper's commands (sessionkit.NativeSweeper),
+//     not node: the helper is installed readable by root alone, so the kernel makes it
+//     non-dumpable at its exec, and no process of a call can attach to it and forge its
+//     exit status. Before that exec (the guest guard, then env) the program is dumpable,
+//     and what refuses an attach in that moment is Yama: docker exec starts it outside the
+//     ancestry of every process of the session's, and the baseline refuses a host whose
 //     ptrace_scope reads 0 (gVisor's own reads 1 whatever the host's). What code of the
 //     session can still open then is the exec's own pipes, which the verdict, an exit
 //     status, does not travel on (docker_guard_window_test.go measures both).
@@ -94,9 +95,9 @@ const (
 	// dockerSessionWork is the working directory of every call.
 	dockerSessionWork = "/work"
 	// dockerRunnerGuard is the library plimsoll loads into each node program of its own
-	// beside guest code (a session's sweep, quiesce and relays, the granted-run
-	// forwarder) to make it non-dumpable. The project runner, the native helper, makes
-	// itself non-dumpable with one call and loads nothing.
+	// beside guest code (a session's relays, the granted-run forwarder) to make it
+	// non-dumpable. The native helper (the project runner, a session's sweep and quiesce)
+	// is non-dumpable from its exec, makes itself so with one call too, and loads nothing.
 	dockerRunnerGuard = "/usr/local/lib/plimsoll-runner-guard.so"
 	// dockerControlBudget bounds a create, inspect, pause, unpause or listing.
 	dockerControlBudget = 60 * time.Second
@@ -161,13 +162,27 @@ func guarded(argv []string) []string {
 	return append([]string{"sh", "-c", `export LD_PRELOAD=` + dockerRunnerGuard + `; exec "$@"`, "sh"}, argv...)
 }
 
-// sessionControlArgv is how a session starts each of its control programs (the sweep,
-// the quiesce, every cell relay): under sessionkit.ControlArgv, with env as its only
-// variables (docker_cli.go), and non-dumpable under the runner guard. SmokeTest starts
+// sessionControlArgv is how a session starts each of its node control programs (every cell
+// relay): under sessionkit.ControlArgv, with env as its only variables (docker_cli.go), and
+// non-dumpable under the runner guard. SmokeTest starts
 // its guard check the same way (smokeGuard), so an image that lacks the library, which
 // a loader skips without a word, is refused at startup.
 func sessionControlArgv(env map[string]string, argv []string) ([]string, error) {
 	return sessionkit.ControlArgv(env, guarded(argv)...)
+}
+
+// nativeControlArgv is how a session starts the native helper's sweep and quiesce: under
+// sessionkit.ControlArgv, with no variable, and nothing else in front (a static program loads
+// no library, so neither sh nor the runner guard has anything to do). mode is the command the
+// hook runs (nativehelper.Sweep or nativehelper.Quiesce), and argv must start with it whole: a
+// hook handed node's argv, or another of the helper's commands (the quiesce's for the sweep, a
+// files command), fails, which ends the session as an unproven sweep does, rather than run a
+// node program without its guard or read another command's exit status as the boundary's.
+func nativeControlArgv(mode, argv []string) ([]string, error) {
+	if len(mode) < 2 || mode[0] != nativehelper.InContainer || len(argv) < len(mode) || !slices.Equal(argv[:len(mode)], mode) {
+		return nil, fmt.Errorf("docker: this hook runs the native helper's %q command, not %q", strings.Join(mode[min(len(mode), 1):], " "), strings.Join(argv[:min(len(argv), 2)], " "))
+	}
+	return sessionkit.ControlArgv(nil, argv...)
 }
 
 // SupportsSessions reports whether a project image is configured: a session runs
@@ -699,13 +714,15 @@ func (s *dockerSession) hooks() sessionkit.Hooks {
 			return nil
 		},
 		ReadBack: s.readBack,
-		// The sweep's exit status is the session's boundary: it starts under
+		// The sweep's exit status is the session's boundary: it is the native helper's sweep
+		// command (the node script's rule, sessionkit.NativeSweeper), started under
 		// sessionkit.ControlArgv, so no variable of the image can load code into it
-		// (docker_cli.go), and non-dumpable under the runner guard, so no process of the
-		// session can attach to it; before the guard has loaded, Yama refuses the attach
-		// (the baseline requires ptrace_scope 1 or more; TestDockerGuardWindowSweep).
+		// (docker_cli.go), and non-dumpable from its exec, so no process of the session can
+		// attach to it; before that exec, Yama refuses the attach (the baseline requires
+		// ptrace_scope 1 or more; TestDockerGuardWindowSweep).
+		Sweeper: sessionkit.NativeSweeper,
 		Sweep: func(ctx context.Context, argv []string) (sessionkit.ExecResult, error) {
-			argv, err := sessionControlArgv(nil, argv)
+			argv, err := nativeControlArgv(nativehelper.Sweep, argv)
 			if err != nil {
 				return sessionkit.ExecResult{}, err
 			}
@@ -717,7 +734,7 @@ func (s *dockerSession) hooks() sessionkit.Hooks {
 		// may run while one starts (QuiesceScript). It starts the same way the sweep
 		// does, and its exit status is as trustworthy.
 		Quiesce: func(ctx context.Context, argv []string) (sessionkit.ExecResult, error) {
-			argv, err := sessionControlArgv(nil, argv)
+			argv, err := nativeControlArgv(nativehelper.Quiesce, argv)
 			if err != nil {
 				return sessionkit.ExecResult{}, err
 			}
@@ -1658,9 +1675,13 @@ func (d *DockerSandbox) ReconcileOrphans(ctx context.Context) (int, error) {
 		held[name] = true
 	}
 	var expired []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		name, exp, ok := strings.Cut(line, "\t")
-		if !ok || held[name] {
+	// Lines are split as docker wrote them, never after trimming the whole answer: a
+	// trim takes a first line's leading tab, the separator of a nameless line. A labeled
+	// container docker lists with no name (seen under load, queue item 38) is skipped:
+	// no name is one the pass can remove or confirm gone.
+	for _, line := range strings.Split(string(out), "\n") {
+		name, exp, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+		if !ok || name == "" || held[name] {
 			continue
 		}
 		unix, err := strconv.ParseInt(exp, 10, 64)

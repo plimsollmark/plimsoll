@@ -111,6 +111,7 @@ func TestDockerControllerCannotOpenTheTrialRunnerDebugger(t *testing.T) {
 				t.Fatalf("the honest trial: exit %d, stderr %q, fingerprint %q, trajectory %q", honest.ExitCode, honest.Stderr, honestPrint, honestFile)
 			}
 			s, print, file := runTrial(t, d, step, signallingController)
+			attackMarkerSeen(t, strings.Count(s.Stderr, "debugger: sent "), "the controller's report that it signalled its trial runner")
 			if strings.Contains(s.Stderr, "debugger: sent open") || strings.Contains(s.Stderr, "Debugger listening") {
 				t.Errorf("the controller's SIGUSR1 opened its trial runner's debugger on 127.0.0.1:9229 (stderr %q): "+
 					"the controller under test could write its own trajectory and fingerprint", s.Stderr)

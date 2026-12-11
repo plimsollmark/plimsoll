@@ -999,3 +999,13 @@ class FrameworkShapeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InputShapeTests(unittest.TestCase):
+    """The code tool's input shape is declared once (plimsoll_client._code_input) for every framework
+    that takes its arguments as a model."""
+
+    def test_input_file_is_the_one_declaration(self) -> None:
+        from plimsoll_client import _code_input, agent_framework
+
+        self.assertIs(agent_framework.InputFile, _code_input.InputFile)

@@ -15,10 +15,11 @@
 // The account covers every shared file, old and new, by id, without copying any:
 // record/testdata/golden.json and record/testdata/published (the digest vectors and the
 // records every reader must refuse), internal/clientsuite/testdata/checkpoint-vectors.json,
-// protocol/testdata/answers.json, internal/clientsuite/testdata/cut-answers.json, the
-// attach liar's forgeries (internal/clientsuite),
-// this package's own testdata/records.json and testdata/files-calls.json, and the takeover
-// case written in this file (RecoveringAcrossLostCall). testdata/differences.json names every place a
+// protocol/testdata/answers.json, internal/clientsuite/testdata/cut-answers.json and
+// status-answers.json, the attach liar's forgeries (internal/clientsuite),
+// this package's own testdata/records.json, testdata/files-calls.json and
+// testdata/inputs.json, and the cases written in this file (RecoveringAcrossLostCall,
+// RejectedOpenStalledClose). testdata/differences.json names every place a
 // client may answer otherwise, and why; the judge fails a difference the client no longer
 // shows.
 package clientcases
@@ -61,6 +62,12 @@ const (
 	PathAttachRecovering  = "attach-recovering"    // a whole attach from a checkpoint saved while recovering, across a later lost call, against the reattach daemon
 	PathCutAnswer         = "cut-answer"           // an error answer read through the client's own HTTP stack from the cut daemon: whole, or ending before its framing says it does
 	PathCutAnswerOwnStack = "cut-answer-own-stack" // a cut error answer handed over as if whole by an HTTP stack the caller gave the client (Go WithHTTPClient, TypeScript's fetch option; the Python client takes none)
+	PathAnswerStatus      = "answer-status"        // a whole answer to Describe of a given HTTP status and content type, read through the client's own HTTP stack from the cut daemon
+	PathBaseURL           = "base-url"             // a base URL given to the client's constructor: accepted or refused
+	PathUnreachable       = "unreachable"          // a Describe to a loopback port where nothing listens, through the client's own HTTP stack
+	PathSessionDuration   = "session-duration"     // a session lifetime or idle timeout as the open sends it
+	PathRunTimeout        = "run-timeout"          // a run's timeout as the run sends it
+	PathRejectedClose     = "rejected-close"       // a session refused at its open, whose close the daemon never answers: how long the refusal waits
 )
 
 // Client is one client's paths, each with the test file that runs it.
@@ -70,12 +77,12 @@ type Client struct {
 	// its verdicts; the judge names that file when a verdict is missing.
 	Paths map[string]string
 	// Checks says whether the client's verdicts name the kind of rule that failed
-	// (mismatch, chain, version, no_record, floor, malformed) beside the outcome. A client
+	// (mismatch, chain, version, retired, no_record, floor, malformed) beside the outcome. A client
 	// that does not is compared on the outcome alone, and the judge says so in its count.
 	Checks bool
 }
 
-// Clients is the three clients and the paths each has.
+// Clients is the clients and the paths each has.
 var Clients = map[string]Client{
 	"go": {Name: "go", Checks: true, Paths: map[string]string{
 		PathDigest:            "record/shared_cases_test.go",
@@ -95,6 +102,12 @@ var Clients = map[string]Client{
 		PathAttachRecovering:  "client/shared_cases_test.go",
 		PathCutAnswer:         "client/shared_cases_test.go",
 		PathCutAnswerOwnStack: "client/shared_cases_test.go",
+		PathAnswerStatus:      "client/shared_cases_test.go",
+		PathBaseURL:           "client/shared_cases_test.go",
+		PathUnreachable:       "client/shared_cases_test.go",
+		PathSessionDuration:   "client/shared_cases_test.go",
+		PathRunTimeout:        "client/shared_cases_test.go",
+		PathRejectedClose:     "client/shared_cases_test.go",
 	}},
 	"python": {Name: "python", Checks: true, Paths: map[string]string{
 		PathDigest:            "clients/python/tests/test_record.py",
@@ -113,9 +126,40 @@ var Clients = map[string]Client{
 		PathFilesCall:         "clients/python/tests/test_shared_cases.py",
 		PathAttachRecovering:  "clients/python/tests/test_reattach.py",
 		PathCutAnswer:         "clients/python/tests/test_transport.py",
+		PathAnswerStatus:      "clients/python/tests/test_agreement.py",
+		PathBaseURL:           "clients/python/tests/test_agreement.py",
+		PathUnreachable:       "clients/python/tests/test_agreement.py",
+		PathSessionDuration:   "clients/python/tests/test_agreement.py",
+		PathRunTimeout:        "clients/python/tests/test_agreement.py",
+		PathRejectedClose:     "clients/python/tests/test_agreement.py",
 	}},
 	// The TypeScript client's errors carry no kind of rule yet (PlimsollError has a code
 	// and flags; the rule is only in the message), so its verdicts state the outcome alone.
+	// The Rust client (clients/rust), run by its own tests/shared_cases.rs under make rust-suite
+	// (clients/rust/client_test.go reads its verdicts). It has the paths that need no daemon of
+	// the Go test suite; files-call, whose files daemon client_test.go serves; and cut-answer and
+	// answer-status, whose answers client_test.go serves from one cut daemon per answer (the
+	// Rust client takes no path in its base URL). It does not run attach-live, base-url,
+	// unreachable, session-duration, run-timeout, rejected-close, session-head or
+	// attach-recovering: no verdict is judged for them, and its own tests (tests/sessions.rs,
+	// tests/fake_daemon.rs, tests/limits.rs) cover some of the same behavior against daemons of
+	// its own, without the judge.
+	"rust": {Name: "rust", Checks: true, Paths: map[string]string{
+		PathDigest:            "clients/rust/tests/shared_cases.rs",
+		PathStatesOnly:        "clients/rust/tests/shared_cases.rs",
+		PathDecode:            "clients/rust/tests/shared_cases.rs",
+		PathQualification:     "clients/rust/tests/shared_cases.rs",
+		PathMeets:             "clients/rust/tests/shared_cases.rs",
+		PathCheckpoint:        "clients/rust/tests/shared_cases.rs",
+		PathErrorAnswer:       "clients/rust/tests/shared_cases.rs",
+		PathSessionUnanswered: "clients/rust/tests/shared_cases.rs",
+		PathAttachLost:        "clients/rust/tests/shared_cases.rs",
+		PathAnswer:            "clients/rust/tests/shared_cases.rs",
+		PathLostAnswer:        "clients/rust/tests/shared_cases.rs",
+		PathFilesCall:         "clients/rust/tests/shared_cases.rs",
+		PathCutAnswer:         "clients/rust/tests/shared_cases.rs",
+		PathAnswerStatus:      "clients/rust/tests/shared_cases.rs",
+	}},
 	"typescript": {Name: "typescript", Checks: false, Paths: map[string]string{
 		PathDigest:            "clients/typescript/test/record.test.ts",
 		PathStatesOnly:        "clients/typescript/test/record.test.ts",
@@ -134,6 +178,12 @@ var Clients = map[string]Client{
 		PathAttachRecovering:  "clients/typescript/test/reattach.test.ts",
 		PathCutAnswer:         "clients/typescript/test/cut.test.ts",
 		PathCutAnswerOwnStack: "clients/typescript/test/cut.test.ts",
+		PathAnswerStatus:      "clients/typescript/test/agreement.test.ts",
+		PathBaseURL:           "clients/typescript/test/agreement.test.ts",
+		PathUnreachable:       "clients/typescript/test/own-stack.test.ts",
+		PathSessionDuration:   "clients/typescript/test/agreement.test.ts",
+		PathRunTimeout:        "clients/typescript/test/agreement.test.ts",
+		PathRejectedClose:     "clients/typescript/test/agreement.test.ts",
 	}},
 }
 
@@ -211,6 +261,8 @@ func SaysOf(err error) string {
 	switch {
 	case errors.Is(err, record.ErrChain):
 		check = "chain"
+	case errors.Is(err, record.ErrRetired):
+		check = "retired"
 	case errors.Is(err, record.ErrVersion):
 		check = "version"
 	case errors.Is(err, record.ErrNoRecord):
@@ -226,7 +278,7 @@ func SaysOf(err error) string {
 // Load reads every shared file under root, the repository's root.
 func Load(root string) (*Account, error) {
 	a := &Account{byID: map[string]*Case{}, Retired: map[string]bool{}}
-	for _, step := range []func(string) error{a.loadGolden, a.loadPublished, a.loadCheckpoints, a.loadAnswers, a.loadCutAnswers, a.loadRecords, a.loadFilesCalls, a.loadDifferences} {
+	for _, step := range []func(string) error{a.loadGolden, a.loadPublished, a.loadCheckpoints, a.loadAnswers, a.loadCutAnswers, a.loadStatusAnswers, a.loadRecords, a.loadFilesCalls, a.loadInputs, a.loadDifferences} {
 		if err := step(root); err != nil {
 			return nil, err
 		}
@@ -328,6 +380,7 @@ func (a *Account) loadGolden(root string) error {
 	var g struct {
 		vectors
 		Refused        []struct{ Name string } `json:"refused"`
+		Retired        []struct{ Name string } `json:"retired"`
 		Malformed      []struct{ Name string } `json:"malformed"`
 		Qualifications []struct {
 			Name  string
@@ -347,6 +400,11 @@ func (a *Account) loadGolden(root string) error {
 	var cs []*Case
 	for _, r := range g.Refused {
 		cs = append(cs, one("golden/refused/"+r.Name, "golden/refused", goldenFile, "may_have_run/mismatch", true, PathStored, PathStatesOnly))
+	}
+	// A record of a retired version (1 to 3) is refused as retired, neither as forged nor as
+	// a version no release wrote.
+	for _, r := range g.Retired {
+		cs = append(cs, one("golden/retired/"+r.Name, "golden/retired", goldenFile, "may_have_run/retired", true, PathStored, PathStatesOnly))
 	}
 	for _, r := range g.Malformed {
 		cs = append(cs, one("golden/malformed/"+r.Name, "golden/malformed", goldenFile, "may_have_run/malformed", true, PathDecode))
@@ -465,6 +523,84 @@ func (a *Account) loadCutAnswers(root string) error {
 	return a.add(one(CutAnswerOwnStack, "cut-answers", ownStackFile, CutAnswerOwnStackSays, false, PathCutAnswerOwnStack))
 }
 
+// StatusAnswersFile is the shared status answers: whole answers to Describe whose HTTP
+// status or content type is not a success's, and the successes beside them, which each
+// client reads through its own HTTP stack from the cut daemon (internal/clientsuite cut.go).
+const StatusAnswersFile = "internal/clientsuite/testdata/status-answers.json"
+
+// StatusAnswerID is the id of the status answer with this name.
+func StatusAnswerID(name string) string { return "status-answers/" + name }
+
+func (a *Account) loadStatusAnswers(root string) error {
+	var v struct {
+		Answers []struct {
+			Name   string
+			Expect json.RawMessage
+		}
+	}
+	if err := readJSON(root, StatusAnswersFile, &v); err != nil {
+		return err
+	}
+	for _, x := range v.Answers {
+		var expect any
+		if err := json.Unmarshal(x.Expect, &expect); err != nil {
+			return err
+		}
+		if err := a.add(one(StatusAnswerID(x.Name), "status-answers", StatusAnswersFile, expect, false, PathAnswerStatus)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// InputsFile is the shared cases of a caller's own inputs: base URLs, unreachable loopback
+// ports, and lengths of time as each client sends them.
+const InputsFile = "internal/clientcases/testdata/inputs.json"
+
+// The id prefixes of InputsFile's three lists.
+const (
+	BaseURLPrefix     = "base-urls/"
+	UnreachablePrefix = "unreachable/"
+	DurationPrefix    = "durations/"
+)
+
+func (a *Account) loadInputs(root string) error {
+	var v struct {
+		BaseURLs []struct {
+			Name, URL, Expect string
+			Insecure          bool
+		} `json:"baseUrls"`
+		Unreachable []struct{ Name, URL, Expect string } `json:"unreachable"`
+		Durations   []struct {
+			Name   string
+			MS     float64                    `json:"ms"`
+			Expect map[string]json.RawMessage `json:"expect"`
+		} `json:"durations"`
+	}
+	if err := readJSON(root, InputsFile, &v); err != nil {
+		return err
+	}
+	var cs []*Case
+	for _, x := range v.BaseURLs {
+		if x.Expect != "accepted" && x.Expect != "refused" {
+			return fmt.Errorf("%s: base URL %q expects %q, not accepted or refused", InputsFile, x.Name, x.Expect)
+		}
+		cs = append(cs, one(BaseURLPrefix+x.Name, "base-urls", InputsFile, x.Expect, false, PathBaseURL))
+	}
+	for _, x := range v.Unreachable {
+		cs = append(cs, one(UnreachablePrefix+x.Name, "unreachable", InputsFile, x.Expect, false, PathUnreachable))
+	}
+	for _, x := range v.Durations {
+		cs = append(cs, &Case{ID: DurationPrefix + x.Name, Family: "durations", File: InputsFile, Paths: []string{PathSessionDuration, PathRunTimeout}, Expect: x.Expect})
+	}
+	for _, c := range cs {
+		if err := a.add(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ownStackFile holds the own-stack case written here, in code.
 const ownStackFile = "internal/clientcases/clientcases.go"
 
@@ -498,9 +634,24 @@ func (a *Account) addForgeries() {
 	// it is refused before it is sent (the liar counts no second call).
 	_ = a.add(one("session/head-mismatch", "session/head", forgeriesFile, map[string]any{"call": "not_dispatched:request", "next": "not_dispatched:request", "nextSent": false}, false, PathSessionHead))
 	_ = a.add(one(RecoveringAcrossLostCall, "attach/recovering", takeoverFile, RecoveringAcrossLostCallSays, false, PathAttachRecovering))
+	_ = a.add(one(RejectedOpenStalledClose, "session/rejected-close", takeoverFile, RejectedOpenStalledCloseSays, false, PathRejectedClose))
 }
 
-// takeoverFile holds the takeover cases written here, in code.
+// RejectedOpenStalledClose is the case of a session the client refuses at its open (the
+// liar daemon's open with trace ID clientsuite.LiarStalledClose states another session's
+// fingerprint), whose close the daemon never answers. The client closes such a session
+// before it reports the refusal, within a budget of its own (Go rejectedCloseBudget, 10 s),
+// not the whole request timeout (6 minutes by default), since the open has already failed
+// (finding hunt-quality-96, point c). Each client's runner sets that budget short and its
+// request timeout long, opens the session, and says the refusal's code and which of the
+// two it waited for: "budget" when the refusal came in under half the request timeout,
+// else "request-timeout".
+const RejectedOpenStalledClose = "session/rejected-open-stalled-close"
+
+// RejectedOpenStalledCloseSays is what every client must say of RejectedOpenStalledClose.
+var RejectedOpenStalledCloseSays = map[string]string{"code": "data_loss", "waited": "budget"}
+
+// takeoverFile holds the cases written here, in code: the takeover and the rejected close.
 const takeoverFile = "internal/clientcases/clientcases.go"
 
 // RecoveringAcrossLostCall is the case of a worker taking a session over from a store

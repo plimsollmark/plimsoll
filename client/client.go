@@ -81,6 +81,10 @@ type config struct {
 	recorder     Recorder
 	daemonName   string
 	opts         []connect.ClientOption
+	rateRetries  int           // WithRateLimitRetries
+	rateMaxWait  time.Duration // WithRateLimitRetries
+	// sleep is the rate retries' wait; a test replaces it (sleepFor otherwise).
+	sleep func(context.Context, time.Duration) bool
 }
 
 // MaxResponseBytes is above the largest legitimate project response (bounded
@@ -196,7 +200,8 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // HTTP is allowed for local development; cleartext transport to any other host
 // requires the explicit WithInsecureHTTP option.
 func New(baseURL string, opts ...Option) (*Remote, error) {
-	cfg := &config{httpClient: &http.Client{Timeout: 6 * time.Minute, CheckRedirect: refuseRedirect}}
+	cfg := &config{httpClient: &http.Client{Timeout: 6 * time.Minute, CheckRedirect: refuseRedirect},
+		rateRetries: DefaultRateLimitRetries, rateMaxWait: DefaultRateLimitMaxWait, sleep: sleepFor}
 	for _, o := range opts {
 		o(cfg)
 	}
@@ -214,6 +219,11 @@ func New(baseURL string, opts ...Option) (*Remote, error) {
 	}
 	connectOpts := []connect.ClientOption{connect.WithReadMaxBytes(MaxResponseBytes)}
 	connectOpts = append(connectOpts, cfg.opts...)
+	if cfg.rateRetries > 0 {
+		// Outside the binding, so each attempt is a request of its own with a fresh ID, and
+		// the retry reads only answers their binding has settled.
+		connectOpts = append(connectOpts, connect.WithInterceptors(retryRateLimits(cfg.rateRetries, cfg.rateMaxWait, cfg.sleep)))
+	}
 	// Last, so innermost: the binding sees each HTTP request and its answer.
 	connectOpts = append(connectOpts, connect.WithInterceptors(bindAnswers()))
 	return &Remote{
@@ -798,8 +808,10 @@ func restoreSandboxError(err error) error {
 	}
 	if marked && reason == sandbox.RefusalCapacity {
 		// The limit that shed it, so sandbox.CapacityLimitOf tells a limit a close of the
-		// caller's own sessions frees from one no close cures (finding release-115).
-		return sandbox.AtCapacity(limit, err)
+		// caller's own sessions frees from one no close cures (finding release-115), and the
+		// wait the refusal states, which sandbox.RetryAfterOf reads (queue item 26).
+		wait, _ := retryAfterDetail(err)
+		return sandbox.WithRetryAfter(sandbox.AtCapacity(limit, err), wait)
 	}
 	if marked {
 		return sandbox.NotDispatched(reason, err)

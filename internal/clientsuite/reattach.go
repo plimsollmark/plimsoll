@@ -40,6 +40,18 @@ const ReattachToken = "client-suite-reattach-token"
 // cuts the connection of, so the call ran and its answer never reaches the client.
 const DropAnswerTrace = "drop-answer"
 
+// CutRequestTrace is the trace ID of a session call the proxy of ServeDropped cuts before it is
+// dispatched: the connection is closed with the request unread by the handler, so the daemon never
+// receives the call and the client hears nothing. The opposite of DropAnswerTrace: the call did not
+// run, and sending it again is safe.
+const CutRequestTrace = "cut-request"
+
+// DropAnswerMarker, found anywhere in a session call's request, has the same effect as
+// DropAnswerTrace: the call runs and its connection is cut before the answer. A framework
+// adapter's tool call has no trace ID of the test's choosing, but its command or code can
+// carry this text.
+const DropAnswerMarker = "plimsoll-drop-the-answer"
+
 // HeadMismatchTrace is the trace ID of a session call the attach liar sends on to the real
 // handler with its head's count raised by one and another last record digest, so the daemon
 // refuses it as a head mismatch
@@ -82,7 +94,9 @@ func (d Reattach) ProviderCalls() int {
 func ServeReattach(t *testing.T) Reattach {
 	t.Helper()
 	d := Reattach{Token: ReattachToken, Provider: &sandboxtest.Sessions{}}
-	svc := sessionService(filesProvider{d.Provider}, rpc.SessionConfig{MaxSessions: 16, Lifetime: time.Minute, IdleTimeout: time.Minute, KeptAnswerBytes: keptAnswerBytes, KeptAnswersTotalBytes: keptAnswersTotalBytes})
+	// The repeat hint is on for a caller that asks (the clients' tests of it); the other
+	// daemons of this file leave it off, as a daemon does by default.
+	svc := sessionService(filesProvider{d.Provider}, rpc.SessionConfig{MaxSessions: 16, Lifetime: time.Minute, IdleTimeout: time.Minute, KeptAnswerBytes: keptAnswerBytes, KeptAnswersTotalBytes: keptAnswersTotalBytes, RepeatHint: true, RepeatHintN: 3})
 	d.URL = serveDropping(t, svc, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /test/calls", func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]int{"calls": d.ProviderCalls()})
@@ -102,6 +116,32 @@ const keptAnswerBytes = 4 << 20
 // keptAnswersTotalBytes is the served daemons' bound on every session's kept answers
 // together: the daemon's default.
 const keptAnswersTotalBytes = 64 << 20
+
+// ServeDropped serves h as Serve does (v nil: no authentication), with the dropped-answer
+// rule in front: a SessionRun whose trace ID is DropAnswerTrace, or whose request carries
+// DropAnswerMarker, runs on h and its connection is then cut before any byte of the answer
+// is written. The daemons of the docker checks use it, so a real docker session loses an
+// answer the daemon has already produced.
+func ServeDropped(t *testing.T, h plimsollv1connect.SandboxServiceHandler, v rpc.TokenVerifier) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	path, handler := rpc.NewHandler(h, connect.WithInterceptors(rpc.AuthInterceptor(v)))
+	mux.Handle(path, dropAnswers(handler))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// ReattachVerifier accepts ReattachToken alone.
+func ReattachVerifier() rpc.TokenVerifier { return verifier{token: ReattachToken} }
+
+// KeptAnswers sets the session limits a served daemon needs for a lost call's answer to
+// come back on an attach: the daemon's default caps on kept answers.
+func KeptAnswers(c rpc.SessionConfig) rpc.SessionConfig {
+	c.KeptAnswerBytes = keptAnswerBytes
+	c.KeptAnswersTotalBytes = keptAnswersTotalBytes
+	return c
+}
 
 func serveReattach(t *testing.T) []string {
 	d := ServeReattach(t)
@@ -137,7 +177,13 @@ func dropAnswers(next http.Handler) http.Handler {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if sessionRunTrace(r.Header.Get("Content-Type"), body) != DropAnswerTrace {
+		if sessionRunTrace(r.Header.Get("Content-Type"), body) == CutRequestTrace {
+			if conn, _, herr := w.(http.Hijacker).Hijack(); herr == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		if sessionRunTrace(r.Header.Get("Content-Type"), body) != DropAnswerTrace && !bytes.Contains(body, []byte(DropAnswerMarker)) {
 			next.ServeHTTP(w, r)
 			return
 		}

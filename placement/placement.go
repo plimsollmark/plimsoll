@@ -14,7 +14,10 @@
 //   - Send, and retry on another daemon only when the refusal proves nothing ran
 //     (the not-dispatched mark with reason unsupported, isolation, environment or
 //     capacity). An
-//     error without that mark may have executed and is never re-sent.
+//     error without that mark may have executed and is never re-sent. A client
+//     waits out a rate refusal that states a wait before it returns it
+//     (client.WithRateLimitRetries); build a Pool's clients with zero retries to
+//     move to another daemon at once instead.
 //
 // Each daemon keeps the caller's own credential: a Pool is built from clients the
 // caller created, so a profile's allowed_callers and a minted token's subject stay

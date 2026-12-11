@@ -115,7 +115,7 @@ func TestShipScanRefusesBeforeAdmission(t *testing.T) {
 		withheldValue(heldOutSeed, "seeds.txt:3", ""),
 		withheldValue(hiddenAnswer, "answers.txt:1", withheld.ModeAudit))
 	svc, fake, logs := scanService(set)
-	svc.Limiter = NewCodeLimiter(10, 10, 2, 2) // two calls a minute: the refusal spends one, on its scan
+	svc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 2, Burst: 2}, Rate{}) // two calls a minute: the refusal spends one, on its scan
 	_, err := leakyProject(svc, authenticatedContext("agent-harness"))
 	reason, marked := notDispatchedOf(err)
 	if connect.CodeOf(err) != connect.CodePermissionDenied || !marked || reason != plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_PERMISSION {
@@ -405,7 +405,8 @@ func TestScanGateBoundsTheCallsWaiting(t *testing.T) {
 	}
 }
 
-// The scan takes the call's rate token before it runs, so SANDBOX_RATE_PER_MIN bounds
+// The scan takes the call's rate token before it runs, so the call's rate
+// (SANDBOX_RATE_PER_MIN for a run, SANDBOX_SESSION_CALLS_PER_MIN for a session call) bounds
 // the scan's work too: a call the scan refuses has spent its token, and the next call,
 // with the rate spent, is refused at constant cost without being scanned (its audit-mode
 // find is never made). Admission takes no second token: a run and a session call each
@@ -415,7 +416,7 @@ func TestShipScanTakesTheRateTokenFirst(t *testing.T) {
 		withheldValue(heldOutSeed, "seeds.txt:3", ""),
 		withheldValue(hiddenAnswer, "answers.txt:1", withheld.ModeAudit))
 	svc, fake, logs := scanService(set)
-	svc.Limiter = NewCodeLimiter(10, 10, 1, 1) // one call a minute
+	svc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 1, Burst: 1}, Rate{}) // one call a minute
 	ctx := authenticatedContext("agent-harness")
 	if _, err := snippet(svc, ctx, "const seed = "+heldOutSeed); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("the leaky call: %v; want the scan's refusal", err)
@@ -430,15 +431,15 @@ func TestShipScanTakesTheRateTokenFirst(t *testing.T) {
 		t.Fatalf("a call refused for its rate was scanned: %s", logs.String())
 	}
 	// One token a call: a scanned run on a rate of one, and a scanned session call on a
-	// rate of two, the open's and its own.
+	// rate of one session call (the open takes a start).
 	svc, _, _ = scanService(set)
-	svc.Limiter = NewCodeLimiter(10, 10, 1, 1)
+	svc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 1, Burst: 1}, Rate{})
 	if _, err := snippet(svc, ctx, "console.log(1)"); err != nil {
 		t.Fatalf("a scanned run on a fresh token was charged twice: %v", err)
 	}
 	ssvc, _ := sessionService()
 	ssvc.Withheld = set
-	ssvc.Limiter = NewCodeLimiter(10, 10, 2, 2) // the open and one call
+	ssvc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 1, Burst: 1}, Rate{PerMin: 1, Burst: 1}) // the open and one call
 	open, err := ssvc.OpenSession(ctx, openReq())
 	if err != nil {
 		t.Fatal(err)
@@ -454,7 +455,7 @@ func TestShipScanTakesTheRateTokenFirst(t *testing.T) {
 func TestShipScanRefusesPastTheWaitBound(t *testing.T) {
 	set := withheldSetOf(t, withheld.ModeRefuse, nil, withheldValue(heldOutSeed, "seeds.txt:3", ""))
 	svc, fake, _ := scanService(set)
-	svc.Limiter = NewCodeLimiter(4, 1, 0, 0)
+	svc.Limiter = NewCodeLimiter(4, 1, Rate{}, Rate{})
 	b := svc.scanWaitBound()
 	if b != (waitBound{all: 4, perCaller: 1}) {
 		t.Fatalf("the wait bound is %+v; want admission's 4 in all and 1 per caller", b)
@@ -510,7 +511,7 @@ func TestShipScanRefusesPastTheWaitBound(t *testing.T) {
 func TestShipScanWritesAFindTheCallNeverRan(t *testing.T) {
 	set := withheldSetOf(t, withheld.ModeAudit, nil, withheldValue(heldOutSeed, "seeds.txt:3", ""))
 	svc, _, logs := scanService(set)
-	svc.Limiter = NewCodeLimiter(10, 1, 0, 0) // one call at a time per caller
+	svc.Limiter = NewCodeLimiter(10, 1, Rate{}, Rate{}) // one call at a time per caller
 	release, err := svc.Limiter.Hold("agent-harness")
 	if err != nil {
 		t.Fatal(err)

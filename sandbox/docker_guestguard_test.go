@@ -21,6 +21,7 @@ import (
 
 	"github.com/plimsollmark/plimsoll/internal/boundary"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/guestguard"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
@@ -355,7 +356,11 @@ func TestDockerCommandRefusesUnguardedCommands(t *testing.T) {
 		}
 	}
 	if n := startedLines(); n != 0 {
-		t.Fatalf("docker was started %d times for commands the refusing point must refuse", n)
+		// The arguments say whether a refused command started docker or a goroutine an earlier
+		// test left behind found this fake on PATH: the gate of 2026-12-09 saw 2 starts here
+		// under runc, and none in 30 runs of this test alone.
+		b, _ := os.ReadFile(started)
+		t.Fatalf("docker was started %d times for commands the refusing point must refuse; their arguments:\n%s", n, b)
 	}
 	for what, args := range map[string][]string{
 		"the good run":                     guardedRunFrom(t, guard, "/usr/bin/env", "-i", "node", "-"),
@@ -393,7 +398,8 @@ func TestDockerStartPathsGoBehindTheGuard(t *testing.T) {
 		"a snippet":                must(guestArgv(startMarker(), []string{"A=1"}, "node", "-")),
 		"the runner":               must((&DockerSandbox{}).runnerArgv(startMarker())),
 		"a session's main process": must(dockerSessionMain(dockerMainMarker())),
-		"the sweep":                must(sessionControlArgv(nil, []string{"node", "-e", "0"})),
+		"the sweep":                must(nativeControlArgv(nativehelper.Sweep, sessionkit.NativeSweeper.SweepArgv(0, sessionkit.MeasureStatfs, nil, nil))),
+		"a relay":                  must(sessionControlArgv(nil, []string{"node", "-e", "0"})),
 	} {
 		run := guardedRun(t, argv...)
 		if err := checkGuardedCommand(run, testGuard, testCheck); err != nil {
@@ -1085,6 +1091,40 @@ func TestGuestGuardClaimSaysWhatTheCheckProves(t *testing.T) {
 		}
 		if !strings.Contains(text[1], "`sdk_env`") || !strings.Contains(strings.Join(strings.Fields(text[1]), " "), "default") {
 			t.Errorf("%s's list of what is not covered does not name the sdk_env variant the startup check never runs under", name)
+		}
+	}
+}
+
+// TestNativeControlArgvTakesOnlyItsOwnCommand: the sweep hook starts the helper's sweep and the
+// quiesce hook its quiesce, each whole, and nothing else: not node's script, not the other of the
+// two, not another of the helper's commands, not the helper by another path.
+func TestNativeControlArgvTakesOnlyItsOwnCommand(t *testing.T) {
+	sweep := sessionkit.NativeSweeper.SweepArgv(0, sessionkit.MeasureStatfs, nil, nil)
+	quiesce := sessionkit.NativeSweeper.QuiesceArgv(nil)
+	for _, c := range []struct {
+		name       string
+		mode, argv []string
+		ok         bool
+	}{
+		{"the sweep", nativehelper.Sweep, sweep, true},
+		{"the quiesce", nativehelper.Quiesce, quiesce, true},
+		{"the quiesce, keeping one", nativehelper.Quiesce, sessionkit.NativeSweeper.QuiesceArgv([]string{"1:2:00"}), true},
+		{"the quiesce for the sweep", nativehelper.Sweep, quiesce, false},
+		{"the sweep for the quiesce", nativehelper.Quiesce, sweep, false},
+		{"node's sweep", nativehelper.Sweep, sessionkit.NodeSweeper.SweepArgv(0, sessionkit.MeasureStatfs, nil, nil), false},
+		{"a files command", nativehelper.Sweep, []string{nativehelper.InContainer, "files", "work", "stat", "x"}, false},
+		{"the helper's path alone", nativehelper.Sweep, []string{nativehelper.InContainer}, false},
+		{"the helper by another path", nativehelper.Sweep, append([]string{"/tmp/plimsoll-helper"}, sweep[1:]...), false},
+		{"no command", nativehelper.Sweep, nil, false},
+		{"no mode", nil, sweep, false},
+	} {
+		got, err := nativeControlArgv(c.mode, c.argv)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %q, %v; want accepted: %v", c.name, got, err, c.ok)
+			continue
+		}
+		if c.ok && !slices.Equal(got[len(got)-len(c.argv):], c.argv) {
+			t.Errorf("%s: %q; want the command whole at the end", c.name, got)
 		}
 	}
 }

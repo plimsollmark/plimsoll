@@ -1,0 +1,43 @@
+# cargo-deny's checks of this crate's outside packages, run by make rust-suite
+# (`cargo deny --locked check`). Without the tls feature the crate has none; the checks read
+# the graph with the feature on, for the targets the client runs on (it reads its request
+# IDs from /dev/urandom, so Unix-like systems: Linux and macOS).
+
+[graph]
+all-features = true
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+]
+
+[advisories]
+# Every RustSec advisory fails the check, unmaintained and unsound notices included, and
+# a yanked version too. Nothing is ignored.
+version = 2
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Each license below is one a package in the graph states, and each is permissive. A new
+# license fails the check until someone reads it and adds it here.
+allow = ["Apache-2.0", "MIT", "ISC", "BSD-3-Clause"]
+confidence-threshold = 0.93
+unused-allowed-license = "deny"
+
+[bans]
+# Two versions of one package fail the check, as does a dependency with a wildcard
+# version. The crate has no path dependency, so no wildcard path needs excusing.
+multiple-versions = "deny"
+wildcards = "deny"
+
+[sources]
+# crates.io only: no other registry, no git.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

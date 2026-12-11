@@ -561,6 +561,9 @@ const (
 // removed: a run's, a session's at its end (close, lifetime, drain), a failed open's, a
 // pool member's, and the orphan pass's.
 func removeContainer(ctx context.Context, host, name string) error {
+	if name == "" {
+		return errors.New("cannot remove a container without a name")
+	}
 	args, err := dockerArgs(host, "rm", "-f", name)
 	if err != nil {
 		return fmt.Errorf("cannot remove a container without a pinned daemon endpoint: %w", err)
@@ -657,8 +660,11 @@ func (d *DockerSandbox) removeOrHold(ctx context.Context, host, name string) {
 // listing: never by reading docker's error wording ("No such container"), which a
 // docker version may change, nor by its exit code, which differs between versions
 // (docker 29's rm -f exits 0 for a missing container). An unreadable listing is
-// "not known to be gone".
+// "not known to be gone", and so is an empty name, whose filter ^$ matches nothing.
 func containerGone(ctx context.Context, host, name string) bool {
+	if name == "" {
+		return false
+	}
 	args, err := dockerArgs(host, "ps", "-a", "-q", "--no-trunc", "--filter", "name=^"+regexp.QuoteMeta(name)+"$")
 	if err != nil {
 		return false

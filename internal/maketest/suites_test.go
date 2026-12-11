@@ -495,7 +495,7 @@ func TestSuiteDryRunsRunNoTest(t *testing.T) {
 	// the two suites that build environments with $(MAKE) first name the one after that line,
 	// so the dry run is seen to reach it.
 	printed := map[string]string{
-		"docker-py-suite": ".reader test ./clients/python -run",
+		"docker-py-suite": ".reader test ./clients/python ./clients/typescript -run",
 		"clients-suite":   ".reader test ./clients/python/ ./clients/typescript/",
 	}
 	for _, suite := range requiredSuites(t) {

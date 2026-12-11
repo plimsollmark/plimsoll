@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/plimsollmark/plimsoll/internal/printable"
 )
@@ -90,6 +94,156 @@ func TestLogLinesEscapeOutsideText(t *testing.T) {
 		}
 		if _, ok := m["time"].(string); !ok {
 			t.Errorf("JSON line's time %v", m["time"])
+		}
+	}
+}
+
+type namedString string
+
+type nestedValue struct {
+	Name string
+	Tags []namedString
+}
+
+type groupValuer struct{ s string }
+
+func (g groupValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("inner", g.s), slog.Any("kind", namedString(g.s)))
+}
+
+type textMarshaled struct{ s string }
+
+func (m textMarshaled) MarshalText() ([]byte, error) { return []byte(m.s), nil }
+
+type stringered struct{ s string }
+
+func (s stringered) String() string { return s.s }
+
+// Every shape an attribute can take reaches the stream cleaned, in both formats: a string
+// type of its own, a map, a struct, a list of errors, a LogValuer that returns a group, a
+// group, a logger's own attributes and group, a key and the message. The cleaning once
+// rewrote only strings, errors and lists of strings, so any other shape wrote its
+// bidirectional controls raw.
+func TestLogLinesEscapeEveryAttributeShape(t *testing.T) {
+	hostile := "a\x1b[2K\rforged\u202e\u009b\x7f\u2028 "
+	shapes := map[string]func(l *slog.Logger){
+		"named string": func(l *slog.Logger) { l.Error(hostile, "v", namedString(hostile)) },
+		"map":          func(l *slog.Logger) { l.Error("m", "v", map[string]string{hostile: hostile}) },
+		"struct": func(l *slog.Logger) {
+			l.Error("m", "v", nestedValue{Name: hostile, Tags: []namedString{namedString(hostile)}})
+		},
+		"errors":         func(l *slog.Logger) { l.Error("m", "v", []error{errors.New(hostile)}) },
+		"any list":       func(l *slog.Logger) { l.Error("m", "v", []any{hostile, namedString(hostile)}) },
+		"valuer group":   func(l *slog.Logger) { l.Error("m", "v", groupValuer{hostile}) },
+		"group":          func(l *slog.Logger) { l.Error("m", slog.Group("g", slog.Group("h", slog.String("k", hostile)))) },
+		"key":            func(l *slog.Logger) { l.Error("m", hostile, "x") },
+		"with attrs":     func(l *slog.Logger) { l.With("w", namedString(hostile)).Error("m") },
+		"with group":     func(l *slog.Logger) { l.WithGroup(hostile).With("w", namedString(hostile)).Error("m", "k", "v") },
+		"text marshaler": func(l *slog.Logger) { l.Error("m", "v", textMarshaled{hostile}) },
+		"stringer":       func(l *slog.Logger) { l.Error("m", "v", stringered{hostile}) },
+		"wrapped error":  func(l *slog.Logger) { l.Error("m", "v", fmt.Errorf("w: %w", errors.New(hostile))) },
+	}
+	for name, emit := range shapes {
+		for _, format := range []string{"", "text"} {
+			var buf bytes.Buffer
+			emit(slog.New(newLogHandler(envOf(format), &buf)))
+			out := buf.String()
+			if strings.ContainsFunc(strings.TrimSuffix(out, "\n"), printable.Escaped) {
+				t.Errorf("%s, format %q: a raw control or format character in %q", name, format, out)
+			}
+			if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+				t.Errorf("%s, format %q: not one line: %q", name, format, out)
+			}
+			if format == "" {
+				var m map[string]any
+				if err := json.Unmarshal([]byte(out), &m); err != nil {
+					t.Errorf("%s: not JSON: %v: %s", name, err, out)
+				}
+			}
+		}
+	}
+}
+
+// An ordinary line is byte for byte what the plain handler writes, and lines written
+// from many goroutines (and from loggers derived with attributes) arrive whole.
+func TestCleanHandlerKeepsOrdinaryLinesAndWholeLines(t *testing.T) {
+	var plain, wrapped bytes.Buffer
+	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
+	rec := slog.NewRecord(time.Unix(1, 0), slog.LevelInfo, "code run", 0)
+	rec.AddAttrs(slog.String("trace_id", "9af31c02"), slog.Int("exit", 0), slog.Group("g", slog.Bool("ok", true)))
+	for _, h := range []slog.Handler{slog.NewJSONHandler(&plain, opts), newLogHandler(envOf(""), &wrapped)} {
+		if err := h.Handle(context.Background(), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if plain.String() != wrapped.String() {
+		t.Errorf("ordinary line changed:\nplain   %swrapped %s", plain.String(), wrapped.String())
+	}
+
+	var buf bytes.Buffer
+	l := slog.New(newLogHandler(envOf(""), &buf))
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l.With("n", i).WithGroup("g").Info("code run", "v", namedString("x"))
+		}()
+	}
+	wg.Wait()
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 32 {
+		t.Fatalf("%d lines", len(lines))
+	}
+	for _, line := range lines {
+		if !json.Valid([]byte(line)) {
+			t.Errorf("torn line %q", line)
+		}
+	}
+}
+
+// A record's value of a type nobody has thought of (idea I40, 2026-12-09): generic, nested,
+// an array, a pointer and a map keyed by a string type of its own, none of them named in
+// any list of shapes the first layer (printableAttr) knows. Only cleanHandler, the layer
+// that cleans the encoded line, can keep their hostile text off the stream, so a change
+// that drops it fails here whatever shape is next to be forgotten.
+type unforeseen[T any] struct {
+	Inner  T
+	Spares [2]T
+	Next   *unforeseen[T]
+}
+
+func TestCleanHandlerCleansATypeNobodyThoughtOf(t *testing.T) {
+	hostile := "a\x1b[2K\rforged\u202e\u009b\x7f\u2028 "
+	values := map[string]any{
+		"generic":  unforeseen[namedString]{Inner: namedString(hostile), Spares: [2]namedString{"x", namedString(hostile)}},
+		"pointer":  &unforeseen[[]namedString]{Next: &unforeseen[[]namedString]{Inner: []namedString{namedString(hostile)}}},
+		"keyed":    map[namedString][]unforeseen[string]{namedString(hostile): {{Inner: hostile}}},
+		"anything": struct{ A, B any }{hostile, [1]namedString{namedString(hostile)}},
+	}
+	for name, v := range values {
+		for _, format := range []string{"", "text"} {
+			var buf bytes.Buffer
+			slog.New(newLogHandler(envOf(format), &buf)).Error("m", "v", v)
+			out := buf.String()
+			if strings.ContainsFunc(strings.TrimSuffix(out, "\n"), printable.Escaped) {
+				t.Errorf("%s, format %q: a raw control or format character in %q", name, format, out)
+			}
+			if strings.Count(out, "\n") != 1 {
+				t.Errorf("%s, format %q: not one line: %q", name, format, out)
+			}
+
+			// The same value through the first layer alone reaches a JSON stream raw (the text format quotes
+			// what it prints, and shows a pointer as an address), so the check above is the second layer's:
+			// this guards the test itself against a value too tame to need it.
+			if format != "" {
+				continue
+			}
+			var raw bytes.Buffer
+			slog.New(slog.NewJSONHandler(&raw, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: printableAttr})).Error("m", "v", v)
+			if !strings.ContainsFunc(strings.TrimSuffix(raw.String(), "\n"), printable.Escaped) {
+				t.Errorf("%s, format %q: the first layer alone already cleans this value, so it proves nothing about the second: %q", name, format, raw.String())
+			}
 		}
 	}
 }

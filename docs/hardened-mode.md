@@ -55,6 +55,9 @@ unless all of the following are verifiably in force:
 - per-caller rate limiting, with `SANDBOX_RATE_BURST` no larger than
   `SANDBOX_RATE_PER_MIN`: a burst past one minute's allowance lets a caller start more
   at once than the limit allows in a minute;
+- the same for each call into a sandbox kept open for many calls, charged to a rate of its own:
+  `SANDBOX_SESSION_CALLS_PER_MIN` and `SANDBOX_SESSION_CALL_BURST` positive, the burst no
+  larger than the rate ([why and how](sessions.md#the-rate-of-session-calls));
 - a per-caller concurrency cap (`SANDBOX_PER_KEY_CONCURRENT` positive and below
   `SANDBOX_MAX_CONCURRENT`, since a cap equal to the global one lets one caller hold
   every slot). A rate limit bounds what a caller starts, not the slots its long runs or

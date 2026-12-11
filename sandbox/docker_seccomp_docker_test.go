@@ -42,6 +42,16 @@ const c = net.connect(80, "1.1.1.1");
 c.on("error", (e) => { console.log("NET", e.code); process.exit(0); });
 c.on("connect", () => { console.log("NET connected"); process.exit(0); });`
 
+// sdkLoopbackControl is sdkEgressProbe aimed at a listener the snippet opens on its own
+// loopback, which the sdk_env variant allows.
+const sdkLoopbackControl = `const net = require("node:net");
+const srv = net.createServer((c) => c.destroy());
+srv.listen(0, "127.0.0.1", () => {
+  const c = net.connect(srv.address().port, "127.0.0.1");
+  c.on("error", (e) => { console.log("NET", e.code); process.exit(0); });
+  c.on("connect", () => { console.log("NET connected"); process.exit(0); });
+});`
+
 func sdkGrant(baseURL string) *HostAPIGrant {
 	return &HostAPIGrant{BaseURL: baseURL, Allow: []HostRoute{{Method: "GET", Path: "/v1/models"}}, SDKEnv: map[string]string{"OPENAI_BASE_URL": "{origin}/v1"}}
 }
@@ -194,6 +204,15 @@ func TestDockerSDKRunStillHasNoNetwork(t *testing.T) {
 	d := testDocker()
 	requireDocker(t)
 	shippedSeccomp(t, d)
+	// Control: under the same variant, the same connect reaches a listener of its own, so
+	// the unreachable answer below is the missing network and not a connect that cannot work.
+	ctl, err := d.RunJavaScript(context.Background(), Request{Code: sdkLoopbackControl, Grant: sdkGrant("https://api.internal"), Timeout: 60 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctl.ExitCode != 0 || !strings.Contains(ctl.Stdout, "NET connected") {
+		t.Fatalf("control: exit %d stdout %q stderr %q, want a connect to a loopback listener to succeed", ctl.ExitCode, ctl.Stdout, ctl.Stderr)
+	}
 	res, err := d.RunJavaScript(context.Background(), Request{Code: sdkEgressProbe, Grant: sdkGrant("https://api.internal"), Timeout: 60 * time.Second})
 	if err != nil {
 		t.Fatal(err)

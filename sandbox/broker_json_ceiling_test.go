@@ -280,6 +280,9 @@ func TestBrokerLargeJSONReadHasADeadline(t *testing.T) {
 	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("a trickled body was cut after %v; the deadline is 150 ms", took)
 	}
+	// The size limit is under test here, not the deadline: reading 2 MB under the race detector on a loaded
+	// machine took longer than 150 ms in a landing gate (408, not 413), so this call gets a deadline it cannot meet.
+	core.bodyReadTimeout = 30 * time.Second
 	if resp := core.Call(context.Background(), jsonCall(bytes.NewReader(jsonBodyOf(2<<20+1)), -1)); resp.Status != http.StatusRequestEntityTooLarge {
 		t.Errorf("an undeclared body past the route's limit: %d %q, want 413", resp.Status, resp.Body)
 	}

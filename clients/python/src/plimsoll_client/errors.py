@@ -47,6 +47,7 @@ __all__ = [
     "RecordMismatchError",
     "NoRecordError",
     "RecordVersionError",
+    "RecordRetiredError",
     "ChainError",
     "IsolationEvidenceMismatchError",
     "SoftwareEvidenceMismatchError",
@@ -75,7 +76,13 @@ class PlimsollError(Exception):
     :attr:`AtCapacityError.limit` names it, and ``None`` on every other error (Go:
     ``sandbox.CapacityLimitOf``). It is ``deadline`` on a refusal raised because the
     call's own time ran out before any of it was sent, answered ``deadline_exceeded`` or
-    ``canceled``, not ``resource_exhausted``.
+    ``canceled``, not ``resource_exhausted``. ``retry_after`` is the wait in seconds a
+    capacity refusal states before the request may be sent again (a daemon's rate states
+    the time until the caller's next token, as a ``google.rpc.RetryInfo`` detail), and
+    ``None`` when it states none and on every other error (Go: ``sandbox.RetryAfterOf``).
+    The client already waits it out and sends the request again on its own, within the
+    ``rate_limit_retries`` and ``rate_limit_max_wait`` the :class:`~plimsoll_client.Client`
+    was given, so an error that carries it is one the client gave up on.
     """
 
     default_code = "unknown"
@@ -90,6 +97,7 @@ class PlimsollError(Exception):
         unanswered: Optional[Dict[str, Any]] = None,
         answer_not_bound: bool = False,
         capacity_limit: Optional[str] = None,
+        retry_after: Optional[float] = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -100,6 +108,9 @@ class PlimsollError(Exception):
         self.answer_not_bound: bool = answer_not_bound
         self.record: Optional["RunRecord"] = None
         self.capacity_limit: Optional[str] = (capacity_limit or "unknown") if not_dispatched == "capacity" else None
+        # Only beside the capacity mark: a wait on anything else would invite sending again
+        # a call that may have run.
+        self.retry_after: Optional[float] = retry_after if not_dispatched == "capacity" and retry_after is not None and retry_after > 0 else None
 
 
 # --- refused before anything was sent ----------------------------------------
@@ -354,6 +365,13 @@ class NoRecordError(DataLossError):
 class RecordVersionError(DataLossError):
     """The record uses an encoding version this client does not know, or one the
     request's protocol does not allow (Go: ``record.ErrVersion``)."""
+
+
+class RecordRetiredError(DataLossError):
+    """The record is of a retired version: versions 1 to 3, which plimsoll v0.10.0 to
+    v0.22.0 wrote, retired by the decision of 2026-12-10. It may be genuine; it is refused
+    by that decision, not as forged and not as an unknown version, and an older verifier
+    (plimsoll-attest v0.32.0) still checks it (Go: ``record.ErrRetired``)."""
 
 
 class ChainError(DataLossError):

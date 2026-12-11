@@ -141,9 +141,6 @@ RECORD_VERSION: int = 6
 
 # Each published record version's digest fields, in order (record.PublishedLayouts).
 RECORD_FIELDS: Dict[int, Tuple[str, ...]] = {
-    1: ("request_sha256", "result_sha256", "provider", "isolation", "environment", "policy", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"),
-    2: ("request_sha256", "result_sha256", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"),
-    3: ("request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"),
     4: ("request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment", "policy", "software_identity", "software_rule_id", "instance", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"),
     5: ("request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"),
     6: ("request_sha256", "result_sha256", "unanswered", "provider", "isolation", "isolation_qualification", "environment", "policy", "software_identity", "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"),
@@ -151,9 +148,6 @@ RECORD_FIELDS: Dict[int, Tuple[str, ...]] = {
 
 # Each published record version's result domain, the one its result digests are computed under (record.ResultDomains).
 RESULT_DOMAINS: Dict[int, str] = {
-    1: "plimsoll.run-result.v1",
-    2: "plimsoll.run-result.v1",
-    3: "plimsoll.run-result.v1",
     4: "plimsoll.run-result.v1",
     5: "plimsoll.run-result.v1",
     6: "plimsoll.run-result.v2",
@@ -161,16 +155,15 @@ RESULT_DOMAINS: Dict[int, str] = {
 
 # Each request domain by the first protocol hashed under it; a request takes the domain of the highest first protocol at or below its own (record.RequestDomains).
 REQUEST_DOMAINS: Dict[int, str] = {
-    1: "plimsoll.run-request.v1",
     2: "plimsoll.run-request.v2",
     9: "plimsoll.run-request.v3",
 }
 
-# The last record version whose daemons stamped both times from the wall clock; reading such a record that ends before it starts is retired (record.LastWallClockEndVersion).
-LAST_WALL_CLOCK_END_VERSION: int = 2
+# The last record version retired by the decision of 2026-12-10: a record of version 1 to this one is refused as retired, neither as forged nor as an unknown version (record.LastRetiredVersion).
+LAST_RETIRED_RECORD_VERSION: int = 3
 
-# The refusal of a version 1 or 2 record that ends before it starts: a retired reading, not a forgery (record.RetiredEndBeforeStartText).
-RETIRED_END_BEFORE_START_TEXT: str = "the record ends before it starts, and that reading is retired by the decision of 2026-11-21: records of versions 1 and 2 that end before they start are no longer read; daemons v0.10.0 to v0.12.0 could write one during a clock step"
+# The refusal of a record of a retired version (record.RetiredVersionText).
+RETIRED_RECORD_VERSION_TEXT: str = "records of versions 1 to 3, which plimsoll v0.10.0 to v0.22.0 wrote, are retired by the decision of 2026-12-10 and no longer read; plimsoll-attest v0.32.0 still checks them"
 
 # The codes an unanswered call's record may name (record.UnansweredCodes).
 UNANSWERED_CODES: Tuple[str, ...] = ("aborted", "already_exists", "canceled", "data_loss", "deadline_exceeded", "failed_precondition", "internal", "invalid_argument", "not_found", "out_of_range", "permission_denied", "resource_exhausted", "unauthenticated", "unavailable", "unimplemented", "unknown")
@@ -210,6 +203,9 @@ MAX_PROJECT_PATH_BYTES: int = 1024
 
 # The most bytes one step's command may take (sandbox.MaxProjectStepBytes).
 MAX_PROJECT_STEP_BYTES: int = 16384
+
+# The most pieces one file join takes, each at most 4 MiB (sandbox.MaxFileJoinPieces).
+MAX_FILE_JOIN_PIECES: int = 512
 
 # The most parameter rows a module run may carry (sandbox.MaxModuleRows).
 MAX_MODULE_ROWS: int = 100000

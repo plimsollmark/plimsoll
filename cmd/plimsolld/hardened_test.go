@@ -43,6 +43,8 @@ func hardenedDockerFacts() hardenedFacts {
 		MaxConcurrent:   8,
 		RatePerMin:      30,
 		Burst:           30,
+		CallsPerMin:     600,
+		CallBurst:       60,
 		PerCaller:       4,
 		// The smoke test proved the guest guard in force (sandbox.GuestGuarded).
 		GuestGuard:       "guest-guard:sha256:" + strings.Repeat("ab", 32),
@@ -151,6 +153,11 @@ func TestHardenedPolicyFailsClosedPerViolation(t *testing.T) {
 		// (v0.15.0 review, L11).
 		{"per-caller cap equal to the global one", nil, func(f *hardenedFacts) { f.PerCaller = f.MaxConcurrent }, "below SANDBOX_MAX_CONCURRENT"},
 		{"burst past the rate", nil, func(f *hardenedFacts) { f.Burst = f.RatePerMin + 1 }, "SANDBOX_RATE_BURST"},
+		// Session calls have a bucket of their own, so the rate of starts does not bound
+		// them: hardened mode requires it on too, with a burst within a minute's allowance.
+		{"session-call rate off", nil, func(f *hardenedFacts) { f.CallsPerMin = 0 }, "SANDBOX_SESSION_CALLS_PER_MIN must be positive"},
+		{"session-call burst zero", nil, func(f *hardenedFacts) { f.CallBurst = 0 }, "SANDBOX_SESSION_CALL_BURST must be greater than zero"},
+		{"session-call burst past the rate", nil, func(f *hardenedFacts) { f.CallBurst = f.CallsPerMin + 1 }, "SANDBOX_SESSION_CALL_BURST (601) to be at most SANDBOX_SESSION_CALLS_PER_MIN (600)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,7 +222,7 @@ func TestHardenedPolicyReportsAllViolationsAtOnce(t *testing.T) {
 	if err == nil {
 		t.Fatal("fully non-compliant deployment passed")
 	}
-	for _, want := range []string{"requires vm", "multi-client auth", "requires TLS", "SANDBOX_REQUIRE_PINNED_IMAGES", "SANDBOX_MEMORY_MB", "SANDBOX_RATE_PER_MIN"} {
+	for _, want := range []string{"requires vm", "multi-client auth", "requires TLS", "SANDBOX_REQUIRE_PINNED_IMAGES", "SANDBOX_MEMORY_MB", "SANDBOX_RATE_PER_MIN", "SANDBOX_SESSION_CALLS_PER_MIN"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("joined violations missing %q: %v", want, err)
 		}

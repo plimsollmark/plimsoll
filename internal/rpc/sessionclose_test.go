@@ -228,7 +228,7 @@ func (*panickingRuns) RunJavaScript(context.Context, sandbox.Request) (sandbox.R
 // an ID, and the run's slot comes back.
 func TestAProviderPanicInARunIsAuditedAndCounted(t *testing.T) {
 	svc := NewSandboxService(&panickingRuns{})
-	svc.Limiter = NewCodeLimiter(1, 1, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 1, Rate{}, Rate{})
 	var log lockedLog
 	svc.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx := authenticatedContext("alice")
@@ -274,7 +274,7 @@ func testAnOpenBelowTheFloor(t *testing.T, daemonFloor bool) {
 	svc, inner, ctx := meteredSessionService(1000)
 	svc.Sandbox = kernelStated{meteredSessions{inner}}
 	svc.Sessions.MaxSessions = 1
-	svc.Limiter = NewCodeLimiter(1, 1, 0, 0)
+	svc.Limiter = NewCodeLimiter(1, 1, Rate{}, Rate{})
 	clock := fixedSpendTestTime()
 	svc.Spend.now = func() time.Time { return clock }
 	req := openReq()

@@ -37,6 +37,10 @@ func DockerProjectRunner(d *DockerSandbox) []string { return d.runnerCommand() }
 // HeavyDockerTest admits one of the docker suite's heaviest tests (heavyDockerTest).
 var HeavyDockerTest = heavyDockerTest
 
+// AttackMarkerSeen is attackMarkerSeen, the positive control an attack test calls with how
+// many times its attack's own marker was seen.
+var AttackMarkerSeen = attackMarkerSeen
+
 // HeavyDockerPlace admits a test that is heavy for a part of its run, and returns the
 // place's release (heavyDockerPlace).
 var HeavyDockerPlace = heavyDockerPlace
@@ -134,3 +138,13 @@ var (
 	E2BLive         = e2bClient
 	DockerCloudLive = dockerCloudLive
 )
+
+// NativeHelperMountArgs are the docker run flags that put the native helper a test handed in
+// (PLIMSOLL_TEST_NATIVE_HELPER_FILE, dockerNativeHelperFile) over the image's, as every
+// container the provider starts gets them (lockdownFlags); none when no file was handed in.
+func NativeHelperMountArgs() []string {
+	if dockerNativeHelperFile == "" {
+		return nil
+	}
+	return []string{"--mount", bindMountSpec(dockerNativeHelperFile, NativeHelperPath)}
+}

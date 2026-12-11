@@ -93,6 +93,43 @@ func checkEgressProbe(t *testing.T, d *DockerSandbox, kind, stdout string) {
 	}
 }
 
+// egressControlProbe is the same probe aimed at a listener inside the sandbox, on its own
+// loopback: where egressProbe's connect ends in a refusal, this one must end "OPEN", which
+// shows the probe's connect, its output and its interface reading work when the target can
+// be reached. The listener needs bind and listen on an IPv4 socket, which the shipped profile
+// denies, so a test runs this one with docker's default syscall filter.
+func egressControlProbe() string {
+	probe := strings.Replace(egressProbe, `{host: "1.1.1.1", port: 443}`, `{host: "127.0.0.1", port: srv.address().port}`, 1)
+	probe = strings.Replace(probe, `console.log(JSON.stringify({ interfaces, egress }));`, `console.log(JSON.stringify({ interfaces, egress })); srv.close();`, 1)
+	return `const srv = require("node:net").createServer((c) => c.destroy());
+srv.listen(0, "127.0.0.1", () => {` + probe + `});
+`
+}
+
+// TestDockerEgressProbeReachesALoopbackListener is the positive control of the egress tests:
+// with the wall open (a listener to reach, docker's default syscall filter for the listener's
+// sake, the network still none) the probe reports OPEN and only loopback.
+func TestDockerEgressProbeReachesALoopbackListener(t *testing.T) {
+	t.Parallel()
+	d := testDocker()
+	d.Seccomp = ""
+	requireSnippetImage(t, d)
+	res, err := d.RunJavaScript(context.Background(), Request{Timeout: 30 * time.Second, Code: egressControlProbe()})
+	if err != nil {
+		t.Fatalf("snippet run: %v", err)
+	}
+	var got struct {
+		Interfaces []string `json:"interfaces"`
+		Egress     string   `json:"egress"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &got); err != nil {
+		t.Fatalf("unreadable control output %q (stderr %q): %v", res.Stdout, res.Stderr, err)
+	}
+	if got.Egress != "OPEN" || checkLoopbackOnly(got.Interfaces) != nil {
+		t.Fatalf("the probe could not reach a listener on its own loopback: %+v (stderr %q), so its refusals elsewhere prove nothing", got, res.Stderr)
+	}
+}
+
 // TestDockerRunHasNoEgress runs the probe as a snippet and as a project step, the two
 // lockdown shapes.
 func TestDockerRunHasNoEgress(t *testing.T) {

@@ -363,7 +363,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--serve", metavar="PLIMSOLLD", help="start this plimsolld for the run")
     p.add_argument("--docker-runtime", default="", help="the served daemon's SANDBOX_DOCKER_RUNTIME: '' (runc) or runsc")
     p.add_argument("--image", default=IMAGE, help="the served daemon's session image")
-    p.add_argument("--rate-per-min", type=int, default=600, help="the served daemon's SANDBOX_RATE_PER_MIN (its default, 30, stops an evaluation after about two attempts)")
+    p.add_argument("--rate-per-min", type=int, default=600, help="the served daemon's SANDBOX_RATE_PER_MIN, which each attempt's session open is charged to (its default is 30 a minute)")
     p.add_argument("--url", help="a running plimsolld instead of --serve")
     p.add_argument("--floor", default=None, help="minimum_isolation (default: container under runc, kernel under runsc)")
     p.add_argument("--workdir", help="the runtime's work directory (a task's own wins)")

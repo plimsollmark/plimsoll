@@ -1,0 +1,46 @@
+address "http://%C3%A9.example:1", cleartext allowed: invalid_argument: "http://%C3%A9.example:1": not a host and port; nothing was sent
+address "http://%C3%A9.example:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://%C3%A9.example:1": not a host and port; nothing was sent
+address "http://127.0.0.1:1/prefix", cleartext allowed: invalid_argument: "http://127.0.0.1:1/prefix": an address with a path after its host is not taken; give the host and port only; nothing was sent
+address "http://127.0.0.1:1/prefix": invalid_argument: "http://127.0.0.1:1/prefix": an address with a path after its host is not taken; give the host and port only; nothing was sent
+address "http://127.0.0.1:65536", cleartext allowed: invalid_argument: "http://127.0.0.1:65536": the port is not a number up to 65535; nothing was sent
+address "http://127.0.0.1:65536": invalid_argument: "http://127.0.0.1:65536": the port is not a number up to 65535; nothing was sent
+address "http://[::1%25lo]:1", cleartext allowed: invalid_argument: "http://[::1%25lo]:1": not a host and port; nothing was sent
+address "http://[::1%25lo]:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://[::1%25lo]:1": not a host and port; nothing was sent
+address "http://[fe80::1%25eth0]:1", cleartext allowed: invalid_argument: "http://[fe80::1%25eth0]:1": not a host and port; nothing was sent
+address "http://[fe80::1%25eth0]:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://[fe80::1%25eth0]:1": not a host and port; nothing was sent
+address "http://a!b:1", cleartext allowed: invalid_argument: "http://a!b:1": not a host and port; nothing was sent
+address "http://a!b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a!b:1": not a host and port; nothing was sent
+address "http://a$b:1", cleartext allowed: invalid_argument: "http://a$b:1": not a host and port; nothing was sent
+address "http://a$b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a$b:1": not a host and port; nothing was sent
+address "http://a&b:1", cleartext allowed: invalid_argument: "http://a&b:1": not a host and port; nothing was sent
+address "http://a&b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a&b:1": not a host and port; nothing was sent
+address "http://a'b:1", cleartext allowed: invalid_argument: "http://a'b:1": not a host and port; nothing was sent
+address "http://a'b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a'b:1": not a host and port; nothing was sent
+address "http://a(b:1", cleartext allowed: invalid_argument: "http://a(b:1": not a host and port; nothing was sent
+address "http://a(b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a(b:1": not a host and port; nothing was sent
+address "http://a*b:1", cleartext allowed: invalid_argument: "http://a*b:1": not a host and port; nothing was sent
+address "http://a*b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a*b:1": not a host and port; nothing was sent
+address "http://a+b:1", cleartext allowed: invalid_argument: "http://a+b:1": not a host and port; nothing was sent
+address "http://a+b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a+b:1": not a host and port; nothing was sent
+address "http://a,b:1", cleartext allowed: invalid_argument: "http://a,b:1": not a host and port; nothing was sent
+address "http://a,b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a,b:1": not a host and port; nothing was sent
+address "http://a;b:1", cleartext allowed: invalid_argument: "http://a;b:1": not a host and port; nothing was sent
+address "http://a;b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a;b:1": not a host and port; nothing was sent
+address "http://a<b:1", cleartext allowed: invalid_argument: "http://a<b:1": not a host and port; nothing was sent
+address "http://a<b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a<b:1": not a host and port; nothing was sent
+address "http://a=b:1", cleartext allowed: invalid_argument: "http://a=b:1": not a host and port; nothing was sent
+address "http://a=b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a=b:1": not a host and port; nothing was sent
+address "http://a\"b:1", cleartext allowed: invalid_argument: "http://a\"b:1": not a host and port; nothing was sent
+address "http://a\"b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a\"b:1": not a host and port; nothing was sent
+address "http://a~b:1", cleartext allowed: invalid_argument: "http://a~b:1": not a host and port; nothing was sent
+address "http://a~b:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://a~b:1": not a host and port; nothing was sent
+address "http://example.com/prefix", cleartext allowed: invalid_argument: "http://example.com/prefix": an address with a path after its host is not taken; give the host and port only; nothing was sent
+address "http://example.com/prefix": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://example.com/prefix": an address with a path after its host is not taken; give the host and port only; nothing was sent
+address "http://é.example:1", cleartext allowed: invalid_argument: "http://é.example:1": not a host and port; nothing was sent
+address "http://é.example:1": refused for its form, as Go refuses it as cleartext: invalid_argument: "http://é.example:1": not a host and port; nothing was sent
+request (cell): a floor, floor "VM": minimum isolation must be process, container, kernel, or vm
+request (cell): a floor, floor "bogus": minimum isolation must be process, container, kernel, or vm
+request (javascript): a floor, floor "VM": minimum isolation must be process, container, kernel, or vm
+request (javascript): a floor, floor "bogus": minimum isolation must be process, container, kernel, or vm
+request (project): a floor, floor "VM": minimum isolation must be process, container, kernel, or vm
+request (project): a floor, floor "bogus": minimum isolation must be process, container, kernel, or vm

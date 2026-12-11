@@ -15,7 +15,7 @@ import {
   FILES_SCOPES,
   FILES_WRITE_MODES,
   INSTANCE_PATTERN,
-  LAST_WALL_CLOCK_END_VERSION,
+  LAST_RETIRED_RECORD_VERSION,
   MAX_DAEMON_VERSION_BYTES,
   MAX_QUALIFICATION_BYTES,
   OUTCOMES,
@@ -24,7 +24,7 @@ import {
   RECORD_VERSION,
   REQUEST_DOMAINS,
   RESULT_DOMAINS,
-  RETIRED_END_BEFORE_START_TEXT,
+  RETIRED_RECORD_VERSION_TEXT,
   TIERS,
   UNANSWERED_CODES as UNANSWERED_CODE_LIST,
 } from "./tables.gen.ts";
@@ -169,18 +169,14 @@ const FILES_RESULT_DOMAIN = "plimsoll.run-result.v2";
 /** The request digest of a Run request or a session call (the same fields). */
 export function requestDigest(r: DigestRequest): string {
   const domain = requestDomain(r.protocol);
-  // A protocol 1 request (the records of version 1) has the first encoding: no software rule.
-  const first = domain === "plimsoll.run-request.v1";
   const e = new Encoder(domain);
   e.int("protocol", r.protocol);
   e.str("minimum_isolation", r.minimumIsolation);
   e.int("timeout_ms", r.timeoutMs);
-  if (!first) {
-    const ids = r.softwareRule?.identities ?? [];
-    e.str("software_mode", r.softwareRule?.mode ?? "");
-    e.int("software_identities", ids.length);
-    for (const id of ids) e.str("software_identity", id);
-  }
+  const ids = r.softwareRule?.identities ?? [];
+  e.str("software_mode", r.softwareRule?.mode ?? "");
+  e.int("software_identities", ids.length);
+  for (const id of ids) e.str("software_identity", id);
   const p = r.payload;
   if (p.kind === "files") {
     // Only plimsoll.run-request.v3 covers the files kind; under an earlier domain a files
@@ -636,24 +632,8 @@ export function recordDigest(r: RunRecord): string {
 }
 
 /**
- * Which calls each published record version records (record.published's answered and
- * unanswered flags): versions 1 and 2 answered calls only, version 3 unanswered session
- * calls only, versions 4 to 6 both. Published versions are frozen, so this is too; a
- * version missing here records nothing, so a new one is refused until it is added, and a
- * test holds the keys to RECORD_FIELDS' (finding release-85).
- */
-export const RECORD_KINDS: Readonly<Record<number, { answered: boolean; unanswered: boolean }>> = {
-  1: { answered: true, unanswered: false },
-  2: { answered: true, unanswered: false },
-  3: { answered: false, unanswered: true },
-  4: { answered: true, unanswered: true },
-  5: { answered: true, unanswered: true },
-  6: { answered: true, unanswered: true },
-};
-
-/**
- * The record records a kind of call its version records, the fields its version does not
- * cover are unset, it states a result digest or,
+ * The record is not of a retired version and is of a published one, the fields its version
+ * does not cover are unset, it states a result digest or,
  * for an unanswered call, an error code, exactly one, and the code is one of the closed
  * set, its tier is one of TIERS (never "unknown" or empty, whatever floor the request
  * named), it does not end before it starts, answered or not, its qualification and daemon
@@ -662,15 +642,15 @@ export const RECORD_KINDS: Readonly<Record<number, { answered: boolean; unanswer
  * Returns the reason it fails, or undefined.
  */
 export function statesOnlyProblem(r: RunRecord): string | undefined {
+  // A record of versions 1 to 3 is refused as retired by the decision of 2026-12-10, neither
+  // as forged nor as an unknown version (record.LastRetiredVersion).
+  if (r.version >= 1 && r.version <= LAST_RETIRED_RECORD_VERSION) return `a version ${r.version} record: ${RETIRED_RECORD_VERSION_TEXT}`;
   for (const [name, text] of shownFields(r)) {
     if (typeof text !== "string" || !validText(text)) return `the record's ${name} is not UTF-8 or holds a control or bidirectional format character`;
   }
   const unanswered = r.unanswered !== "";
-  const kinds = RECORD_KINDS[r.version];
-  if (!kinds) return `a version ${r.version} record is not of a published version`;
-  if (unanswered && !kinds.unanswered) return `a version ${r.version} record cannot record an unanswered call`;
-  if (!unanswered && !kinds.answered) return `a version ${r.version} record records only an unanswered call`;
-  const covered = RECORD_FIELDS[r.version] ?? [];
+  const covered = RECORD_FIELDS[r.version];
+  if (!covered) return `a version ${r.version} record is not of a published version`;
   for (const name of RECORD_FIELDS[RECORD_VERSION]!) {
     const v = recordField(r, name);
     if (!covered.includes(name) && v !== "" && v !== false && v !== 0n) return `a version ${r.version} record does not cover ${name}, so it cannot state one`;
@@ -678,9 +658,6 @@ export function statesOnlyProblem(r: RunRecord): string | undefined {
   if (unanswered === (r.resultSha256 !== "")) return "a record states a result or, for an unanswered call, an error code, exactly one";
   if (unanswered && !UNANSWERED_CODES.has(r.unanswered)) return `an unanswered call's record names ${JSON.stringify(r.unanswered)}, not a Connect code`;
   if (!(TIERS as readonly string[]).includes(r.isolation)) return `the record's isolation ${JSON.stringify(r.isolation)} is not a tier (${TIERS.join(", ")})`;
-  // A version 1 or 2 record that ends before it starts is refused as a retired reading, not
-  // as a forgery (record.LastWallClockEndVersion, retired 2026-11-21).
-  if (r.endedUnixMs < r.startedUnixMs && r.version <= LAST_WALL_CLOCK_END_VERSION) return RETIRED_END_BEFORE_START_TEXT;
   if (r.endedUnixMs < r.startedUnixMs) return "the record ends before it starts";
   if (!validInstance(r.instance)) return "the record's instance is not a typed reference";
   if (!validQualification(r.isolationQualification)) return `the record's isolation qualification is over ${MAX_QUALIFICATION_BYTES} bytes`;

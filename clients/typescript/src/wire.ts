@@ -163,7 +163,9 @@ export type WireRunResponse = {
   files?: WireFilesResult;
 };
 
-export type WireSessionRunResponse = { run?: WireRunResponse; ended?: string | number; endDetail?: string };
+export type WireRepeatHint = { count?: number; after?: number; requestSha256?: string; resultSha256?: string };
+
+export type WireSessionRunResponse = { run?: WireRunResponse; ended?: string | number; endDetail?: string; repeatHint?: WireRepeatHint };
 
 export type WirePayloadEnvironment = { identity?: string; maxTimeoutMs?: number; softwareIdentity?: string; languages?: string[] };
 
@@ -202,6 +204,8 @@ export type WireOpenSessionRequest = {
   warmOnly?: boolean;
   /** Keep no call's answer for a takeover (protocol 8): the daemon then retains no output. */
   keepNoAnswer?: boolean;
+  /** Ask for the repeat hint on the session's answers; the operator must enable it too. */
+  repeatHint?: boolean;
 };
 
 export type WireOpenSessionResponse = {
@@ -221,6 +225,8 @@ export type WireOpenSessionResponse = {
   fileScopes?: unknown[];
   /** The session's work folder, the folder a WORK path resolves from. */
   workDir?: string;
+  /** The streak at which the session's answers carry the repeat hint, 0 or absent for none. */
+  repeatHintAfter?: number;
 };
 
 export type WireCloseSessionRequest = { protocol: number; sessionId: string; generation: string };

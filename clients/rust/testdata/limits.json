@@ -1,0 +1,10753 @@
+{
+ "about": "Written by clients/rust/testdata/limits.go: requests, software rules and base URLs, and what Go's own code says of each (sandbox.Validate*, SoftwareRule.Validate, client.New and the address its transport dials). tests/limits.rs holds the Rust client's checks before sending to it.",
+ "addresses": [
+  {
+   "url": "http://127.0.0.1:8746",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:8746"
+  },
+  {
+   "url": "http://127.0.0.1",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:80"
+  },
+  {
+   "url": "http://127.0.0.1/",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:80"
+  },
+  {
+   "url": "http://127.0.0.1:8746/",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:8746"
+  },
+  {
+   "url": "http://localhost:8746",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "localhost:8746"
+  },
+  {
+   "url": "http://LOCALHOST:8746",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "LOCALHOST:8746"
+  },
+  {
+   "url": "http://LocalHost",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "LocalHost:80"
+  },
+  {
+   "url": "http://[::1]:8746",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "[::1]:8746"
+  },
+  {
+   "url": "http://[::1]",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "[::1]:80"
+  },
+  {
+   "url": "http://127.255.255.254:1",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.255.255.254:1"
+  },
+  {
+   "url": "http://127.1.2.3:1",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.1.2.3:1"
+  },
+  {
+   "url": "http://[::ffff:127.0.0.1]:1",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "[::ffff:127.0.0.1]:1"
+  },
+  {
+   "url": "http://[0:0:0:0:0:0:0:1]:1",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "[0:0:0:0:0:0:0:1]:1"
+  },
+  {
+   "url": "HTTP://127.0.0.1:1",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:1"
+  },
+  {
+   "url": "Http://localhost:1",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "localhost:1"
+  },
+  {
+   "url": "http://example.com:8746",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "example.com:8746"
+  },
+  {
+   "url": "http://example.com",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "example.com:80"
+  },
+  {
+   "url": "http://10.0.0.1:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "10.0.0.1:1"
+  },
+  {
+   "url": "http://192.168.1.10:8746",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "192.168.1.10:8746"
+  },
+  {
+   "url": "http://0.0.0.0:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "0.0.0.0:1"
+  },
+  {
+   "url": "http://[::]:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "[::]:1"
+  },
+  {
+   "url": "http://[2001:db8::1]:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "[2001:db8::1]:1"
+  },
+  {
+   "url": "http://[::ffff:10.0.0.1]:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "[::ffff:10.0.0.1]:1"
+  },
+  {
+   "url": "http://127.0.0.1.example:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1.example:1"
+  },
+  {
+   "url": "http://localhost.:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "localhost.:1"
+  },
+  {
+   "url": "http://localhost.example:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "localhost.example:1"
+  },
+  {
+   "url": "http://127.0.0.01:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.01:1"
+  },
+  {
+   "url": "http://128.0.0.1:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "128.0.0.1:1"
+  },
+  {
+   "url": "http://[::127.0.0.1]:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "[::127.0.0.1]:1"
+  },
+  {
+   "url": "http://2130706433:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "2130706433:1"
+  },
+  {
+   "url": "http://0x7f000001:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "0x7f000001:1"
+  },
+  {
+   "url": "http://127.1:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "127.1:1"
+  },
+  {
+   "url": "http://local%68ost:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://plimsoll.internal:8746",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "plimsoll.internal:8746"
+  },
+  {
+   "url": "https://127.0.0.1:8746",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:8746"
+  },
+  {
+   "url": "https://example.com",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "example.com:443"
+  },
+  {
+   "url": "https://example.com:443",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "example.com:443"
+  },
+  {
+   "url": "https://example.com:8443",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "example.com:8443"
+  },
+  {
+   "url": "https://[2001:db8::1]",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "[2001:db8::1]:443"
+  },
+  {
+   "url": "https://[2001:db8::1]:8443",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "[2001:db8::1]:8443"
+  },
+  {
+   "url": "HTTPS://example.com",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "example.com:443"
+  },
+  {
+   "url": "https://example.com/",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "example.com:443"
+  },
+  {
+   "url": "http://127.0.0.1:",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:80"
+  },
+  {
+   "url": "http://127.0.0.1:0",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:0"
+  },
+  {
+   "url": "http://127.0.0.1:65535",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:65535"
+  },
+  {
+   "url": "http://127.0.0.1:65536",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:65536"
+  },
+  {
+   "url": "http://127.0.0.1:x",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://127.0.0.1:+1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://127.0.0.1:080",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:080"
+  },
+  {
+   "url": "https://example.com:",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "example.com:443"
+  },
+  {
+   "url": "",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": " http://127.0.0.1:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://127.0.0.1:1 ",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "ftp://127.0.0.1:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "127.0.0.1:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "//127.0.0.1:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http:///x",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://user@127.0.0.1:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://user:pw@example.com:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://127.0.0.1:1?x=1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://127.0.0.1:1#x",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://127.0.0.1:1?",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://127.0.0.1:1/prefix",
+   "go": "ok",
+   "go_insecure_http": "ok",
+   "dials": "127.0.0.1:1"
+  },
+  {
+   "url": "http://example.com/prefix",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "example.com:80"
+  },
+  {
+   "url": "http://[::1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://::1:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://[::1]x",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://a b:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://a\tb:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://a-b.c_d:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a-b.c_d:1"
+  },
+  {
+   "url": "http://a~b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a~b:1"
+  },
+  {
+   "url": "http://a!b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a!b:1"
+  },
+  {
+   "url": "http://a$b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a$b:1"
+  },
+  {
+   "url": "http://a\u0026b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a\u0026b:1"
+  },
+  {
+   "url": "http://a'b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a'b:1"
+  },
+  {
+   "url": "http://a(b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a(b:1"
+  },
+  {
+   "url": "http://a*b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a*b:1"
+  },
+  {
+   "url": "http://a+b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a+b:1"
+  },
+  {
+   "url": "http://a,b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a,b:1"
+  },
+  {
+   "url": "http://a;b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a;b:1"
+  },
+  {
+   "url": "http://a=b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a=b:1"
+  },
+  {
+   "url": "http://a\u003cb:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a\u003cb:1"
+  },
+  {
+   "url": "http://a\"b:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "a\"b:1"
+  },
+  {
+   "url": "http://a{b:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://a|b:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://a\\b:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://a^b:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://a`b:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://é.example:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "xn--9ca.example:1"
+  },
+  {
+   "url": "http://%C3%A9.example:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "xn--9ca.example:1"
+  },
+  {
+   "url": "http://[fe80::1%25eth0]:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "[fe80::1%eth0]:1"
+  },
+  {
+   "url": "http://[::1%25lo]:1",
+   "go": "insecure",
+   "go_insecure_http": "ok",
+   "dials": "[::1%lo]:1"
+  },
+  {
+   "url": "http://[127.0.0.1]:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://[localhost]:1",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  },
+  {
+   "url": "http://[::1]:1:2",
+   "go": "invalid",
+   "go_insecure_http": "invalid",
+   "dials": ""
+  }
+ ],
+ "requests": [
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "none",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "minimum isolation must be process, container, kernel, or vm"
+  },
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "process",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "container",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "kernel",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "vm",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "bogus",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "javascript",
+   "floor": "VM",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "floor none and nothing else right",
+   "kind": "javascript",
+   "floor": "none",
+   "code": "",
+   "language": "ruby",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "minimum isolation must be process, container, kernel, or vm"
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "none",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "minimum isolation must be process, container, kernel, or vm"
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "process",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "container",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "kernel",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "vm",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "bogus",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "cell",
+   "floor": "VM",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "floor none and nothing else right",
+   "kind": "cell",
+   "floor": "none",
+   "code": "",
+   "language": "ruby",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "minimum isolation must be process, container, kernel, or vm"
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "none",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "minimum isolation must be process, container, kernel, or vm"
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "process",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "container",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "kernel",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "vm",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "bogus",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a floor",
+   "kind": "project",
+   "floor": "VM",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "floor none and nothing else right",
+   "kind": "project",
+   "floor": "none",
+   "code": "",
+   "language": "ruby",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "minimum isolation must be process, container, kernel, or vm"
+  },
+  {
+   "about": "code: one byte",
+   "kind": "javascript",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: empty",
+   "kind": "javascript",
+   "floor": "",
+   "code": "",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code is required"
+  },
+  {
+   "about": "code: a NUL byte",
+   "kind": "javascript",
+   "floor": "",
+   "code": "a\u0000b",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "code: only a NUL byte",
+   "kind": "javascript",
+   "floor": "",
+   "code": "\u0000",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "code: DEL and C1 controls, which code may hold",
+   "kind": "javascript",
+   "floor": "",
+   "code": "a",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: exactly the limit",
+   "kind": "javascript",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "times": 262144
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: one byte over",
+   "kind": "javascript",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "times": 262145
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code exceeds 262144 bytes"
+  },
+  {
+   "about": "code: the limit in two-byte characters",
+   "kind": "javascript",
+   "floor": "",
+   "code": {
+    "repeat": "é",
+    "times": 131072
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: one byte over in a three-byte character",
+   "kind": "javascript",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "tail": "€",
+    "times": 262142
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code exceeds 262144 bytes"
+  },
+  {
+   "about": "code: the limit in four-byte characters",
+   "kind": "javascript",
+   "floor": "",
+   "code": {
+    "repeat": "😀",
+    "times": 65536
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: over the limit and holding a NUL",
+   "kind": "javascript",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "tail": "\u0000",
+    "times": 262144
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "code: one byte",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: empty",
+   "kind": "cell",
+   "floor": "",
+   "code": "",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code is required"
+  },
+  {
+   "about": "code: a NUL byte",
+   "kind": "cell",
+   "floor": "",
+   "code": "a\u0000b",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "code: only a NUL byte",
+   "kind": "cell",
+   "floor": "",
+   "code": "\u0000",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "code: DEL and C1 controls, which code may hold",
+   "kind": "cell",
+   "floor": "",
+   "code": "a",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: exactly the limit",
+   "kind": "cell",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "times": 262144
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: one byte over",
+   "kind": "cell",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "times": 262145
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code exceeds 262144 bytes"
+  },
+  {
+   "about": "code: the limit in two-byte characters",
+   "kind": "cell",
+   "floor": "",
+   "code": {
+    "repeat": "é",
+    "times": 131072
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: one byte over in a three-byte character",
+   "kind": "cell",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "tail": "€",
+    "times": 262142
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code exceeds 262144 bytes"
+  },
+  {
+   "about": "code: the limit in four-byte characters",
+   "kind": "cell",
+   "floor": "",
+   "code": {
+    "repeat": "😀",
+    "times": 65536
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "code: over the limit and holding a NUL",
+   "kind": "cell",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "tail": "\u0000",
+    "times": 262144
+   },
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "code must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "language \"javascript\"",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "language \"python\"",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "language \"\"",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "unknown cell language %q (want javascript or python)"
+  },
+  {
+   "about": "language \"JavaScript\"",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "JavaScript",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "unknown cell language %q (want javascript or python)"
+  },
+  {
+   "about": "language \"ruby\"",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "ruby",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "unknown cell language %q (want javascript or python)"
+  },
+  {
+   "about": "language \"python \"",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python ",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "unknown cell language %q (want javascript or python)"
+  },
+  {
+   "about": "language \"py\"",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "py",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "unknown cell language %q (want javascript or python)"
+  },
+  {
+   "about": "unknown language and no code",
+   "kind": "cell",
+   "floor": "",
+   "code": "",
+   "language": "ruby",
+   "files": null,
+   "steps": null,
+   "artifacts": null,
+   "go": "unknown cell language %q (want javascript or python)"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/b"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/b/c.txt",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/b/c.txt"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": ".hidden",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    ".hidden"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "...",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "..."
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "..a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "..a"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a..",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a.."
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/.../b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/.../b"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    ""
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": ".",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "."
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "..",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    ".."
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "./a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "./a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/.",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/."
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/./b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/./b"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "../a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "../a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/..",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/.."
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/../b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/../b"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "/a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "/a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "/",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "/"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a/",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a/"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a//b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a//b"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "//a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "//a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a\\b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a\\b"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "\\",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "\\"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a\u0000b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a\u0000b"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a\u0001",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a\u0001"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a\tb",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a\tb"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a\nb",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a\nb"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a\u001f",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a\u001f"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a"
+   ],
+   "go": "unsafe artifact path %q"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a ",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a "
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a b"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "é",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "é"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a\u2028b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a\u2028b"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a​b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a​b"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "😀/x",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "😀/x"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "C:",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "C:"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a:b",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a:b"
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": {
+      "repeat": "a",
+      "times": 1024
+     },
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    {
+     "repeat": "a",
+     "times": 1024
+    }
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": {
+      "repeat": "a",
+      "times": 1025
+     },
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "file path exceeds 1024 bytes"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    {
+     "repeat": "a",
+     "times": 1025
+    }
+   ],
+   "go": "artifact path exceeds 1024 bytes"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": {
+      "repeat": "é",
+      "times": 512
+     },
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    {
+     "repeat": "é",
+     "times": 512
+    }
+   ],
+   "go": ""
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": {
+      "repeat": "a",
+      "tail": "é",
+      "times": 1023
+     },
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "file path exceeds 1024 bytes"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    {
+     "repeat": "a",
+     "tail": "é",
+     "times": 1023
+    }
+   ],
+   "go": "artifact path exceeds 1024 bytes"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": {
+      "repeat": "a",
+      "tail": "/..",
+      "times": 1024
+     },
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "file path exceeds 1024 bytes"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    {
+     "repeat": "a",
+     "tail": "/..",
+     "times": 1024
+    }
+   ],
+   "go": "artifact path exceeds 1024 bytes"
+  },
+  {
+   "about": "file path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": {
+      "head": "../",
+      "repeat": "a",
+      "times": 1024
+     },
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "file path exceeds 1024 bytes"
+  },
+  {
+   "about": "artifact path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    {
+     "head": "../",
+     "repeat": "a",
+     "times": 1024
+    }
+   ],
+   "go": "artifact path exceeds 1024 bytes"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/b",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/b/c.txt",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": ".hidden",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "...",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "..a",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a..",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/.../b",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": ".",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "..",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "./a",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/.",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/./b",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "../a",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/..",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/../b",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "/a",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "/",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a/",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a//b",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "//a",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a\\b",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "cell file path",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "\\",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "0 files",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "0 files in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": [],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "1 files",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "1 files in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "200 files",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    },
+    {
+     "path": "f1",
+     "content": "x"
+    },
+    {
+     "path": "f2",
+     "content": "x"
+    },
+    {
+     "path": "f3",
+     "content": "x"
+    },
+    {
+     "path": "f4",
+     "content": "x"
+    },
+    {
+     "path": "f5",
+     "content": "x"
+    },
+    {
+     "path": "f6",
+     "content": "x"
+    },
+    {
+     "path": "f7",
+     "content": "x"
+    },
+    {
+     "path": "f8",
+     "content": "x"
+    },
+    {
+     "path": "f9",
+     "content": "x"
+    },
+    {
+     "path": "f10",
+     "content": "x"
+    },
+    {
+     "path": "f11",
+     "content": "x"
+    },
+    {
+     "path": "f12",
+     "content": "x"
+    },
+    {
+     "path": "f13",
+     "content": "x"
+    },
+    {
+     "path": "f14",
+     "content": "x"
+    },
+    {
+     "path": "f15",
+     "content": "x"
+    },
+    {
+     "path": "f16",
+     "content": "x"
+    },
+    {
+     "path": "f17",
+     "content": "x"
+    },
+    {
+     "path": "f18",
+     "content": "x"
+    },
+    {
+     "path": "f19",
+     "content": "x"
+    },
+    {
+     "path": "f20",
+     "content": "x"
+    },
+    {
+     "path": "f21",
+     "content": "x"
+    },
+    {
+     "path": "f22",
+     "content": "x"
+    },
+    {
+     "path": "f23",
+     "content": "x"
+    },
+    {
+     "path": "f24",
+     "content": "x"
+    },
+    {
+     "path": "f25",
+     "content": "x"
+    },
+    {
+     "path": "f26",
+     "content": "x"
+    },
+    {
+     "path": "f27",
+     "content": "x"
+    },
+    {
+     "path": "f28",
+     "content": "x"
+    },
+    {
+     "path": "f29",
+     "content": "x"
+    },
+    {
+     "path": "f30",
+     "content": "x"
+    },
+    {
+     "path": "f31",
+     "content": "x"
+    },
+    {
+     "path": "f32",
+     "content": "x"
+    },
+    {
+     "path": "f33",
+     "content": "x"
+    },
+    {
+     "path": "f34",
+     "content": "x"
+    },
+    {
+     "path": "f35",
+     "content": "x"
+    },
+    {
+     "path": "f36",
+     "content": "x"
+    },
+    {
+     "path": "f37",
+     "content": "x"
+    },
+    {
+     "path": "f38",
+     "content": "x"
+    },
+    {
+     "path": "f39",
+     "content": "x"
+    },
+    {
+     "path": "f40",
+     "content": "x"
+    },
+    {
+     "path": "f41",
+     "content": "x"
+    },
+    {
+     "path": "f42",
+     "content": "x"
+    },
+    {
+     "path": "f43",
+     "content": "x"
+    },
+    {
+     "path": "f44",
+     "content": "x"
+    },
+    {
+     "path": "f45",
+     "content": "x"
+    },
+    {
+     "path": "f46",
+     "content": "x"
+    },
+    {
+     "path": "f47",
+     "content": "x"
+    },
+    {
+     "path": "f48",
+     "content": "x"
+    },
+    {
+     "path": "f49",
+     "content": "x"
+    },
+    {
+     "path": "f50",
+     "content": "x"
+    },
+    {
+     "path": "f51",
+     "content": "x"
+    },
+    {
+     "path": "f52",
+     "content": "x"
+    },
+    {
+     "path": "f53",
+     "content": "x"
+    },
+    {
+     "path": "f54",
+     "content": "x"
+    },
+    {
+     "path": "f55",
+     "content": "x"
+    },
+    {
+     "path": "f56",
+     "content": "x"
+    },
+    {
+     "path": "f57",
+     "content": "x"
+    },
+    {
+     "path": "f58",
+     "content": "x"
+    },
+    {
+     "path": "f59",
+     "content": "x"
+    },
+    {
+     "path": "f60",
+     "content": "x"
+    },
+    {
+     "path": "f61",
+     "content": "x"
+    },
+    {
+     "path": "f62",
+     "content": "x"
+    },
+    {
+     "path": "f63",
+     "content": "x"
+    },
+    {
+     "path": "f64",
+     "content": "x"
+    },
+    {
+     "path": "f65",
+     "content": "x"
+    },
+    {
+     "path": "f66",
+     "content": "x"
+    },
+    {
+     "path": "f67",
+     "content": "x"
+    },
+    {
+     "path": "f68",
+     "content": "x"
+    },
+    {
+     "path": "f69",
+     "content": "x"
+    },
+    {
+     "path": "f70",
+     "content": "x"
+    },
+    {
+     "path": "f71",
+     "content": "x"
+    },
+    {
+     "path": "f72",
+     "content": "x"
+    },
+    {
+     "path": "f73",
+     "content": "x"
+    },
+    {
+     "path": "f74",
+     "content": "x"
+    },
+    {
+     "path": "f75",
+     "content": "x"
+    },
+    {
+     "path": "f76",
+     "content": "x"
+    },
+    {
+     "path": "f77",
+     "content": "x"
+    },
+    {
+     "path": "f78",
+     "content": "x"
+    },
+    {
+     "path": "f79",
+     "content": "x"
+    },
+    {
+     "path": "f80",
+     "content": "x"
+    },
+    {
+     "path": "f81",
+     "content": "x"
+    },
+    {
+     "path": "f82",
+     "content": "x"
+    },
+    {
+     "path": "f83",
+     "content": "x"
+    },
+    {
+     "path": "f84",
+     "content": "x"
+    },
+    {
+     "path": "f85",
+     "content": "x"
+    },
+    {
+     "path": "f86",
+     "content": "x"
+    },
+    {
+     "path": "f87",
+     "content": "x"
+    },
+    {
+     "path": "f88",
+     "content": "x"
+    },
+    {
+     "path": "f89",
+     "content": "x"
+    },
+    {
+     "path": "f90",
+     "content": "x"
+    },
+    {
+     "path": "f91",
+     "content": "x"
+    },
+    {
+     "path": "f92",
+     "content": "x"
+    },
+    {
+     "path": "f93",
+     "content": "x"
+    },
+    {
+     "path": "f94",
+     "content": "x"
+    },
+    {
+     "path": "f95",
+     "content": "x"
+    },
+    {
+     "path": "f96",
+     "content": "x"
+    },
+    {
+     "path": "f97",
+     "content": "x"
+    },
+    {
+     "path": "f98",
+     "content": "x"
+    },
+    {
+     "path": "f99",
+     "content": "x"
+    },
+    {
+     "path": "f100",
+     "content": "x"
+    },
+    {
+     "path": "f101",
+     "content": "x"
+    },
+    {
+     "path": "f102",
+     "content": "x"
+    },
+    {
+     "path": "f103",
+     "content": "x"
+    },
+    {
+     "path": "f104",
+     "content": "x"
+    },
+    {
+     "path": "f105",
+     "content": "x"
+    },
+    {
+     "path": "f106",
+     "content": "x"
+    },
+    {
+     "path": "f107",
+     "content": "x"
+    },
+    {
+     "path": "f108",
+     "content": "x"
+    },
+    {
+     "path": "f109",
+     "content": "x"
+    },
+    {
+     "path": "f110",
+     "content": "x"
+    },
+    {
+     "path": "f111",
+     "content": "x"
+    },
+    {
+     "path": "f112",
+     "content": "x"
+    },
+    {
+     "path": "f113",
+     "content": "x"
+    },
+    {
+     "path": "f114",
+     "content": "x"
+    },
+    {
+     "path": "f115",
+     "content": "x"
+    },
+    {
+     "path": "f116",
+     "content": "x"
+    },
+    {
+     "path": "f117",
+     "content": "x"
+    },
+    {
+     "path": "f118",
+     "content": "x"
+    },
+    {
+     "path": "f119",
+     "content": "x"
+    },
+    {
+     "path": "f120",
+     "content": "x"
+    },
+    {
+     "path": "f121",
+     "content": "x"
+    },
+    {
+     "path": "f122",
+     "content": "x"
+    },
+    {
+     "path": "f123",
+     "content": "x"
+    },
+    {
+     "path": "f124",
+     "content": "x"
+    },
+    {
+     "path": "f125",
+     "content": "x"
+    },
+    {
+     "path": "f126",
+     "content": "x"
+    },
+    {
+     "path": "f127",
+     "content": "x"
+    },
+    {
+     "path": "f128",
+     "content": "x"
+    },
+    {
+     "path": "f129",
+     "content": "x"
+    },
+    {
+     "path": "f130",
+     "content": "x"
+    },
+    {
+     "path": "f131",
+     "content": "x"
+    },
+    {
+     "path": "f132",
+     "content": "x"
+    },
+    {
+     "path": "f133",
+     "content": "x"
+    },
+    {
+     "path": "f134",
+     "content": "x"
+    },
+    {
+     "path": "f135",
+     "content": "x"
+    },
+    {
+     "path": "f136",
+     "content": "x"
+    },
+    {
+     "path": "f137",
+     "content": "x"
+    },
+    {
+     "path": "f138",
+     "content": "x"
+    },
+    {
+     "path": "f139",
+     "content": "x"
+    },
+    {
+     "path": "f140",
+     "content": "x"
+    },
+    {
+     "path": "f141",
+     "content": "x"
+    },
+    {
+     "path": "f142",
+     "content": "x"
+    },
+    {
+     "path": "f143",
+     "content": "x"
+    },
+    {
+     "path": "f144",
+     "content": "x"
+    },
+    {
+     "path": "f145",
+     "content": "x"
+    },
+    {
+     "path": "f146",
+     "content": "x"
+    },
+    {
+     "path": "f147",
+     "content": "x"
+    },
+    {
+     "path": "f148",
+     "content": "x"
+    },
+    {
+     "path": "f149",
+     "content": "x"
+    },
+    {
+     "path": "f150",
+     "content": "x"
+    },
+    {
+     "path": "f151",
+     "content": "x"
+    },
+    {
+     "path": "f152",
+     "content": "x"
+    },
+    {
+     "path": "f153",
+     "content": "x"
+    },
+    {
+     "path": "f154",
+     "content": "x"
+    },
+    {
+     "path": "f155",
+     "content": "x"
+    },
+    {
+     "path": "f156",
+     "content": "x"
+    },
+    {
+     "path": "f157",
+     "content": "x"
+    },
+    {
+     "path": "f158",
+     "content": "x"
+    },
+    {
+     "path": "f159",
+     "content": "x"
+    },
+    {
+     "path": "f160",
+     "content": "x"
+    },
+    {
+     "path": "f161",
+     "content": "x"
+    },
+    {
+     "path": "f162",
+     "content": "x"
+    },
+    {
+     "path": "f163",
+     "content": "x"
+    },
+    {
+     "path": "f164",
+     "content": "x"
+    },
+    {
+     "path": "f165",
+     "content": "x"
+    },
+    {
+     "path": "f166",
+     "content": "x"
+    },
+    {
+     "path": "f167",
+     "content": "x"
+    },
+    {
+     "path": "f168",
+     "content": "x"
+    },
+    {
+     "path": "f169",
+     "content": "x"
+    },
+    {
+     "path": "f170",
+     "content": "x"
+    },
+    {
+     "path": "f171",
+     "content": "x"
+    },
+    {
+     "path": "f172",
+     "content": "x"
+    },
+    {
+     "path": "f173",
+     "content": "x"
+    },
+    {
+     "path": "f174",
+     "content": "x"
+    },
+    {
+     "path": "f175",
+     "content": "x"
+    },
+    {
+     "path": "f176",
+     "content": "x"
+    },
+    {
+     "path": "f177",
+     "content": "x"
+    },
+    {
+     "path": "f178",
+     "content": "x"
+    },
+    {
+     "path": "f179",
+     "content": "x"
+    },
+    {
+     "path": "f180",
+     "content": "x"
+    },
+    {
+     "path": "f181",
+     "content": "x"
+    },
+    {
+     "path": "f182",
+     "content": "x"
+    },
+    {
+     "path": "f183",
+     "content": "x"
+    },
+    {
+     "path": "f184",
+     "content": "x"
+    },
+    {
+     "path": "f185",
+     "content": "x"
+    },
+    {
+     "path": "f186",
+     "content": "x"
+    },
+    {
+     "path": "f187",
+     "content": "x"
+    },
+    {
+     "path": "f188",
+     "content": "x"
+    },
+    {
+     "path": "f189",
+     "content": "x"
+    },
+    {
+     "path": "f190",
+     "content": "x"
+    },
+    {
+     "path": "f191",
+     "content": "x"
+    },
+    {
+     "path": "f192",
+     "content": "x"
+    },
+    {
+     "path": "f193",
+     "content": "x"
+    },
+    {
+     "path": "f194",
+     "content": "x"
+    },
+    {
+     "path": "f195",
+     "content": "x"
+    },
+    {
+     "path": "f196",
+     "content": "x"
+    },
+    {
+     "path": "f197",
+     "content": "x"
+    },
+    {
+     "path": "f198",
+     "content": "x"
+    },
+    {
+     "path": "f199",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "200 files in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    },
+    {
+     "path": "f1",
+     "content": "x"
+    },
+    {
+     "path": "f2",
+     "content": "x"
+    },
+    {
+     "path": "f3",
+     "content": "x"
+    },
+    {
+     "path": "f4",
+     "content": "x"
+    },
+    {
+     "path": "f5",
+     "content": "x"
+    },
+    {
+     "path": "f6",
+     "content": "x"
+    },
+    {
+     "path": "f7",
+     "content": "x"
+    },
+    {
+     "path": "f8",
+     "content": "x"
+    },
+    {
+     "path": "f9",
+     "content": "x"
+    },
+    {
+     "path": "f10",
+     "content": "x"
+    },
+    {
+     "path": "f11",
+     "content": "x"
+    },
+    {
+     "path": "f12",
+     "content": "x"
+    },
+    {
+     "path": "f13",
+     "content": "x"
+    },
+    {
+     "path": "f14",
+     "content": "x"
+    },
+    {
+     "path": "f15",
+     "content": "x"
+    },
+    {
+     "path": "f16",
+     "content": "x"
+    },
+    {
+     "path": "f17",
+     "content": "x"
+    },
+    {
+     "path": "f18",
+     "content": "x"
+    },
+    {
+     "path": "f19",
+     "content": "x"
+    },
+    {
+     "path": "f20",
+     "content": "x"
+    },
+    {
+     "path": "f21",
+     "content": "x"
+    },
+    {
+     "path": "f22",
+     "content": "x"
+    },
+    {
+     "path": "f23",
+     "content": "x"
+    },
+    {
+     "path": "f24",
+     "content": "x"
+    },
+    {
+     "path": "f25",
+     "content": "x"
+    },
+    {
+     "path": "f26",
+     "content": "x"
+    },
+    {
+     "path": "f27",
+     "content": "x"
+    },
+    {
+     "path": "f28",
+     "content": "x"
+    },
+    {
+     "path": "f29",
+     "content": "x"
+    },
+    {
+     "path": "f30",
+     "content": "x"
+    },
+    {
+     "path": "f31",
+     "content": "x"
+    },
+    {
+     "path": "f32",
+     "content": "x"
+    },
+    {
+     "path": "f33",
+     "content": "x"
+    },
+    {
+     "path": "f34",
+     "content": "x"
+    },
+    {
+     "path": "f35",
+     "content": "x"
+    },
+    {
+     "path": "f36",
+     "content": "x"
+    },
+    {
+     "path": "f37",
+     "content": "x"
+    },
+    {
+     "path": "f38",
+     "content": "x"
+    },
+    {
+     "path": "f39",
+     "content": "x"
+    },
+    {
+     "path": "f40",
+     "content": "x"
+    },
+    {
+     "path": "f41",
+     "content": "x"
+    },
+    {
+     "path": "f42",
+     "content": "x"
+    },
+    {
+     "path": "f43",
+     "content": "x"
+    },
+    {
+     "path": "f44",
+     "content": "x"
+    },
+    {
+     "path": "f45",
+     "content": "x"
+    },
+    {
+     "path": "f46",
+     "content": "x"
+    },
+    {
+     "path": "f47",
+     "content": "x"
+    },
+    {
+     "path": "f48",
+     "content": "x"
+    },
+    {
+     "path": "f49",
+     "content": "x"
+    },
+    {
+     "path": "f50",
+     "content": "x"
+    },
+    {
+     "path": "f51",
+     "content": "x"
+    },
+    {
+     "path": "f52",
+     "content": "x"
+    },
+    {
+     "path": "f53",
+     "content": "x"
+    },
+    {
+     "path": "f54",
+     "content": "x"
+    },
+    {
+     "path": "f55",
+     "content": "x"
+    },
+    {
+     "path": "f56",
+     "content": "x"
+    },
+    {
+     "path": "f57",
+     "content": "x"
+    },
+    {
+     "path": "f58",
+     "content": "x"
+    },
+    {
+     "path": "f59",
+     "content": "x"
+    },
+    {
+     "path": "f60",
+     "content": "x"
+    },
+    {
+     "path": "f61",
+     "content": "x"
+    },
+    {
+     "path": "f62",
+     "content": "x"
+    },
+    {
+     "path": "f63",
+     "content": "x"
+    },
+    {
+     "path": "f64",
+     "content": "x"
+    },
+    {
+     "path": "f65",
+     "content": "x"
+    },
+    {
+     "path": "f66",
+     "content": "x"
+    },
+    {
+     "path": "f67",
+     "content": "x"
+    },
+    {
+     "path": "f68",
+     "content": "x"
+    },
+    {
+     "path": "f69",
+     "content": "x"
+    },
+    {
+     "path": "f70",
+     "content": "x"
+    },
+    {
+     "path": "f71",
+     "content": "x"
+    },
+    {
+     "path": "f72",
+     "content": "x"
+    },
+    {
+     "path": "f73",
+     "content": "x"
+    },
+    {
+     "path": "f74",
+     "content": "x"
+    },
+    {
+     "path": "f75",
+     "content": "x"
+    },
+    {
+     "path": "f76",
+     "content": "x"
+    },
+    {
+     "path": "f77",
+     "content": "x"
+    },
+    {
+     "path": "f78",
+     "content": "x"
+    },
+    {
+     "path": "f79",
+     "content": "x"
+    },
+    {
+     "path": "f80",
+     "content": "x"
+    },
+    {
+     "path": "f81",
+     "content": "x"
+    },
+    {
+     "path": "f82",
+     "content": "x"
+    },
+    {
+     "path": "f83",
+     "content": "x"
+    },
+    {
+     "path": "f84",
+     "content": "x"
+    },
+    {
+     "path": "f85",
+     "content": "x"
+    },
+    {
+     "path": "f86",
+     "content": "x"
+    },
+    {
+     "path": "f87",
+     "content": "x"
+    },
+    {
+     "path": "f88",
+     "content": "x"
+    },
+    {
+     "path": "f89",
+     "content": "x"
+    },
+    {
+     "path": "f90",
+     "content": "x"
+    },
+    {
+     "path": "f91",
+     "content": "x"
+    },
+    {
+     "path": "f92",
+     "content": "x"
+    },
+    {
+     "path": "f93",
+     "content": "x"
+    },
+    {
+     "path": "f94",
+     "content": "x"
+    },
+    {
+     "path": "f95",
+     "content": "x"
+    },
+    {
+     "path": "f96",
+     "content": "x"
+    },
+    {
+     "path": "f97",
+     "content": "x"
+    },
+    {
+     "path": "f98",
+     "content": "x"
+    },
+    {
+     "path": "f99",
+     "content": "x"
+    },
+    {
+     "path": "f100",
+     "content": "x"
+    },
+    {
+     "path": "f101",
+     "content": "x"
+    },
+    {
+     "path": "f102",
+     "content": "x"
+    },
+    {
+     "path": "f103",
+     "content": "x"
+    },
+    {
+     "path": "f104",
+     "content": "x"
+    },
+    {
+     "path": "f105",
+     "content": "x"
+    },
+    {
+     "path": "f106",
+     "content": "x"
+    },
+    {
+     "path": "f107",
+     "content": "x"
+    },
+    {
+     "path": "f108",
+     "content": "x"
+    },
+    {
+     "path": "f109",
+     "content": "x"
+    },
+    {
+     "path": "f110",
+     "content": "x"
+    },
+    {
+     "path": "f111",
+     "content": "x"
+    },
+    {
+     "path": "f112",
+     "content": "x"
+    },
+    {
+     "path": "f113",
+     "content": "x"
+    },
+    {
+     "path": "f114",
+     "content": "x"
+    },
+    {
+     "path": "f115",
+     "content": "x"
+    },
+    {
+     "path": "f116",
+     "content": "x"
+    },
+    {
+     "path": "f117",
+     "content": "x"
+    },
+    {
+     "path": "f118",
+     "content": "x"
+    },
+    {
+     "path": "f119",
+     "content": "x"
+    },
+    {
+     "path": "f120",
+     "content": "x"
+    },
+    {
+     "path": "f121",
+     "content": "x"
+    },
+    {
+     "path": "f122",
+     "content": "x"
+    },
+    {
+     "path": "f123",
+     "content": "x"
+    },
+    {
+     "path": "f124",
+     "content": "x"
+    },
+    {
+     "path": "f125",
+     "content": "x"
+    },
+    {
+     "path": "f126",
+     "content": "x"
+    },
+    {
+     "path": "f127",
+     "content": "x"
+    },
+    {
+     "path": "f128",
+     "content": "x"
+    },
+    {
+     "path": "f129",
+     "content": "x"
+    },
+    {
+     "path": "f130",
+     "content": "x"
+    },
+    {
+     "path": "f131",
+     "content": "x"
+    },
+    {
+     "path": "f132",
+     "content": "x"
+    },
+    {
+     "path": "f133",
+     "content": "x"
+    },
+    {
+     "path": "f134",
+     "content": "x"
+    },
+    {
+     "path": "f135",
+     "content": "x"
+    },
+    {
+     "path": "f136",
+     "content": "x"
+    },
+    {
+     "path": "f137",
+     "content": "x"
+    },
+    {
+     "path": "f138",
+     "content": "x"
+    },
+    {
+     "path": "f139",
+     "content": "x"
+    },
+    {
+     "path": "f140",
+     "content": "x"
+    },
+    {
+     "path": "f141",
+     "content": "x"
+    },
+    {
+     "path": "f142",
+     "content": "x"
+    },
+    {
+     "path": "f143",
+     "content": "x"
+    },
+    {
+     "path": "f144",
+     "content": "x"
+    },
+    {
+     "path": "f145",
+     "content": "x"
+    },
+    {
+     "path": "f146",
+     "content": "x"
+    },
+    {
+     "path": "f147",
+     "content": "x"
+    },
+    {
+     "path": "f148",
+     "content": "x"
+    },
+    {
+     "path": "f149",
+     "content": "x"
+    },
+    {
+     "path": "f150",
+     "content": "x"
+    },
+    {
+     "path": "f151",
+     "content": "x"
+    },
+    {
+     "path": "f152",
+     "content": "x"
+    },
+    {
+     "path": "f153",
+     "content": "x"
+    },
+    {
+     "path": "f154",
+     "content": "x"
+    },
+    {
+     "path": "f155",
+     "content": "x"
+    },
+    {
+     "path": "f156",
+     "content": "x"
+    },
+    {
+     "path": "f157",
+     "content": "x"
+    },
+    {
+     "path": "f158",
+     "content": "x"
+    },
+    {
+     "path": "f159",
+     "content": "x"
+    },
+    {
+     "path": "f160",
+     "content": "x"
+    },
+    {
+     "path": "f161",
+     "content": "x"
+    },
+    {
+     "path": "f162",
+     "content": "x"
+    },
+    {
+     "path": "f163",
+     "content": "x"
+    },
+    {
+     "path": "f164",
+     "content": "x"
+    },
+    {
+     "path": "f165",
+     "content": "x"
+    },
+    {
+     "path": "f166",
+     "content": "x"
+    },
+    {
+     "path": "f167",
+     "content": "x"
+    },
+    {
+     "path": "f168",
+     "content": "x"
+    },
+    {
+     "path": "f169",
+     "content": "x"
+    },
+    {
+     "path": "f170",
+     "content": "x"
+    },
+    {
+     "path": "f171",
+     "content": "x"
+    },
+    {
+     "path": "f172",
+     "content": "x"
+    },
+    {
+     "path": "f173",
+     "content": "x"
+    },
+    {
+     "path": "f174",
+     "content": "x"
+    },
+    {
+     "path": "f175",
+     "content": "x"
+    },
+    {
+     "path": "f176",
+     "content": "x"
+    },
+    {
+     "path": "f177",
+     "content": "x"
+    },
+    {
+     "path": "f178",
+     "content": "x"
+    },
+    {
+     "path": "f179",
+     "content": "x"
+    },
+    {
+     "path": "f180",
+     "content": "x"
+    },
+    {
+     "path": "f181",
+     "content": "x"
+    },
+    {
+     "path": "f182",
+     "content": "x"
+    },
+    {
+     "path": "f183",
+     "content": "x"
+    },
+    {
+     "path": "f184",
+     "content": "x"
+    },
+    {
+     "path": "f185",
+     "content": "x"
+    },
+    {
+     "path": "f186",
+     "content": "x"
+    },
+    {
+     "path": "f187",
+     "content": "x"
+    },
+    {
+     "path": "f188",
+     "content": "x"
+    },
+    {
+     "path": "f189",
+     "content": "x"
+    },
+    {
+     "path": "f190",
+     "content": "x"
+    },
+    {
+     "path": "f191",
+     "content": "x"
+    },
+    {
+     "path": "f192",
+     "content": "x"
+    },
+    {
+     "path": "f193",
+     "content": "x"
+    },
+    {
+     "path": "f194",
+     "content": "x"
+    },
+    {
+     "path": "f195",
+     "content": "x"
+    },
+    {
+     "path": "f196",
+     "content": "x"
+    },
+    {
+     "path": "f197",
+     "content": "x"
+    },
+    {
+     "path": "f198",
+     "content": "x"
+    },
+    {
+     "path": "f199",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "201 files",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    },
+    {
+     "path": "f1",
+     "content": "x"
+    },
+    {
+     "path": "f2",
+     "content": "x"
+    },
+    {
+     "path": "f3",
+     "content": "x"
+    },
+    {
+     "path": "f4",
+     "content": "x"
+    },
+    {
+     "path": "f5",
+     "content": "x"
+    },
+    {
+     "path": "f6",
+     "content": "x"
+    },
+    {
+     "path": "f7",
+     "content": "x"
+    },
+    {
+     "path": "f8",
+     "content": "x"
+    },
+    {
+     "path": "f9",
+     "content": "x"
+    },
+    {
+     "path": "f10",
+     "content": "x"
+    },
+    {
+     "path": "f11",
+     "content": "x"
+    },
+    {
+     "path": "f12",
+     "content": "x"
+    },
+    {
+     "path": "f13",
+     "content": "x"
+    },
+    {
+     "path": "f14",
+     "content": "x"
+    },
+    {
+     "path": "f15",
+     "content": "x"
+    },
+    {
+     "path": "f16",
+     "content": "x"
+    },
+    {
+     "path": "f17",
+     "content": "x"
+    },
+    {
+     "path": "f18",
+     "content": "x"
+    },
+    {
+     "path": "f19",
+     "content": "x"
+    },
+    {
+     "path": "f20",
+     "content": "x"
+    },
+    {
+     "path": "f21",
+     "content": "x"
+    },
+    {
+     "path": "f22",
+     "content": "x"
+    },
+    {
+     "path": "f23",
+     "content": "x"
+    },
+    {
+     "path": "f24",
+     "content": "x"
+    },
+    {
+     "path": "f25",
+     "content": "x"
+    },
+    {
+     "path": "f26",
+     "content": "x"
+    },
+    {
+     "path": "f27",
+     "content": "x"
+    },
+    {
+     "path": "f28",
+     "content": "x"
+    },
+    {
+     "path": "f29",
+     "content": "x"
+    },
+    {
+     "path": "f30",
+     "content": "x"
+    },
+    {
+     "path": "f31",
+     "content": "x"
+    },
+    {
+     "path": "f32",
+     "content": "x"
+    },
+    {
+     "path": "f33",
+     "content": "x"
+    },
+    {
+     "path": "f34",
+     "content": "x"
+    },
+    {
+     "path": "f35",
+     "content": "x"
+    },
+    {
+     "path": "f36",
+     "content": "x"
+    },
+    {
+     "path": "f37",
+     "content": "x"
+    },
+    {
+     "path": "f38",
+     "content": "x"
+    },
+    {
+     "path": "f39",
+     "content": "x"
+    },
+    {
+     "path": "f40",
+     "content": "x"
+    },
+    {
+     "path": "f41",
+     "content": "x"
+    },
+    {
+     "path": "f42",
+     "content": "x"
+    },
+    {
+     "path": "f43",
+     "content": "x"
+    },
+    {
+     "path": "f44",
+     "content": "x"
+    },
+    {
+     "path": "f45",
+     "content": "x"
+    },
+    {
+     "path": "f46",
+     "content": "x"
+    },
+    {
+     "path": "f47",
+     "content": "x"
+    },
+    {
+     "path": "f48",
+     "content": "x"
+    },
+    {
+     "path": "f49",
+     "content": "x"
+    },
+    {
+     "path": "f50",
+     "content": "x"
+    },
+    {
+     "path": "f51",
+     "content": "x"
+    },
+    {
+     "path": "f52",
+     "content": "x"
+    },
+    {
+     "path": "f53",
+     "content": "x"
+    },
+    {
+     "path": "f54",
+     "content": "x"
+    },
+    {
+     "path": "f55",
+     "content": "x"
+    },
+    {
+     "path": "f56",
+     "content": "x"
+    },
+    {
+     "path": "f57",
+     "content": "x"
+    },
+    {
+     "path": "f58",
+     "content": "x"
+    },
+    {
+     "path": "f59",
+     "content": "x"
+    },
+    {
+     "path": "f60",
+     "content": "x"
+    },
+    {
+     "path": "f61",
+     "content": "x"
+    },
+    {
+     "path": "f62",
+     "content": "x"
+    },
+    {
+     "path": "f63",
+     "content": "x"
+    },
+    {
+     "path": "f64",
+     "content": "x"
+    },
+    {
+     "path": "f65",
+     "content": "x"
+    },
+    {
+     "path": "f66",
+     "content": "x"
+    },
+    {
+     "path": "f67",
+     "content": "x"
+    },
+    {
+     "path": "f68",
+     "content": "x"
+    },
+    {
+     "path": "f69",
+     "content": "x"
+    },
+    {
+     "path": "f70",
+     "content": "x"
+    },
+    {
+     "path": "f71",
+     "content": "x"
+    },
+    {
+     "path": "f72",
+     "content": "x"
+    },
+    {
+     "path": "f73",
+     "content": "x"
+    },
+    {
+     "path": "f74",
+     "content": "x"
+    },
+    {
+     "path": "f75",
+     "content": "x"
+    },
+    {
+     "path": "f76",
+     "content": "x"
+    },
+    {
+     "path": "f77",
+     "content": "x"
+    },
+    {
+     "path": "f78",
+     "content": "x"
+    },
+    {
+     "path": "f79",
+     "content": "x"
+    },
+    {
+     "path": "f80",
+     "content": "x"
+    },
+    {
+     "path": "f81",
+     "content": "x"
+    },
+    {
+     "path": "f82",
+     "content": "x"
+    },
+    {
+     "path": "f83",
+     "content": "x"
+    },
+    {
+     "path": "f84",
+     "content": "x"
+    },
+    {
+     "path": "f85",
+     "content": "x"
+    },
+    {
+     "path": "f86",
+     "content": "x"
+    },
+    {
+     "path": "f87",
+     "content": "x"
+    },
+    {
+     "path": "f88",
+     "content": "x"
+    },
+    {
+     "path": "f89",
+     "content": "x"
+    },
+    {
+     "path": "f90",
+     "content": "x"
+    },
+    {
+     "path": "f91",
+     "content": "x"
+    },
+    {
+     "path": "f92",
+     "content": "x"
+    },
+    {
+     "path": "f93",
+     "content": "x"
+    },
+    {
+     "path": "f94",
+     "content": "x"
+    },
+    {
+     "path": "f95",
+     "content": "x"
+    },
+    {
+     "path": "f96",
+     "content": "x"
+    },
+    {
+     "path": "f97",
+     "content": "x"
+    },
+    {
+     "path": "f98",
+     "content": "x"
+    },
+    {
+     "path": "f99",
+     "content": "x"
+    },
+    {
+     "path": "f100",
+     "content": "x"
+    },
+    {
+     "path": "f101",
+     "content": "x"
+    },
+    {
+     "path": "f102",
+     "content": "x"
+    },
+    {
+     "path": "f103",
+     "content": "x"
+    },
+    {
+     "path": "f104",
+     "content": "x"
+    },
+    {
+     "path": "f105",
+     "content": "x"
+    },
+    {
+     "path": "f106",
+     "content": "x"
+    },
+    {
+     "path": "f107",
+     "content": "x"
+    },
+    {
+     "path": "f108",
+     "content": "x"
+    },
+    {
+     "path": "f109",
+     "content": "x"
+    },
+    {
+     "path": "f110",
+     "content": "x"
+    },
+    {
+     "path": "f111",
+     "content": "x"
+    },
+    {
+     "path": "f112",
+     "content": "x"
+    },
+    {
+     "path": "f113",
+     "content": "x"
+    },
+    {
+     "path": "f114",
+     "content": "x"
+    },
+    {
+     "path": "f115",
+     "content": "x"
+    },
+    {
+     "path": "f116",
+     "content": "x"
+    },
+    {
+     "path": "f117",
+     "content": "x"
+    },
+    {
+     "path": "f118",
+     "content": "x"
+    },
+    {
+     "path": "f119",
+     "content": "x"
+    },
+    {
+     "path": "f120",
+     "content": "x"
+    },
+    {
+     "path": "f121",
+     "content": "x"
+    },
+    {
+     "path": "f122",
+     "content": "x"
+    },
+    {
+     "path": "f123",
+     "content": "x"
+    },
+    {
+     "path": "f124",
+     "content": "x"
+    },
+    {
+     "path": "f125",
+     "content": "x"
+    },
+    {
+     "path": "f126",
+     "content": "x"
+    },
+    {
+     "path": "f127",
+     "content": "x"
+    },
+    {
+     "path": "f128",
+     "content": "x"
+    },
+    {
+     "path": "f129",
+     "content": "x"
+    },
+    {
+     "path": "f130",
+     "content": "x"
+    },
+    {
+     "path": "f131",
+     "content": "x"
+    },
+    {
+     "path": "f132",
+     "content": "x"
+    },
+    {
+     "path": "f133",
+     "content": "x"
+    },
+    {
+     "path": "f134",
+     "content": "x"
+    },
+    {
+     "path": "f135",
+     "content": "x"
+    },
+    {
+     "path": "f136",
+     "content": "x"
+    },
+    {
+     "path": "f137",
+     "content": "x"
+    },
+    {
+     "path": "f138",
+     "content": "x"
+    },
+    {
+     "path": "f139",
+     "content": "x"
+    },
+    {
+     "path": "f140",
+     "content": "x"
+    },
+    {
+     "path": "f141",
+     "content": "x"
+    },
+    {
+     "path": "f142",
+     "content": "x"
+    },
+    {
+     "path": "f143",
+     "content": "x"
+    },
+    {
+     "path": "f144",
+     "content": "x"
+    },
+    {
+     "path": "f145",
+     "content": "x"
+    },
+    {
+     "path": "f146",
+     "content": "x"
+    },
+    {
+     "path": "f147",
+     "content": "x"
+    },
+    {
+     "path": "f148",
+     "content": "x"
+    },
+    {
+     "path": "f149",
+     "content": "x"
+    },
+    {
+     "path": "f150",
+     "content": "x"
+    },
+    {
+     "path": "f151",
+     "content": "x"
+    },
+    {
+     "path": "f152",
+     "content": "x"
+    },
+    {
+     "path": "f153",
+     "content": "x"
+    },
+    {
+     "path": "f154",
+     "content": "x"
+    },
+    {
+     "path": "f155",
+     "content": "x"
+    },
+    {
+     "path": "f156",
+     "content": "x"
+    },
+    {
+     "path": "f157",
+     "content": "x"
+    },
+    {
+     "path": "f158",
+     "content": "x"
+    },
+    {
+     "path": "f159",
+     "content": "x"
+    },
+    {
+     "path": "f160",
+     "content": "x"
+    },
+    {
+     "path": "f161",
+     "content": "x"
+    },
+    {
+     "path": "f162",
+     "content": "x"
+    },
+    {
+     "path": "f163",
+     "content": "x"
+    },
+    {
+     "path": "f164",
+     "content": "x"
+    },
+    {
+     "path": "f165",
+     "content": "x"
+    },
+    {
+     "path": "f166",
+     "content": "x"
+    },
+    {
+     "path": "f167",
+     "content": "x"
+    },
+    {
+     "path": "f168",
+     "content": "x"
+    },
+    {
+     "path": "f169",
+     "content": "x"
+    },
+    {
+     "path": "f170",
+     "content": "x"
+    },
+    {
+     "path": "f171",
+     "content": "x"
+    },
+    {
+     "path": "f172",
+     "content": "x"
+    },
+    {
+     "path": "f173",
+     "content": "x"
+    },
+    {
+     "path": "f174",
+     "content": "x"
+    },
+    {
+     "path": "f175",
+     "content": "x"
+    },
+    {
+     "path": "f176",
+     "content": "x"
+    },
+    {
+     "path": "f177",
+     "content": "x"
+    },
+    {
+     "path": "f178",
+     "content": "x"
+    },
+    {
+     "path": "f179",
+     "content": "x"
+    },
+    {
+     "path": "f180",
+     "content": "x"
+    },
+    {
+     "path": "f181",
+     "content": "x"
+    },
+    {
+     "path": "f182",
+     "content": "x"
+    },
+    {
+     "path": "f183",
+     "content": "x"
+    },
+    {
+     "path": "f184",
+     "content": "x"
+    },
+    {
+     "path": "f185",
+     "content": "x"
+    },
+    {
+     "path": "f186",
+     "content": "x"
+    },
+    {
+     "path": "f187",
+     "content": "x"
+    },
+    {
+     "path": "f188",
+     "content": "x"
+    },
+    {
+     "path": "f189",
+     "content": "x"
+    },
+    {
+     "path": "f190",
+     "content": "x"
+    },
+    {
+     "path": "f191",
+     "content": "x"
+    },
+    {
+     "path": "f192",
+     "content": "x"
+    },
+    {
+     "path": "f193",
+     "content": "x"
+    },
+    {
+     "path": "f194",
+     "content": "x"
+    },
+    {
+     "path": "f195",
+     "content": "x"
+    },
+    {
+     "path": "f196",
+     "content": "x"
+    },
+    {
+     "path": "f197",
+     "content": "x"
+    },
+    {
+     "path": "f198",
+     "content": "x"
+    },
+    {
+     "path": "f199",
+     "content": "x"
+    },
+    {
+     "path": "f200",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "too many files (max 200)"
+  },
+  {
+   "about": "201 files in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "javascript",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    },
+    {
+     "path": "f1",
+     "content": "x"
+    },
+    {
+     "path": "f2",
+     "content": "x"
+    },
+    {
+     "path": "f3",
+     "content": "x"
+    },
+    {
+     "path": "f4",
+     "content": "x"
+    },
+    {
+     "path": "f5",
+     "content": "x"
+    },
+    {
+     "path": "f6",
+     "content": "x"
+    },
+    {
+     "path": "f7",
+     "content": "x"
+    },
+    {
+     "path": "f8",
+     "content": "x"
+    },
+    {
+     "path": "f9",
+     "content": "x"
+    },
+    {
+     "path": "f10",
+     "content": "x"
+    },
+    {
+     "path": "f11",
+     "content": "x"
+    },
+    {
+     "path": "f12",
+     "content": "x"
+    },
+    {
+     "path": "f13",
+     "content": "x"
+    },
+    {
+     "path": "f14",
+     "content": "x"
+    },
+    {
+     "path": "f15",
+     "content": "x"
+    },
+    {
+     "path": "f16",
+     "content": "x"
+    },
+    {
+     "path": "f17",
+     "content": "x"
+    },
+    {
+     "path": "f18",
+     "content": "x"
+    },
+    {
+     "path": "f19",
+     "content": "x"
+    },
+    {
+     "path": "f20",
+     "content": "x"
+    },
+    {
+     "path": "f21",
+     "content": "x"
+    },
+    {
+     "path": "f22",
+     "content": "x"
+    },
+    {
+     "path": "f23",
+     "content": "x"
+    },
+    {
+     "path": "f24",
+     "content": "x"
+    },
+    {
+     "path": "f25",
+     "content": "x"
+    },
+    {
+     "path": "f26",
+     "content": "x"
+    },
+    {
+     "path": "f27",
+     "content": "x"
+    },
+    {
+     "path": "f28",
+     "content": "x"
+    },
+    {
+     "path": "f29",
+     "content": "x"
+    },
+    {
+     "path": "f30",
+     "content": "x"
+    },
+    {
+     "path": "f31",
+     "content": "x"
+    },
+    {
+     "path": "f32",
+     "content": "x"
+    },
+    {
+     "path": "f33",
+     "content": "x"
+    },
+    {
+     "path": "f34",
+     "content": "x"
+    },
+    {
+     "path": "f35",
+     "content": "x"
+    },
+    {
+     "path": "f36",
+     "content": "x"
+    },
+    {
+     "path": "f37",
+     "content": "x"
+    },
+    {
+     "path": "f38",
+     "content": "x"
+    },
+    {
+     "path": "f39",
+     "content": "x"
+    },
+    {
+     "path": "f40",
+     "content": "x"
+    },
+    {
+     "path": "f41",
+     "content": "x"
+    },
+    {
+     "path": "f42",
+     "content": "x"
+    },
+    {
+     "path": "f43",
+     "content": "x"
+    },
+    {
+     "path": "f44",
+     "content": "x"
+    },
+    {
+     "path": "f45",
+     "content": "x"
+    },
+    {
+     "path": "f46",
+     "content": "x"
+    },
+    {
+     "path": "f47",
+     "content": "x"
+    },
+    {
+     "path": "f48",
+     "content": "x"
+    },
+    {
+     "path": "f49",
+     "content": "x"
+    },
+    {
+     "path": "f50",
+     "content": "x"
+    },
+    {
+     "path": "f51",
+     "content": "x"
+    },
+    {
+     "path": "f52",
+     "content": "x"
+    },
+    {
+     "path": "f53",
+     "content": "x"
+    },
+    {
+     "path": "f54",
+     "content": "x"
+    },
+    {
+     "path": "f55",
+     "content": "x"
+    },
+    {
+     "path": "f56",
+     "content": "x"
+    },
+    {
+     "path": "f57",
+     "content": "x"
+    },
+    {
+     "path": "f58",
+     "content": "x"
+    },
+    {
+     "path": "f59",
+     "content": "x"
+    },
+    {
+     "path": "f60",
+     "content": "x"
+    },
+    {
+     "path": "f61",
+     "content": "x"
+    },
+    {
+     "path": "f62",
+     "content": "x"
+    },
+    {
+     "path": "f63",
+     "content": "x"
+    },
+    {
+     "path": "f64",
+     "content": "x"
+    },
+    {
+     "path": "f65",
+     "content": "x"
+    },
+    {
+     "path": "f66",
+     "content": "x"
+    },
+    {
+     "path": "f67",
+     "content": "x"
+    },
+    {
+     "path": "f68",
+     "content": "x"
+    },
+    {
+     "path": "f69",
+     "content": "x"
+    },
+    {
+     "path": "f70",
+     "content": "x"
+    },
+    {
+     "path": "f71",
+     "content": "x"
+    },
+    {
+     "path": "f72",
+     "content": "x"
+    },
+    {
+     "path": "f73",
+     "content": "x"
+    },
+    {
+     "path": "f74",
+     "content": "x"
+    },
+    {
+     "path": "f75",
+     "content": "x"
+    },
+    {
+     "path": "f76",
+     "content": "x"
+    },
+    {
+     "path": "f77",
+     "content": "x"
+    },
+    {
+     "path": "f78",
+     "content": "x"
+    },
+    {
+     "path": "f79",
+     "content": "x"
+    },
+    {
+     "path": "f80",
+     "content": "x"
+    },
+    {
+     "path": "f81",
+     "content": "x"
+    },
+    {
+     "path": "f82",
+     "content": "x"
+    },
+    {
+     "path": "f83",
+     "content": "x"
+    },
+    {
+     "path": "f84",
+     "content": "x"
+    },
+    {
+     "path": "f85",
+     "content": "x"
+    },
+    {
+     "path": "f86",
+     "content": "x"
+    },
+    {
+     "path": "f87",
+     "content": "x"
+    },
+    {
+     "path": "f88",
+     "content": "x"
+    },
+    {
+     "path": "f89",
+     "content": "x"
+    },
+    {
+     "path": "f90",
+     "content": "x"
+    },
+    {
+     "path": "f91",
+     "content": "x"
+    },
+    {
+     "path": "f92",
+     "content": "x"
+    },
+    {
+     "path": "f93",
+     "content": "x"
+    },
+    {
+     "path": "f94",
+     "content": "x"
+    },
+    {
+     "path": "f95",
+     "content": "x"
+    },
+    {
+     "path": "f96",
+     "content": "x"
+    },
+    {
+     "path": "f97",
+     "content": "x"
+    },
+    {
+     "path": "f98",
+     "content": "x"
+    },
+    {
+     "path": "f99",
+     "content": "x"
+    },
+    {
+     "path": "f100",
+     "content": "x"
+    },
+    {
+     "path": "f101",
+     "content": "x"
+    },
+    {
+     "path": "f102",
+     "content": "x"
+    },
+    {
+     "path": "f103",
+     "content": "x"
+    },
+    {
+     "path": "f104",
+     "content": "x"
+    },
+    {
+     "path": "f105",
+     "content": "x"
+    },
+    {
+     "path": "f106",
+     "content": "x"
+    },
+    {
+     "path": "f107",
+     "content": "x"
+    },
+    {
+     "path": "f108",
+     "content": "x"
+    },
+    {
+     "path": "f109",
+     "content": "x"
+    },
+    {
+     "path": "f110",
+     "content": "x"
+    },
+    {
+     "path": "f111",
+     "content": "x"
+    },
+    {
+     "path": "f112",
+     "content": "x"
+    },
+    {
+     "path": "f113",
+     "content": "x"
+    },
+    {
+     "path": "f114",
+     "content": "x"
+    },
+    {
+     "path": "f115",
+     "content": "x"
+    },
+    {
+     "path": "f116",
+     "content": "x"
+    },
+    {
+     "path": "f117",
+     "content": "x"
+    },
+    {
+     "path": "f118",
+     "content": "x"
+    },
+    {
+     "path": "f119",
+     "content": "x"
+    },
+    {
+     "path": "f120",
+     "content": "x"
+    },
+    {
+     "path": "f121",
+     "content": "x"
+    },
+    {
+     "path": "f122",
+     "content": "x"
+    },
+    {
+     "path": "f123",
+     "content": "x"
+    },
+    {
+     "path": "f124",
+     "content": "x"
+    },
+    {
+     "path": "f125",
+     "content": "x"
+    },
+    {
+     "path": "f126",
+     "content": "x"
+    },
+    {
+     "path": "f127",
+     "content": "x"
+    },
+    {
+     "path": "f128",
+     "content": "x"
+    },
+    {
+     "path": "f129",
+     "content": "x"
+    },
+    {
+     "path": "f130",
+     "content": "x"
+    },
+    {
+     "path": "f131",
+     "content": "x"
+    },
+    {
+     "path": "f132",
+     "content": "x"
+    },
+    {
+     "path": "f133",
+     "content": "x"
+    },
+    {
+     "path": "f134",
+     "content": "x"
+    },
+    {
+     "path": "f135",
+     "content": "x"
+    },
+    {
+     "path": "f136",
+     "content": "x"
+    },
+    {
+     "path": "f137",
+     "content": "x"
+    },
+    {
+     "path": "f138",
+     "content": "x"
+    },
+    {
+     "path": "f139",
+     "content": "x"
+    },
+    {
+     "path": "f140",
+     "content": "x"
+    },
+    {
+     "path": "f141",
+     "content": "x"
+    },
+    {
+     "path": "f142",
+     "content": "x"
+    },
+    {
+     "path": "f143",
+     "content": "x"
+    },
+    {
+     "path": "f144",
+     "content": "x"
+    },
+    {
+     "path": "f145",
+     "content": "x"
+    },
+    {
+     "path": "f146",
+     "content": "x"
+    },
+    {
+     "path": "f147",
+     "content": "x"
+    },
+    {
+     "path": "f148",
+     "content": "x"
+    },
+    {
+     "path": "f149",
+     "content": "x"
+    },
+    {
+     "path": "f150",
+     "content": "x"
+    },
+    {
+     "path": "f151",
+     "content": "x"
+    },
+    {
+     "path": "f152",
+     "content": "x"
+    },
+    {
+     "path": "f153",
+     "content": "x"
+    },
+    {
+     "path": "f154",
+     "content": "x"
+    },
+    {
+     "path": "f155",
+     "content": "x"
+    },
+    {
+     "path": "f156",
+     "content": "x"
+    },
+    {
+     "path": "f157",
+     "content": "x"
+    },
+    {
+     "path": "f158",
+     "content": "x"
+    },
+    {
+     "path": "f159",
+     "content": "x"
+    },
+    {
+     "path": "f160",
+     "content": "x"
+    },
+    {
+     "path": "f161",
+     "content": "x"
+    },
+    {
+     "path": "f162",
+     "content": "x"
+    },
+    {
+     "path": "f163",
+     "content": "x"
+    },
+    {
+     "path": "f164",
+     "content": "x"
+    },
+    {
+     "path": "f165",
+     "content": "x"
+    },
+    {
+     "path": "f166",
+     "content": "x"
+    },
+    {
+     "path": "f167",
+     "content": "x"
+    },
+    {
+     "path": "f168",
+     "content": "x"
+    },
+    {
+     "path": "f169",
+     "content": "x"
+    },
+    {
+     "path": "f170",
+     "content": "x"
+    },
+    {
+     "path": "f171",
+     "content": "x"
+    },
+    {
+     "path": "f172",
+     "content": "x"
+    },
+    {
+     "path": "f173",
+     "content": "x"
+    },
+    {
+     "path": "f174",
+     "content": "x"
+    },
+    {
+     "path": "f175",
+     "content": "x"
+    },
+    {
+     "path": "f176",
+     "content": "x"
+    },
+    {
+     "path": "f177",
+     "content": "x"
+    },
+    {
+     "path": "f178",
+     "content": "x"
+    },
+    {
+     "path": "f179",
+     "content": "x"
+    },
+    {
+     "path": "f180",
+     "content": "x"
+    },
+    {
+     "path": "f181",
+     "content": "x"
+    },
+    {
+     "path": "f182",
+     "content": "x"
+    },
+    {
+     "path": "f183",
+     "content": "x"
+    },
+    {
+     "path": "f184",
+     "content": "x"
+    },
+    {
+     "path": "f185",
+     "content": "x"
+    },
+    {
+     "path": "f186",
+     "content": "x"
+    },
+    {
+     "path": "f187",
+     "content": "x"
+    },
+    {
+     "path": "f188",
+     "content": "x"
+    },
+    {
+     "path": "f189",
+     "content": "x"
+    },
+    {
+     "path": "f190",
+     "content": "x"
+    },
+    {
+     "path": "f191",
+     "content": "x"
+    },
+    {
+     "path": "f192",
+     "content": "x"
+    },
+    {
+     "path": "f193",
+     "content": "x"
+    },
+    {
+     "path": "f194",
+     "content": "x"
+    },
+    {
+     "path": "f195",
+     "content": "x"
+    },
+    {
+     "path": "f196",
+     "content": "x"
+    },
+    {
+     "path": "f197",
+     "content": "x"
+    },
+    {
+     "path": "f198",
+     "content": "x"
+    },
+    {
+     "path": "f199",
+     "content": "x"
+    },
+    {
+     "path": "f200",
+     "content": "x"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "too many files (max 200)"
+  },
+  {
+   "about": "too many files, one with an unsafe path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "../x",
+     "content": "x"
+    },
+    {
+     "path": "f1",
+     "content": "x"
+    },
+    {
+     "path": "f2",
+     "content": "x"
+    },
+    {
+     "path": "f3",
+     "content": "x"
+    },
+    {
+     "path": "f4",
+     "content": "x"
+    },
+    {
+     "path": "f5",
+     "content": "x"
+    },
+    {
+     "path": "f6",
+     "content": "x"
+    },
+    {
+     "path": "f7",
+     "content": "x"
+    },
+    {
+     "path": "f8",
+     "content": "x"
+    },
+    {
+     "path": "f9",
+     "content": "x"
+    },
+    {
+     "path": "f10",
+     "content": "x"
+    },
+    {
+     "path": "f11",
+     "content": "x"
+    },
+    {
+     "path": "f12",
+     "content": "x"
+    },
+    {
+     "path": "f13",
+     "content": "x"
+    },
+    {
+     "path": "f14",
+     "content": "x"
+    },
+    {
+     "path": "f15",
+     "content": "x"
+    },
+    {
+     "path": "f16",
+     "content": "x"
+    },
+    {
+     "path": "f17",
+     "content": "x"
+    },
+    {
+     "path": "f18",
+     "content": "x"
+    },
+    {
+     "path": "f19",
+     "content": "x"
+    },
+    {
+     "path": "f20",
+     "content": "x"
+    },
+    {
+     "path": "f21",
+     "content": "x"
+    },
+    {
+     "path": "f22",
+     "content": "x"
+    },
+    {
+     "path": "f23",
+     "content": "x"
+    },
+    {
+     "path": "f24",
+     "content": "x"
+    },
+    {
+     "path": "f25",
+     "content": "x"
+    },
+    {
+     "path": "f26",
+     "content": "x"
+    },
+    {
+     "path": "f27",
+     "content": "x"
+    },
+    {
+     "path": "f28",
+     "content": "x"
+    },
+    {
+     "path": "f29",
+     "content": "x"
+    },
+    {
+     "path": "f30",
+     "content": "x"
+    },
+    {
+     "path": "f31",
+     "content": "x"
+    },
+    {
+     "path": "f32",
+     "content": "x"
+    },
+    {
+     "path": "f33",
+     "content": "x"
+    },
+    {
+     "path": "f34",
+     "content": "x"
+    },
+    {
+     "path": "f35",
+     "content": "x"
+    },
+    {
+     "path": "f36",
+     "content": "x"
+    },
+    {
+     "path": "f37",
+     "content": "x"
+    },
+    {
+     "path": "f38",
+     "content": "x"
+    },
+    {
+     "path": "f39",
+     "content": "x"
+    },
+    {
+     "path": "f40",
+     "content": "x"
+    },
+    {
+     "path": "f41",
+     "content": "x"
+    },
+    {
+     "path": "f42",
+     "content": "x"
+    },
+    {
+     "path": "f43",
+     "content": "x"
+    },
+    {
+     "path": "f44",
+     "content": "x"
+    },
+    {
+     "path": "f45",
+     "content": "x"
+    },
+    {
+     "path": "f46",
+     "content": "x"
+    },
+    {
+     "path": "f47",
+     "content": "x"
+    },
+    {
+     "path": "f48",
+     "content": "x"
+    },
+    {
+     "path": "f49",
+     "content": "x"
+    },
+    {
+     "path": "f50",
+     "content": "x"
+    },
+    {
+     "path": "f51",
+     "content": "x"
+    },
+    {
+     "path": "f52",
+     "content": "x"
+    },
+    {
+     "path": "f53",
+     "content": "x"
+    },
+    {
+     "path": "f54",
+     "content": "x"
+    },
+    {
+     "path": "f55",
+     "content": "x"
+    },
+    {
+     "path": "f56",
+     "content": "x"
+    },
+    {
+     "path": "f57",
+     "content": "x"
+    },
+    {
+     "path": "f58",
+     "content": "x"
+    },
+    {
+     "path": "f59",
+     "content": "x"
+    },
+    {
+     "path": "f60",
+     "content": "x"
+    },
+    {
+     "path": "f61",
+     "content": "x"
+    },
+    {
+     "path": "f62",
+     "content": "x"
+    },
+    {
+     "path": "f63",
+     "content": "x"
+    },
+    {
+     "path": "f64",
+     "content": "x"
+    },
+    {
+     "path": "f65",
+     "content": "x"
+    },
+    {
+     "path": "f66",
+     "content": "x"
+    },
+    {
+     "path": "f67",
+     "content": "x"
+    },
+    {
+     "path": "f68",
+     "content": "x"
+    },
+    {
+     "path": "f69",
+     "content": "x"
+    },
+    {
+     "path": "f70",
+     "content": "x"
+    },
+    {
+     "path": "f71",
+     "content": "x"
+    },
+    {
+     "path": "f72",
+     "content": "x"
+    },
+    {
+     "path": "f73",
+     "content": "x"
+    },
+    {
+     "path": "f74",
+     "content": "x"
+    },
+    {
+     "path": "f75",
+     "content": "x"
+    },
+    {
+     "path": "f76",
+     "content": "x"
+    },
+    {
+     "path": "f77",
+     "content": "x"
+    },
+    {
+     "path": "f78",
+     "content": "x"
+    },
+    {
+     "path": "f79",
+     "content": "x"
+    },
+    {
+     "path": "f80",
+     "content": "x"
+    },
+    {
+     "path": "f81",
+     "content": "x"
+    },
+    {
+     "path": "f82",
+     "content": "x"
+    },
+    {
+     "path": "f83",
+     "content": "x"
+    },
+    {
+     "path": "f84",
+     "content": "x"
+    },
+    {
+     "path": "f85",
+     "content": "x"
+    },
+    {
+     "path": "f86",
+     "content": "x"
+    },
+    {
+     "path": "f87",
+     "content": "x"
+    },
+    {
+     "path": "f88",
+     "content": "x"
+    },
+    {
+     "path": "f89",
+     "content": "x"
+    },
+    {
+     "path": "f90",
+     "content": "x"
+    },
+    {
+     "path": "f91",
+     "content": "x"
+    },
+    {
+     "path": "f92",
+     "content": "x"
+    },
+    {
+     "path": "f93",
+     "content": "x"
+    },
+    {
+     "path": "f94",
+     "content": "x"
+    },
+    {
+     "path": "f95",
+     "content": "x"
+    },
+    {
+     "path": "f96",
+     "content": "x"
+    },
+    {
+     "path": "f97",
+     "content": "x"
+    },
+    {
+     "path": "f98",
+     "content": "x"
+    },
+    {
+     "path": "f99",
+     "content": "x"
+    },
+    {
+     "path": "f100",
+     "content": "x"
+    },
+    {
+     "path": "f101",
+     "content": "x"
+    },
+    {
+     "path": "f102",
+     "content": "x"
+    },
+    {
+     "path": "f103",
+     "content": "x"
+    },
+    {
+     "path": "f104",
+     "content": "x"
+    },
+    {
+     "path": "f105",
+     "content": "x"
+    },
+    {
+     "path": "f106",
+     "content": "x"
+    },
+    {
+     "path": "f107",
+     "content": "x"
+    },
+    {
+     "path": "f108",
+     "content": "x"
+    },
+    {
+     "path": "f109",
+     "content": "x"
+    },
+    {
+     "path": "f110",
+     "content": "x"
+    },
+    {
+     "path": "f111",
+     "content": "x"
+    },
+    {
+     "path": "f112",
+     "content": "x"
+    },
+    {
+     "path": "f113",
+     "content": "x"
+    },
+    {
+     "path": "f114",
+     "content": "x"
+    },
+    {
+     "path": "f115",
+     "content": "x"
+    },
+    {
+     "path": "f116",
+     "content": "x"
+    },
+    {
+     "path": "f117",
+     "content": "x"
+    },
+    {
+     "path": "f118",
+     "content": "x"
+    },
+    {
+     "path": "f119",
+     "content": "x"
+    },
+    {
+     "path": "f120",
+     "content": "x"
+    },
+    {
+     "path": "f121",
+     "content": "x"
+    },
+    {
+     "path": "f122",
+     "content": "x"
+    },
+    {
+     "path": "f123",
+     "content": "x"
+    },
+    {
+     "path": "f124",
+     "content": "x"
+    },
+    {
+     "path": "f125",
+     "content": "x"
+    },
+    {
+     "path": "f126",
+     "content": "x"
+    },
+    {
+     "path": "f127",
+     "content": "x"
+    },
+    {
+     "path": "f128",
+     "content": "x"
+    },
+    {
+     "path": "f129",
+     "content": "x"
+    },
+    {
+     "path": "f130",
+     "content": "x"
+    },
+    {
+     "path": "f131",
+     "content": "x"
+    },
+    {
+     "path": "f132",
+     "content": "x"
+    },
+    {
+     "path": "f133",
+     "content": "x"
+    },
+    {
+     "path": "f134",
+     "content": "x"
+    },
+    {
+     "path": "f135",
+     "content": "x"
+    },
+    {
+     "path": "f136",
+     "content": "x"
+    },
+    {
+     "path": "f137",
+     "content": "x"
+    },
+    {
+     "path": "f138",
+     "content": "x"
+    },
+    {
+     "path": "f139",
+     "content": "x"
+    },
+    {
+     "path": "f140",
+     "content": "x"
+    },
+    {
+     "path": "f141",
+     "content": "x"
+    },
+    {
+     "path": "f142",
+     "content": "x"
+    },
+    {
+     "path": "f143",
+     "content": "x"
+    },
+    {
+     "path": "f144",
+     "content": "x"
+    },
+    {
+     "path": "f145",
+     "content": "x"
+    },
+    {
+     "path": "f146",
+     "content": "x"
+    },
+    {
+     "path": "f147",
+     "content": "x"
+    },
+    {
+     "path": "f148",
+     "content": "x"
+    },
+    {
+     "path": "f149",
+     "content": "x"
+    },
+    {
+     "path": "f150",
+     "content": "x"
+    },
+    {
+     "path": "f151",
+     "content": "x"
+    },
+    {
+     "path": "f152",
+     "content": "x"
+    },
+    {
+     "path": "f153",
+     "content": "x"
+    },
+    {
+     "path": "f154",
+     "content": "x"
+    },
+    {
+     "path": "f155",
+     "content": "x"
+    },
+    {
+     "path": "f156",
+     "content": "x"
+    },
+    {
+     "path": "f157",
+     "content": "x"
+    },
+    {
+     "path": "f158",
+     "content": "x"
+    },
+    {
+     "path": "f159",
+     "content": "x"
+    },
+    {
+     "path": "f160",
+     "content": "x"
+    },
+    {
+     "path": "f161",
+     "content": "x"
+    },
+    {
+     "path": "f162",
+     "content": "x"
+    },
+    {
+     "path": "f163",
+     "content": "x"
+    },
+    {
+     "path": "f164",
+     "content": "x"
+    },
+    {
+     "path": "f165",
+     "content": "x"
+    },
+    {
+     "path": "f166",
+     "content": "x"
+    },
+    {
+     "path": "f167",
+     "content": "x"
+    },
+    {
+     "path": "f168",
+     "content": "x"
+    },
+    {
+     "path": "f169",
+     "content": "x"
+    },
+    {
+     "path": "f170",
+     "content": "x"
+    },
+    {
+     "path": "f171",
+     "content": "x"
+    },
+    {
+     "path": "f172",
+     "content": "x"
+    },
+    {
+     "path": "f173",
+     "content": "x"
+    },
+    {
+     "path": "f174",
+     "content": "x"
+    },
+    {
+     "path": "f175",
+     "content": "x"
+    },
+    {
+     "path": "f176",
+     "content": "x"
+    },
+    {
+     "path": "f177",
+     "content": "x"
+    },
+    {
+     "path": "f178",
+     "content": "x"
+    },
+    {
+     "path": "f179",
+     "content": "x"
+    },
+    {
+     "path": "f180",
+     "content": "x"
+    },
+    {
+     "path": "f181",
+     "content": "x"
+    },
+    {
+     "path": "f182",
+     "content": "x"
+    },
+    {
+     "path": "f183",
+     "content": "x"
+    },
+    {
+     "path": "f184",
+     "content": "x"
+    },
+    {
+     "path": "f185",
+     "content": "x"
+    },
+    {
+     "path": "f186",
+     "content": "x"
+    },
+    {
+     "path": "f187",
+     "content": "x"
+    },
+    {
+     "path": "f188",
+     "content": "x"
+    },
+    {
+     "path": "f189",
+     "content": "x"
+    },
+    {
+     "path": "f190",
+     "content": "x"
+    },
+    {
+     "path": "f191",
+     "content": "x"
+    },
+    {
+     "path": "f192",
+     "content": "x"
+    },
+    {
+     "path": "f193",
+     "content": "x"
+    },
+    {
+     "path": "f194",
+     "content": "x"
+    },
+    {
+     "path": "f195",
+     "content": "x"
+    },
+    {
+     "path": "f196",
+     "content": "x"
+    },
+    {
+     "path": "f197",
+     "content": "x"
+    },
+    {
+     "path": "f198",
+     "content": "x"
+    },
+    {
+     "path": "f199",
+     "content": "x"
+    },
+    {
+     "path": "f200",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "too many files (max 200)"
+  },
+  {
+   "about": "one empty file",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": ""
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "one empty file, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": ""
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "one file of exactly the limit",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194304
+     }
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "one file of exactly the limit, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194304
+     }
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "one file one byte over",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194305
+     }
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "files exceed 4194304 bytes"
+  },
+  {
+   "about": "one file one byte over, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194305
+     }
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "files exceed 4194304 bytes"
+  },
+  {
+   "about": "two files that together are the limit",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 2097152
+     }
+    },
+    {
+     "path": "b",
+     "content": {
+      "repeat": "x",
+      "times": 2097152
+     }
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "two files that together are the limit, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 2097152
+     }
+    },
+    {
+     "path": "b",
+     "content": {
+      "repeat": "x",
+      "times": 2097152
+     }
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "two files that together are one byte over",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 2097152
+     }
+    },
+    {
+     "path": "b",
+     "content": {
+      "repeat": "x",
+      "times": 2097153
+     }
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "files exceed 4194304 bytes"
+  },
+  {
+   "about": "two files that together are one byte over, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 2097152
+     }
+    },
+    {
+     "path": "b",
+     "content": {
+      "repeat": "x",
+      "times": 2097153
+     }
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "files exceed 4194304 bytes"
+  },
+  {
+   "about": "the limit in two-byte characters",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "é",
+      "times": 2097152
+     }
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "the limit in two-byte characters, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "é",
+      "times": 2097152
+     }
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "over the limit, then an unsafe path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194305
+     }
+    },
+    {
+     "path": "/b",
+     "content": ""
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "files exceed 4194304 bytes"
+  },
+  {
+   "about": "over the limit, then an unsafe path, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194305
+     }
+    },
+    {
+     "path": "/b",
+     "content": ""
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "files exceed 4194304 bytes"
+  },
+  {
+   "about": "over the limit at the second file, which also repeats the first's path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194304
+     }
+    },
+    {
+     "path": "a",
+     "content": "y"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "duplicate file path %q"
+  },
+  {
+   "about": "over the limit at the second file, which also repeats the first's path, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": {
+      "repeat": "x",
+      "times": 4194304
+     }
+    },
+    {
+     "path": "a",
+     "content": "y"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "duplicate file path %q"
+  },
+  {
+   "about": "a file whose content holds a NUL byte, which file content may",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "\u0000"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a file whose content holds a NUL byte, which file content may, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": "\u0000"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a repeated path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a",
+     "content": "2"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "duplicate file path %q"
+  },
+  {
+   "about": "a repeated path, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a",
+     "content": "2"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "duplicate file path %q"
+  },
+  {
+   "about": "a repeated path with an unsafe path after it",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a",
+     "content": "2"
+    },
+    {
+     "path": "/c",
+     "content": ""
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "duplicate file path %q"
+  },
+  {
+   "about": "a repeated path with an unsafe path after it, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a",
+     "content": "2"
+    },
+    {
+     "path": "/c",
+     "content": ""
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "duplicate file path %q"
+  },
+  {
+   "about": "an unsafe path before a repeated one",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "/c",
+     "content": ""
+    },
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a",
+     "content": "2"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "an unsafe path before a repeated one, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "/c",
+     "content": ""
+    },
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a",
+     "content": "2"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "paths that differ only in case",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "A",
+     "content": "2"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "paths that differ only in case, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "A",
+     "content": "2"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a path and the same path under a directory",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a/a",
+     "content": "2"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a path and the same path under a directory, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": "1",
+   "language": "python",
+   "files": [
+    {
+     "path": "a",
+     "content": "1"
+    },
+    {
+     "path": "a/a",
+     "content": "2"
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "0 steps",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [],
+   "artifacts": null,
+   "go": "at least one step is required"
+  },
+  {
+   "about": "1 steps",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "20 steps",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "21 steps",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true",
+    "true"
+   ],
+   "artifacts": null,
+   "go": "too many steps (max 20)"
+  },
+  {
+   "about": "an empty step, which Go takes",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    ""
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a step with a NUL byte",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true",
+    "a\u0000b"
+   ],
+   "artifacts": null,
+   "go": "step 1 must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "a step of exactly the limit",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    {
+     "repeat": "a",
+     "times": 16384
+    }
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a step one byte over",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true",
+    {
+     "repeat": "a",
+     "times": 16385
+    }
+   ],
+   "artifacts": null,
+   "go": "step 1 exceeds 16384 bytes"
+  },
+  {
+   "about": "a step of the limit in two-byte characters",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    {
+     "repeat": "é",
+     "times": 8192
+    }
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a step with a control character, which steps may hold",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "echo\u0001"
+   ],
+   "artifacts": null,
+   "go": ""
+  },
+  {
+   "about": "a step over the limit and holding a NUL",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    {
+     "repeat": "a",
+     "tail": "\u0000",
+     "times": 16384
+    }
+   ],
+   "artifacts": null,
+   "go": "step 0 must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "too many steps, one with a NUL",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000",
+    "\u0000"
+   ],
+   "artifacts": null,
+   "go": "too many steps (max 20)"
+  },
+  {
+   "about": "0 artifacts",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [],
+   "go": ""
+  },
+  {
+   "about": "1 artifacts",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "out/0"
+   ],
+   "go": ""
+  },
+  {
+   "about": "100 artifacts",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "out/0",
+    "out/1",
+    "out/2",
+    "out/3",
+    "out/4",
+    "out/5",
+    "out/6",
+    "out/7",
+    "out/8",
+    "out/9",
+    "out/10",
+    "out/11",
+    "out/12",
+    "out/13",
+    "out/14",
+    "out/15",
+    "out/16",
+    "out/17",
+    "out/18",
+    "out/19",
+    "out/20",
+    "out/21",
+    "out/22",
+    "out/23",
+    "out/24",
+    "out/25",
+    "out/26",
+    "out/27",
+    "out/28",
+    "out/29",
+    "out/30",
+    "out/31",
+    "out/32",
+    "out/33",
+    "out/34",
+    "out/35",
+    "out/36",
+    "out/37",
+    "out/38",
+    "out/39",
+    "out/40",
+    "out/41",
+    "out/42",
+    "out/43",
+    "out/44",
+    "out/45",
+    "out/46",
+    "out/47",
+    "out/48",
+    "out/49",
+    "out/50",
+    "out/51",
+    "out/52",
+    "out/53",
+    "out/54",
+    "out/55",
+    "out/56",
+    "out/57",
+    "out/58",
+    "out/59",
+    "out/60",
+    "out/61",
+    "out/62",
+    "out/63",
+    "out/64",
+    "out/65",
+    "out/66",
+    "out/67",
+    "out/68",
+    "out/69",
+    "out/70",
+    "out/71",
+    "out/72",
+    "out/73",
+    "out/74",
+    "out/75",
+    "out/76",
+    "out/77",
+    "out/78",
+    "out/79",
+    "out/80",
+    "out/81",
+    "out/82",
+    "out/83",
+    "out/84",
+    "out/85",
+    "out/86",
+    "out/87",
+    "out/88",
+    "out/89",
+    "out/90",
+    "out/91",
+    "out/92",
+    "out/93",
+    "out/94",
+    "out/95",
+    "out/96",
+    "out/97",
+    "out/98",
+    "out/99"
+   ],
+   "go": ""
+  },
+  {
+   "about": "101 artifacts",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "out/0",
+    "out/1",
+    "out/2",
+    "out/3",
+    "out/4",
+    "out/5",
+    "out/6",
+    "out/7",
+    "out/8",
+    "out/9",
+    "out/10",
+    "out/11",
+    "out/12",
+    "out/13",
+    "out/14",
+    "out/15",
+    "out/16",
+    "out/17",
+    "out/18",
+    "out/19",
+    "out/20",
+    "out/21",
+    "out/22",
+    "out/23",
+    "out/24",
+    "out/25",
+    "out/26",
+    "out/27",
+    "out/28",
+    "out/29",
+    "out/30",
+    "out/31",
+    "out/32",
+    "out/33",
+    "out/34",
+    "out/35",
+    "out/36",
+    "out/37",
+    "out/38",
+    "out/39",
+    "out/40",
+    "out/41",
+    "out/42",
+    "out/43",
+    "out/44",
+    "out/45",
+    "out/46",
+    "out/47",
+    "out/48",
+    "out/49",
+    "out/50",
+    "out/51",
+    "out/52",
+    "out/53",
+    "out/54",
+    "out/55",
+    "out/56",
+    "out/57",
+    "out/58",
+    "out/59",
+    "out/60",
+    "out/61",
+    "out/62",
+    "out/63",
+    "out/64",
+    "out/65",
+    "out/66",
+    "out/67",
+    "out/68",
+    "out/69",
+    "out/70",
+    "out/71",
+    "out/72",
+    "out/73",
+    "out/74",
+    "out/75",
+    "out/76",
+    "out/77",
+    "out/78",
+    "out/79",
+    "out/80",
+    "out/81",
+    "out/82",
+    "out/83",
+    "out/84",
+    "out/85",
+    "out/86",
+    "out/87",
+    "out/88",
+    "out/89",
+    "out/90",
+    "out/91",
+    "out/92",
+    "out/93",
+    "out/94",
+    "out/95",
+    "out/96",
+    "out/97",
+    "out/98",
+    "out/99",
+    "out/100"
+   ],
+   "go": "too many artifacts (max 100)"
+  },
+  {
+   "about": "a repeated artifact",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "out",
+    "out"
+   ],
+   "go": "duplicate artifact path %q"
+  },
+  {
+   "about": "an artifact that is also a file",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "a",
+     "content": ""
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "a"
+   ],
+   "go": ""
+  },
+  {
+   "about": "too many artifacts, one with an unsafe path",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": null,
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "/bad",
+    "o1",
+    "o2",
+    "o3",
+    "o4",
+    "o5",
+    "o6",
+    "o7",
+    "o8",
+    "o9",
+    "o10",
+    "o11",
+    "o12",
+    "o13",
+    "o14",
+    "o15",
+    "o16",
+    "o17",
+    "o18",
+    "o19",
+    "o20",
+    "o21",
+    "o22",
+    "o23",
+    "o24",
+    "o25",
+    "o26",
+    "o27",
+    "o28",
+    "o29",
+    "o30",
+    "o31",
+    "o32",
+    "o33",
+    "o34",
+    "o35",
+    "o36",
+    "o37",
+    "o38",
+    "o39",
+    "o40",
+    "o41",
+    "o42",
+    "o43",
+    "o44",
+    "o45",
+    "o46",
+    "o47",
+    "o48",
+    "o49",
+    "o50",
+    "o51",
+    "o52",
+    "o53",
+    "o54",
+    "o55",
+    "o56",
+    "o57",
+    "o58",
+    "o59",
+    "o60",
+    "o61",
+    "o62",
+    "o63",
+    "o64",
+    "o65",
+    "o66",
+    "o67",
+    "o68",
+    "o69",
+    "o70",
+    "o71",
+    "o72",
+    "o73",
+    "o74",
+    "o75",
+    "o76",
+    "o77",
+    "o78",
+    "o79",
+    "o80",
+    "o81",
+    "o82",
+    "o83",
+    "o84",
+    "o85",
+    "o86",
+    "o87",
+    "o88",
+    "o89",
+    "o90",
+    "o91",
+    "o92",
+    "o93",
+    "o94",
+    "o95",
+    "o96",
+    "o97",
+    "o98",
+    "o99",
+    "o100"
+   ],
+   "go": "too many artifacts (max 100)"
+  },
+  {
+   "about": "no steps and an unsafe file",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "/a",
+     "content": ""
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "at least one step is required"
+  },
+  {
+   "about": "a NUL step and too many files",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    },
+    {
+     "path": "f1",
+     "content": "x"
+    },
+    {
+     "path": "f2",
+     "content": "x"
+    },
+    {
+     "path": "f3",
+     "content": "x"
+    },
+    {
+     "path": "f4",
+     "content": "x"
+    },
+    {
+     "path": "f5",
+     "content": "x"
+    },
+    {
+     "path": "f6",
+     "content": "x"
+    },
+    {
+     "path": "f7",
+     "content": "x"
+    },
+    {
+     "path": "f8",
+     "content": "x"
+    },
+    {
+     "path": "f9",
+     "content": "x"
+    },
+    {
+     "path": "f10",
+     "content": "x"
+    },
+    {
+     "path": "f11",
+     "content": "x"
+    },
+    {
+     "path": "f12",
+     "content": "x"
+    },
+    {
+     "path": "f13",
+     "content": "x"
+    },
+    {
+     "path": "f14",
+     "content": "x"
+    },
+    {
+     "path": "f15",
+     "content": "x"
+    },
+    {
+     "path": "f16",
+     "content": "x"
+    },
+    {
+     "path": "f17",
+     "content": "x"
+    },
+    {
+     "path": "f18",
+     "content": "x"
+    },
+    {
+     "path": "f19",
+     "content": "x"
+    },
+    {
+     "path": "f20",
+     "content": "x"
+    },
+    {
+     "path": "f21",
+     "content": "x"
+    },
+    {
+     "path": "f22",
+     "content": "x"
+    },
+    {
+     "path": "f23",
+     "content": "x"
+    },
+    {
+     "path": "f24",
+     "content": "x"
+    },
+    {
+     "path": "f25",
+     "content": "x"
+    },
+    {
+     "path": "f26",
+     "content": "x"
+    },
+    {
+     "path": "f27",
+     "content": "x"
+    },
+    {
+     "path": "f28",
+     "content": "x"
+    },
+    {
+     "path": "f29",
+     "content": "x"
+    },
+    {
+     "path": "f30",
+     "content": "x"
+    },
+    {
+     "path": "f31",
+     "content": "x"
+    },
+    {
+     "path": "f32",
+     "content": "x"
+    },
+    {
+     "path": "f33",
+     "content": "x"
+    },
+    {
+     "path": "f34",
+     "content": "x"
+    },
+    {
+     "path": "f35",
+     "content": "x"
+    },
+    {
+     "path": "f36",
+     "content": "x"
+    },
+    {
+     "path": "f37",
+     "content": "x"
+    },
+    {
+     "path": "f38",
+     "content": "x"
+    },
+    {
+     "path": "f39",
+     "content": "x"
+    },
+    {
+     "path": "f40",
+     "content": "x"
+    },
+    {
+     "path": "f41",
+     "content": "x"
+    },
+    {
+     "path": "f42",
+     "content": "x"
+    },
+    {
+     "path": "f43",
+     "content": "x"
+    },
+    {
+     "path": "f44",
+     "content": "x"
+    },
+    {
+     "path": "f45",
+     "content": "x"
+    },
+    {
+     "path": "f46",
+     "content": "x"
+    },
+    {
+     "path": "f47",
+     "content": "x"
+    },
+    {
+     "path": "f48",
+     "content": "x"
+    },
+    {
+     "path": "f49",
+     "content": "x"
+    },
+    {
+     "path": "f50",
+     "content": "x"
+    },
+    {
+     "path": "f51",
+     "content": "x"
+    },
+    {
+     "path": "f52",
+     "content": "x"
+    },
+    {
+     "path": "f53",
+     "content": "x"
+    },
+    {
+     "path": "f54",
+     "content": "x"
+    },
+    {
+     "path": "f55",
+     "content": "x"
+    },
+    {
+     "path": "f56",
+     "content": "x"
+    },
+    {
+     "path": "f57",
+     "content": "x"
+    },
+    {
+     "path": "f58",
+     "content": "x"
+    },
+    {
+     "path": "f59",
+     "content": "x"
+    },
+    {
+     "path": "f60",
+     "content": "x"
+    },
+    {
+     "path": "f61",
+     "content": "x"
+    },
+    {
+     "path": "f62",
+     "content": "x"
+    },
+    {
+     "path": "f63",
+     "content": "x"
+    },
+    {
+     "path": "f64",
+     "content": "x"
+    },
+    {
+     "path": "f65",
+     "content": "x"
+    },
+    {
+     "path": "f66",
+     "content": "x"
+    },
+    {
+     "path": "f67",
+     "content": "x"
+    },
+    {
+     "path": "f68",
+     "content": "x"
+    },
+    {
+     "path": "f69",
+     "content": "x"
+    },
+    {
+     "path": "f70",
+     "content": "x"
+    },
+    {
+     "path": "f71",
+     "content": "x"
+    },
+    {
+     "path": "f72",
+     "content": "x"
+    },
+    {
+     "path": "f73",
+     "content": "x"
+    },
+    {
+     "path": "f74",
+     "content": "x"
+    },
+    {
+     "path": "f75",
+     "content": "x"
+    },
+    {
+     "path": "f76",
+     "content": "x"
+    },
+    {
+     "path": "f77",
+     "content": "x"
+    },
+    {
+     "path": "f78",
+     "content": "x"
+    },
+    {
+     "path": "f79",
+     "content": "x"
+    },
+    {
+     "path": "f80",
+     "content": "x"
+    },
+    {
+     "path": "f81",
+     "content": "x"
+    },
+    {
+     "path": "f82",
+     "content": "x"
+    },
+    {
+     "path": "f83",
+     "content": "x"
+    },
+    {
+     "path": "f84",
+     "content": "x"
+    },
+    {
+     "path": "f85",
+     "content": "x"
+    },
+    {
+     "path": "f86",
+     "content": "x"
+    },
+    {
+     "path": "f87",
+     "content": "x"
+    },
+    {
+     "path": "f88",
+     "content": "x"
+    },
+    {
+     "path": "f89",
+     "content": "x"
+    },
+    {
+     "path": "f90",
+     "content": "x"
+    },
+    {
+     "path": "f91",
+     "content": "x"
+    },
+    {
+     "path": "f92",
+     "content": "x"
+    },
+    {
+     "path": "f93",
+     "content": "x"
+    },
+    {
+     "path": "f94",
+     "content": "x"
+    },
+    {
+     "path": "f95",
+     "content": "x"
+    },
+    {
+     "path": "f96",
+     "content": "x"
+    },
+    {
+     "path": "f97",
+     "content": "x"
+    },
+    {
+     "path": "f98",
+     "content": "x"
+    },
+    {
+     "path": "f99",
+     "content": "x"
+    },
+    {
+     "path": "f100",
+     "content": "x"
+    },
+    {
+     "path": "f101",
+     "content": "x"
+    },
+    {
+     "path": "f102",
+     "content": "x"
+    },
+    {
+     "path": "f103",
+     "content": "x"
+    },
+    {
+     "path": "f104",
+     "content": "x"
+    },
+    {
+     "path": "f105",
+     "content": "x"
+    },
+    {
+     "path": "f106",
+     "content": "x"
+    },
+    {
+     "path": "f107",
+     "content": "x"
+    },
+    {
+     "path": "f108",
+     "content": "x"
+    },
+    {
+     "path": "f109",
+     "content": "x"
+    },
+    {
+     "path": "f110",
+     "content": "x"
+    },
+    {
+     "path": "f111",
+     "content": "x"
+    },
+    {
+     "path": "f112",
+     "content": "x"
+    },
+    {
+     "path": "f113",
+     "content": "x"
+    },
+    {
+     "path": "f114",
+     "content": "x"
+    },
+    {
+     "path": "f115",
+     "content": "x"
+    },
+    {
+     "path": "f116",
+     "content": "x"
+    },
+    {
+     "path": "f117",
+     "content": "x"
+    },
+    {
+     "path": "f118",
+     "content": "x"
+    },
+    {
+     "path": "f119",
+     "content": "x"
+    },
+    {
+     "path": "f120",
+     "content": "x"
+    },
+    {
+     "path": "f121",
+     "content": "x"
+    },
+    {
+     "path": "f122",
+     "content": "x"
+    },
+    {
+     "path": "f123",
+     "content": "x"
+    },
+    {
+     "path": "f124",
+     "content": "x"
+    },
+    {
+     "path": "f125",
+     "content": "x"
+    },
+    {
+     "path": "f126",
+     "content": "x"
+    },
+    {
+     "path": "f127",
+     "content": "x"
+    },
+    {
+     "path": "f128",
+     "content": "x"
+    },
+    {
+     "path": "f129",
+     "content": "x"
+    },
+    {
+     "path": "f130",
+     "content": "x"
+    },
+    {
+     "path": "f131",
+     "content": "x"
+    },
+    {
+     "path": "f132",
+     "content": "x"
+    },
+    {
+     "path": "f133",
+     "content": "x"
+    },
+    {
+     "path": "f134",
+     "content": "x"
+    },
+    {
+     "path": "f135",
+     "content": "x"
+    },
+    {
+     "path": "f136",
+     "content": "x"
+    },
+    {
+     "path": "f137",
+     "content": "x"
+    },
+    {
+     "path": "f138",
+     "content": "x"
+    },
+    {
+     "path": "f139",
+     "content": "x"
+    },
+    {
+     "path": "f140",
+     "content": "x"
+    },
+    {
+     "path": "f141",
+     "content": "x"
+    },
+    {
+     "path": "f142",
+     "content": "x"
+    },
+    {
+     "path": "f143",
+     "content": "x"
+    },
+    {
+     "path": "f144",
+     "content": "x"
+    },
+    {
+     "path": "f145",
+     "content": "x"
+    },
+    {
+     "path": "f146",
+     "content": "x"
+    },
+    {
+     "path": "f147",
+     "content": "x"
+    },
+    {
+     "path": "f148",
+     "content": "x"
+    },
+    {
+     "path": "f149",
+     "content": "x"
+    },
+    {
+     "path": "f150",
+     "content": "x"
+    },
+    {
+     "path": "f151",
+     "content": "x"
+    },
+    {
+     "path": "f152",
+     "content": "x"
+    },
+    {
+     "path": "f153",
+     "content": "x"
+    },
+    {
+     "path": "f154",
+     "content": "x"
+    },
+    {
+     "path": "f155",
+     "content": "x"
+    },
+    {
+     "path": "f156",
+     "content": "x"
+    },
+    {
+     "path": "f157",
+     "content": "x"
+    },
+    {
+     "path": "f158",
+     "content": "x"
+    },
+    {
+     "path": "f159",
+     "content": "x"
+    },
+    {
+     "path": "f160",
+     "content": "x"
+    },
+    {
+     "path": "f161",
+     "content": "x"
+    },
+    {
+     "path": "f162",
+     "content": "x"
+    },
+    {
+     "path": "f163",
+     "content": "x"
+    },
+    {
+     "path": "f164",
+     "content": "x"
+    },
+    {
+     "path": "f165",
+     "content": "x"
+    },
+    {
+     "path": "f166",
+     "content": "x"
+    },
+    {
+     "path": "f167",
+     "content": "x"
+    },
+    {
+     "path": "f168",
+     "content": "x"
+    },
+    {
+     "path": "f169",
+     "content": "x"
+    },
+    {
+     "path": "f170",
+     "content": "x"
+    },
+    {
+     "path": "f171",
+     "content": "x"
+    },
+    {
+     "path": "f172",
+     "content": "x"
+    },
+    {
+     "path": "f173",
+     "content": "x"
+    },
+    {
+     "path": "f174",
+     "content": "x"
+    },
+    {
+     "path": "f175",
+     "content": "x"
+    },
+    {
+     "path": "f176",
+     "content": "x"
+    },
+    {
+     "path": "f177",
+     "content": "x"
+    },
+    {
+     "path": "f178",
+     "content": "x"
+    },
+    {
+     "path": "f179",
+     "content": "x"
+    },
+    {
+     "path": "f180",
+     "content": "x"
+    },
+    {
+     "path": "f181",
+     "content": "x"
+    },
+    {
+     "path": "f182",
+     "content": "x"
+    },
+    {
+     "path": "f183",
+     "content": "x"
+    },
+    {
+     "path": "f184",
+     "content": "x"
+    },
+    {
+     "path": "f185",
+     "content": "x"
+    },
+    {
+     "path": "f186",
+     "content": "x"
+    },
+    {
+     "path": "f187",
+     "content": "x"
+    },
+    {
+     "path": "f188",
+     "content": "x"
+    },
+    {
+     "path": "f189",
+     "content": "x"
+    },
+    {
+     "path": "f190",
+     "content": "x"
+    },
+    {
+     "path": "f191",
+     "content": "x"
+    },
+    {
+     "path": "f192",
+     "content": "x"
+    },
+    {
+     "path": "f193",
+     "content": "x"
+    },
+    {
+     "path": "f194",
+     "content": "x"
+    },
+    {
+     "path": "f195",
+     "content": "x"
+    },
+    {
+     "path": "f196",
+     "content": "x"
+    },
+    {
+     "path": "f197",
+     "content": "x"
+    },
+    {
+     "path": "f198",
+     "content": "x"
+    },
+    {
+     "path": "f199",
+     "content": "x"
+    },
+    {
+     "path": "f200",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "\u0000"
+   ],
+   "artifacts": null,
+   "go": "step 0 must be valid UTF-8 without NUL bytes"
+  },
+  {
+   "about": "an unsafe file and an unsafe artifact",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "../f",
+     "content": ""
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "../a"
+   ],
+   "go": "unsafe file path %q"
+  },
+  {
+   "about": "too many artifacts and too many files",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": "f0",
+     "content": "x"
+    },
+    {
+     "path": "f1",
+     "content": "x"
+    },
+    {
+     "path": "f2",
+     "content": "x"
+    },
+    {
+     "path": "f3",
+     "content": "x"
+    },
+    {
+     "path": "f4",
+     "content": "x"
+    },
+    {
+     "path": "f5",
+     "content": "x"
+    },
+    {
+     "path": "f6",
+     "content": "x"
+    },
+    {
+     "path": "f7",
+     "content": "x"
+    },
+    {
+     "path": "f8",
+     "content": "x"
+    },
+    {
+     "path": "f9",
+     "content": "x"
+    },
+    {
+     "path": "f10",
+     "content": "x"
+    },
+    {
+     "path": "f11",
+     "content": "x"
+    },
+    {
+     "path": "f12",
+     "content": "x"
+    },
+    {
+     "path": "f13",
+     "content": "x"
+    },
+    {
+     "path": "f14",
+     "content": "x"
+    },
+    {
+     "path": "f15",
+     "content": "x"
+    },
+    {
+     "path": "f16",
+     "content": "x"
+    },
+    {
+     "path": "f17",
+     "content": "x"
+    },
+    {
+     "path": "f18",
+     "content": "x"
+    },
+    {
+     "path": "f19",
+     "content": "x"
+    },
+    {
+     "path": "f20",
+     "content": "x"
+    },
+    {
+     "path": "f21",
+     "content": "x"
+    },
+    {
+     "path": "f22",
+     "content": "x"
+    },
+    {
+     "path": "f23",
+     "content": "x"
+    },
+    {
+     "path": "f24",
+     "content": "x"
+    },
+    {
+     "path": "f25",
+     "content": "x"
+    },
+    {
+     "path": "f26",
+     "content": "x"
+    },
+    {
+     "path": "f27",
+     "content": "x"
+    },
+    {
+     "path": "f28",
+     "content": "x"
+    },
+    {
+     "path": "f29",
+     "content": "x"
+    },
+    {
+     "path": "f30",
+     "content": "x"
+    },
+    {
+     "path": "f31",
+     "content": "x"
+    },
+    {
+     "path": "f32",
+     "content": "x"
+    },
+    {
+     "path": "f33",
+     "content": "x"
+    },
+    {
+     "path": "f34",
+     "content": "x"
+    },
+    {
+     "path": "f35",
+     "content": "x"
+    },
+    {
+     "path": "f36",
+     "content": "x"
+    },
+    {
+     "path": "f37",
+     "content": "x"
+    },
+    {
+     "path": "f38",
+     "content": "x"
+    },
+    {
+     "path": "f39",
+     "content": "x"
+    },
+    {
+     "path": "f40",
+     "content": "x"
+    },
+    {
+     "path": "f41",
+     "content": "x"
+    },
+    {
+     "path": "f42",
+     "content": "x"
+    },
+    {
+     "path": "f43",
+     "content": "x"
+    },
+    {
+     "path": "f44",
+     "content": "x"
+    },
+    {
+     "path": "f45",
+     "content": "x"
+    },
+    {
+     "path": "f46",
+     "content": "x"
+    },
+    {
+     "path": "f47",
+     "content": "x"
+    },
+    {
+     "path": "f48",
+     "content": "x"
+    },
+    {
+     "path": "f49",
+     "content": "x"
+    },
+    {
+     "path": "f50",
+     "content": "x"
+    },
+    {
+     "path": "f51",
+     "content": "x"
+    },
+    {
+     "path": "f52",
+     "content": "x"
+    },
+    {
+     "path": "f53",
+     "content": "x"
+    },
+    {
+     "path": "f54",
+     "content": "x"
+    },
+    {
+     "path": "f55",
+     "content": "x"
+    },
+    {
+     "path": "f56",
+     "content": "x"
+    },
+    {
+     "path": "f57",
+     "content": "x"
+    },
+    {
+     "path": "f58",
+     "content": "x"
+    },
+    {
+     "path": "f59",
+     "content": "x"
+    },
+    {
+     "path": "f60",
+     "content": "x"
+    },
+    {
+     "path": "f61",
+     "content": "x"
+    },
+    {
+     "path": "f62",
+     "content": "x"
+    },
+    {
+     "path": "f63",
+     "content": "x"
+    },
+    {
+     "path": "f64",
+     "content": "x"
+    },
+    {
+     "path": "f65",
+     "content": "x"
+    },
+    {
+     "path": "f66",
+     "content": "x"
+    },
+    {
+     "path": "f67",
+     "content": "x"
+    },
+    {
+     "path": "f68",
+     "content": "x"
+    },
+    {
+     "path": "f69",
+     "content": "x"
+    },
+    {
+     "path": "f70",
+     "content": "x"
+    },
+    {
+     "path": "f71",
+     "content": "x"
+    },
+    {
+     "path": "f72",
+     "content": "x"
+    },
+    {
+     "path": "f73",
+     "content": "x"
+    },
+    {
+     "path": "f74",
+     "content": "x"
+    },
+    {
+     "path": "f75",
+     "content": "x"
+    },
+    {
+     "path": "f76",
+     "content": "x"
+    },
+    {
+     "path": "f77",
+     "content": "x"
+    },
+    {
+     "path": "f78",
+     "content": "x"
+    },
+    {
+     "path": "f79",
+     "content": "x"
+    },
+    {
+     "path": "f80",
+     "content": "x"
+    },
+    {
+     "path": "f81",
+     "content": "x"
+    },
+    {
+     "path": "f82",
+     "content": "x"
+    },
+    {
+     "path": "f83",
+     "content": "x"
+    },
+    {
+     "path": "f84",
+     "content": "x"
+    },
+    {
+     "path": "f85",
+     "content": "x"
+    },
+    {
+     "path": "f86",
+     "content": "x"
+    },
+    {
+     "path": "f87",
+     "content": "x"
+    },
+    {
+     "path": "f88",
+     "content": "x"
+    },
+    {
+     "path": "f89",
+     "content": "x"
+    },
+    {
+     "path": "f90",
+     "content": "x"
+    },
+    {
+     "path": "f91",
+     "content": "x"
+    },
+    {
+     "path": "f92",
+     "content": "x"
+    },
+    {
+     "path": "f93",
+     "content": "x"
+    },
+    {
+     "path": "f94",
+     "content": "x"
+    },
+    {
+     "path": "f95",
+     "content": "x"
+    },
+    {
+     "path": "f96",
+     "content": "x"
+    },
+    {
+     "path": "f97",
+     "content": "x"
+    },
+    {
+     "path": "f98",
+     "content": "x"
+    },
+    {
+     "path": "f99",
+     "content": "x"
+    },
+    {
+     "path": "f100",
+     "content": "x"
+    },
+    {
+     "path": "f101",
+     "content": "x"
+    },
+    {
+     "path": "f102",
+     "content": "x"
+    },
+    {
+     "path": "f103",
+     "content": "x"
+    },
+    {
+     "path": "f104",
+     "content": "x"
+    },
+    {
+     "path": "f105",
+     "content": "x"
+    },
+    {
+     "path": "f106",
+     "content": "x"
+    },
+    {
+     "path": "f107",
+     "content": "x"
+    },
+    {
+     "path": "f108",
+     "content": "x"
+    },
+    {
+     "path": "f109",
+     "content": "x"
+    },
+    {
+     "path": "f110",
+     "content": "x"
+    },
+    {
+     "path": "f111",
+     "content": "x"
+    },
+    {
+     "path": "f112",
+     "content": "x"
+    },
+    {
+     "path": "f113",
+     "content": "x"
+    },
+    {
+     "path": "f114",
+     "content": "x"
+    },
+    {
+     "path": "f115",
+     "content": "x"
+    },
+    {
+     "path": "f116",
+     "content": "x"
+    },
+    {
+     "path": "f117",
+     "content": "x"
+    },
+    {
+     "path": "f118",
+     "content": "x"
+    },
+    {
+     "path": "f119",
+     "content": "x"
+    },
+    {
+     "path": "f120",
+     "content": "x"
+    },
+    {
+     "path": "f121",
+     "content": "x"
+    },
+    {
+     "path": "f122",
+     "content": "x"
+    },
+    {
+     "path": "f123",
+     "content": "x"
+    },
+    {
+     "path": "f124",
+     "content": "x"
+    },
+    {
+     "path": "f125",
+     "content": "x"
+    },
+    {
+     "path": "f126",
+     "content": "x"
+    },
+    {
+     "path": "f127",
+     "content": "x"
+    },
+    {
+     "path": "f128",
+     "content": "x"
+    },
+    {
+     "path": "f129",
+     "content": "x"
+    },
+    {
+     "path": "f130",
+     "content": "x"
+    },
+    {
+     "path": "f131",
+     "content": "x"
+    },
+    {
+     "path": "f132",
+     "content": "x"
+    },
+    {
+     "path": "f133",
+     "content": "x"
+    },
+    {
+     "path": "f134",
+     "content": "x"
+    },
+    {
+     "path": "f135",
+     "content": "x"
+    },
+    {
+     "path": "f136",
+     "content": "x"
+    },
+    {
+     "path": "f137",
+     "content": "x"
+    },
+    {
+     "path": "f138",
+     "content": "x"
+    },
+    {
+     "path": "f139",
+     "content": "x"
+    },
+    {
+     "path": "f140",
+     "content": "x"
+    },
+    {
+     "path": "f141",
+     "content": "x"
+    },
+    {
+     "path": "f142",
+     "content": "x"
+    },
+    {
+     "path": "f143",
+     "content": "x"
+    },
+    {
+     "path": "f144",
+     "content": "x"
+    },
+    {
+     "path": "f145",
+     "content": "x"
+    },
+    {
+     "path": "f146",
+     "content": "x"
+    },
+    {
+     "path": "f147",
+     "content": "x"
+    },
+    {
+     "path": "f148",
+     "content": "x"
+    },
+    {
+     "path": "f149",
+     "content": "x"
+    },
+    {
+     "path": "f150",
+     "content": "x"
+    },
+    {
+     "path": "f151",
+     "content": "x"
+    },
+    {
+     "path": "f152",
+     "content": "x"
+    },
+    {
+     "path": "f153",
+     "content": "x"
+    },
+    {
+     "path": "f154",
+     "content": "x"
+    },
+    {
+     "path": "f155",
+     "content": "x"
+    },
+    {
+     "path": "f156",
+     "content": "x"
+    },
+    {
+     "path": "f157",
+     "content": "x"
+    },
+    {
+     "path": "f158",
+     "content": "x"
+    },
+    {
+     "path": "f159",
+     "content": "x"
+    },
+    {
+     "path": "f160",
+     "content": "x"
+    },
+    {
+     "path": "f161",
+     "content": "x"
+    },
+    {
+     "path": "f162",
+     "content": "x"
+    },
+    {
+     "path": "f163",
+     "content": "x"
+    },
+    {
+     "path": "f164",
+     "content": "x"
+    },
+    {
+     "path": "f165",
+     "content": "x"
+    },
+    {
+     "path": "f166",
+     "content": "x"
+    },
+    {
+     "path": "f167",
+     "content": "x"
+    },
+    {
+     "path": "f168",
+     "content": "x"
+    },
+    {
+     "path": "f169",
+     "content": "x"
+    },
+    {
+     "path": "f170",
+     "content": "x"
+    },
+    {
+     "path": "f171",
+     "content": "x"
+    },
+    {
+     "path": "f172",
+     "content": "x"
+    },
+    {
+     "path": "f173",
+     "content": "x"
+    },
+    {
+     "path": "f174",
+     "content": "x"
+    },
+    {
+     "path": "f175",
+     "content": "x"
+    },
+    {
+     "path": "f176",
+     "content": "x"
+    },
+    {
+     "path": "f177",
+     "content": "x"
+    },
+    {
+     "path": "f178",
+     "content": "x"
+    },
+    {
+     "path": "f179",
+     "content": "x"
+    },
+    {
+     "path": "f180",
+     "content": "x"
+    },
+    {
+     "path": "f181",
+     "content": "x"
+    },
+    {
+     "path": "f182",
+     "content": "x"
+    },
+    {
+     "path": "f183",
+     "content": "x"
+    },
+    {
+     "path": "f184",
+     "content": "x"
+    },
+    {
+     "path": "f185",
+     "content": "x"
+    },
+    {
+     "path": "f186",
+     "content": "x"
+    },
+    {
+     "path": "f187",
+     "content": "x"
+    },
+    {
+     "path": "f188",
+     "content": "x"
+    },
+    {
+     "path": "f189",
+     "content": "x"
+    },
+    {
+     "path": "f190",
+     "content": "x"
+    },
+    {
+     "path": "f191",
+     "content": "x"
+    },
+    {
+     "path": "f192",
+     "content": "x"
+    },
+    {
+     "path": "f193",
+     "content": "x"
+    },
+    {
+     "path": "f194",
+     "content": "x"
+    },
+    {
+     "path": "f195",
+     "content": "x"
+    },
+    {
+     "path": "f196",
+     "content": "x"
+    },
+    {
+     "path": "f197",
+     "content": "x"
+    },
+    {
+     "path": "f198",
+     "content": "x"
+    },
+    {
+     "path": "f199",
+     "content": "x"
+    },
+    {
+     "path": "f200",
+     "content": "x"
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": [
+    "/bad",
+    "o1",
+    "o2",
+    "o3",
+    "o4",
+    "o5",
+    "o6",
+    "o7",
+    "o8",
+    "o9",
+    "o10",
+    "o11",
+    "o12",
+    "o13",
+    "o14",
+    "o15",
+    "o16",
+    "o17",
+    "o18",
+    "o19",
+    "o20",
+    "o21",
+    "o22",
+    "o23",
+    "o24",
+    "o25",
+    "o26",
+    "o27",
+    "o28",
+    "o29",
+    "o30",
+    "o31",
+    "o32",
+    "o33",
+    "o34",
+    "o35",
+    "o36",
+    "o37",
+    "o38",
+    "o39",
+    "o40",
+    "o41",
+    "o42",
+    "o43",
+    "o44",
+    "o45",
+    "o46",
+    "o47",
+    "o48",
+    "o49",
+    "o50",
+    "o51",
+    "o52",
+    "o53",
+    "o54",
+    "o55",
+    "o56",
+    "o57",
+    "o58",
+    "o59",
+    "o60",
+    "o61",
+    "o62",
+    "o63",
+    "o64",
+    "o65",
+    "o66",
+    "o67",
+    "o68",
+    "o69",
+    "o70",
+    "o71",
+    "o72",
+    "o73",
+    "o74",
+    "o75",
+    "o76",
+    "o77",
+    "o78",
+    "o79",
+    "o80",
+    "o81",
+    "o82",
+    "o83",
+    "o84",
+    "o85",
+    "o86",
+    "o87",
+    "o88",
+    "o89",
+    "o90",
+    "o91",
+    "o92",
+    "o93",
+    "o94",
+    "o95",
+    "o96",
+    "o97",
+    "o98",
+    "o99",
+    "o100"
+   ],
+   "go": "too many files (max 200)"
+  },
+  {
+   "about": "code over the limit and an unsafe file, in a cell",
+   "kind": "cell",
+   "floor": "",
+   "code": {
+    "repeat": "a",
+    "times": 262145
+   },
+   "language": "python",
+   "files": [
+    {
+     "path": "/a",
+     "content": ""
+    }
+   ],
+   "steps": null,
+   "artifacts": null,
+   "go": "code exceeds 262144 bytes"
+  },
+  {
+   "about": "a repeated file path that is also too long",
+   "kind": "project",
+   "floor": "",
+   "code": "",
+   "language": "",
+   "files": [
+    {
+     "path": {
+      "repeat": "a",
+      "times": 1025
+     },
+     "content": ""
+    },
+    {
+     "path": {
+      "repeat": "a",
+      "times": 1025
+     },
+     "content": ""
+    }
+   ],
+   "steps": [
+    "true"
+   ],
+   "artifacts": null,
+   "go": "file path exceeds 1024 bytes"
+  }
+ ],
+ "software_rules": [
+  {
+   "about": "no rule",
+   "mode": "",
+   "identities": null,
+   "go": ""
+  },
+  {
+   "about": "exact, one identity",
+   "mode": "exact",
+   "identities": [
+    "node:22@sha256:abc"
+   ],
+   "go": ""
+  },
+  {
+   "about": "exact, two identities",
+   "mode": "exact",
+   "identities": [
+    "a",
+    "b"
+   ],
+   "go": "software rule needs exact with one identity or approved with 1 to 32 identities"
+  },
+  {
+   "about": "exact, none",
+   "mode": "exact",
+   "identities": null,
+   "go": "software rule needs exact with one identity or approved with 1 to 32 identities"
+  },
+  {
+   "about": "approved, one",
+   "mode": "approved",
+   "identities": [
+    "a"
+   ],
+   "go": ""
+  },
+  {
+   "about": "approved, the most",
+   "mode": "approved",
+   "identities": [
+    "id0",
+    "id1",
+    "id2",
+    "id3",
+    "id4",
+    "id5",
+    "id6",
+    "id7",
+    "id8",
+    "id9",
+    "id10",
+    "id11",
+    "id12",
+    "id13",
+    "id14",
+    "id15",
+    "id16",
+    "id17",
+    "id18",
+    "id19",
+    "id20",
+    "id21",
+    "id22",
+    "id23",
+    "id24",
+    "id25",
+    "id26",
+    "id27",
+    "id28",
+    "id29",
+    "id30",
+    "id31"
+   ],
+   "go": ""
+  },
+  {
+   "about": "approved, one over the most",
+   "mode": "approved",
+   "identities": [
+    "id0",
+    "id1",
+    "id2",
+    "id3",
+    "id4",
+    "id5",
+    "id6",
+    "id7",
+    "id8",
+    "id9",
+    "id10",
+    "id11",
+    "id12",
+    "id13",
+    "id14",
+    "id15",
+    "id16",
+    "id17",
+    "id18",
+    "id19",
+    "id20",
+    "id21",
+    "id22",
+    "id23",
+    "id24",
+    "id25",
+    "id26",
+    "id27",
+    "id28",
+    "id29",
+    "id30",
+    "id31",
+    "id32"
+   ],
+   "go": "software rule needs exact with one identity or approved with 1 to 32 identities"
+  },
+  {
+   "about": "approved, none",
+   "mode": "approved",
+   "identities": null,
+   "go": "software rule needs exact with one identity or approved with 1 to 32 identities"
+  },
+  {
+   "about": "no mode, an identity",
+   "mode": "",
+   "identities": [
+    "a"
+   ],
+   "go": "software rule needs exact with one identity or approved with 1 to 32 identities"
+  },
+  {
+   "about": "a mode in capitals",
+   "mode": "Exact",
+   "identities": [
+    "a"
+   ],
+   "go": "software rule needs exact with one identity or approved with 1 to 32 identities"
+  },
+  {
+   "about": "an unknown mode",
+   "mode": "pinned",
+   "identities": [
+    "a"
+   ],
+   "go": "software rule needs exact with one identity or approved with 1 to 32 identities"
+  },
+  {
+   "about": "an empty identity",
+   "mode": "exact",
+   "identities": [
+    ""
+   ],
+   "go": "software identity is empty, too long or duplicated"
+  },
+  {
+   "about": "an identity of the most bytes",
+   "mode": "exact",
+   "identities": [
+    {
+     "repeat": "a",
+     "times": 256
+    }
+   ],
+   "go": ""
+  },
+  {
+   "about": "an identity one byte over",
+   "mode": "exact",
+   "identities": [
+    {
+     "repeat": "a",
+     "times": 257
+    }
+   ],
+   "go": "software identity is empty, too long or duplicated"
+  },
+  {
+   "about": "an identity one byte over, of a character it may not hold",
+   "mode": "exact",
+   "identities": [
+    {
+     "repeat": " ",
+     "times": 257
+    }
+   ],
+   "go": "software identity is empty, too long or duplicated"
+  },
+  {
+   "about": "every character an identity may hold",
+   "mode": "exact",
+   "identities": [
+    "AZaz09._:/@+-"
+   ],
+   "go": ""
+  },
+  {
+   "about": "a space",
+   "mode": "exact",
+   "identities": [
+    "a b"
+   ],
+   "go": "software identity contains an invalid character"
+  },
+  {
+   "about": "a non-ASCII letter",
+   "mode": "exact",
+   "identities": [
+    "é"
+   ],
+   "go": "software identity contains an invalid character"
+  },
+  {
+   "about": "a NUL byte",
+   "mode": "exact",
+   "identities": [
+    "a\u0000"
+   ],
+   "go": "software identity contains an invalid character"
+  },
+  {
+   "about": "a hash sign",
+   "mode": "exact",
+   "identities": [
+    "a#b"
+   ],
+   "go": "software identity contains an invalid character"
+  },
+  {
+   "about": "a repeated identity",
+   "mode": "approved",
+   "identities": [
+    "a",
+    "a"
+   ],
+   "go": "software identity is empty, too long or duplicated"
+  },
+  {
+   "about": "a bad character, then a repeat",
+   "mode": "approved",
+   "identities": [
+    "a b",
+    "a",
+    "a"
+   ],
+   "go": "software identity contains an invalid character"
+  },
+  {
+   "about": "a repeat, then a bad character",
+   "mode": "approved",
+   "identities": [
+    "a",
+    "a",
+    "a b"
+   ],
+   "go": "software identity is empty, too long or duplicated"
+  },
+  {
+   "about": "identities that differ in case",
+   "mode": "approved",
+   "identities": [
+    "a",
+    "A"
+   ],
+   "go": ""
+  }
+ ]
+}

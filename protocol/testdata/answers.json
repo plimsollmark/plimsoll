@@ -18,7 +18,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "runs"
+    "capacityLimit": "runs",
+    "retryAfterMs": 0
    }
   },
   {
@@ -32,7 +33,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": true,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -46,21 +48,23 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": true,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
    "name": "at capacity: the caller's runs per minute",
    "status": 429,
    "contentType": "application/json",
-   "body": "{\"code\":\"resource_exhausted\",\"message\":\"rate limit: 1 runs/min per caller\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\",\"debug\":{\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\",\"limit\":\"CAPACITY_LIMIT_RATE\"}}]}",
+   "body": "{\"code\":\"resource_exhausted\",\"message\":\"rate limit: 1 runs/min per caller\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\",\"debug\":{\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\",\"limit\":\"CAPACITY_LIMIT_RATE\"}},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgIIPA\"}]}",
    "echo": "match",
    "expect": {
     "code": "resource_exhausted",
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "rate"
+    "capacityLimit": "rate",
+    "retryAfterMs": 60000
    }
   },
   {
@@ -74,7 +78,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "runs"
+    "capacityLimit": "runs",
+    "retryAfterMs": 0
    }
   },
   {
@@ -88,7 +93,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "caller_runs"
+    "capacityLimit": "caller_runs",
+    "retryAfterMs": 0
    }
   },
   {
@@ -102,7 +108,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "sessions"
+    "capacityLimit": "sessions",
+    "retryAfterMs": 0
    }
   },
   {
@@ -116,7 +123,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "caller_sessions"
+    "capacityLimit": "caller_sessions",
+    "retryAfterMs": 0
    }
   },
   {
@@ -130,7 +138,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "owner_sessions"
+    "capacityLimit": "owner_sessions",
+    "retryAfterMs": 0
    }
   },
   {
@@ -144,7 +153,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "paid_seconds"
+    "capacityLimit": "paid_seconds",
+    "retryAfterMs": 0
    }
   },
   {
@@ -158,7 +168,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "paid_seconds"
+    "capacityLimit": "paid_seconds",
+    "retryAfterMs": 0
    }
   },
   {
@@ -172,7 +183,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "queue"
+    "capacityLimit": "queue",
+    "retryAfterMs": 0
    }
   },
   {
@@ -186,7 +198,128 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "provider"
+    "capacityLimit": "provider",
+    "retryAfterMs": 0
+   }
+  },
+  {
+   "name": "a rate refusal's wait, but the echo is missing",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"message\":\"rate limit: 1 runs/min per caller\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\",\"debug\":{\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\",\"limit\":\"CAPACITY_LIMIT_RATE\"}},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgIIPA\"}]}",
+   "echo": "missing",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "",
+    "sessionEnded": "",
+    "answerNotBound": true,
+    "capacityLimit": "",
+    "retryAfterMs": 0
+   }
+  },
+  {
+   "name": "a wait with no mark, which may have run",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"details\":[{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgIIPA\"}],\"message\":\"rate limit\"}",
+   "echo": "match",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "",
+    "sessionEnded": "",
+    "answerNotBound": false,
+    "capacityLimit": "",
+    "retryAfterMs": 0
+   }
+  },
+  {
+   "name": "a wait beside a mark for the request",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"details\":[{\"debug\":{\"reason\":\"NOT_DISPATCHED_REASON_REQUEST\"},\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAE\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgIIPA\"}],\"message\":\"too large\"}",
+   "echo": "match",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "request",
+    "sessionEnded": "",
+    "answerNotBound": false,
+    "capacityLimit": "",
+    "retryAfterMs": 0
+   }
+  },
+  {
+   "name": "a rate refusal whose wait does not decode",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"details\":[{\"debug\":{\"limit\":\"CAPACITY_LIMIT_RATE\",\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\"},\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgUI\"}],\"message\":\"rate limit\"}",
+   "echo": "match",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "capacity",
+    "sessionEnded": "",
+    "answerNotBound": false,
+    "capacityLimit": "rate",
+    "retryAfterMs": 0
+   }
+  },
+  {
+   "name": "a rate refusal whose wait is negative",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"details\":[{\"debug\":{\"limit\":\"CAPACITY_LIMIT_RATE\",\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\"},\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgsI////////////AQ\"}],\"message\":\"rate limit\"}",
+   "echo": "match",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "capacity",
+    "sessionEnded": "",
+    "answerNotBound": false,
+    "capacityLimit": "rate",
+    "retryAfterMs": 0
+   }
+  },
+  {
+   "name": "a rate refusal whose wait has a field a newer daemon added",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"details\":[{\"debug\":{\"limit\":\"CAPACITY_LIMIT_RATE\",\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\"},\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"EAcKCAgBEIDKte4B\"}],\"message\":\"rate limit\"}",
+   "echo": "match",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "capacity",
+    "sessionEnded": "",
+    "answerNotBound": false,
+    "capacityLimit": "rate",
+    "retryAfterMs": 1500
+   }
+  },
+  {
+   "name": "two waits, the first of which does not decode",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"details\":[{\"debug\":{\"limit\":\"CAPACITY_LIMIT_RATE\",\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\"},\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgUI\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CggIARCAyrXuAQ\"}],\"message\":\"rate limit\"}",
+   "echo": "match",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "capacity",
+    "sessionEnded": "",
+    "answerNotBound": false,
+    "capacityLimit": "rate",
+    "retryAfterMs": 1500
+   }
+  },
+  {
+   "name": "two waits, the first of which is negative",
+   "status": 429,
+   "contentType": "application/json",
+   "body": "{\"code\":\"resource_exhausted\",\"details\":[{\"debug\":{\"limit\":\"CAPACITY_LIMIT_RATE\",\"reason\":\"NOT_DISPATCHED_REASON_CAPACITY\"},\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgsI////////////AQ\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CggIARCAyrXuAQ\"}],\"message\":\"rate limit\"}",
+   "echo": "match",
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "capacity",
+    "sessionEnded": "",
+    "answerNotBound": false,
+    "capacityLimit": "rate",
+    "retryAfterMs": 0
    }
   },
   {
@@ -200,7 +333,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "deadline"
+    "capacityLimit": "deadline",
+    "retryAfterMs": 0
    }
   },
   {
@@ -214,7 +348,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "unknown"
+    "capacityLimit": "unknown",
+    "retryAfterMs": 0
    }
   },
   {
@@ -228,7 +363,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "unknown"
+    "capacityLimit": "unknown",
+    "retryAfterMs": 0
    }
   },
   {
@@ -242,7 +378,8 @@
     "notDispatched": "request",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -256,7 +393,8 @@
     "notDispatched": "request",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -270,7 +408,8 @@
     "notDispatched": "isolation",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -284,7 +423,8 @@
     "notDispatched": "protocol",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -298,7 +438,8 @@
     "notDispatched": "permission",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -312,7 +453,8 @@
     "notDispatched": "request",
     "sessionEnded": "expired",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -326,7 +468,8 @@
     "notDispatched": "request",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -340,7 +483,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -354,7 +498,8 @@
     "notDispatched": "",
     "sessionEnded": "main_process_ended",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -368,7 +513,8 @@
     "notDispatched": "",
     "sessionEnded": "main_process_ended",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -382,7 +528,8 @@
     "notDispatched": "unknown",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -396,7 +543,8 @@
     "notDispatched": "capacity",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": "unknown"
+    "capacityLimit": "unknown",
+    "retryAfterMs": 0
    }
   },
   {
@@ -410,7 +558,8 @@
     "notDispatched": "",
     "sessionEnded": "unknown",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -424,7 +573,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -438,7 +588,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -453,7 +604,8 @@
     "notDispatched": "request",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -467,7 +619,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": true,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -481,7 +634,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -496,7 +650,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -510,7 +665,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   },
   {
@@ -524,7 +680,8 @@
     "notDispatched": "",
     "sessionEnded": "",
     "answerNotBound": false,
-    "capacityLimit": ""
+    "capacityLimit": "",
+    "retryAfterMs": 0
    }
   }
  ]

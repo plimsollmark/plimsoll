@@ -1008,18 +1008,37 @@ func TestSignAndOpenAStatement(t *testing.T) {
 	}
 }
 
-// verify-record reads a line from before links, which every other reader refuses; it is
-// how a v0.10.0 to v0.17.x record is still checked (review, 2026-10-26).
-func TestVerifyRecordReadsAPreLinkLine(t *testing.T) {
-	const dir = "../../attest/testdata/published/v0.11.1-sessions/"
+// verify-record reads a call line with no link, which every other reader refuses: it
+// checks the line's signature and its stored request and response alone (review,
+// 2026-10-26). The line is v0.29.0's published first line with its link taken off; the
+// link is an envelope of its own, so the call's signature still holds.
+func TestVerifyRecordReadsALineWithNoLink(t *testing.T) {
+	const dir = "../../attest/testdata/published/v0.29.0-wasm/"
+	data, err := os.ReadFile(dir + "bundle.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e attest.Entry
+	if err := json.Unmarshal(bytes.SplitN(data, []byte("\n"), 2)[0], &e); err != nil || e.Link == nil || len(e.Request) == 0 {
+		t.Fatalf("the published first line: %v", err)
+	}
+	e.Link = nil
+	line, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "unlinked.jsonl")
+	if err := os.WriteFile(bundle, append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
-	if err := verifyRecord([]string{"-pub", dir + "harness.pub", "-line", "1", dir + "bundle.jsonl"}, &out); err != nil || !strings.Contains(out.String(), "record verified") {
-		t.Fatalf("verify-record on a v0.11.1 line: %v, %q", err, out.String())
+	if err := verifyRecord([]string{"-pub", dir + "harness.pub", "-line", "1", bundle}, &out); err != nil || !strings.Contains(out.String(), "record verified") {
+		t.Fatalf("verify-record on a line with no link: %v, %q", err, out.String())
 	}
 	if !strings.Contains(out.String(), "carries no link") {
 		t.Fatalf("the line has no link, which the report must say: %q", out.String())
 	}
-	if err := verifyEntry([]string{"-pub", dir + "harness.pub", "-line", "1", dir + "bundle.jsonl"}, &out); err == nil {
+	if err := verifyEntry([]string{"-pub", dir + "harness.pub", "-line", "1", bundle}, &out); err == nil {
 		t.Fatal("verify-entry must refuse a line with no link")
 	}
 }

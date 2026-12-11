@@ -86,7 +86,7 @@ func TestSpendReservation(t *testing.T) {
 		{0, 0, maxRunTimeout + teardown},
 		{0, time.Hour, maxRunTimeout + teardown},
 	} {
-		if got := reservation(tc.requested, tc.ceiling, teardown); got != tc.want {
+		if got := reservation(tc.requested, tc.ceiling, maxRunTimeout, teardown); got != tc.want {
 			t.Errorf("reservation(%v, %v) = %v; want %v", tc.requested, tc.ceiling, got, tc.want)
 		}
 	}
@@ -138,7 +138,7 @@ func TestMeteredRunsDrawOnTheCallersAllowance(t *testing.T) {
 	svc := NewSandboxService(&meteredFake{})
 	svc.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	svc.Spend = NewSpendCap(0)
-	svc.Limiter = NewCodeLimiter(10, 10, 1, 2)
+	svc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 1, Burst: 2}, Rate{})
 	ctx := context.WithValue(context.Background(), principalKey{}, Principal{UserID: "alice", Scopes: []string{ScopeCodeRun}, PaidSecondsPerDay: 150})
 	run := func(timeoutMs int32) error {
 		_, err := svc.Run(ctx, connect.NewRequest(&plimsollv1.RunRequest{Protocol: protocol.Number, TimeoutMs: timeoutMs,

@@ -2,8 +2,14 @@ package rpc
 
 import (
 	"errors"
+	"strconv"
+	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/internal/wireenum"
@@ -27,6 +33,41 @@ func refuse(code connect.Code, reason sandbox.Refusal, err error) *connect.Error
 // frees from one no close cures without reading the text (finding release-115).
 func refuseCapacity(limit sandbox.CapacityLimit, err error) *connect.Error {
 	return withNotDispatched(connect.NewError(connect.CodeResourceExhausted, err), sandbox.RefusalCapacity, limit)
+}
+
+// refuseRate is refuseCapacity for a spent rate (limit rate), which also states wait, the
+// time until the caller's next token, as gRPC and Connect say it: a google.rpc.RetryInfo
+// error detail beside the mark, and the HTTP header Retry-After in whole seconds, rounded
+// up, for a tool that reads only HTTP (queue item 26). Only a rate knows when a place
+// comes back, so no other refusal states one. The wait is a duration of the limiter's
+// own, nothing of the request's.
+func refuseRate(wait time.Duration, err error) *connect.Error {
+	ce := refuseCapacity(sandbox.CapacityRate, err)
+	if detail, derr := connect.NewErrorDetail(retryInfo(wait)); derr == nil {
+		ce.AddDetail(detail)
+	}
+	ce.Meta().Set("Retry-After", strconv.FormatInt(int64((wait+time.Second-1)/time.Second), 10))
+	return ce
+}
+
+// retryInfoType is google.rpc.RetryInfo's type URL (google/rpc/error_details.proto).
+const retryInfoType = "type.googleapis.com/google.rpc.RetryInfo"
+
+// retryInfo is a google.rpc.RetryInfo{retry_delay: wait} as an Any, encoded here rather
+// than through the generated errdetails package: that package is a module plimsoll does
+// not depend on (google.golang.org/genproto/googleapis/rpc), and a copy generated here
+// would register google.rpc.RetryInfo in the global protobuf registry, which panics at
+// start in a program that also links genproto. The bytes are field 1 (retry_delay), length
+// delimited, holding a google.protobuf.Duration, as errdetails writes them;
+// TestARateRefusalStatesTheWaitUntilAToken decodes them with protobuf's own Duration.
+func retryInfo(wait time.Duration) *anypb.Any {
+	d, err := proto.Marshal(durationpb.New(wait))
+	if err != nil { // a Duration always encodes; nothing is stated if it ever did not
+		d = nil
+	}
+	b := protowire.AppendTag(nil, 1, protowire.BytesType)
+	b = protowire.AppendBytes(b, d)
+	return &anypb.Any{TypeUrl: retryInfoType, Value: b}
 }
 
 // withNotDispatched adds the mark, and on a capacity refusal its limit (unspecified on

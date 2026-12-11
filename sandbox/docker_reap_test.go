@@ -136,3 +136,43 @@ func TestDockerReconcileGivesEveryNameAShareOfThePass(t *testing.T) {
 		t.Fatalf("the pass took %v against its %v deadline", took, pass)
 	}
 }
+
+// A labeled container docker lists with no name (seen 2026-12-10 under load: two such
+// lines every pass) is not a name the pass can remove: `docker rm -f ""` fails, and an
+// exact-name listing for "" filters on ^$, matches nothing and reads as gone, so the pass
+// counted both as reaped every minute and removed nothing (queue item 38). The pass skips
+// a nameless line, and neither containerGone nor removeContainer takes an empty name.
+func TestDockerReconcileSkipsANamelessContainer(t *testing.T) {
+	old := strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)
+	dir := t.TempDir()
+	log := filepath.Join(dir, "removed")
+	listing := "\t" + old + "\nplsm-run-expired\t" + old + "\n\t" + old + "\n"
+	// rm -f of an empty name fails as docker's does; an exact-name listing answers empty.
+	script := "#!/bin/sh\n[ \"$1\" = --config ] && shift 2\n[ \"$1\" = --host ] && shift 2\n" +
+		"if [ \"$1\" = ps ]; then case \"$*\" in *label=*) printf '%s' '" + listing + "';; esac; exit 0; fi\n" +
+		"if [ \"$1\" = rm ]; then [ -z \"$3\" ] && exit 1; echo \"$3\" >> '" + log + "'; exit 0; fi\n" +
+		"exit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	d := &DockerSandbox{}
+	d.stateMu.Lock()
+	d.daemonHost = "unix:///nonexistent/plimsoll-test/docker.sock"
+	d.stateMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	n, err := d.ReconcileOrphans(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("ReconcileOrphans over two nameless lines and one named: n=%d err=%v; want 1 removed", n, err)
+	}
+	if got := removedNames(t, log); strings.Join(got, " ") != "plsm-run-expired" {
+		t.Fatalf("docker rm -f ran for %q", got)
+	}
+	if containerGone(ctx, d.daemonHost, "") {
+		t.Fatal("an empty name reads as gone")
+	}
+	if err := removeContainer(ctx, d.daemonHost, ""); err == nil {
+		t.Fatal("removeContainer took an empty name")
+	}
+}

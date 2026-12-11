@@ -585,6 +585,43 @@ class Pending(Base):
         self.assertEqual(a._transport.call.closes, 2)  # type: ignore[attr-defined]
 
 
+class RepeatHintCases(Base):
+    """The repeat hint: a session opened with ``repeat_hint=True`` on a daemon that enables
+    it (the reattach daemon, threshold 3) is told when it made the same call with the same
+    result three times in a row. Advice: the run is the same either way."""
+
+    def project(self, s: Any, marker: str = "x") -> Any:
+        return s.run_project({"a.txt": marker}, ["true"])
+
+    def test_the_hint_comes_on_the_third_identical_answer_and_resets(self) -> None:
+        s = self.client().open_session(repeat_hint=True)
+        self.assertEqual(s.repeat_hint_after, 3)
+        for n in (1, 2):
+            self.project(s)
+            self.assertIsNone(s.last_repeat_hint, f"call {n}")
+        self.project(s)
+        hint = s.last_repeat_hint
+        assert hint is not None
+        self.assertEqual((hint.count, hint.after), (3, 3))
+        self.assertEqual(len(hint.request_sha256), 64)
+        self.assertEqual(len(hint.result_sha256), 64)
+        self.project(s)
+        assert s.last_repeat_hint is not None and s.last_repeat_hint.count == 4
+        self.project(s, "y")
+        self.assertIsNone(s.last_repeat_hint, "a different request resets the streak")
+
+    def test_no_ask_no_hint(self) -> None:
+        s = self.client().open_session()
+        self.assertEqual(s.repeat_hint_after, 0)
+        for _ in range(4):
+            self.project(s)
+        self.assertIsNone(s.last_repeat_hint)
+
+    def test_the_ask_must_be_a_bool(self) -> None:
+        with self.assertRaises(TypeError):
+            self.client().open_session(repeat_hint="yes")  # type: ignore[arg-type]
+
+
 class ExplainedGap(Base):
     """The explained gap (option A of the PydanticAI design's section 3.3): a pending record
     names its call, and a call that ran with its answer lost is taken over across the gap,
@@ -920,10 +957,10 @@ class HeadOnEveryCall(Base):
         sent: List[Any] = []
         call = s._transport.call
 
-        def spy(method: str, body: Any, path: str, cancel: Any = None) -> Any:
+        def spy(method: str, body: Any, path: str, cancel: Any = None, timeout: Any = None) -> Any:
             if method == "SessionRun":
                 sent.append(json.loads(json.dumps(body)))
-            return call(method, body, path, cancel)
+            return call(method, body, path, cancel, timeout)
 
         s._transport.call = spy  # type: ignore[method-assign]
         first = s.run_cell("x = 1")
@@ -1011,8 +1048,8 @@ class AsyncAttach(Base):
 def _send_then_fail(call: Any) -> Any:
     """A transport call that sends an attach and then reports its connection lost."""
 
-    def wrapped(method: str, body: Any, path: str, cancel: Any = None) -> Any:
-        m = call(method, body, path, cancel)
+    def wrapped(method: str, body: Any, path: str, cancel: Any = None, timeout: Any = None) -> Any:
+        m = call(method, body, path, cancel, timeout)
         if method == "AttachSession":
             wrapped.sent += 1  # type: ignore[attr-defined]
             raise PlimsollError("plimsoll: the connection dropped after the daemon answered", code="unavailable")
@@ -1026,12 +1063,12 @@ def _lose_first_close(call: Any) -> Any:
     """A transport call whose first CloseSession is lost before the daemon reads it, as a
     connection reset would leave it; it counts every CloseSession it is handed."""
 
-    def wrapped(method: str, body: Any, path: str, cancel: Any = None) -> Any:
+    def wrapped(method: str, body: Any, path: str, cancel: Any = None, timeout: Any = None) -> Any:
         if method == "CloseSession":
             wrapped.closes += 1  # type: ignore[attr-defined]
             if wrapped.closes == 1:  # type: ignore[attr-defined]
                 raise PlimsollError("plimsoll: the connection was reset", code="unavailable")
-        return call(method, body, path, cancel)
+        return call(method, body, path, cancel, timeout)
 
     wrapped.closes = 0  # type: ignore[attr-defined]
     return wrapped

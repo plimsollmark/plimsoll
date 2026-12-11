@@ -11,16 +11,18 @@
     "protocol 2 requests) before the new ones were written.",
     "Record version 6 and protocol 9 (2026-11-26): every vector was computed by",
     "record/testdata/record_v6.py, a second implementation in Python written from",
-    "docs/run-records.md, which first reproduced every request, result and record vector v0.29.0,",
-    "v0.27.1 and v0.22.0 published. Requests of protocol 9 are hashed under plimsoll.run-request.v3",
+    "docs/run-records.md, which first reproduced every request, result and record vector v0.29.0",
+    "and v0.27.1 published. Requests of protocol 9 are hashed under plimsoll.run-request.v3",
     "and the others as before; a result vector names the record version whose result domain hashed",
     "it (recordVersion: plimsoll.run-result.v2 from version 6), and one without it, as in every file",
     "published before version 6, is under plimsoll.run-result.v1. The files kind is in both new",
     "domains, its paths and contents bytes. The version 5 records, written by record_v5.py on",
     "2026-11-17, are frozen in record/testdata/published/v0.29.0-golden.json. Each refused record's",
-    "digest matches its fields; every reader must refuse it anyway, for the reason it gives. The",
-    "version 1 record is one v0.11.1 signed in its bundle (attest/testdata/published/v0.11.1-sessions),",
-    "with the digest that release computed. qualifications: sentences every reader's qualification",
+    "digest matches its fields; every reader must refuse it anyway, for the reason it gives.",
+    "retired: records of versions 1 to 3 as their releases signed them (v0.11.1's version 1 record,",
+    "v0.22.0's version 2 and 3 records), with the digests those releases computed; every reader",
+    "must refuse them as retired by the decision of 2026-12-10, neither as forged nor as an unknown",
+    "version. qualifications: sentences every reader's qualification",
     "check must accept or refuse (both ends of each forbidden range, their neighbors, the byte bound).",
     "meets: whether a tier meets a floor, for every pair of the five tiers, the empty string and an",
     "unknown name."
@@ -915,24 +917,6 @@
         "endedUnixMs": "1790000000812"
       },
       "sha256": "b85626cc35233dd65ec9e00a1a4365ebbf64462079c39ef0d5971100c7025e4e"
-    },
-    {
-      "name": "version 1 record",
-      "record": {
-        "version": 1,
-        "requestSha256": "9cfd4d94da192691732d4c8ef0d1c04acaa292ed5c27148b7483d7efad5d84d8",
-        "resultSha256": "051833a2c440ce72ad25b5a1a5858e0168f0075e8096d5959c03381a12623fde",
-        "provider": "openshell",
-        "isolation": "container",
-        "environment": "",
-        "policy": "openshell-policy:sha256:d1c56801c3fcf0b1d8473339f3b625b1cbf43d5401c1268026551dd28a39d871",
-        "startedUnixMs": "1790638038621",
-        "endedUnixMs": "1790638038752",
-        "session": "7388fb93a024d2e80e7f2be09386994002a4a88768a5b2e78f2c09ae994f3d65",
-        "sequence": "1",
-        "previousSha256": ""
-      },
-      "sha256": "7ae4e55a3df8d28222996043663af6f6829048fa0429856bf1efcba6d02c192b"
     }
   ],
   "sessionFingerprints": [
@@ -1437,83 +1421,6 @@
       },
       "sha256": "2aac8caf9f4b801fe05bf74fb3d84cd1709970515e9105602619e66bf9acc4c8",
       "why": "not one of the closed set of codes"
-    },
-    {
-      "name": "a version 3 record of an answered call",
-      "record": {
-        "requestSha256": "894bec2baf1b52612c2f060ba2aa9080273294e737bae5f3a65ff661b50481d0",
-        "resultSha256": "bfb9756e0d38ac39c7ffd523278e5c32b63c5db76ec5162b7d1ffbe363d0ad6f",
-        "provider": "openshell",
-        "isolation": "container",
-        "environment": "openshell-image:sha256:ab",
-        "policy": "openshell-policy:sha256:cd",
-        "startedUnixMs": "1790000000000",
-        "endedUnixMs": "1790000004210",
-        "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
-        "sequence": "2",
-        "previousSha256": "0000000000000000000000000000000000000000000000000000000000000001",
-        "version": 3
-      },
-      "sha256": "53112d8f2165989b5fe20438fbbb7f678c1a2c112c3cd93e1c4c0c8f6257943b",
-      "why": "version 3 records only unanswered calls"
-    },
-    {
-      "name": "a version 2 record of an unanswered call",
-      "record": {
-        "requestSha256": "894bec2baf1b52612c2f060ba2aa9080273294e737bae5f3a65ff661b50481d0",
-        "resultSha256": "",
-        "provider": "openshell",
-        "isolation": "container",
-        "environment": "openshell-image:sha256:ab",
-        "policy": "openshell-policy:sha256:cd",
-        "startedUnixMs": "1790000000000",
-        "endedUnixMs": "1790000004210",
-        "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
-        "sequence": "2",
-        "previousSha256": "0000000000000000000000000000000000000000000000000000000000000001",
-        "version": 2,
-        "unanswered": "unavailable"
-      },
-      "sha256": "da5f29395a13797a970f7be1e4587ccd389308cd8a6e5a24d96e879418db3ae0",
-      "why": "version 2 records only answered calls"
-    },
-    {
-      "name": "a version 1 record that ends 1.3 s before it starts",
-      "record": {
-        "version": 1,
-        "requestSha256": "9cfd4d94da192691732d4c8ef0d1c04acaa292ed5c27148b7483d7efad5d84d8",
-        "resultSha256": "051833a2c440ce72ad25b5a1a5858e0168f0075e8096d5959c03381a12623fde",
-        "provider": "openshell",
-        "isolation": "container",
-        "environment": "",
-        "policy": "openshell-policy:sha256:d1c56801c3fcf0b1d8473339f3b625b1cbf43d5401c1268026551dd28a39d871",
-        "startedUnixMs": "1790638038621",
-        "endedUnixMs": "1790638037321",
-        "session": "7388fb93a024d2e80e7f2be09386994002a4a88768a5b2e78f2c09ae994f3d65",
-        "sequence": "1",
-        "previousSha256": ""
-      },
-      "sha256": "d2325ef85d47910fd7f4992c6fd5c5fb6d58be9bf2da8a3c8dc22d00058a04ab",
-      "why": "retired by the decision of 2026-11-21"
-    },
-    {
-      "name": "a version 2 record that ends 1.3 s before it starts",
-      "record": {
-        "version": 2,
-        "requestSha256": "894bec2baf1b52612c2f060ba2aa9080273294e737bae5f3a65ff661b50481d0",
-        "resultSha256": "bfb9756e0d38ac39c7ffd523278e5c32b63c5db76ec5162b7d1ffbe363d0ad6f",
-        "provider": "openshell",
-        "isolation": "container",
-        "environment": "openshell-image:sha256:ab",
-        "policy": "openshell-policy:sha256:cd",
-        "startedUnixMs": "1790000000000",
-        "endedUnixMs": "1789999998700",
-        "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
-        "sequence": "2",
-        "previousSha256": "0000000000000000000000000000000000000000000000000000000000000001"
-      },
-      "sha256": "13187d57ee05d4d522166834a662747b7b9fcc9a74dcebb6406e67d5df092eda",
-      "why": "retired by the decision of 2026-11-21"
     }
   ],
   "malformed": [
@@ -2074,6 +1981,66 @@
       "tier": "unknown",
       "floor": "unknown",
       "meets": false
+    }
+  ],
+  "retired": [
+    {
+      "name": "version 1 record, as v0.11.1 signed it",
+      "record": {
+        "version": 1,
+        "requestSha256": "9cfd4d94da192691732d4c8ef0d1c04acaa292ed5c27148b7483d7efad5d84d8",
+        "resultSha256": "051833a2c440ce72ad25b5a1a5858e0168f0075e8096d5959c03381a12623fde",
+        "provider": "openshell",
+        "isolation": "container",
+        "environment": "",
+        "policy": "openshell-policy:sha256:d1c56801c3fcf0b1d8473339f3b625b1cbf43d5401c1268026551dd28a39d871",
+        "startedUnixMs": "1790638038621",
+        "endedUnixMs": "1790638038752",
+        "session": "7388fb93a024d2e80e7f2be09386994002a4a88768a5b2e78f2c09ae994f3d65",
+        "sequence": "1",
+        "previousSha256": ""
+      },
+      "sha256": "7ae4e55a3df8d28222996043663af6f6829048fa0429856bf1efcba6d02c192b",
+      "why": "retired by the decision of 2026-12-10"
+    },
+    {
+      "name": "version 2 record, as v0.22.0 published it",
+      "record": {
+        "version": 2,
+        "requestSha256": "894bec2baf1b52612c2f060ba2aa9080273294e737bae5f3a65ff661b50481d0",
+        "resultSha256": "bfb9756e0d38ac39c7ffd523278e5c32b63c5db76ec5162b7d1ffbe363d0ad6f",
+        "provider": "openshell",
+        "isolation": "container",
+        "environment": "openshell-image:sha256:ab",
+        "policy": "openshell-policy:sha256:cd",
+        "startedUnixMs": "1790000000000",
+        "endedUnixMs": "1790000004210",
+        "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+        "sequence": "2",
+        "previousSha256": "0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "sha256": "a5107eb6b1f726e1b2d7183419502309bfa34d932a65f1494150228ae8349156",
+      "why": "retired by the decision of 2026-12-10"
+    },
+    {
+      "name": "version 3 unanswered record, as v0.22.0 published it",
+      "record": {
+        "version": 3,
+        "requestSha256": "894bec2baf1b52612c2f060ba2aa9080273294e737bae5f3a65ff661b50481d0",
+        "resultSha256": "",
+        "provider": "openshell",
+        "isolation": "container",
+        "environment": "openshell-image:sha256:ab",
+        "policy": "openshell-policy:sha256:cd",
+        "startedUnixMs": "1790000000000",
+        "endedUnixMs": "1790000004210",
+        "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+        "sequence": "2",
+        "previousSha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "unanswered": "unavailable"
+      },
+      "sha256": "2ca45c37f90ea7fdf87e6d33b1526714963cb7555bfb4fbb918c8ecf0834d49e",
+      "why": "retired by the decision of 2026-12-10"
     }
   ]
 }

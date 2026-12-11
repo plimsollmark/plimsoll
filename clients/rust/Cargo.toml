@@ -1,0 +1,60 @@
+[package]
+name = "plimsoll-client"
+version = "0.33.0"
+edition = "2024"
+rust-version = "1.99"
+description = "A Rust client for plimsoll that checks every run record against the request sent and the answer received"
+license = "Apache-2.0"
+repository = "https://github.com/plimsollmark/plimsoll"
+documentation = "https://docs.rs/plimsoll-client"
+readme = "README.md"
+keywords = ["sandbox", "ai-agents", "run-record", "verification", "isolation"]
+categories = ["api-bindings", "development-tools"]
+# Only the crate's own files ship: its tests read the repository's shared test files, which
+# are outside the crate, so they run from a checkout of the repository and not from the package.
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE"]
+
+# No dependencies unless the `tls` feature is asked for, on purpose: built without it, this
+# crate is the standard library and its own code alone (`cargo tree` lists the crate and
+# nothing else; make rust-suite checks that). SHA-256, JSON and base64 are written out in
+# the crate, each with its own tests. The two packages below are for https:// only. Their
+# exact versions, and those of everything they bring in, are pinned in Cargo.lock.
+[dependencies]
+# TLS 1.3 and 1.2, with ring for the cryptography (not the default aws-lc-rs, which needs
+# cmake and a much larger C library) and without the `log` crate.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# The system's trusted root certificates (on Linux, the files OpenSSL would read).
+rustls-native-certs = { version = "0.8.5", optional = true }
+
+[features]
+# https:// support. Off unless asked for: `cargo build --features tls`.
+tls = ["dep:rustls", "dep:rustls-native-certs"]
+
+# docs.rs builds the documentation with the tls feature, so the https:// part of the API
+# (the `tls` module, `Client::with_root_certificate_file`) is on the crate's page.
+[package.metadata.docs.rs]
+features = ["tls"]
+
+# The TLS tests need the feature; without it they are not built at all.
+[[test]]
+name = "tls"
+required-features = ["tls"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+# The few expect() calls state invariants the code above them establishes.
+missing_panics_doc = "allow"
+# The wire structs mirror the protocol's messages, which carry that many flags.
+struct_excessive_bools = "allow"
+
+# The tests read large answers (tests/memory.rs, a million keys against a time limit) and a
+# table of nine thousand (tests/reference.rs); a little optimization keeps them quick and
+# their timing far from the limit on a loaded machine.
+[profile.test]
+opt-level = 1

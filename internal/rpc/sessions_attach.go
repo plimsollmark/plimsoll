@@ -37,7 +37,7 @@ func (e *sessionEntry) sessionInfo(generation uint64) *plimsollv1.OpenSessionRes
 		MinimumIsolation: minimum, SoftwareRule: softwarewire.ToWire(e.rule),
 		ExpiresUnixMs: e.expires.UnixMilli(), IdleTimeoutMs: uint32(e.idleTimeout / time.Millisecond),
 		IsolationQualification: e.qualification,
-		FileScopes:             files, WorkDir: workDir,
+		FileScopes:             files, WorkDir: workDir, RepeatHintAfter: e.repeatAfter,
 	}
 }
 
@@ -150,7 +150,7 @@ func (s *SandboxService) attachSession(ctx context.Context, m *plimsollv1.Attach
 	// and a caller cannot loop refused attaches for free or hold a session's one
 	// waiting place with them.
 	if s.Limiter != nil {
-		if err := s.Limiter.Charge(principal.UserID); err != nil {
+		if err := s.Limiter.Charge(principal.UserID, Runs); err != nil {
 			return nil, err
 		}
 	}
@@ -173,7 +173,7 @@ func (s *SandboxService) attachSession(ctx context.Context, m *plimsollv1.Attach
 	if err := e.checkGeneration(cp.GetGeneration()); err != nil {
 		return nil, err
 	}
-	ctx, cancel := runContext(ctx)
+	ctx, cancel := runContext(ctx, s.EdgeCeiling())
 	defer cancel()
 	give, err := e.takeTurn(ctx)
 	if err != nil {

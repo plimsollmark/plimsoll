@@ -1,0 +1,93 @@
+# Publishes clients/rust, the crate `plimsoll-client`, to crates.io through trusted publishing
+# (docs/releasing.md, "The Rust crate"): crates.io accepts this workflow's short-lived GitHub identity token in exchange
+# for a publish token that expires in 30 minutes, so no crates.io credential is stored here.
+#
+# It runs when a GitHub release is published, and by hand (workflow_dispatch) for a release
+# whose publish did not go through. Either way it publishes only what a release tag names:
+# the crate's version must have a tag `v<version>`, a release's tag must be that tag, and
+# clients/rust must be byte-identical to it at the commit being built. The release itself is
+# gated by audit.yml on the tagged commit, so no test run here.
+#
+# The verify job holds no identity token: it checks the version and the tag and packs the
+# crate. The publish job holds the token; the crate it publishes has no dependency in the
+# default build that `cargo publish` compiles (cargo tree lists the crate alone, which
+# clients/rust/check-deps.sh enforces), so no third-party code runs beside the token.
+#
+# crates.io side: a trusted publisher on the crate (owner plimsollmark, repository plimsoll,
+# workflow publish-crate.yml, environment crates). crates.io accepts one only for a crate
+# that exists, so the first version is published once by hand with a token that is then
+# revoked (docs/releasing.md says how). A version already on crates.io (that first one, or a
+# rerun after a publish that went through) is skipped: the verify job asks crates.io, and the
+# publish job, which alone holds the identity token, does not start. Actions are pinned by commit SHA.
+name: publish-crate
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      published: ${{ steps.registry.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The crate's version is a release tag, the files are the tag's, and it is publishable
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' clients/rust/Cargo.toml | head -n 1)"
+          tag="v$version"
+          if [ "$GITHUB_EVENT_NAME" = release ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::release $GITHUB_REF_NAME does not match the crate version $version"
+            exit 1
+          fi
+          git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "::error::no tag $tag"; exit 1; }
+          git diff --quiet "$tag" HEAD -- clients/rust || { echo "::error::clients/rust differs from $tag"; exit 1; }
+          if grep -q '^publish = false' clients/rust/Cargo.toml; then
+            echo "::error::clients/rust/Cargo.toml still says publish = false"
+            exit 1
+          fi
+      - name: Whether crates.io already has this version
+        id: registry
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' clients/rust/Cargo.toml | head -n 1)"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -A 'plimsoll-release-check (github.com/plimsollmark/plimsoll)' \
+            "https://crates.io/api/v1/crates/plimsoll-client/$version")"
+          case "$code" in
+            200) echo "published=true" >> "$GITHUB_OUTPUT"; echo "::notice::plimsoll-client $version is already on crates.io; not publishing" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::crates.io answered $code for plimsoll-client $version"; exit 1 ;;
+          esac
+      # rustup reads clients/rust/rust-toolchain.toml and installs the pinned toolchain.
+      - name: The crate packs and builds from its package
+        working-directory: clients/rust
+        run: |
+          cargo package --locked
+          ls -l target/package/*.crate
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.published == 'false'
+    runs-on: ubuntu-24.04
+    environment:
+      name: crates
+      url: https://crates.io/crates/plimsoll-client
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish
+        working-directory: clients/rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked

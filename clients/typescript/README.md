@@ -151,7 +151,9 @@ await t.runCell({ language: "python", code: "x" }); // the same interpreter
 The rules in full:
 [carrying a session on from another worker](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions.md#carrying-a-session-on-from-another-worker).
 
-Cleartext HTTP is accepted only to a loopback address unless you pass `insecureHttp: true`.
+Cleartext HTTP is accepted only to a loopback address unless you pass `insecureHttp: true`:
+`localhost`, `127.0.0.0/8` written as four decimal numbers, `::1`, or `127.0.0.0/8` mapped
+into IPv6 (`[::ffff:127.0.0.1]`), as the Go and Python clients read it.
 
 ## `executeCode` for an agent: `CodeSandboxes`
 

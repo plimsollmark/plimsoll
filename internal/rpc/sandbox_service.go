@@ -37,16 +37,22 @@ const (
 	maxRunTimeout = 5 * time.Minute
 )
 
+// EdgeCeiling is the daemon's edge ceiling on one run: maxRunTimeout, raised to
+// RunCeiling when that is longer.
+func (s *SandboxService) EdgeCeiling() time.Duration {
+	return max(maxRunTimeout, s.RunCeiling)
+}
+
 // clampTimeoutMs converts an attacker-supplied timeout_ms to a Duration and caps it
-// at maxRunTimeout. A non-positive value passes through as 0 so the provider applies
-// its own default (every provider treats <= 0 as "use default").
-func clampTimeoutMs(ms int32) time.Duration {
+// at ceiling, the daemon's edge ceiling. A non-positive value passes through as 0 so
+// the provider applies its own default (every provider treats <= 0 as "use default").
+func clampTimeoutMs(ms int32, ceiling time.Duration) time.Duration {
 	d := time.Duration(ms) * time.Millisecond
 	if d < 0 {
 		d = 0
 	}
-	if d > maxRunTimeout {
-		d = maxRunTimeout
+	if d > ceiling {
+		d = ceiling
 	}
 	return d
 }
@@ -54,8 +60,8 @@ func clampTimeoutMs(ms int32) time.Duration {
 // runContext passes the RPC ceiling to the provider as a context deadline even
 // when its own timeout fields are unconfigured. It stops only providers that
 // honor ctx; a provider that ignores ctx may keep the handler running.
-func runContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, maxRunTimeout)
+func runContext(ctx context.Context, ceiling time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, ceiling)
 }
 
 // parseMinimumIsolation keeps the empty wire value distinct from an invalid
@@ -101,6 +107,10 @@ type SandboxService struct {
 	// no minimum. IsolationUnknown, the zero value, is no floor. Hardened mode sets it
 	// to kernel. Set it before serving; it is read without a lock.
 	Floor sandbox.IsolationClass
+	// RunCeiling raises the daemon's own edge ceiling on one run (maxRunTimeout) to meet
+	// a provider configured for longer runs (SANDBOX_MAX_RUN_TIMEOUT); a value at or
+	// under maxRunTimeout, the zero value included, leaves it. Set it before serving.
+	RunCeiling time.Duration
 
 	// run counters for /metrics (design-review #9). A non-zero user exit is a normal
 	// result, not a failure; runsFailed counts only infrastructure errors.
@@ -134,6 +144,10 @@ type SandboxService struct {
 	// fileCalls counts file calls by operation, outcome and error, for /metrics
 	// (files.go). The zero value is ready to use.
 	fileCalls fileCallStats
+
+	// repeatHints counts the answers that carried the repeat hint, by call kind, for
+	// /metrics (sessions_repeat.go). The zero value is ready to use.
+	repeatHints repeatHintStats
 }
 
 // RunCounts returns cumulative run totals for metrics: total dispatched to the
@@ -270,7 +284,7 @@ func (s *SandboxService) Describe(_ context.Context, _ *connect.Request[plimsoll
 		sessionIdle = uint32(s.Sessions.IdleTimeout / time.Millisecond)
 		// Every call of a session runs in its one sandbox; the provider states where
 		// (docker: the project image), as OpenSession checks a software rule against.
-		sessionEnv = payloadEnvironment(sp.SessionEnvironments().JavaScript)
+		sessionEnv = payloadEnvironment(sp.SessionEnvironments().JavaScript, s.EdgeCeiling())
 	}
 	return connect.NewResponse(&plimsollv1.DescribeResponse{
 		Sandbox:                  s.Sandbox.Name(),
@@ -280,9 +294,9 @@ func (s *SandboxService) Describe(_ context.Context, _ *connect.Request[plimsoll
 		SupportsJavascriptGrants: supportsJavaScriptGrants,
 		SupportsProjectGrants:    supportsProjectGrants,
 		Protocol:                 protocol.Number,
-		JavascriptEnvironment:    payloadEnvironment(env.JavaScript),
-		ProjectEnvironment:       payloadEnvironment(env.Project),
-		ModuleEnvironment:        payloadEnvironment(env.Module),
+		JavascriptEnvironment:    payloadEnvironment(env.JavaScript, s.EdgeCeiling()),
+		ProjectEnvironment:       payloadEnvironment(env.Project, s.EdgeCeiling()),
+		ModuleEnvironment:        payloadEnvironment(env.Module, s.EdgeCeiling()),
 		Resources: &plimsollv1.RunResources{
 			MemoryMb: nonNegative(s.Resources.MemoryMB),
 			Cpus:     s.Resources.CPUs,
@@ -302,13 +316,10 @@ func (s *SandboxService) Describe(_ context.Context, _ *connect.Request[plimsoll
 }
 
 // payloadEnvironment puts a provider's statement on the wire. The stated ceiling
-// is capped by maxRunTimeout, the daemon's own, because that is the longest a run
+// is capped by edge, the daemon's own (EdgeCeiling), because that is the longest a run
 // can actually take here.
-func payloadEnvironment(e sandbox.PayloadEnvironment) *plimsollv1.PayloadEnvironment {
-	ceiling := e.MaxTimeout
-	if ceiling > maxRunTimeout {
-		ceiling = maxRunTimeout
-	}
+func payloadEnvironment(e sandbox.PayloadEnvironment, edge time.Duration) *plimsollv1.PayloadEnvironment {
+	ceiling := min(e.MaxTimeout, edge)
 	langs := make([]string, 0, len(e.Languages))
 	for _, l := range e.Languages {
 		langs = append(langs, string(l))
@@ -407,7 +418,7 @@ func (s *SandboxService) parseEnvelope(proto uint32, floor string, timeoutMs int
 	if err := software.Validate(); err != nil {
 		return envelope{}, mapSandboxErr(err)
 	}
-	return envelope{minimum: strongerFloor(minimum, s.Floor), timeout: clampTimeoutMs(timeoutMs), traceID: traceID, software: software}, nil
+	return envelope{minimum: strongerFloor(minimum, s.Floor), timeout: clampTimeoutMs(timeoutMs, s.EdgeCeiling()), traceID: traceID, software: software}, nil
 }
 
 // strongerFloor is the stronger of two floors, either of which may be
@@ -763,11 +774,7 @@ func publicEndDetail(se *sandbox.SessionEndedError) string {
 		return se.Detail
 	}
 	id := internalErrorID()
-	text := se.Detail
-	if len(text) > internalErrorLogBytes {
-		text = text[:internalErrorLogBytes] + "...(cut)"
-	}
-	slog.Warn("a session's end detail kept from the caller", "error_id", id, "reason", se.Reason.String(), "detail", wireString(text))
+	slog.Warn("a session's end detail kept from the caller", "error_id", id, "reason", se.Reason.String(), "detail", wireString(cutForLog(se.Detail)))
 	return fmt.Sprintf("the daemon's log holds its detail (error %s)", id)
 }
 

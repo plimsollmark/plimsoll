@@ -36,12 +36,12 @@ const oneCallMargin = time.Minute
 // a second copy of it (finding release-43): a cell that names a budget is held to the RPC
 // ceiling alone, one that names none gets the provider's ceiling (stated, at most the RPC
 // ceiling).
-func cellBudget(requested, stated time.Duration) time.Duration {
-	ceiling := maxRunTimeout
+func cellBudget(requested, stated, edge time.Duration) time.Duration {
+	ceiling := edge
 	if requested <= 0 {
 		ceiling = stated
 	}
-	return reservation(requested, ceiling, 0)
+	return reservation(requested, ceiling, edge, 0)
 }
 
 // cellRun is how Run runs its cell.
@@ -87,7 +87,7 @@ func (s *SandboxService) warmCell(ctx context.Context, req sandbox.CellRequest) 
 	// The session must outlive its one cell: the call's budget, or with none the longest a
 	// cell may take there, at most the RPC ceiling, plus the margin; never longer than the
 	// daemon's session lifetime, for which the pool made its members.
-	budget := cellBudget(req.Timeout, stated.Project.MaxTimeout)
+	budget := cellBudget(req.Timeout, stated.Project.MaxTimeout, s.EdgeCeiling())
 	sess, err := sp.OpenSession(ctx, sandbox.SessionOptions{
 		MinimumIsolation: req.MinimumIsolation,
 		Lifetime:         min(s.Sessions.Lifetime, budget+oneCallMargin),

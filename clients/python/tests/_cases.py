@@ -20,6 +20,7 @@ from plimsoll_client import (
     NoRecordError,
     PlimsollError,
     RecordMismatchError,
+    RecordRetiredError,
     RecordVersionError,
 )
 from plimsoll_client.errors import MalformedResponseError, ResultKindMismatchError, SoftwareEvidenceMismatchError
@@ -39,6 +40,7 @@ def verdict(case_id: str, path: str, says: Any) -> None:
 # only for a class that is two kinds at once, which none is.
 _CHECKS = (
     (ChainError, "chain"),
+    (RecordRetiredError, "retired"),
     (RecordVersionError, "version"),
     (NoRecordError, "no_record"),
     (IsolationEvidenceMismatchError, "floor"),

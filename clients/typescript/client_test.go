@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,7 +61,8 @@ func TestTypeScript(t *testing.T) {
 			// without a fetch of its own given the undici package's (test/caller-fetch), the
 			// escape the client's refusal names on a Node whose own fetch reads a cut answer
 			// as whole; the tests of Node's own fetch skip themselves then.
-			if os.Getenv("PLIMSOLL_TS_CALLER_FETCH") == "1" {
+			callerFetch := os.Getenv("PLIMSOLL_TS_CALLER_FETCH") == "1"
+			if callerFetch {
 				if _, err := os.Stat(filepath.Join(s.dir, "node_modules", "undici")); err != nil {
 					t.Fatalf("PLIMSOLL_TS_CALLER_FETCH=1 needs the undici devDependency: run npm install in %s first", s.dir)
 				}
@@ -80,7 +82,7 @@ func TestTypeScript(t *testing.T) {
 			out, err := cmd.CombinedOutput()
 			t.Logf("%s", out)
 			if s.name == "client" {
-				judgeVerdicts(t, "typescript", verdicts)
+				judgeVerdicts(t, "typescript", verdicts, callerFetch)
 			}
 			if err != nil {
 				t.Fatalf("node --test: %v", err)
@@ -89,9 +91,14 @@ func TestTypeScript(t *testing.T) {
 	}
 }
 
+// ownStackTests is the runner of the shared cases about the client's own fetch; it skips when
+// every client is given undici's (PLIMSOLL_TS_CALLER_FETCH), and that run's judge leaves it out.
+const ownStackTests = "clients/typescript/test/own-stack.test.ts"
+
 // judgeVerdicts judges the verdict file a client's suite wrote against every shared case;
-// a file the suite never wrote is every case missing.
-func judgeVerdicts(t *testing.T, client, path string) {
+// a file the suite never wrote is every case missing. With callerFetch, the cases of the
+// client's own fetch are judged by the run on its own fetch instead.
+func judgeVerdicts(t *testing.T, client, path string, callerFetch bool) {
 	t.Helper()
 	a, err := clientcases.Load("../..")
 	if err != nil {
@@ -101,7 +108,15 @@ func judgeVerdicts(t *testing.T, client, path string) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	clientcases.Judge(t, a, client, vs)
+	var files []string
+	if callerFetch {
+		for _, f := range clientcases.Clients[client].Paths {
+			if f != ownStackTests && !slices.Contains(files, f) {
+				files = append(files, f)
+			}
+		}
+	}
+	clientcases.Judge(t, a, client, vs, files...)
 }
 
 func clientSkipOrFail(t *testing.T, format string, args ...any) {
@@ -185,6 +200,34 @@ func TestClientVersionsAgree(t *testing.T) {
 		versions["python/"+name+"/pyproject.toml"] = python(filepath.Join(name, "pyproject.toml"), `^version = "([^"]+)"$`)
 		versions["python/"+name+"/ its plimsoll-client pin"] = python(filepath.Join(name, "pyproject.toml"), `^\s*"plimsoll-client==([^"]+)",$`)
 		versions["python/"+name+"/.../__init__.py"] = python(filepath.Join(name, "src", module, "__init__.py"), `^__version__ = "([^"]+)"$`)
+	}
+	// The Rust crate (clients/rust, plimsoll-client on crates.io) moves with the release too, and
+	// its lockfile names the crate's own number: every cargo command of the suite passes --locked,
+	// which refuses a lock file that names another. A `publish = false` line would hold the crate
+	// back from the release that carries its number, so it fails here as well.
+	rust := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join("..", "rust", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	manifest := rust("Cargo.toml")
+	if regexp.MustCompile(`(?m)^publish = false$`).Match(manifest) {
+		t.Fatal(`clients/rust/Cargo.toml says publish = false; a release publishes the crate (docs/releasing.md, "The Rust crate")`)
+	}
+	for name, read := range map[string]struct {
+		b       []byte
+		pattern string
+	}{
+		"rust/Cargo.toml": {manifest, `(?m)^version = "([^"]+)"$`},
+		"rust/Cargo.lock": {rust("Cargo.lock"), `(?m)^name = "plimsoll-client"\nversion = "([^"]+)"$`},
+	} {
+		m := regexp.MustCompile(read.pattern).FindSubmatch(read.b)
+		if m == nil {
+			t.Fatalf("clients/%s: no version", name)
+		}
+		versions[name] = string(m[1])
 	}
 	for _, v := range versions {
 		if v != pkg.Version || v == "" {

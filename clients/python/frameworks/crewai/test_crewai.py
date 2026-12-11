@@ -361,3 +361,20 @@ class FrameworkShapeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InputShapeTests(unittest.TestCase):
+    """The code tool's input shape is declared once (plimsoll_client._code_input) for every framework
+    that takes its arguments as a model."""
+
+    def test_input_file_is_the_one_declaration(self) -> None:
+        from plimsoll_client import _code_input, crewai
+
+        self.assertIs(crewai.InputFile, _code_input.InputFile)
+
+    def test_args_schema_is_the_one_declaration(self) -> None:
+        from plimsoll_client import _code_input
+
+        for langs in (("python",), ("javascript", "python")):
+            tool = PlimsollCodeTool(echo(), languages=langs)
+            self.assertEqual(tool.args_schema.model_json_schema(), _code_input.args_model(langs).model_json_schema())

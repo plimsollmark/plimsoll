@@ -39,7 +39,13 @@ DOCKER_TESTS := Docker|RunProject|Broker|Smoke|OracleAttack|Installer|TestSessio
 # them in required mode; clients-suite excludes them by these names, since CI's clients
 # job builds no images and a check there would skip, which fails that suite. One list for
 # both targets, so each of these checks runs in exactly one of them.
-DOCKER_PY_TESTS := TestPythonWorkspaceDocker|TestPythonReattachDocker|TestVerifiersRuntimeDocker|TestDeepAgentsDocker|TestAgentFrameworkDocker|TestSmolagentsDocker|TestPydanticAIDocker|TestPydanticAICrashDocker|TestADKEnvironmentDocker|TestCrewAIDocker|TestPythonExamplesDocker
+DOCKER_PY_TESTS := TestPythonWorkspaceDocker|TestPythonReattachDocker|TestPythonLostCallDocker|TestVerifiersRuntimeDocker|TestDeepAgentsDocker|TestAgentFrameworkDocker|TestSmolagentsDocker|TestPydanticAIDocker|TestPydanticAICrashDocker|TestADKEnvironmentDocker|TestCrewAIDocker|TestPythonExamplesDocker
+# The TypeScript client's checks on real docker sessions, in ./clients/typescript, by top-level name: node
+# runs them from source, so they need no environment of their own, and they run in docker-py-suite, in the same
+# go test as DOCKER_PY_TESTS (one invocation per target: SUITE_BEGIN keeps one status file for it), with the
+# node of docker-py-suite_NODE, and are excluded from clients-suite by the same rule as
+# DOCKER_PY_TESTS.
+DOCKER_TS_TESTS := TestTypeScriptLostCallDocker
 # The ADK environment's check runs in the adk environment; the example programs run in the agno,
 # crewai, adk, openai_agents, agent_framework, smolagents and pydantic_ai environments, and the
 # LangChain ones in deepagents, or in langchain where langchain-core is all they need
@@ -59,7 +65,16 @@ GATE_TOOLS := gate-tools.versions
 ## audit prerequisites: node and cc on PATH, and a non-root user; runnerwire's
 ##   TestProjectRunnerAlwaysEmitsCompleteBoundedJSON and TestProjectRunnerReportsTruncationFlags
 ##   skip without node or as root (root defeats the runner guard they test)
-audit: tools-check build vet modules race lint buf vuln py-vuln
+##   The race pass runs first, then every other check (AUDIT_PARALLEL=1 runs the two side by side, about 32 s faster on
+##   an idle machine; one of four side-by-side runs failed in the sandbox package's tests under the higher load, so one
+##   after the other is the default until that test is found): the race pass is most of the wall time. Each
+##   half keeps its own checks in order and prints each check's output whole when it ends (--output-sync=target). Two
+##   makes of their own, not make -j: a jobserver in MAKEFLAGS reaches every test that runs make or cargo, which warn
+##   about it, and fails make's own cache-key test. A dry run (-n) runs them one after the other, so its lines stay whole.
+AUDIT_PARALLEL ?= 0
+AUDIT_SIDE_BY_SIDE := $(and $(filter 1,$(AUDIT_PARALLEL)),$(if $(findstring n,$(firstword $(filter-out --%,$(MAKEFLAGS)))),,1))
+audit: tools-check
+	@$(MAKE) --no-print-directory --output-sync=target audit-race $(if $(AUDIT_SIDE_BY_SIDE),& race=$$!; ,&&) $(MAKE) --no-print-directory --output-sync=target audit-rest $(if $(AUDIT_SIDE_BY_SIDE),; rest=$$?; wait $$race; race=$$?; [ $$rest = 0 ] && [ $$race = 0 ],)
 	@if [ "$(DOCKER)" = "1" ]; then $(MAKE) docker-suite; else echo "skip docker-suite (set DOCKER=1 with a local daemon + images from 'make docker-images')"; fi
 	@if [ "$(DOCKER)" = "1" ]; then $(MAKE) wslc-docker-check; else echo "skip wslc-docker-check (set DOCKER=1)"; fi
 	@if [ "$(E2B)" = "1" ]; then $(MAKE) e2b-suite; else echo "skip e2b-suite (set E2B=1 with E2B_API_KEY)"; fi
@@ -72,7 +87,13 @@ audit: tools-check build vet modules race lint buf vuln py-vuln
 # them to EXTRA_AUDIT. It is optional and never part of the published tree. Included
 # after the rule above, so a bare `make` still means audit.
 -include local.mk
-audit: $(EXTRA_AUDIT)
+
+## audit-race: the race pass, one half of audit
+audit-race: race
+## audit-rest: every check of audit but the race pass, in order, then local.mk's (EXTRA_AUDIT); one at a time, inside audit's overlap
+audit-rest:
+	@for t in build vet modules lint buf vuln py-vuln $(EXTRA_AUDIT); do $(MAKE) --no-print-directory $$t || exit 1; done
+.PHONY: audit-race audit-rest
 
 ## build: compile every package, and the browser verifier for WebAssembly (nemotron-verifier builds the shipped file)
 build:
@@ -138,9 +159,17 @@ NO_PAID_KEYS := env -u E2B_API_KEY -u DOCKER_SBX_TOKEN
 # under runsc, 330 s on 2026-11-17) fails instead of passing.
 GO_TEST_TIMEOUT ?= 30m
 
+# GO_TEST_COUNT is -count=1 in test and race, so every test runs and no pass is taken from Go's
+# test cache. Set empty (make race GO_TEST_COUNT=), go test reuses a package's cached pass when
+# its test binary, its flags, and the files and environment variables its tests read through
+# the test process itself are unchanged (go help test, "test caching"). A file a test's child
+# process reads (node, python, git, a go build it starts) is not among those, nor a file added or
+# removed where a child lists the tree, so empty is only for a change that touches no such file.
+GO_TEST_COUNT ?= -count=1
+
 ## test: unit tests (includes fuzz corpora as regressions); -short skips every docker test; never sees E2B_API_KEY or DOCKER_SBX_TOKEN
 test:
-	$(NO_PAID_KEYS) go test -short ./... -count=1 -timeout $(GO_TEST_TIMEOUT)
+	$(NO_PAID_KEYS) go test -short ./... $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT)
 
 # A test that skips in the short pass runs only where a suite selects it, and the docker
 # suite selects by name and by package (DOCKER_TESTS, in the packages its line names). So
@@ -157,7 +186,7 @@ BY_HAND_TESTS += internal/suiterun/by-hand-tests.txt
 ## race: unit tests under the race detector; -short skips every docker test (docker-suite runs them), and a test that skips here and that no suite selects fails the pass; never sees E2B_API_KEY or DOCKER_SBX_TOKEN
 race:
 	@mkdir -p tmp; rm -f tmp/race$(SUITE_TAG).results; go build -o tmp/race$(SUITE_TAG).reader ./internal/suiterun
-	SUITE_RESULTS=$(CURDIR)/tmp/race$(SUITE_TAG).results $(NO_PAID_KEYS) tmp/race$(SUITE_TAG).reader test -quiet -race -short ./... -count=1 -timeout $(GO_TEST_TIMEOUT)
+	SUITE_RESULTS=$(CURDIR)/tmp/race$(SUITE_TAG).results $(NO_PAID_KEYS) tmp/race$(SUITE_TAG).reader test -quiet -race -short ./... $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT)
 	tmp/race$(SUITE_TAG).reader unselected tmp/race$(SUITE_TAG).results $(BY_HAND_TESTS)
 
 ## lint: golangci-lint (must be on PATH)
@@ -390,7 +419,7 @@ docker-py-suite:
 	@$(MAKE) --no-print-directory py-frameworks PY_FRAMEWORKS="$(DOCKER_PY_FRAMEWORKS)"
 	@$(MAKE) --no-print-directory py-client
 	@$(SUITE_BEGIN) SANDBOX_TEST_REQUIRE_DOCKER=1 SANDBOX_DOCKER_SECCOMP="$(SECCOMP)" \
-	     $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python -run '^($(DOCKER_PY_TESTS))$$' -count=1 -parallel $(DOCKER_PARALLEL) -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
+	     $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python ./clients/typescript -run '^($(DOCKER_PY_TESTS)|$(DOCKER_TS_TESTS))$$' -count=1 -parallel $(DOCKER_PARALLEL) -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
 
 # docker-faults runs the docker provider against a docker CLI that fails on purpose
 # (sandbox/faultrounds_test.go): ROUNDS rounds, each one scenario (a snippet, a session's
@@ -528,12 +557,17 @@ py-newest-h11-locked:
 # programs) have since moved to docker-suite, and TestPython's growth was a working copy's own
 # test modules, which it has run apart since 2026-11-18.
 ## clients-suite: install the TypeScript client's npm dependencies, build its dist, install the Python framework environments and the Python client's own (py-client), then run the Python, framework adapter, TypeScript and add-on suites; missing prerequisites or a skipped Go test FAILS (the Python client's checks on real docker sessions, DOCKER_PY_TESTS, are docker-suite's, and the newest releases of the frameworks and of h11 are py-newest-suite's and py-newest-h11-suite's, so they are excluded here rather than skipped)
+# CLIENTS names the clients clients-suite runs: python, typescript, or both (the default, which
+# CI and a release run). One alone (make clients-suite CLIENTS=typescript) skips the other's
+# preparation too: the framework environments and py-client for python, npm ci and the build
+# for typescript.
+CLIENTS ?= python typescript
 clients-suite:
-	@$(MAKE) --no-print-directory py-frameworks
-	@$(MAKE) --no-print-directory py-client
-	@$(SUITE_BEGIN) (cd clients/typescript && $(NO_PAID_KEYS) npm ci --ignore-scripts --userconfig=/dev/null && \
-	    rm -rf dist && $(NO_PAID_KEYS) npm run build --userconfig=/dev/null) && \
-	   PLIMSOLL_REQUIRE_CLIENTS=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./clients/python/ ./clients/typescript/ -skip '^($(DOCKER_PY_TESTS)|TestPythonFrameworksAtNewest|TestPythonExchangeAtNewest)$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
+	@$(if $(filter python,$(CLIENTS)),$(MAKE) --no-print-directory py-frameworks)
+	@$(if $(filter python,$(CLIENTS)),$(MAKE) --no-print-directory py-client)
+	@$(SUITE_BEGIN) $(if $(filter typescript,$(CLIENTS)),(cd clients/typescript && $(NO_PAID_KEYS) npm ci --ignore-scripts --userconfig=/dev/null && \
+	    rm -rf dist && $(NO_PAID_KEYS) npm run build --userconfig=/dev/null) && )\
+	   PLIMSOLL_REQUIRE_CLIENTS=1 $(NO_PAID_KEYS) $(SUITE_TEST) $(foreach c,$(CLIENTS),./clients/$(c)/) -skip '^($(DOCKER_PY_TESTS)|$(DOCKER_TS_TESTS)|TestPythonFrameworksAtNewest|TestPythonExchangeAtNewest)$$' -count=1 -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
 
 # The capsule example is its own Go module (Go 1.27 and the capsule emitter's COSE
 # and CBOR dependencies), outside `go build ./...` at the root, so nothing else
@@ -579,6 +613,17 @@ policy-suite:
 sbom-suite:
 	@$(SUITE_BEGIN) (cd examples/sbom && $(NO_PAID_KEYS) go vet ./... && \
 	   $(NO_PAID_KEYS) $(SUITE_TEST) -race -count=1 ./...); $(SUITE_END)
+
+## rust-suite: the Rust client (clients/rust): rustfmt, clippy with every warning an error (with its tls feature off and on), its outside packages (none without the feature; cargo audit and cargo deny with it, clients/rust/check-deps.sh), and its tests, built both ways, the live ones against a plimsolld it starts on 127.0.0.1 with the wasm provider, over http:// and then https:// (nothing billed, no docker), then the shared cases (internal/clientcases, the file-call cases against the files daemon included) judged through clients/rust/client_test.go; a skipped test FAILS. CARGO is the cargo to run; RUST_OFFLINE is `--offline` here, where the packages are already downloaded, and empty in CI, which downloads them from crates.io (the packages Cargo.lock pins, by checksum)
+CARGO ?= $(HOME)/.cargo/bin/cargo
+RUST_OFFLINE ?= --offline
+export RUST_OFFLINE
+rust-suite:
+	@cd clients/rust && $(CARGO) fmt --check && $(CARGO) clippy $(RUST_OFFLINE) --locked --all-targets -- -D warnings && $(CARGO) clippy $(RUST_OFFLINE) --locked --all-targets --features tls -- -D warnings
+	@clients/rust/check-deps.sh
+	@clients/rust/live.sh
+	@$(SUITE_BEGIN) PLIMSOLL_RUST_SUITE=1 $(NO_PAID_KEYS) $(SUITE_TEST) -count=1 ./clients/rust -run '^TestRustSharedCases$$'; $(SUITE_END)
+.PHONY: rust-suite
 
 ## mcp-suite: the MCP server's own module (clients/mcp): vet, lint, race tests (the real RPC handler over fake providers, the built binary over stdio) and govulncheck, since it ships as a binary; any skipped test FAILS
 mcp-suite:

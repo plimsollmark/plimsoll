@@ -253,6 +253,7 @@ Not through a kit:
 | Go package or remote client | [INTERNAL · embedding and server quickstart →](docs/getting-started.md) |
 | Python client | [INTERNAL · install and use →](clients/python/README.md) |
 | TypeScript client | [INTERNAL · install and use →](clients/typescript/README.md) |
+| Rust client (the crate `plimsoll-client`) | [INTERNAL · install and use →](clients/rust/README.md) |
 | Python shell-and-files workspace | [INTERNAL · workspace interface →](clients/python/README.md#agent-workspace) |
 | Prime Intellect verifiers environments | [INTERNAL · verifiers runtime →](clients/python/README.md#verifiers-runtime) |
 

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 )
 
 // refused marks a refusal as package sandbox's not-dispatched marks do, by kind.
@@ -468,5 +470,39 @@ func TestQuiesceRunsForAnInterpreterGivenUp(t *testing.T) {
 	}
 	if len(f.quiesced) != 1 {
 		t.Fatalf("%d quiesces; want one, since the interpreter plimsoll gave up may still run", len(f.quiesced))
+	}
+}
+
+// A provider that sets NativeSweeper gets the native helper's sweep and quiesce with the node
+// scripts' arguments, byte for byte after the program (the helper reads them the same way); one
+// that sets nothing gets node's (the other tests here).
+func TestNativeSweeperRunsTheHelperWithTheSameArguments(t *testing.T) {
+	f := &fakeSandbox{sweep: ExecResult{Exited: true}}
+	h := f.hooks()
+	h.Sweeper, h.Measure, h.Dirs = NativeSweeper, MeasureStatfs, []string{"/work", "/tmp"}
+	l := NewLife("box", h)
+	l.SetBaseline([]string{"1:1:00", "7:2:00"})
+	if !l.Activate(&Registry{}, time.Now().Add(time.Hour), 4096) {
+		t.Fatal("Activate refused before Drain")
+	}
+	t.Cleanup(l.Close)
+	if err := call(t, l); err != nil {
+		t.Fatal(err)
+	}
+	want := append(append([]string(nil), nativehelper.Sweep...), "4096", "200000", "statfs", "/work,/tmp", "1:1:00", "7:2:00")
+	if !slices.Equal(f.swept[0], want) {
+		t.Fatalf("sweep argv %q; want %q", f.swept[0], want)
+	}
+	node := NodeSweeper.SweepArgv(4096, MeasureStatfs, []string{"/work", "/tmp"}, []string{"1:1:00", "7:2:00"})
+	if n := len(NodeArgv("-e", SweepScript)); !slices.Equal(node[n:], want[len(nativehelper.Sweep):]) {
+		t.Fatalf("node's arguments %q differ from the helper's %q", node[n:], want[len(nativehelper.Sweep):])
+	}
+	l.Interps.set("python", "42:7:00")
+	f.set(func(f *fakeSandbox) { f.quiesce = ExecResult{Exited: true} })
+	if err := l.Quiesce(context.Background()); err != nil {
+		t.Fatalf("a clean quiesce: %v", err)
+	}
+	if want := append(append([]string(nil), nativehelper.Quiesce...), "1:1:00", "7:2:00"); !slices.Equal(f.quiesced[0], want) {
+		t.Fatalf("quiesce argv %q; want %q", f.quiesced[0], want)
 	}
 }

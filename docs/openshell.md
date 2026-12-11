@@ -36,15 +36,16 @@ largest plan a project can produce (the plan is the list of files and steps the 
 runner receives), and the deletion of sandboxes a crashed daemon left behind. A daemon
 test serves a snippet and a project over RPC, then requires every sandbox to be deleted
 after the daemon receives SIGTERM. The suite passed on 2026-09-28 against a v0.1.2
-gateway with the docker driver, and on 2026-11-25 against a v0.1.10 gateway with the
-docker driver (110 tests, none skipped, the disk cap's included).
+gateway with the docker driver, on 2026-11-25 against a v0.1.10 gateway with the
+docker driver (110 tests, none skipped, the disk cap's included), and on 2026-12-07 against a v0.1.11
+gateway with the docker driver (140 tests, none skipped, the disk cap's included).
 
 ## Which OpenShell releases
 
-plimsoll has been measured against two gateway releases, v0.1.2 and v0.1.10, both with the
+plimsoll has been measured against three gateway releases, v0.1.2, v0.1.10 and v0.1.11, all with the
 docker driver. It refuses no release by its number: every release is held to the same
 read-back and startup smoke test, and one setting is stricter on an unmeasured release
-(agent policy proposals, below). v0.1.10 is the release to run: v0.1.6 made a gateway
+(agent policy proposals, below). v0.1.11 is the release to run (the newest measured; v0.1.10 passes too): v0.1.6 made a gateway
 refuse to start with no authentication configured, and fixed a vulnerability in its SSH
 library (CVE-2026-111061 in russh).
 
@@ -56,6 +57,23 @@ What changed between the two, for this provider:
   OpenShell, between two of its own programs; plimsoll talks only to the gateway, and the
   whole suite passed against v0.1.10. Upgrade the gateway, supervisor and sandbox images
   together, as OpenShell says.
+- **v0.1.11 starts its docker driver as a separate program.** The gateway launches
+  `openshell-driver-docker`, found in the gateway table's `driver_dir`, a libexec directory or
+  beside the gateway binary, and gives it a Unix socket under the gateway's state directory
+  (`$XDG_STATE_HOME/openshell/run/docker/<id>/driver.sock`). A state directory whose path is too
+  long for a socket (the limit is about 100 bytes) stops the gateway with "path must be shorter
+  than SUN_LEN"; measured 2026-12-07 with state under a deep checkout, fixed by pointing
+  `XDG_STATE_HOME` at a short directory. Plimsoll reaches the gateway over the network and cannot
+  read that path, so an operator who knows it states it in `SANDBOX_OPENSHELL_GATEWAY_STATE_DIR`:
+  startup then refuses a directory whose socket path cannot fit (a Unix socket path holds 107
+  bytes on Linux), naming the directory's length and the limit, in place of the gateway's "SUN_LEN"
+  refusal. The refusal counts the id at the length measured on a live v0.1.11 gateway
+  (six letters and digits, a fresh one at each start; 9 starts on 2026-12-08), so it refuses
+  a state directory of more than 67 bytes and lets the rest through. The release tarballs ship the driver as its own file
+  (`openshell-driver-docker-x86_64-unknown-linux-gnu.tar.gz`): unpack it beside the gateway.
+  With that, the startup smoke test, the read-back and the whole suite pass unchanged. The v0.1.11
+  protos add fields none of which sit in a sandbox's spec or configuration, so the read-back's
+  unknown-field refusal does not fire.
 - **Settings an operator moves.** `allow_driver_config` is set in the driver's own table
   (`[openshell.drivers.docker]`). With a client CA configured, mutual TLS authentication is
   on by default. From v0.1.10 the default supervisor and sandbox images come from
@@ -68,6 +86,14 @@ What changed between the two, for this provider:
   to them. The first two are refused unless they read back as plimsoll needs (step 3). A field newer than plimsoll's copy of the API is refused
   (step 3), so a future release that adds one to a sandbox's spec or configuration stops
   this provider, with an error naming the field, until plimsoll's copy is updated.
+
+**v0.1.11 (read, then run).** plimsoll's source reading of v0.1.11 (the four vendored `.proto` files differ
+from v0.1.10's only by additions plimsoll does not read; the docker driver's container settings are unchanged)
+found nothing that changes what the provider calls, and the live suite then passed against it (above). What an operator
+moves: the docker driver is now a separate program (`openshell-driver-docker`) that the gateway launches, found
+through `driver_dir` in `[openshell.gateway]`, a conventional libexec directory, or beside the gateway binary;
+`allow_driver_config` stays in `[openshell.drivers.docker]`. A v0.1.11 gateway that leaves agent policy proposals
+unset counts as off, as on v0.1.2 and v0.1.10 (below).
 
 ## What the operator sets up
 
@@ -133,11 +159,11 @@ What changed between the two, for this provider:
   the policy. The setting must be provably off: reported as `false`, or reported with no
   value by a gateway release whose default is known to be `false` (below). A gateway that
   does not report `agent_policy_proposals_enabled` at all, or reports anything else, is
-  refused. Measured on v0.1.2 and on v0.1.10: a sandbox nobody configured reports the key
+  refused. Measured on v0.1.2, v0.1.10 and v0.1.11: a sandbox nobody configured reports the key
   with no value, and the release defaults it to `false` (on v0.1.10, measured from inside a
   sandbox: no policy advisor skill is installed, and `policy.local`, the proposal API,
   answers 404 `feature_disabled`). So no value counts as off only on a release measured that
-  way (v0.1.2 and v0.1.10, not the releases between); on any other release the key must be
+  way (v0.1.2, v0.1.10 and v0.1.11, not the releases between); on any other release the key must be
   reported as `false`, which an operator gets by setting it to `false` gateway-wide.
 - **`allow_driver_config = true`, only if `SANDBOX_DISK_MB` is set.** The disk cap mounts
   a run's `/tmp` through the sandbox's driver config (settings passed straight to the

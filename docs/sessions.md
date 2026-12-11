@@ -154,6 +154,8 @@ startup check proves its runs; this one proves what only a session does, on this
 | `SANDBOX_SESSION_LIFETIME` | Absolute lifetime from open. Default `30m`, at most `12h`. A request may ask for less. |
 | `SANDBOX_SESSION_IDLE` | A session with no call for this long is suspended: its sandbox is stopped (`openshell`) or paused (`docker`, `e2b`). Default `5m`; `0` never suspends, which the daemon refuses with a provider billed by the second (`e2b`), since such a session would bill until its lifetime. A request may ask for less, but not under 1 s. A session no request has named by its first idle timeout is closed instead, with the end `unclaimed` ([what the daemon guarantees](#what-the-daemon-guarantees)). |
 | `SANDBOX_SESSION_DISK_MB` | A call that leaves more than this in the session's files ends the session. Default 1024; 0 means no bound, and nothing is measured. It is measured after each call, not enforced during one ([openshell.md](openshell.md#sessions) says why the `openshell` provider's per-run disk cap does not apply to sessions). On docker it is the used space of the session's three size-capped in-memory filesystems, a file deleted while a process holds it open included. On `openshell` it is a walk of the session's files, which stops at 200,000 entries (counted as over the budget) and which code of the session can hide files from (a deleted file still held open, a directory swapped for a link during the walk), so there it is an estimate, not a bound. |
+| `SANDBOX_SESSION_CALLS_PER_MIN` | Calls into open sessions one caller may make a minute, sustained: cells, file calls, snippets and projects, in all its sessions together. A bucket of its own: a session call spends nothing of `SANDBOX_RATE_PER_MIN`, which keeps fresh runs, opens and attaches. Default 600; 0 turns the limit off, which `PLIMSOLL_HARDENED=1` refuses. Why 600: [the rate of session calls](#the-rate-of-session-calls). |
+| `SANDBOX_SESSION_CALL_BURST` | The most session calls one caller may make at once before the sustained rate applies. Default 60, or the rate when that is lower; `PLIMSOLL_HARDENED=1` requires it positive and at most the rate, one minute's allowance. |
 
 The defaults are starting points, not measurements of real use:
 
@@ -164,6 +166,50 @@ The defaults are starting points, not measurements of real use:
   model can call, such as run_code), and short enough
   that an abandoned session gives back its slot soon.
 - 1 GiB leaves room for a `node_modules` tree and a build's output.
+
+### The rate of session calls
+
+Each caller has two rates, each a <dfn>*token bucket*</dfn>, a bucket that refills at a steady rate
+and holds at most its burst. `SANDBOX_RATE_PER_MIN` (30 a minute) is charged by
+whatever starts or takes over a sandbox: a fresh run, a session's open, an attach.
+`SANDBOX_SESSION_CALLS_PER_MIN` (600 a minute, a burst of 60) is charged by every call
+into an open session. A refusal from either is the same answer, `ResourceExhausted`,
+marked not dispatched, reason `capacity`, limit `rate`; its text says which rate was spent
+(`runs/min` or `session calls/min`). Until this split one bucket held both, so a closed
+loop through a session (a program stepping a simulation, a model's tool calls) stopped
+at its 30th call in a minute. Either refusal also states the wait until the caller's next
+token (at most 100 ms at 600 a minute), and every official client waits it out and sends the call
+again, with the session's head unchanged, since nothing of the refused call ran
+([run-results.md](run-results.md#a-rate-refusal-says-when-to-come-back)).
+
+A session call costs the host less than a fresh run, though not by as much as its
+latency suggests. On one development machine (24 cores, WSL2, docker under `runc` and
+under gVisor, 2026-12-10), counting the CPU of plimsolld and the docker CLI it starts,
+dockerd, containerd and the sandbox: a call into a session cost 2.3 to 4.6 times less
+host CPU than a fresh run (a snippet the costliest), and a small file read 11 times less,
+since no cleanup runs after it; in wall time a call answers 4 to 7 times faster. One session driven back to back, each call waiting
+for the last, reached 432 cells a minute under `runc` and 391 under gVisor; every other
+call kind but a small file read was slower.
+
+- **600 a minute** is the smallest round number above one closed loop's ceiling under both
+  runtimes, with about 40% to spare, so a single loop never meets the limit. Sizing it
+  instead to the host CPU of 30 fresh runs a minute would give 66 to 80 a minute, a sixth
+  of what one loop makes, which would stop the workload sessions are for. At 600 a minute
+  of the costliest kind a caller draws at most about 1.5 cores of host CPU under `runc`
+  and 2.5 under gVisor on that machine.
+- **A burst of 60** matches the host CPU of the run limit's burst: 60 snippets cost 9 to
+  15 CPU-seconds there, 30 fresh runs 12 to 17. A loop has one call in flight per
+  session, so 60 also covers four sessions opening and staging their files at once.
+- **What it cannot prevent.** Under gVisor, one loop at its own speed slowed another
+  caller's fresh runs by 14% at the median on that machine (26% beside four loops); under
+  `runc`, 0 to 8%. No rate that lets a loop run avoids that. With a
+  [withheld set](ship-scan.md) the scan takes its token from the call's own bucket, once,
+  so a scanned session call spends a session-call token; at session-call rates the
+  caller's share of the scan's slots, not the rate, bounds the cores its scans hold.
+
+These are one machine's numbers, before the cleanup after each call is made cheaper. A
+deployment sets its own: a lower rate for less harm to other callers on a small host, at
+the cost of slower loops; a higher one when its callers run several loops each.
 
 `Describe`, the procedure that reports what a daemon offers, states `supports_sessions`,
 the lifetime and the idle timeout.
@@ -330,7 +376,7 @@ A generation that is not the current one is refused as a stale owner
 checkpoint's is a checkpoint mismatch (`FailedPrecondition`, marked, reason `request`).
 Neither moves anything. An unknown session, another caller's, a closed one, an ended one and
 one past its lifetime all get the same `NotFound`, with the same text. Every attach costs
-one of the caller's rate tokens, a refused one included.
+one of the caller's starts (`SANDBOX_RATE_PER_MIN`), a refused one included.
 
 **What the client checks.** The answer must repeat the checkpoint exactly: the
 fingerprint (and the SHA-256 of the returned session ID), a generation one past the
@@ -529,6 +575,45 @@ that promises its users no retention opens the session with `keep_no_answer` (Go
 `openSession({ keepNoAnswer: true })`), and the daemon keeps none for that session. An answer can
 hold whatever the code in the sandbox printed, a secret included, which is why it lives only as long as
 it can still be asked for.
+
+## The repeat hint
+
+When a session makes the same call and gets the same result several times in a row, its answer can say so. The hint
+is **advice**: it never stops, slows or changes a run, and the run it rides beside is byte for byte the one the
+session would have had without it (a test runs one script with the hint on and off and compares the results).
+
+- **What it is.** `SessionRunResponse.repeat_hint`, beside `run` and not inside it, so it is outside the result
+  digest. It carries four things: the streak (`count`, this call included), the threshold (`after`), and the two
+  digests every call of the streak shares (the request digest and the result digest, as the record states them).
+  Nothing the sandboxed code wrote, no code, no output. A call that reaches the threshold carries it, and so does each call
+  after it, while the streak lasts.
+- **What counts.** Consecutive answered calls with the same request digest and the same result digest. A different
+  request, a different result, a call that ended without an answer, or a file call that changes the sandbox (write,
+  make directory, remove, rename) ends the streak. A call the daemon refused before running anything is not a
+  call and does not touch it. Cells, snippets, projects and the file calls that only read count.
+- **Off unless both ask.** The operator enables it with `SANDBOX_SESSION_REPEAT_HINT=1`, and the caller asks per
+  session at open (`repeat_hint` in Go's `SessionOptions.RepeatHint`, Python's `open_session(repeat_hint=True)`,
+  TypeScript's `openSession({repeatHint: true})`, Rust's `OpenOptions { repeat_hint: true, .. }`). A daemon with the setting off **ignores** the ask rather than
+  refusing the open: the ask is a hint about a convenience, and refusing would make a client that always asks
+  unusable on the daemons that have not chosen it. The answer to the open says which happened:
+  `repeat_hint_after` is the threshold, or 0 for a session without the hint (`Session.RepeatHintAfter`,
+  `repeat_hint_after`, `repeatHintAfter`, Rust's `repeat_hint_after()`). A session attached from a checkpoint is not told it was asked, so a client
+  that attaches reads no hint on it.
+- **The threshold.** `SANDBOX_SESSION_REPEAT_HINT_N`, default 3. It is a convention taken from what comparable agent
+  tools use, not a value measured on plimsoll traffic.
+- **What the daemon holds.** Per session, in memory, the last request digest, the last result digest and a count,
+  freed with the session. Each answer that carries the hint is one audit line (`session repeat hint`: the caller, the
+  session fingerprint, the call's kind, the count and the threshold, never a digest) and one count in
+  `plimsoll_session_repeat_hints_total{kind}` on `/metrics` (the kind is the call's: javascript, project, cell or files).
+  Nothing else is logged or written. An attach that replays a kept answer replays no hint.
+- **Reading it.** Go: `Session.LastRepeatHint()` after a call; Python: `session.last_repeat_hint`; TypeScript:
+  `session.lastRepeatHint`; Rust: `session.last_repeat_hint()`. A client keeps a hint only if the session asked, and the hint names the call's own
+  request and result digests.
+
+**What it does not claim.** It does not say the caller is stuck: a poll that waits for an unchanged state repeats on
+purpose. It does not say how many calls or how much money repeating wasted, and no detection rate is measured: a
+result that carries a timestamp or a process id never repeats, so the hint stays silent there. It counts
+repeats of one call with one result, nothing else.
 
 ## Interpreters: state between calls
 
@@ -892,8 +977,10 @@ request ID's echo and refuses an answer whose outcome, error and answer disagree
   its memory. A session that ends keeps its slot until its sandbox is deleted, since the
   sandbox holds its memory until then; the call that ended it says so in its own answer
   at once. Every call
-  is charged to the caller's rate limit. Opening a session is charged like a run. A call
-  gets the daemon's own five-minute timeout ceiling, exactly as a run does.
+  is charged to the caller's rate of session calls (`SANDBOX_SESSION_CALLS_PER_MIN`; a call
+  naming a session the caller does not hold is refused before it, spending nothing).
+  Opening a session is charged like a run, to `SANDBOX_RATE_PER_MIN`. A call
+  gets the daemon's own timeout ceiling (five minutes, or `SANDBOX_MAX_RUN_TIMEOUT` on e2b when that is longer), exactly as a run does.
 
 ## Docker
 
@@ -940,19 +1027,29 @@ A docker session is the container a project run gets, kept for the session:
   `docker-oomkilled-under-runsc`), so an exit status of 137 with none recorded is reported as
   probably the memory limit, not certainly, since any forced kill gives 137.
 - **After every call, the sweep** kills every process the call left behind, by the same
-  program the `openshell` provider runs, and measures the session's files against
-  `SANDBOX_SESSION_DISK_MB`. It runs after the answer has gone back: the next call or a
+  rule the `openshell` provider runs, and measures the session's files against
+  `SANDBOX_SESSION_DISK_MB`. On docker the rule runs as a command of the native helper every
+  project image carries (the program that also runs projects and the file commands), not as a
+  node program, so a sweep starts no node; the node program stays for the providers whose
+  images are not plimsoll's, and a test runs the same leftover cases against both programs and
+  requires the same verdict from each. It runs after the answer has gone back: the next call or a
   suspend waits for it (a close does not: it removes the container, sweep and all), and an agent's thinking time between tool calls usually
   hides it (a warm call took about 95 ms under runc instead of about 180 ms, measured
   2026-10-01). So a session that the sweep ends, over its disk budget for instance, is
   reported to the next call rather than in the answer of the call that caused it. Its verdict is its exit status, which another process could
   change only by attaching to the sweep as a debugger does, a request the guest guard refuses
-  the session's code; the sweep also loads a small library
-  that forbids that once it has started, and in the moment before, only a host whose Yama
+  the session's code; the sweep is also unreadable to it from its start (the helper is
+  installed so the kernel makes it so), and in the moment before, only a host whose Yama
   `ptrace_scope` is 0 lets a process attach to one it did not start, and a session does not
-  open on such a host (gVisor keeps its own setting, 1, whatever the host's). In that moment
+  open on such a host (gVisor keeps its own setting, 1, whatever the host's). The setting is
+  read when a session opens: an operator who lowers it to 0 while sessions run reopens that
+  moment for them, and plimsoll does not watch for it, since a change made to the host after a
+  session opened is outside what plimsoll defends against. In that moment
   code of the session can open the sweep's input and output, which carry nothing plimsoll
-  reads: the verdict is the exit status alone. When it cannot prove the boundary, the session ends: the one
+  reads: the verdict is the exit status alone. That moment is short:
+  the helper is installed readable by root alone, so the kernel
+  makes it unreadable from its start, and what is open to the session's code is the guest
+  guard and `env` before they start it. When it cannot prove the boundary, the session ends: the one
   recovery that kills everything, a restart, would erase the files.
 - **A project call in a session starts with nothing of the session's running.** Every
   program of plimsoll's starts in the container as the user the session's code runs as,

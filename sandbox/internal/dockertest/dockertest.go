@@ -35,6 +35,12 @@ func Sandbox(t testing.TB) *sandbox.DockerSandbox {
 	d := sandbox.DefaultDocker("")
 	d.Runtime = settings.DockerRuntime.Get(os.Getenv)
 	d.Seccomp = settings.DockerSeccomp.Get(os.Getenv)
+	// SANDBOX_TEST_PROJECT_IMAGE, as sandbox's own testDocker reads it: a branch that changes
+	// docker/ or the native helper runs on an image of its own tag, never retagging the
+	// plimsoll/sandbox:latest every worktree on the machine shares.
+	if image := os.Getenv("SANDBOX_TEST_PROJECT_IMAGE"); image != "" {
+		d.ProjectImage = image
+	}
 	for _, img := range []string{d.Image, d.ProjectImage} {
 		if err := exec.Command("docker", "image", "inspect", img).Run(); err != nil {
 			skip("image %s is not present (run `make docker-images`)", img)

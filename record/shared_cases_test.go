@@ -37,6 +37,10 @@ type sharedVectors struct {
 		Name, SHA256, Why string
 		Record            json.RawMessage
 	} `json:"refused"`
+	Retired []struct {
+		Name, SHA256, Why string
+		Record            json.RawMessage
+	} `json:"retired"`
 	Malformed []struct {
 		Name, Why string
 		Record    json.RawMessage
@@ -133,6 +137,15 @@ func TestSharedCases(t *testing.T) {
 		rec := record.FromWire(m)
 		rec.SHA256 = r.SHA256
 		say("golden/refused/"+r.Name, clientcases.PathStored, clientcases.SaysOf(record.CheckStored(rec)))
+	}
+	for _, r := range g.Retired {
+		m, err := decode(r.Record)
+		if err != nil {
+			t.Fatalf("%s: %v", r.Name, err)
+		}
+		rec := record.FromWire(m)
+		rec.SHA256 = r.SHA256
+		say("golden/retired/"+r.Name, clientcases.PathStored, clientcases.SaysOf(record.CheckStored(rec)))
 	}
 	for _, r := range g.Malformed {
 		got := "accept"

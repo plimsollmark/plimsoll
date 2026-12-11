@@ -3,7 +3,6 @@ package record
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -65,6 +64,15 @@ type golden struct {
 		SHA256 string          `json:"sha256"`
 		Why    string          `json:"why"`
 	} `json:"refused"`
+	// Retired are records of versions 1 to 3 as releases signed them, with the digests those
+	// releases computed: every reader refuses them as retired by the decision of 2026-12-10,
+	// neither as forged nor as an unknown version.
+	Retired []struct {
+		Name   string          `json:"name"`
+		Record json.RawMessage `json:"record"`
+		SHA256 string          `json:"sha256"`
+		Why    string          `json:"why"`
+	} `json:"retired"`
 	// Malformed are records with a field of the wrong JSON type, which no reader reads.
 	Malformed []struct {
 		Name   string          `json:"name"`
@@ -244,10 +252,6 @@ func TestGoldenVectors(t *testing.T) {
 		err := CheckStored(rec)
 		if !errors.Is(err, ErrMismatch) {
 			t.Errorf("%s (%s): %v, want ErrMismatch", r.Name, r.Why, err)
-		}
-		// A retired reading's refusal says so, and only it does (finding t6-core-1).
-		if retired := r.Why == retiredWhy; retired != errors.Is(err, ErrRetired) || retired != strings.Contains(fmt.Sprint(err), RetiredEndBeforeStartText) {
-			t.Errorf("%s (%s): %v; a retired reading's refusal, and only it, names the retirement", r.Name, r.Why, err)
 		}
 	}
 	// The requests with an approved rule are the plain ones under withApprovedRule, which
@@ -838,13 +842,13 @@ func TestCheckRefusesAResultOfAnotherKind(t *testing.T) {
 // every time, the first in the current version's order, not whichever a map's order
 // reaches first (hunt-quality-27).
 func TestAnUncoveredFieldIsNamedTheSameEveryTime(t *testing.T) {
-	r := sandbox.RunRecord{Version: 1, RequestSHA256: strings.Repeat("a", 64), ResultSHA256: strings.Repeat("b", 64),
+	r := sandbox.RunRecord{Version: 4, RequestSHA256: strings.Repeat("a", 64), ResultSHA256: strings.Repeat("b", 64),
 		Provider: "docker", Isolation: "container", Started: time.UnixMilli(1790000000000), Ended: time.UnixMilli(1790000000100),
 		Warm: true, DaemonVersion: "(devel)"}
 	r.SHA256 = Digest(r)
 	for range 50 {
 		if err := CheckStored(r); !errors.Is(err, ErrMismatch) || !strings.Contains(err.Error(), "does not cover warm,") {
-			t.Fatalf("a version 1 record stating warm and a daemon version: %v, want it to name warm", err)
+			t.Fatalf("a version 4 record stating warm and a daemon version: %v, want it to name warm", err)
 		}
 	}
 }

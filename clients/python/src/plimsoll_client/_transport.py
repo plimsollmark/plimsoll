@@ -25,6 +25,7 @@ import contextvars
 import functools
 import ipaddress
 import os
+import random
 import secrets
 import socket
 import ssl
@@ -36,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tupl
 from urllib.parse import urlsplit
 
 from ._wire import Msg, dumps
-from .errors import RequestCanceledError, RequestTimeoutError, TransportError
+from .errors import PlimsollError, RequestCanceledError, RequestTimeoutError, TransportError
 
 if TYPE_CHECKING:
     from ._exchange import Answer, AnswerReader
@@ -379,8 +380,37 @@ def _reader() -> "AnswerReader":
     return _exchange().AnswerReader()
 
 
+#: How a client answers a refusal that is marked not dispatched, reason capacity, and
+#: states a wait (a daemon's rate states the time until the caller's next token): two more
+#: sends (three in all, as the Anthropic and OpenAI SDKs' default of two retries) and at
+#: most 30 seconds of waiting in all. Go: client.DefaultRateLimitRetries, DefaultRateLimitMaxWait.
+DEFAULT_RATE_LIMIT_RETRIES = 2
+DEFAULT_RATE_LIMIT_MAX_WAIT = 30.0
+
+
+def _wait_out(seconds: float, cancel: Optional[CancelHandle]) -> bool:
+    """Waits ``seconds``, or until ``cancel`` is cancelled; True when the whole wait
+    passed. A test replaces it (``Transport._wait``)."""
+    end = time.monotonic() + seconds
+    while True:
+        if cancel is not None and cancel.cancelled:
+            return False
+        left = end - time.monotonic()
+        if left <= 0:
+            return True
+        time.sleep(min(left, 0.05))
+
+
 class Transport:
-    def __init__(self, base_url: str, token: Optional[str], timeout: float, ssl_context: Optional[ssl.SSLContext]) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: Optional[str],
+        timeout: float,
+        ssl_context: Optional[ssl.SSLContext],
+        rate_limit_retries: int = DEFAULT_RATE_LIMIT_RETRIES,
+        rate_limit_max_wait: float = DEFAULT_RATE_LIMIT_MAX_WAIT,
+    ) -> None:
         u = urlsplit(base_url)
         self._https = u.scheme == "https"
         # The name looked up, connected to and, over TLS, checked against the daemon's
@@ -391,6 +421,9 @@ class Transport:
         self._token = token
         self._timeout = timeout
         self._ssl = ssl_context if ssl_context is not None else (ssl.create_default_context() if self._https else None)
+        self._rate_retries = rate_limit_retries
+        self._rate_max_wait = rate_limit_max_wait
+        self._wait: Callable[[float, Optional[CancelHandle]], bool] = _wait_out
 
     @property
     def token(self) -> Optional[str]:
@@ -439,12 +472,43 @@ class Transport:
             # Never the token: a refusal's words name the part refused, not its value.
             raise TransportError(f"plimsoll: {method}: {str(e).removeprefix('plimsoll: ')} (nothing was sent)", not_dispatched="environment") from None
 
-    def call(self, method: str, body: Dict[str, Any], path: str, cancel: Optional[CancelHandle] = None) -> Msg:
+    def call(self, method: str, body: Dict[str, Any], path: str, cancel: Optional[CancelHandle] = None, timeout: Optional[float] = None) -> Msg:
+        """Sends the request (_send) and, when the daemon refuses it marked not
+        dispatched, reason capacity, with a wait (``retry_after``: a rate's time until the
+        caller's next token), waits that long plus up to a fifth more at random and sends
+        it again, as a new request with a fresh ID, up to the client's
+        ``rate_limit_retries`` times and ``rate_limit_max_wait`` seconds of waiting in all.
+        It raises the refusal at once when the next wait would pass that budget or this
+        call's ``timeout``. No other error is sent again: one without the mark may have run.
+        A cancel during a wait raises RequestCanceledError marked not dispatched."""
+        waited = 0.0
+        attempt = 0
+        while True:
+            try:
+                return self._send(method, body, path, cancel, timeout)
+            except PlimsollError as e:
+                hint = e.retry_after if e.not_dispatched == "capacity" and not e.answer_not_bound else None
+                if hint is None or attempt >= self._rate_retries:
+                    raise
+                # At least the stated wait, as RetryInfo asks, and up to a fifth more, so
+                # callers refused together do not all come back in the same instant.
+                wait = hint * (1 + random.random() / 5)
+                limit = self._timeout if timeout is None else min(timeout, self._timeout)
+                if waited + wait > self._rate_max_wait or wait >= limit:
+                    raise
+                if not self._wait(wait, cancel):
+                    raise _canceled(method, sent=False) from None
+                waited += wait
+                attempt += 1
+
+    def _send(self, method: str, body: Dict[str, Any], path: str, cancel: Optional[CancelHandle] = None, timeout: Optional[float] = None) -> Msg:
         """POSTs body to the procedure and returns the answer as a message. A
         Connect error answer raises the restored error; anything that is not a
         Connect answer raises TransportError. A cancel handle that is or becomes
         cancelled raises RequestCanceledError, marked not dispatched only while no
-        byte of the request can have left."""
+        byte of the request can have left. ``timeout``, when given and shorter,
+        bounds this exchange instead of the client's request timeout."""
+        limit = self._timeout if timeout is None else min(timeout, self._timeout)
         # A fresh ID per request; an answer counts only if it carries the ID back.
         request_id = secrets.token_hex(16)
         exchange = _exchange()
@@ -452,11 +516,11 @@ class Transport:
         ex = _Exchange()
         if cancel is not None and not cancel._join(ex):
             raise _canceled(method, sent=False)
-        deadline = time.monotonic() + self._timeout
+        deadline = time.monotonic() + limit
         fired = threading.Event()
         # The socket timeout bounds each read; the timer bounds them all, the name
         # lookup and connecting included, by aborting the exchange at the deadline.
-        timer = threading.Timer(self._timeout, _expire, (ex, fired))
+        timer = threading.Timer(limit, _expire, (ex, fired))
         timer.daemon = True
         # Whether any byte of the request may have left: set before the first one can.
         # A cancel seen before it is set leaves nothing to run; one after may not.
@@ -491,7 +555,7 @@ class Transport:
                 # a caller may try again or elsewhere. After it, the daemon may have run it.
                 unsent = None if sent else "environment"
                 if fired.is_set() or isinstance(e, TimeoutError):
-                    raise RequestTimeoutError(f"plimsoll: {method} did not finish within {self._timeout} s"
+                    raise RequestTimeoutError(f"plimsoll: {method} did not finish within {limit} s"
                                               + ("" if sent else " (nothing was sent)"), not_dispatched=unsent) from None
                 raise TransportError(f"plimsoll: {method}: {e}" + ("" if sent else " (nothing was sent)"), not_dispatched=unsent) from e
         finally:

@@ -6,7 +6,7 @@
 // records so a call it did not make is caught.
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 
 import {
   checkLostAnswer,
@@ -134,9 +134,66 @@ export type ClientOptions = {
    * the daemon executes, not a stalled connection; a call cut off here may have run.
    */
   requestTimeoutMs?: number;
+  /**
+   * How many more times a refusal marked not dispatched, reason capacity, that states a
+   * wait (a daemon's rate states the time until the caller's next token, as a
+   * google.rpc.RetryInfo detail) is sent again after waiting it out, as a new request with
+   * a fresh ID. Each wait is the stated one plus up to a fifth more at random; a wait that
+   * would pass rateLimitMaxWaitMs is not begun, and the refusal is thrown with its
+   * retryAfterMs. Default 2 (three sends in all, as the Anthropic and OpenAI SDKs' default
+   * of two retries); 0 turns it off. Nothing else is sent again: an error without the mark
+   * may have run. Go: client.WithRateLimitRetries.
+   */
+  rateLimitRetries?: number;
+  /** The most milliseconds spent waiting on rate refusals in one call. Default 30 s. */
+  rateLimitMaxWaitMs?: number;
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 6 * 60_000;
+
+/** The Content-Type values connect-go v1.20.0 reads an error answer's body under, exactly. */
+const JSON_ERROR_TYPES: readonly string[] = ["application/json", "application/json; charset=utf-8"];
+
+/** The default of ClientOptions.rateLimitRetries (Go: client.DefaultRateLimitRetries). */
+export const DEFAULT_RATE_LIMIT_RETRIES = 2;
+/** The default of ClientOptions.rateLimitMaxWaitMs (Go: client.DefaultRateLimitMaxWait). */
+export const DEFAULT_RATE_LIMIT_MAX_WAIT_MS = 30_000;
+
+/**
+ * @internal The rate retries' wait: resolves true after ms, false at once when signal
+ * aborts first. A test replaces it.
+ */
+export const rateWait = {
+  wait(ms: number, signal?: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve(false);
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(true);
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  },
+};
+
+/**
+ * @internal The milliseconds the close of a session refused at its open may take (Go:
+ * rejectedCloseBudget), within the request timeout; a test shortens it.
+ */
+export const rejectedClose = { budgetMs: 10_000 };
+
+// closeRejected closes a session refused at its open, which exists on the daemon either way
+// and whose ID nothing else holds, within rejectedClose.budgetMs and not the whole request
+// timeout: the caller is waiting for the refusal, and the daemon ends a session it never
+// hears from again at its lifetime (finding hunt-quality-96, point c). Its error is not the
+// one to report.
+async function closeRejected(s: Session): Promise<void> {
+  await s.close(AbortSignal.timeout(rejectedClose.budgetMs)).catch(() => undefined);
+}
 
 export type RunOptions = {
   /** Whole-run budget; defaulted and clamped by the daemon. */
@@ -351,8 +408,22 @@ export type SessionOptions = {
    * daemon retains no output; it holds for the whole session.
    */
   keepNoAnswer?: boolean;
+  /**
+   * Ask for the repeat hint: when the session makes the same call with the same result
+   * several times in a row, the answer says so (session.lastRepeatHint). Advice only, and
+   * off unless the operator enabled it on the daemon (SANDBOX_SESSION_REPEAT_HINT), which
+   * ignores the ask otherwise: session.repeatHintAfter is 0 then.
+   */
+  repeatHint?: boolean;
   signal?: AbortSignal;
 };
+
+/**
+ * The session made the same call, with the same result, `count` times in a row; `after` is
+ * the threshold the session was opened with. Advice, and no claim that the caller is stuck:
+ * a poll may repeat legitimately. Digests and counts only.
+ */
+export type RepeatHint = { count: number; after: number; requestSha256: string; resultSha256: string };
 
 /**
  * A call that was sent once and whose answer never reached the worker that sent it, as a
@@ -404,6 +475,30 @@ export function ownerDigest(token: string | undefined, owner: string): string {
 
 export type SessionSummary = { session: string; calls: bigint; lastRecordSha256: string; end: SessionEnd };
 
+// The loopback addresses as the Go client's net.IP.IsLoopback reads them: 127.0.0.0/8 and
+// ::1. A BlockList also matches an IPv4-mapped IPv6 address (::ffff:127.0.0.1) by its IPv4
+// address, as Go does (finding hunt-quality-96, point e).
+const LOOPBACK = new BlockList();
+LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK.addAddress("::1", "ipv6");
+
+// A host is loopback by name or as an address, never by a prefix: 127.evil.example is a
+// domain name, and the token must not go to it in cleartext. hostname is the URL's, written
+// is the authority as the caller wrote it, lower case: an IPv4 address counts only written
+// as the URL states it, four decimal numbers.
+function isLoopbackHost(hostname: string, written: string): boolean {
+  if (hostname === "localhost") return true;
+  const host = hostname.replace(/^\[|\]$/g, "");
+  switch (isIP(host)) {
+    case 4:
+      return (written === host || written.startsWith(host + ":")) && LOOPBACK.check(host, "ipv4");
+    case 6:
+      return LOOPBACK.check(host, "ipv6");
+    default:
+      return false;
+  }
+}
+
 function validateBaseUrl(raw: string, insecureHttp: boolean): string {
   if (raw === "" || raw !== raw.trim()) throw new PlimsollError("invalid_argument", "plimsoll: base URL must be non-empty with no surrounding whitespace");
   let u: URL;
@@ -413,28 +508,39 @@ function validateBaseUrl(raw: string, insecureHttp: boolean): string {
     throw new PlimsollError("invalid_argument", "plimsoll: base URL must be an absolute HTTP or HTTPS URL");
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") throw new PlimsollError("invalid_argument", "plimsoll: base URL scheme must be http or https");
-  if (u.username || u.password || u.search || raw.includes("?") || raw.includes("#")) {
+  // The authority as written: the URL parser drops an empty userinfo ("http://@host") and
+  // rewrites an IPv4 host written any other way than four decimal numbers ("127.1",
+  // "2130706433", "0x7f.0.0.1") to that form, which neither the Go nor the Python client
+  // reads as an address (the shared base URLs, internal/clientcases/testdata/inputs.json).
+  const authority = (/^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(raw)?.[1] ?? "").toLowerCase();
+  if (u.username || u.password || u.search || raw.includes("?") || raw.includes("#") || authority.includes("@")) {
     throw new PlimsollError("invalid_argument", "plimsoll: userinfo, query and fragment are not permitted in the base URL");
   }
-  const host = u.hostname.replace(/^\[|\]$/g, "");
-  // A host is loopback by name or as an address, never by a prefix: 127.evil.example is a
-  // domain name, and the token must not go to it in cleartext.
-  const loopback = host === "localhost" || host === "::1" || (isIP(host) === 4 && host.startsWith("127."));
-  if (u.protocol === "http:" && !loopback && !insecureHttp) {
+  if (u.protocol === "http:" && !isLoopbackHost(u.hostname, authority) && !insecureHttp) {
     throw new PlimsollError("invalid_argument", "plimsoll: cleartext HTTP to a non-loopback daemon requires insecureHttp");
   }
   const s = u.toString();
   return s.slice(0, s.length - trailing(s, "/")); // not /\/+$/, which is quadratic in a run of "/" (hunt-security-35)
 }
 
-function timeoutMs(ms: number | undefined): number {
+// A length of time as the wire states it, as the Go and Python clients send it: 0 for none
+// or not positive (the daemon's own), whole milliseconds cut down, at least 1 for a positive
+// time (0 would ask for the daemon's whole default, the opposite of almost no time), and
+// the field's largest value past it (the shared durations, internal/clientcases/testdata/
+// inputs.json; finding hunt-quality-96, point d).
+function wireMs(ms: number | undefined, max: number): number {
   if (ms === undefined || !(ms > 0)) return 0;
-  return Math.min(Math.max(1, Math.round(ms)), 2 ** 31 - 1);
+  return Math.min(Math.max(1, Math.trunc(ms)), max);
 }
 
-function durationMs(ms: number | undefined): number {
-  if (ms === undefined || !(ms > 0)) return 0;
-  return Math.min(Math.round(ms), 2 ** 32 - 1);
+/** @internal A run's timeout as the int32 field of the wire states it. */
+export function timeoutMs(ms: number | undefined): number {
+  return wireMs(ms, 2 ** 31 - 1);
+}
+
+/** @internal A session's lifetime or idle timeout as the uint32 field of the wire states it. */
+export function durationMs(ms: number | undefined): number {
+  return wireMs(ms, 2 ** 32 - 1);
 }
 
 function validateRule(rule: SoftwareRule | undefined): WireSoftwareRule | undefined {
@@ -612,12 +718,18 @@ function digestPayload(p: Payload): DigestPayload {
 
 // Only codes reproduced before any HTTP request was sent by Node's bundled fetch.
 // No prefixes: other TLS errors can come from reading an answer after dispatch.
-function fetchDidNotSend(error: unknown): boolean {
+function fetchDidNotSend(error: unknown, port: string): boolean {
   const seen = new Set<object>();
   while (error !== null && typeof error === "object" && !seen.has(error)) {
     seen.add(error);
-    const cause = error as { code?: unknown; cause?: unknown };
+    const cause = error as { code?: unknown; cause?: unknown; message?: unknown };
     if (cause.code === "ECONNREFUSED" || cause.code === "ERR_SSL_WRONG_VERSION_NUMBER" || cause.code === "DEPTH_ZERO_SELF_SIGNED_CERT") return true;
+    // Node's fetch refuses a port the Fetch standard blocks (1, 6000, 10080 and others)
+    // before it connects, with a network error whose cause is an Error "bad port" and no
+    // code (undici's mainFetch, lib/web/fetch/index.js), so nothing was sent, as for a
+    // connection the Go client never opened (finding hunt-quality-96, point f). A blocked
+    // port is never the scheme's default, so the URL names one.
+    if (port !== "" && cause.code === undefined && cause.message === "bad port") return true;
     error = cause.cause;
   }
   return false;
@@ -658,18 +770,23 @@ export function wholeReadingNodeFetch(versions: Readonly<Record<string, string |
 
 export class PlimsollClient {
   private readonly base: string;
+  // The base URL's port as it states one, "" for the scheme's default.
+  private readonly port: string;
   private readonly token: string | undefined;
   private readonly fetchImpl: typeof fetch;
   // Only Node's own fetch, which makes one attempt per POST, has errors that prove a
   // request unsent.
   private readonly ownFetch: boolean;
   private readonly requestTimeoutMs: number;
+  private readonly rateLimitRetries: number;
+  private readonly rateLimitMaxWaitMs: number;
   /** @internal */ readonly jsGrant: string;
   /** @internal */ readonly projectGrant: string;
   /** @internal */ readonly daemonName: string | undefined;
 
   constructor(opts: ClientOptions) {
     this.base = validateBaseUrl(opts.baseUrl, opts.insecureHttp ?? false);
+    this.port = new URL(this.base).port;
     this.token = opts.token;
     if (opts.fetch === undefined) {
       const broken = wholeReadingNodeFetch((globalThis as { process?: { versions?: Record<string, string | undefined> } }).process?.versions);
@@ -689,6 +806,16 @@ export class PlimsollClient {
       throw new PlimsollError("invalid_argument", "plimsoll: requestTimeoutMs must be a positive number of milliseconds");
     }
     this.requestTimeoutMs = rt;
+    const retries = opts.rateLimitRetries ?? DEFAULT_RATE_LIMIT_RETRIES;
+    if (typeof retries !== "number" || !Number.isInteger(retries) || retries < 0) {
+      throw new PlimsollError("invalid_argument", "plimsoll: rateLimitRetries must be an integer of 0 or more");
+    }
+    const maxWait = opts.rateLimitMaxWaitMs ?? DEFAULT_RATE_LIMIT_MAX_WAIT_MS;
+    if (typeof maxWait !== "number" || !(maxWait >= 0) || !Number.isFinite(maxWait)) {
+      throw new PlimsollError("invalid_argument", "plimsoll: rateLimitMaxWaitMs must be a finite number of milliseconds, 0 or more");
+    }
+    this.rateLimitRetries = retries;
+    this.rateLimitMaxWaitMs = maxWait;
     this.jsGrant = opts.javascriptGrantProfile ?? "";
     this.projectGrant = opts.projectGrantProfile ?? "";
     if (opts.daemonName !== undefined && !validDaemonName(opts.daemonName)) {
@@ -697,8 +824,34 @@ export class PlimsollClient {
     this.daemonName = opts.daemonName;
   }
 
-  /** @internal One unary Connect call with the JSON codec. */
+  /**
+   * @internal One unary Connect call with the JSON codec (send), sent again after a
+   * refusal marked not dispatched, reason capacity, that states a wait, within
+   * rateLimitRetries and rateLimitMaxWaitMs (ClientOptions). An abort during a wait throws
+   * a refusal marked not dispatched, reason request: nothing of the next send left.
+   */
   async call<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    let waited = 0;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.send<T>(method, body, signal);
+      } catch (e) {
+        const hint = e instanceof PlimsollError && e.notDispatched === "capacity" && !e.answerNotBound ? e.retryAfterMs : undefined;
+        if (hint === undefined || attempt >= this.rateLimitRetries) throw e;
+        // At least the stated wait, as RetryInfo asks, and up to a fifth more, so callers
+        // refused together do not all come back in the same instant.
+        const wait = hint * (1 + Math.random() / 5);
+        if (waited + wait > this.rateLimitMaxWaitMs || wait >= this.requestTimeoutMs) throw e;
+        if (!(await rateWait.wait(wait, signal))) {
+          throw new PlimsollError("canceled", `plimsoll: ${method} was canceled before it was sent`, { notDispatched: "request", cause: signal?.reason });
+        }
+        waited += wait;
+      }
+    }
+  }
+
+  // One unary Connect call with the JSON codec: one request, one answer.
+  private async send<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
     // Aborted before it was sent (a session call waiting its turn, say): nothing left
     // this process, so it is a refusal, not a call that may have run.
     if (signal?.aborted) throw new PlimsollError("canceled", `plimsoll: ${method} was canceled before it was sent`, { notDispatched: "request", cause: signal.reason });
@@ -723,7 +876,7 @@ export class PlimsollClient {
       res = await this.fetchImpl(`${this.base}/${SERVICE}/${method}`, { method: "POST", headers, body: JSON.stringify(body), signal: both, redirect: "manual" });
     } catch (e) {
       throw cut(e) ?? new PlimsollError("unavailable", `plimsoll: ${(e as Error).message}`, {
-        cause: e, notDispatched: this.ownFetch && fetchDidNotSend(e) ? "environment" : undefined,
+        cause: e, notDispatched: this.ownFetch && fetchDidNotSend(e, this.port) ? "environment" : undefined,
       });
     }
     if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
@@ -748,8 +901,23 @@ export class PlimsollClient {
     // served another request's answer or dropped the header) is believed in nothing.
     // Two echoes come back joined, which never equals one ID.
     const bound = res.headers.get(REQUEST_ID_HEADER) === requestId;
-    if (!res.ok) throw errorFromWire(res.status, parsed as WireError | undefined, { bound, mark: res.headers.get(NOT_DISPATCHED_HEADER) });
+    // A Connect success is a 200 and nothing else: any other 2xx (res.ok) is an error, its
+    // code from its body or its status, as the Go and Python clients read it (shared
+    // status answers, internal/clientsuite/testdata/status-answers.json; finding
+    // hunt-quality-96, point a).
+    // An error's body is read only when its content type is exactly application/json or
+    // application/json; charset=utf-8, as connect-go reads it; of any other the code is the
+    // HTTP status's and no detail is read (status-answers.json, finding rust-client-5). Two
+    // Content-Type headers come back joined, which matches neither.
+    const errorBody = JSON_ERROR_TYPES.includes(res.headers.get("Content-Type") ?? "") ? (parsed as WireError | undefined) : {};
+    if (res.status !== 200) throw errorFromWire(res.status, errorBody, { bound, mark: res.headers.get(NOT_DISPATCHED_HEADER) });
     if (!bound) throw unboundSuccess(method);
+    // And of application/json: a 200 of another content type is an answer this client could
+    // not read, sent after the request, so the call may have run.
+    const ctype = (res.headers.get("Content-Type") ?? "").split(";", 1)[0]!.trim().toLowerCase();
+    if (ctype !== "application/json") {
+      throw new PlimsollError("data_loss", `plimsoll: ${method} answered with content type ${JSON.stringify(ctype || "none")}, not application/json; the call may have run`);
+    }
     if (parsed === undefined || typeof parsed !== "object") throw new PlimsollError("internal", "plimsoll: the daemon's answer is not a JSON message");
     return parsed as T;
   }
@@ -864,6 +1032,9 @@ export class PlimsollClient {
     if (opts.keepNoAnswer !== undefined && typeof opts.keepNoAnswer !== "boolean") {
       throw new PlimsollError("invalid_argument", "plimsoll: keepNoAnswer must be a boolean", { notDispatched: "request" });
     }
+    if (opts.repeatHint !== undefined && typeof opts.repeatHint !== "boolean") {
+      throw new PlimsollError("invalid_argument", "plimsoll: repeatHint must be a boolean", { notDispatched: "request" });
+    }
     const m = await this.call<WireOpenSessionResponse>(
       "OpenSession",
       {
@@ -877,37 +1048,39 @@ export class PlimsollClient {
         owner: opts.owner === undefined ? undefined : ownerDigest(this.token, opts.owner),
         warmOnly: opts.warmOnly || undefined,
         keepNoAnswer: opts.keepNoAnswer || undefined,
+        repeatHint: opts.repeatHint || undefined,
       },
       opts.signal,
     );
     const s = decoded(() => new Session(this, m, rule, opts.minimumIsolation));
+    if (opts.repeatHint) s.askedRepeatHint(m);
     if (m.generation !== "1" && m.generation !== 1) {
       // The session exists on the daemon either way, and nothing else holds its ID.
-      await s.close().catch(() => undefined);
+      await closeRejected(s);
       throw new PlimsollError("data_loss", "plimsoll: the daemon's answer to the open states an ownership generation other than 1; the session was closed");
     }
     if (wholeInt(m.expiresUnixMs, INT64) === undefined || wholeInt(m.idleTimeoutMs, UINT32) === undefined) {
       // A checkpoint states both, and an attach answer must repeat them exactly.
-      await s.close().catch(() => undefined);
+      await closeRejected(s);
       throw new PlimsollError("data_loss", "plimsoll: the daemon's answer to the open states an expiry or idle timeout that is not one whole decimal; the session was closed");
     }
     if (decoded(() => s.fingerprint !== sessionFingerprint(m.sessionId ?? ""))) {
       // The session exists on the daemon either way, and nothing else holds its ID.
-      await s.close().catch(() => undefined);
+      await closeRejected(s);
       throw new PlimsollError("data_loss", "plimsoll: the daemon's session fingerprint does not match its session ID; the session was closed");
     }
     if ((m.minimumIsolation ?? "") !== (opts.minimumIsolation ?? "") || decoded(() => wireRuleId(m.softwareRule)) !== softwareRuleId(rule)) {
       // The floor and rule the daemon keeps for the session are what an attach answer
       // repeats and a checkpoint states, so they must be the ones sent.
-      await s.close().catch(() => undefined);
+      await closeRejected(s);
       throw new PlimsollError("data_loss", "plimsoll: the daemon's answer to the open states another floor or software rule than the open sent; the session was closed");
     }
     if (opts.minimumIsolation && !meets(s.isolation, opts.minimumIsolation)) {
-      await s.close().catch(() => undefined);
+      await closeRejected(s);
       throw new PlimsollError("data_loss", `plimsoll: the session opened at ${s.isolation}, below the requested ${opts.minimumIsolation}`);
     }
     if (!softwareRuleAllows(rule, m.softwareIdentity ?? "")) {
-      await s.close().catch(() => undefined);
+      await closeRejected(s);
       throw new PlimsollError("data_loss", "plimsoll: the session's selected software is outside the requested rule");
     }
     return s;
@@ -1174,6 +1347,8 @@ export class Session {
   readonly fileScopes: readonly FilesScope[];
   /** The session's work folder as the open stated it, the folder a "work" path resolves from; "" when it stated none. */
   readonly workDir: string;
+  #repeatAfter = 0;
+  #repeatHint: RepeatHint | undefined;
   // The session ID is a capability: it goes to the daemon and nowhere else.
   readonly #id: string;
   readonly #generation: bigint;
@@ -1242,6 +1417,29 @@ export class Session {
     this.idleTimeoutMs = Number(wholeInt(m.idleTimeoutMs, UINT32) ?? 0n);
     this.fileScopes = statedScopes(m.fileScopes);
     this.workDir = typeof m.workDir === "string" ? m.workDir : "";
+  }
+
+  /** @internal The open asked for the repeat hint; the answer says at which streak the daemon gives it. */
+  askedRepeatHint(m: WireOpenSessionResponse): void {
+    this.#repeatAfter = Number(wholeInt(m.repeatHintAfter, UINT32) ?? 0n);
+  }
+
+  /**
+   * The streak at which the daemon gives this session the repeat hint, 0 for none: the open
+   * did not ask (repeatHint: true), or the operator has not enabled it. A session attached
+   * from a checkpoint has none either, since the checkpoint does not say it was asked.
+   */
+  get repeatHintAfter(): number {
+    return this.#repeatAfter;
+  }
+
+  /**
+   * The repeat hint the last answered call carried, or undefined. Advice: the run it came
+   * with is whole without it. Kept only when the session asked for it and it names the
+   * call's own request and result digests.
+   */
+  get lastRepeatHint(): RepeatHint | undefined {
+    return this.#repeatHint;
   }
 
   /**
@@ -1582,6 +1780,12 @@ export class Session {
     }
     this.#calls = r.sequence;
     this.#last = r.sha256;
+    const h = m.repeatHint;
+    this.#repeatHint =
+      h && this.#repeatAfter > 0 && h.requestSha256 === digest && h.resultSha256 === r.resultSha256 && h.after === this.#repeatAfter &&
+      typeof h.count === "number" && h.count >= h.after
+        ? { count: h.count, after: h.after, requestSha256: digest, resultSha256: r.resultSha256 }
+        : undefined;
     return { run, record: r };
   }
 

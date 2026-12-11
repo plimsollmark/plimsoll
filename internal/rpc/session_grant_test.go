@@ -73,7 +73,7 @@ func TestRefusedSessionGrantSpendsNoRateToken(t *testing.T) {
 	}
 	svc, _ := sessionService()
 	svc.Grants = reg
-	svc.Limiter = NewCodeLimiter(10, 10, 1, 2)
+	svc.Limiter = NewCodeLimiter(10, 10, Rate{PerMin: 1, Burst: 2}, Rate{})
 	ctx := authenticatedContext("alice")
 	opened, err := svc.OpenSession(ctx, openReq())
 	if err != nil {

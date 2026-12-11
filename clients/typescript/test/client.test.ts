@@ -148,10 +148,11 @@ function unsentCode(code: string): (e: unknown) => boolean {
 
 test("a refused connection is marked environment by its ECONNREFUSED cause", { skip: ownFetchOnly }, async () => {
   // Fetch blocks port 1 before connecting and supplies no code, so it cannot prove
-  // ECONNREFUSED. Keep that case conservative and use a closed port for the proof.
+  // ECONNREFUSED; its "bad port" proves nothing was sent instead (agreement.test.ts, finding
+  // hunt-quality-96, point f). A closed port that fetch does not block is the proof here.
   await assert.rejects(new PlimsollClient({ baseUrl: "http://127.0.0.1:1" }).describe(), (e: unknown) => {
     assert.ok(e instanceof PlimsollError);
-    assert.equal(e.notDispatched, undefined);
+    assert.equal(e.notDispatched, "environment");
     assert.equal((e.cause as Error & { cause: { code?: string } }).cause.code, undefined);
     return true;
   });

@@ -13,9 +13,6 @@
         "golden/requests/module request",
         "golden/requests/module request with an approved rule",
         "golden/results/module result",
-        "published/v0.22.0/requests/version 1 module request",
-        "published/v0.22.0/requests/version 2 module request",
-        "published/v0.22.0/results/module result",
         "published/v0.27.1/requests/module request",
         "published/v0.27.1/requests/module request with an approved rule",
         "published/v0.27.1/results/module result",
@@ -36,6 +33,15 @@
       "says": {"code": "internal", "notDispatched": ""},
       "basis": "design",
       "why": "the Python client reads every answer through its strict reader, whose profile refuses trailers after the last chunk (rule P8 in clients/python/src/plimsoll_client/_exchange.py: malformed, no mark); a daemon never sends a trailer, and the refusal is the safe side: the answer is not believed, so its mark is not either. The Go and TypeScript clients read the trailer past and keep the mark"
+    },
+    {
+      "client": "python",
+      "cases": [
+        "status-answers/a description stating another protocol"
+      ],
+      "says": {"code": "unimplemented", "notDispatched": "protocol"},
+      "basis": "design",
+      "why": "Client.describe() raises ProtocolMismatchError (code unimplemented, marked not dispatched, reason protocol, the description attached as info) when the daemon states another protocol number, where the Go and TypeScript clients return the description for the caller to compare. Kept by the decision of 2026-12-03 on finding hunt-quality-96, point b: the Google ADK environment adapter calls describe(), and AGENTS.md (Invariants, the second exception to no backward compatibility) promises that adapter its calls stay as they are within 0.x"
     }
   ]
 }

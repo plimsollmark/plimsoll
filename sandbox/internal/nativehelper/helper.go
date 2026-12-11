@@ -5,7 +5,10 @@
 // equivalence suite (sandbox/docker_runner_equivalence_test.go) held the two to the same
 // results, case by case, under runc and gVisor. Its second is the file commands (files,
 // program/src/files.rs): one generic interface to a sandbox's work folder, run as the guest's
-// own user, whose contract is docs/session-files.md (FilesVersion, Files).
+// own user, whose contract is docs/session-files.md (FilesVersion, Files). Its third is a
+// docker session's sweep and quiesce (sweep, quiesce, program/src/sweep.rs): the kill loop and
+// the disk measure of sessionkit's node scripts, ported line by line, held to them by a
+// differential test, and started without node.
 //
 // The committed file program/plimsoll-helper_<goarch> is built by program/build.sh statically
 // against musl, inside a container image pinned by digest with the toolchain pinned exactly, to
@@ -45,6 +48,14 @@ const RunProjectShell = InContainer + " run-project"
 // Files is the helper's command line for its file commands, before the command and its
 // arguments (docs/session-files.md).
 var Files = []string{InContainer, "files"}
+
+// Sweep and Quiesce are the helper's command lines as a session's sweep after a call and its
+// quiesce before a project call, before their arguments (the node scripts' arguments, the same
+// exit statuses: sessionkit.NativeSweeper, program/src/sweep.rs).
+var (
+	Sweep   = []string{InContainer, "sweep"}
+	Quiesce = []string{InContainer, "quiesce"}
+)
 
 // FilesVersion is the version of the file commands' contract (docs/session-files.md: the
 // commands, their arguments, the framing and the exit codes) in the committed build. Wherever

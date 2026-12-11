@@ -174,7 +174,7 @@ func TestRunCellRefusesAnOlderProtocol(t *testing.T) {
 func TestPreferWarmIsCheckedBeforeAMemberIsClaimed(t *testing.T) {
 	t.Run("limiter", func(t *testing.T) {
 		svc, p := pooledService(2, 5)
-		svc.Limiter = NewCodeLimiter(0, 0, 1, 1) // one run a minute
+		svc.Limiter = NewCodeLimiter(0, 0, Rate{PerMin: 1, Burst: 1}, Rate{}) // one run a minute
 		ctx := authenticatedContext("alice")
 		runCell(t, svc, ctx, cellRequest("1", true))
 		waitClosed(t, p)

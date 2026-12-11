@@ -1113,7 +1113,8 @@ Tested offline by `tests/test_tripwire.py`.
 
 - **The base URL.** It must be an absolute `http` or `https` URL with no user name,
   password, query or fragment. Cleartext `http` is refused for any host that is not
-  loopback (`localhost`, `127.0.0.0/8`, `::1`) unless you pass `insecure_http=True`: the
+  loopback (`localhost`, `127.0.0.0/8`, `::1`, or `127.0.0.0/8` mapped into IPv6 as
+  `[::ffff:127.0.0.1]`, on every Python version) unless you pass `insecure_http=True`: the
   bearer token and your code would otherwise cross the network unencrypted.
 - **The request, before it is sent**, with the daemon's own limits: code size, step
   count and length, file count, project size, safe relative paths (no `..`, no leading
@@ -1214,6 +1215,7 @@ have executed, and `err.result` holds what came back):
 | `RecordMismatchError` | The record does not match the request sent or the result received. The attached result has `record=None`. |
 | `NoRecordError` | The answer carries no record. |
 | `RecordVersionError` | The record uses an encoding version this client does not know. |
+| `RecordRetiredError` | The record is of a retired version (1 to 3, written by v0.10.0 to v0.22.0, retired on 2026-12-10); it may be genuine, and plimsoll-attest v0.32.0 still checks it. |
 | `ChainError` | A session's chain is broken: a call this client did not make ran in the session. |
 | `IsolationEvidenceMismatchError` | The tier the answer states is below the floor. |
 | `SoftwareEvidenceMismatchError` | A session opened on software outside the requested rule (the client closes it). |

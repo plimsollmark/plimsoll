@@ -16,7 +16,7 @@ type Answer = {
   body: string;
   echo: "match" | "missing" | "other";
   mark?: string;
-  expect: { code: string; notDispatched: string; sessionEnded: string; answerNotBound: boolean; capacityLimit: string };
+  expect: { code: string; notDispatched: string; sessionEnded: string; answerNotBound: boolean; capacityLimit: string; retryAfterMs: number };
 };
 
 const answers: Answer[] = JSON.parse(readFileSync(new URL("../../../protocol/testdata/answers.json", import.meta.url), "utf8")).answers;
@@ -37,6 +37,8 @@ test("every shared answer reads as the file says", () => {
       sessionEnded: e.sessionEnded?.reason ?? "",
       answerNotBound: e.answerNotBound,
       capacityLimit: e.capacityLimit ?? "",
+      // The wait a capacity refusal states, in whole milliseconds (queue item 26).
+      retryAfterMs: e.retryAfterMs === undefined ? 0 : Math.round(e.retryAfterMs),
     };
     verdict(`answers/${a.name}`, "error-answer", got);
     assert.deepEqual(got, a.expect, a.name);

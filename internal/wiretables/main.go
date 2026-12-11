@@ -5,8 +5,10 @@
 // header names and correlation id grammar from package protocol; the record versions'
 // layouts and the record's bounds from package record; the answer size cap from package
 // client. It writes them into the Python client, the TypeScript client and the receipt
-// checker of examples/sbom (check.js, which runs in a browser). make generate runs it, and
-// the gate's drift check fails when a written file is stale. The three clients once kept
+// checker of examples/sbom (check.js, which runs in a browser), and into the Rust client
+// where that crate is in the tree (rust.go). make generate runs it, and
+// the gate's drift check fails when a written file is stale (for the Rust table, this
+// package's test, since the drift check's list of files names the others). The three clients once kept
 // these by hand and drifted: a session end missing from one, a project outcome another did
 // not know (review, 2026-10-23); and the request limits, the record layouts and the
 // qualification rule were still copied by hand until 2026-11-18.
@@ -144,8 +146,8 @@ func constants() []constant {
 		{"RECORD_FIELDS", "Each published record version's digest fields, in order (record.PublishedLayouts).", record.PublishedLayouts()},
 		{"RESULT_DOMAINS", "Each published record version's result domain, the one its result digests are computed under (record.ResultDomains).", record.ResultDomains()},
 		{"REQUEST_DOMAINS", "Each request domain by the first protocol hashed under it; a request takes the domain of the highest first protocol at or below its own (record.RequestDomains).", record.RequestDomains()},
-		{"LAST_WALL_CLOCK_END_VERSION", "The last record version whose daemons stamped both times from the wall clock; reading such a record that ends before it starts is retired (record.LastWallClockEndVersion).", record.LastWallClockEndVersion},
-		{"RETIRED_END_BEFORE_START_TEXT", "The refusal of a version 1 or 2 record that ends before it starts: a retired reading, not a forgery (record.RetiredEndBeforeStartText).", record.RetiredEndBeforeStartText},
+		{"LAST_RETIRED_RECORD_VERSION", "The last record version retired by the decision of 2026-12-10: a record of version 1 to this one is refused as retired, neither as forged nor as an unknown version (record.LastRetiredVersion).", record.LastRetiredVersion},
+		{"RETIRED_RECORD_VERSION_TEXT", "The refusal of a record of a retired version (record.RetiredVersionText).", record.RetiredVersionText},
 		{"UNANSWERED_CODES", "The codes an unanswered call's record may name (record.UnansweredCodes).", record.UnansweredCodes()},
 		{"MAX_QUALIFICATION_BYTES", "The most bytes an isolation qualification may take (record.MaxQualificationBytes).", record.MaxQualificationBytes},
 		{"QUALIFICATION_FORBIDDEN", "The code points a qualification may not hold, as inclusive ranges (record.QualificationForbidden).", record.QualificationForbidden()},
@@ -159,6 +161,7 @@ func constants() []constant {
 		{"MAX_PROJECT_ARTIFACTS", "The most artifacts a project may ask for (sandbox.MaxProjectArtifacts).", sandbox.MaxProjectArtifacts},
 		{"MAX_PROJECT_PATH_BYTES", "The most bytes a file or artifact path may take (sandbox.MaxProjectPathBytes).", sandbox.MaxProjectPathBytes},
 		{"MAX_PROJECT_STEP_BYTES", "The most bytes one step's command may take (sandbox.MaxProjectStepBytes).", sandbox.MaxProjectStepBytes},
+		{"MAX_FILE_JOIN_PIECES", "The most pieces one file join takes, each at most 4 MiB (sandbox.MaxFileJoinPieces).", sandbox.MaxFileJoinPieces},
 		{"MAX_MODULE_ROWS", "The most parameter rows a module run may carry (sandbox.MaxModuleRows).", sandbox.MaxModuleRows},
 		{"MAX_MODULE_ROW_WIDTH", "The most values one module row may carry (sandbox.MaxModuleRowWidth).", sandbox.MaxModuleRowWidth},
 		{"MAX_MODULE_STEPS", "The most steps one module instance may take (sandbox.MaxModuleSteps).", sandbox.MaxModuleSteps},
@@ -187,7 +190,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, "wiretables:", err)
 		os.Exit(1)
 	}
-	for path, b := range map[string][]byte{pythonOut: py, typescriptOut: ts, checkerOut: js, grantedPythonOut: gpy, grantedTypescriptOut: gts} {
+	out := map[string][]byte{pythonOut: py, typescriptOut: ts, checkerOut: js, grantedPythonOut: gpy, grantedTypescriptOut: gts}
+	// The Rust client's table, where the crate is in the tree (rust.go).
+	if in, err := rustCrateInTree("."); err != nil {
+		fmt.Fprintln(os.Stderr, "wiretables:", err)
+		os.Exit(1)
+	} else if in {
+		rs, err := renderRust()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wiretables:", err)
+			os.Exit(1)
+		}
+		out[rustOut] = rs
+		sc, err := renderRustSchema()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wiretables:", err)
+			os.Exit(1)
+		}
+		out[rustSchemaOut] = sc
+	}
+	for path, b := range out {
 		if err := os.WriteFile(path, b, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "wiretables:", err)
 			os.Exit(1)

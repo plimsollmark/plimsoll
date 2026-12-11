@@ -658,12 +658,12 @@ func VerifyEntry(v *Verifier, e Entry) (sandbox.RunRecord, Link, error) {
 }
 
 // VerifyCall verifies a call line's statement and its record against the stored request
-// and response alone, with no link and no bundle around it: what a line from before
-// links (v0.10.0 to v0.17.x) can prove, and what VerifyEntry proves of a linked line
-// before its link. It authenticates the recorded exchange, not where the line stands:
-// a holder can drop or reorder such lines unseen, which is why ReadBundle refuses a
-// bundle of them whole. plimsoll-attest verify-record is its command (review,
-// 2026-10-26).
+// and response alone, with no link and no bundle around it: what VerifyEntry proves of a
+// linked line before its link. It authenticates the recorded exchange, not where the line
+// stands: a holder can drop or reorder lines with no link unseen, which is why ReadBundle
+// refuses a bundle of them whole. plimsoll-attest verify-record is its command (review,
+// 2026-10-26). The lines from before links (v0.10.0 to v0.17.x) hold records of versions 1
+// and 2, retired by the decision of 2026-12-10, so it refuses them as retired.
 func VerifyCall(v *Verifier, e Entry) (sandbox.RunRecord, error) {
 	if len(e.Request) == 0 && len(e.Response) == 0 {
 		return sandbox.RunRecord{}, fmt.Errorf("%w: the line holds no call", ErrStatement)

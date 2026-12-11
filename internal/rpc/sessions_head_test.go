@@ -282,8 +282,8 @@ func TestAHeadMismatchLeavesTheKeptAnswer(t *testing.T) {
 func TestTheNextCallDropsTheKeptAnswerWhenItStarts(t *testing.T) {
 	svc, id, fp, cp, lost, _ := keptAnswerSession(t, &sandboxtest.Sessions{}, 4<<20, false)
 	ctx := authenticatedContext("alice")
-	svc.Limiter = NewCodeLimiter(10, 10, 1, 1)
-	if err := svc.Limiter.Charge("alice"); err != nil {
+	svc.Limiter = NewCodeLimiter(10, 10, Rate{}, Rate{PerMin: 1, Burst: 1}) // one session call a minute
+	if err := svc.Limiter.Charge("alice", SessionCalls); err != nil {
 		t.Fatal(err)
 	}
 	_, err := headRun(svc, ctx, callReq(id, "3"))

@@ -147,6 +147,25 @@ Resources: `SANDBOX_MEMORY_MB` and `SANDBOX_CPUS` (whole CPUs only) are requeste
 create and verified after it. `SANDBOX_PIDS` and `SANDBOX_DISK_MB` are rejected,
 since the service has no control for them.
 
+Run time: a request's `timeout_ms` is held to `SANDBOX_MAX_RUN_TIMEOUT`, the longest one
+run may take. It defaults to 120 s, the ceiling before it could be set, and takes 1 s to
+59m50s (a Go duration such as `10m`); anything else, or the setting on any provider but
+this one and the other hosted microVM provider, <dfn>*E2B*</dfn>, fails startup. The bound
+is E2B's: it lets a sandbox live an hour on its base plan, and its run's sandbox lives 10 s
+past the run.
+On REST a ceiling above 270 s fails startup ([Choosing the API](#choosing-the-api)). The
+sandbox's TTL is the run's budget plus 30 s, and the wrapper's time limit is the run's
+remaining budget less 2 s, so its captured output comes back before the host gives up.
+Above 5 minutes the daemon's own limit on a run, the RPC listener's write timeout and the
+shutdown drain rise with the setting. A run on a provider billed by the second reserves its
+whole timeout against the paid allowances before it starts, and one that leaves its
+timeout to the default (30 s) still reserves the ceiling, so a long ceiling needs
+allowances to match. A client's own deadline must be longer than the run: the Go client's
+HTTP client (6 minutes; replace it with `WithHTTPClient`), the Python client's
+`request_timeout` (360 s) and the TypeScript client's `requestTimeoutMs` (6 minutes); the
+<dfn>*MCP*</dfn> server's (the program that lets an assistant call plimsoll)
+`PLIMSOLL_TIMEOUT_MS` (50 s) and `PLIMSOLL_CALL_TIMEOUT_MS` (80 s).
+
 ## Host-API grants
 
 **Refused.** Docker Cloud runs no code with a grant: a granted run, snippet or project, on
@@ -178,7 +197,7 @@ Two more facts would have applied to granted runs, and still apply if grants ret
 - **The guest would hold its own run's guard credential.** Docker's proxy adds
   credentials to outgoing requests only for its own fixed list of services, so the
   provider cannot keep the guard credential outside the VM the way the proxy of
-  <dfn>*E2B*</dfn>, the other hosted microVM service plimsoll supports, does.
+  E2B does.
 
 Grants return only when Docker offers a rule it enforces on the server a connection actually
 reaches, and a startup check under that rule shows that a granted run's code reaches the guard
@@ -245,7 +264,7 @@ kept as the backup until it covers those.
 | Pinned image | the API reports no booted digest, so each run checks only that the service recorded the pinned reference; no identity is stated, so a caller's software rule refuses the run | each run checks the digest the sandbox booted, and `Describe` states it as the image's identity |
 | The daemon's strict production check, `PLIMSOLL_HARDENED=1` | refused | allowed, and must be named: `SANDBOX_DOCKERCLOUD_API=connect` |
 | Host-API grants | refused; a configured `SANDBOX_DOCKERCLOUD_GUARD_URL` fails startup | refused, the same way ([Host-API grants](#host-api-grants)) |
-| Longest run | 270 s | the configured ceiling (default 120 s) |
+| Longest run | `SANDBOX_MAX_RUN_TIMEOUT` (default 120 s), at most 270 s | `SANDBOX_MAX_RUN_TIMEOUT` (default 120 s), at most 59m50s |
 | One sandbox kept for many calls | not offered yet | not offered: no known call keeps a process's input open |
 
 On REST, commands and file transfers go to the sandbox's own endpoint, which refuses

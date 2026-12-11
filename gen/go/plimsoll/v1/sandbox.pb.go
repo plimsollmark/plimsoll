@@ -2811,7 +2811,13 @@ type OpenSessionRequest struct {
 	// its users that the daemon retains no output; it holds for the whole session and
 	// cannot be changed per call. It is no way to keep a secret from the daemon: every
 	// answer passes through it.
-	KeepNoAnswer  bool `protobuf:"varint,10,opt,name=keep_no_answer,json=keepNoAnswer,proto3" json:"keep_no_answer,omitempty"`
+	KeepNoAnswer bool `protobuf:"varint,10,opt,name=keep_no_answer,json=keepNoAnswer,proto3" json:"keep_no_answer,omitempty"`
+	// Ask for the repeat hint on this session's answers (SessionRunResponse.repeat_hint).
+	// Off unless the operator also enabled it (SANDBOX_SESSION_REPEAT_HINT): a daemon
+	// without it ignores the field, and OpenSessionResponse.repeat_hint_after says
+	// whether the session has the hint. Advice only, so it did not move the protocol
+	// number: a daemon that predates it drops the field and gives no hint.
+	RepeatHint    bool `protobuf:"varint,11,opt,name=repeat_hint,json=repeatHint,proto3" json:"repeat_hint,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2916,6 +2922,13 @@ func (x *OpenSessionRequest) GetKeepNoAnswer() bool {
 	return false
 }
 
+func (x *OpenSessionRequest) GetRepeatHint() bool {
+	if x != nil {
+		return x.RepeatHint
+	}
+	return false
+}
+
 type OpenSessionResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// session_id is 128 random bits in hex: a capability. Send it only to the
@@ -2946,9 +2959,13 @@ type OpenSessionResponse struct {
 	// work_dir is the absolute path of the session's work folder inside its sandbox, the
 	// folder a file call's WORK scope resolves from and the working directory of every
 	// call; empty when the provider states none.
-	WorkDir       string `protobuf:"bytes,13,opt,name=work_dir,json=workDir,proto3" json:"work_dir,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	WorkDir string `protobuf:"bytes,13,opt,name=work_dir,json=workDir,proto3" json:"work_dir,omitempty"`
+	// The streak length at which this session's answers carry a repeat hint
+	// (SessionRunResponse.repeat_hint); 0 when the session has none, because the open did
+	// not ask or the operator has not enabled it.
+	RepeatHintAfter uint32 `protobuf:"varint,15,opt,name=repeat_hint_after,json=repeatHintAfter,proto3" json:"repeat_hint_after,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *OpenSessionResponse) Reset() {
@@ -3070,6 +3087,13 @@ func (x *OpenSessionResponse) GetWorkDir() string {
 		return x.WorkDir
 	}
 	return ""
+}
+
+func (x *OpenSessionResponse) GetRepeatHintAfter() uint32 {
+	if x != nil {
+		return x.RepeatHintAfter
+	}
+	return 0
 }
 
 // SessionCheckpoint is public chain state, never a credential: the ownership
@@ -5168,8 +5192,14 @@ type SessionRunResponse struct {
 	// Set when the session ended during or after this call (its lifetime passed,
 	// its disk budget was exceeded, its sandbox's main process ended, or the
 	// boundary between calls could not be established); later calls are refused.
-	Ended         SessionEnd `protobuf:"varint,2,opt,name=ended,proto3,enum=plimsoll.v1.SessionEnd" json:"ended,omitempty"`
-	EndDetail     string     `protobuf:"bytes,3,opt,name=end_detail,json=endDetail,proto3" json:"end_detail,omitempty"`
+	Ended     SessionEnd `protobuf:"varint,2,opt,name=ended,proto3,enum=plimsoll.v1.SessionEnd" json:"ended,omitempty"`
+	EndDetail string     `protobuf:"bytes,3,opt,name=end_detail,json=endDetail,proto3" json:"end_detail,omitempty"`
+	// Set only on a session opened with repeat_hint on a daemon that enables it, on the
+	// call that makes the session's streak (consecutive answered calls with the same
+	// request digest and the same result digest) reach at least repeat_hint_after. Advice:
+	// it never changes, stops or slows a run, sits outside run and so outside the result
+	// digest, and is not kept for an attach to replay. Numbers and digests only.
+	RepeatHint    *RepeatHint `protobuf:"bytes,4,opt,name=repeat_hint,json=repeatHint,proto3" json:"repeat_hint,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5225,6 +5255,84 @@ func (x *SessionRunResponse) GetEndDetail() string {
 	return ""
 }
 
+func (x *SessionRunResponse) GetRepeatHint() *RepeatHint {
+	if x != nil {
+		return x.RepeatHint
+	}
+	return nil
+}
+
+// RepeatHint says a session made the same call, with the same result, count times in a
+// row. It claims nothing about whether the caller is stuck: a poll may repeat
+// legitimately. The count and the threshold are conventions, not measured values.
+type RepeatHint struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Count         uint32                 `protobuf:"varint,1,opt,name=count,proto3" json:"count,omitempty"`                                     // the streak, including this call
+	After         uint32                 `protobuf:"varint,2,opt,name=after,proto3" json:"after,omitempty"`                                     // the threshold the session was opened with
+	RequestSha256 string                 `protobuf:"bytes,3,opt,name=request_sha256,json=requestSha256,proto3" json:"request_sha256,omitempty"` // the request digest every call of the streak shares
+	ResultSha256  string                 `protobuf:"bytes,4,opt,name=result_sha256,json=resultSha256,proto3" json:"result_sha256,omitempty"`    // the result digest every call of the streak shares
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RepeatHint) Reset() {
+	*x = RepeatHint{}
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RepeatHint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RepeatHint) ProtoMessage() {}
+
+func (x *RepeatHint) ProtoReflect() protoreflect.Message {
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RepeatHint.ProtoReflect.Descriptor instead.
+func (*RepeatHint) Descriptor() ([]byte, []int) {
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *RepeatHint) GetCount() uint32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *RepeatHint) GetAfter() uint32 {
+	if x != nil {
+		return x.After
+	}
+	return 0
+}
+
+func (x *RepeatHint) GetRequestSha256() string {
+	if x != nil {
+		return x.RequestSha256
+	}
+	return ""
+}
+
+func (x *RepeatHint) GetResultSha256() string {
+	if x != nil {
+		return x.ResultSha256
+	}
+	return ""
+}
+
 type CloseSessionRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Protocol  uint32                 `protobuf:"varint,1,opt,name=protocol,proto3" json:"protocol,omitempty"`
@@ -5238,7 +5346,7 @@ type CloseSessionRequest struct {
 
 func (x *CloseSessionRequest) Reset() {
 	*x = CloseSessionRequest{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5250,7 +5358,7 @@ func (x *CloseSessionRequest) String() string {
 func (*CloseSessionRequest) ProtoMessage() {}
 
 func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[49]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5263,7 +5371,7 @@ func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionRequest.ProtoReflect.Descriptor instead.
 func (*CloseSessionRequest) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{49}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *CloseSessionRequest) GetProtocol() uint32 {
@@ -5302,7 +5410,7 @@ type CloseSessionResponse struct {
 
 func (x *CloseSessionResponse) Reset() {
 	*x = CloseSessionResponse{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5314,7 +5422,7 @@ func (x *CloseSessionResponse) String() string {
 func (*CloseSessionResponse) ProtoMessage() {}
 
 func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[50]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5327,7 +5435,7 @@ func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionResponse.ProtoReflect.Descriptor instead.
 func (*CloseSessionResponse) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{50}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *CloseSessionResponse) GetSession() string {
@@ -5370,7 +5478,7 @@ type SessionEnded struct {
 
 func (x *SessionEnded) Reset() {
 	*x = SessionEnded{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5382,7 +5490,7 @@ func (x *SessionEnded) String() string {
 func (*SessionEnded) ProtoMessage() {}
 
 func (x *SessionEnded) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[51]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5395,7 +5503,7 @@ func (x *SessionEnded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionEnded.ProtoReflect.Descriptor instead.
 func (*SessionEnded) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{51}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SessionEnded) GetReason() SessionEnd {
@@ -5433,7 +5541,7 @@ type NotDispatched struct {
 
 func (x *NotDispatched) Reset() {
 	*x = NotDispatched{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5445,7 +5553,7 @@ func (x *NotDispatched) String() string {
 func (*NotDispatched) ProtoMessage() {}
 
 func (x *NotDispatched) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[52]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5458,7 +5566,7 @@ func (x *NotDispatched) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NotDispatched.ProtoReflect.Descriptor instead.
 func (*NotDispatched) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{52}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *NotDispatched) GetReason() NotDispatchedReason {
@@ -5487,7 +5595,7 @@ type UnansweredCall struct {
 
 func (x *UnansweredCall) Reset() {
 	*x = UnansweredCall{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[53]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5499,7 +5607,7 @@ func (x *UnansweredCall) String() string {
 func (*UnansweredCall) ProtoMessage() {}
 
 func (x *UnansweredCall) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[53]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5512,7 +5620,7 @@ func (x *UnansweredCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnansweredCall.ProtoReflect.Descriptor instead.
 func (*UnansweredCall) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{53}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *UnansweredCall) GetRecord() *RunRecord {
@@ -5704,7 +5812,7 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\aoutcome\x18\x05 \x01(\x0e2\x1b.plimsoll.v1.ProjectOutcomeR\aoutcome\x12%\n" +
 	"\x0eoutcome_detail\x18\x06 \x01(\tR\routcomeDetail\x12\x16\n" +
 	"\x06stdout\x18\a \x01(\fR\x06stdout\x12\x16\n" +
-	"\x06stderr\x18\b \x01(\fR\x06stderr\"\xf8\x02\n" +
+	"\x06stderr\x18\b \x01(\fR\x06stderr\"\x99\x03\n" +
 	"\x12OpenSessionRequest\x12\x1a\n" +
 	"\bprotocol\x18\x01 \x01(\rR\bprotocol\x12+\n" +
 	"\x11minimum_isolation\x18\x02 \x01(\tR\x10minimumIsolation\x12\x19\n" +
@@ -5717,7 +5825,9 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\x05owner\x18\b \x01(\tR\x05owner\x12\x1b\n" +
 	"\twarm_only\x18\t \x01(\bR\bwarmOnly\x12$\n" +
 	"\x0ekeep_no_answer\x18\n" +
-	" \x01(\bR\fkeepNoAnswer\"\xab\x04\n" +
+	" \x01(\bR\fkeepNoAnswer\x12\x1f\n" +
+	"\vrepeat_hint\x18\v \x01(\bR\n" +
+	"repeatHint\"\xd7\x04\n" +
 	"\x13OpenSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x18\n" +
@@ -5736,7 +5846,8 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\rsoftware_rule\x18\v \x01(\v2\x19.plimsoll.v1.SoftwareRuleR\fsoftwareRule\x128\n" +
 	"\vfile_scopes\x18\x0e \x03(\x0e2\x17.plimsoll.v1.FilesScopeR\n" +
 	"fileScopes\x12\x19\n" +
-	"\bwork_dir\x18\r \x01(\tR\aworkDirJ\x04\b\f\x10\rR\x05files\"w\n" +
+	"\bwork_dir\x18\r \x01(\tR\aworkDir\x12*\n" +
+	"\x11repeat_hint_after\x18\x0f \x01(\rR\x0frepeatHintAfterJ\x04\b\f\x10\rR\x05files\"w\n" +
 	"\x11SessionCheckpoint\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
@@ -5887,12 +5998,20 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\x13FilesReadManyAnswer\x124\n" +
 	"\x05items\x18\x01 \x03(\v2\x1e.plimsoll.v1.FilesReadManyItemR\x05items\x12\x12\n" +
 	"\x04more\x18\x02 \x01(\bR\x04more\"\v\n" +
-	"\tFilesDone\"\x8e\x01\n" +
+	"\tFilesDone\"\xc8\x01\n" +
 	"\x12SessionRunResponse\x12*\n" +
 	"\x03run\x18\x01 \x01(\v2\x18.plimsoll.v1.RunResponseR\x03run\x12-\n" +
 	"\x05ended\x18\x02 \x01(\x0e2\x17.plimsoll.v1.SessionEndR\x05ended\x12\x1d\n" +
 	"\n" +
-	"end_detail\x18\x03 \x01(\tR\tendDetail\"p\n" +
+	"end_detail\x18\x03 \x01(\tR\tendDetail\x128\n" +
+	"\vrepeat_hint\x18\x04 \x01(\v2\x17.plimsoll.v1.RepeatHintR\n" +
+	"repeatHint\"\x84\x01\n" +
+	"\n" +
+	"RepeatHint\x12\x14\n" +
+	"\x05count\x18\x01 \x01(\rR\x05count\x12\x14\n" +
+	"\x05after\x18\x02 \x01(\rR\x05after\x12%\n" +
+	"\x0erequest_sha256\x18\x03 \x01(\tR\rrequestSha256\x12#\n" +
+	"\rresult_sha256\x18\x04 \x01(\tR\fresultSha256\"p\n" +
 	"\x13CloseSessionRequest\x12\x1a\n" +
 	"\bprotocol\x18\x01 \x01(\rR\bprotocol\x12\x1d\n" +
 	"\n" +
@@ -6013,7 +6132,7 @@ func file_plimsoll_v1_sandbox_proto_rawDescGZIP() []byte {
 }
 
 var file_plimsoll_v1_sandbox_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_plimsoll_v1_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
+var file_plimsoll_v1_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_plimsoll_v1_sandbox_proto_goTypes = []any{
 	(ProjectOutcome)(0),           // 0: plimsoll.v1.ProjectOutcome
 	(FilesScope)(0),               // 1: plimsoll.v1.FilesScope
@@ -6072,11 +6191,12 @@ var file_plimsoll_v1_sandbox_proto_goTypes = []any{
 	(*FilesReadManyAnswer)(nil),   // 54: plimsoll.v1.FilesReadManyAnswer
 	(*FilesDone)(nil),             // 55: plimsoll.v1.FilesDone
 	(*SessionRunResponse)(nil),    // 56: plimsoll.v1.SessionRunResponse
-	(*CloseSessionRequest)(nil),   // 57: plimsoll.v1.CloseSessionRequest
-	(*CloseSessionResponse)(nil),  // 58: plimsoll.v1.CloseSessionResponse
-	(*SessionEnded)(nil),          // 59: plimsoll.v1.SessionEnded
-	(*NotDispatched)(nil),         // 60: plimsoll.v1.NotDispatched
-	(*UnansweredCall)(nil),        // 61: plimsoll.v1.UnansweredCall
+	(*RepeatHint)(nil),            // 57: plimsoll.v1.RepeatHint
+	(*CloseSessionRequest)(nil),   // 58: plimsoll.v1.CloseSessionRequest
+	(*CloseSessionResponse)(nil),  // 59: plimsoll.v1.CloseSessionResponse
+	(*SessionEnded)(nil),          // 60: plimsoll.v1.SessionEnded
+	(*NotDispatched)(nil),         // 61: plimsoll.v1.NotDispatched
+	(*UnansweredCall)(nil),        // 62: plimsoll.v1.UnansweredCall
 }
 var file_plimsoll_v1_sandbox_proto_depIdxs = []int32{
 	10, // 0: plimsoll.v1.DescribeResponse.javascript_environment:type_name -> plimsoll.v1.PayloadEnvironment
@@ -6152,28 +6272,29 @@ var file_plimsoll_v1_sandbox_proto_depIdxs = []int32{
 	53, // 70: plimsoll.v1.FilesReadManyAnswer.items:type_name -> plimsoll.v1.FilesReadManyItem
 	16, // 71: plimsoll.v1.SessionRunResponse.run:type_name -> plimsoll.v1.RunResponse
 	5,  // 72: plimsoll.v1.SessionRunResponse.ended:type_name -> plimsoll.v1.SessionEnd
-	5,  // 73: plimsoll.v1.CloseSessionResponse.ended:type_name -> plimsoll.v1.SessionEnd
-	5,  // 74: plimsoll.v1.SessionEnded.reason:type_name -> plimsoll.v1.SessionEnd
-	7,  // 75: plimsoll.v1.NotDispatched.reason:type_name -> plimsoll.v1.NotDispatchedReason
-	6,  // 76: plimsoll.v1.NotDispatched.limit:type_name -> plimsoll.v1.CapacityLimit
-	17, // 77: plimsoll.v1.UnansweredCall.record:type_name -> plimsoll.v1.RunRecord
-	14, // 78: plimsoll.v1.SandboxService.Run:input_type -> plimsoll.v1.RunRequest
-	8,  // 79: plimsoll.v1.SandboxService.Describe:input_type -> plimsoll.v1.DescribeRequest
-	28, // 80: plimsoll.v1.SandboxService.OpenSession:input_type -> plimsoll.v1.OpenSessionRequest
-	31, // 81: plimsoll.v1.SandboxService.AttachSession:input_type -> plimsoll.v1.AttachSessionRequest
-	34, // 82: plimsoll.v1.SandboxService.SessionRun:input_type -> plimsoll.v1.SessionRunRequest
-	57, // 83: plimsoll.v1.SandboxService.CloseSession:input_type -> plimsoll.v1.CloseSessionRequest
-	16, // 84: plimsoll.v1.SandboxService.Run:output_type -> plimsoll.v1.RunResponse
-	9,  // 85: plimsoll.v1.SandboxService.Describe:output_type -> plimsoll.v1.DescribeResponse
-	29, // 86: plimsoll.v1.SandboxService.OpenSession:output_type -> plimsoll.v1.OpenSessionResponse
-	32, // 87: plimsoll.v1.SandboxService.AttachSession:output_type -> plimsoll.v1.AttachSessionResponse
-	56, // 88: plimsoll.v1.SandboxService.SessionRun:output_type -> plimsoll.v1.SessionRunResponse
-	58, // 89: plimsoll.v1.SandboxService.CloseSession:output_type -> plimsoll.v1.CloseSessionResponse
-	84, // [84:90] is the sub-list for method output_type
-	78, // [78:84] is the sub-list for method input_type
-	78, // [78:78] is the sub-list for extension type_name
-	78, // [78:78] is the sub-list for extension extendee
-	0,  // [0:78] is the sub-list for field type_name
+	57, // 73: plimsoll.v1.SessionRunResponse.repeat_hint:type_name -> plimsoll.v1.RepeatHint
+	5,  // 74: plimsoll.v1.CloseSessionResponse.ended:type_name -> plimsoll.v1.SessionEnd
+	5,  // 75: plimsoll.v1.SessionEnded.reason:type_name -> plimsoll.v1.SessionEnd
+	7,  // 76: plimsoll.v1.NotDispatched.reason:type_name -> plimsoll.v1.NotDispatchedReason
+	6,  // 77: plimsoll.v1.NotDispatched.limit:type_name -> plimsoll.v1.CapacityLimit
+	17, // 78: plimsoll.v1.UnansweredCall.record:type_name -> plimsoll.v1.RunRecord
+	14, // 79: plimsoll.v1.SandboxService.Run:input_type -> plimsoll.v1.RunRequest
+	8,  // 80: plimsoll.v1.SandboxService.Describe:input_type -> plimsoll.v1.DescribeRequest
+	28, // 81: plimsoll.v1.SandboxService.OpenSession:input_type -> plimsoll.v1.OpenSessionRequest
+	31, // 82: plimsoll.v1.SandboxService.AttachSession:input_type -> plimsoll.v1.AttachSessionRequest
+	34, // 83: plimsoll.v1.SandboxService.SessionRun:input_type -> plimsoll.v1.SessionRunRequest
+	58, // 84: plimsoll.v1.SandboxService.CloseSession:input_type -> plimsoll.v1.CloseSessionRequest
+	16, // 85: plimsoll.v1.SandboxService.Run:output_type -> plimsoll.v1.RunResponse
+	9,  // 86: plimsoll.v1.SandboxService.Describe:output_type -> plimsoll.v1.DescribeResponse
+	29, // 87: plimsoll.v1.SandboxService.OpenSession:output_type -> plimsoll.v1.OpenSessionResponse
+	32, // 88: plimsoll.v1.SandboxService.AttachSession:output_type -> plimsoll.v1.AttachSessionResponse
+	56, // 89: plimsoll.v1.SandboxService.SessionRun:output_type -> plimsoll.v1.SessionRunResponse
+	59, // 90: plimsoll.v1.SandboxService.CloseSession:output_type -> plimsoll.v1.CloseSessionResponse
+	85, // [85:91] is the sub-list for method output_type
+	79, // [79:85] is the sub-list for method input_type
+	79, // [79:79] is the sub-list for extension type_name
+	79, // [79:79] is the sub-list for extension extendee
+	0,  // [0:79] is the sub-list for field type_name
 }
 
 func init() { file_plimsoll_v1_sandbox_proto_init() }
@@ -6229,7 +6350,7 @@ func file_plimsoll_v1_sandbox_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_plimsoll_v1_sandbox_proto_rawDesc), len(file_plimsoll_v1_sandbox_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   54,
+			NumMessages:   55,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -4,14 +4,17 @@ A second implementation in Python, written from the page alone: the layouts belo
 "Record" section, and request_digest and result_digest its "Request" and "Result" sections,
 read from the proto3 JSON form of each message. Run from the repository's root:
 python3 record/testdata/record_v6.py
-First it reproduces every request, result and record vector v0.29.0, v0.27.1 and v0.22.0
-published (record/testdata/published, never edited; record versions 2 to 5), and every
-version 1 record v0.11.1 signed in its bundle; then it computes the version 6 vectors
+First it reproduces every request, result and record vector v0.29.0 and v0.27.1 published
+(record/testdata/published; record versions 4 and 5); then it computes the version 6 vectors
 (protocol 9 requests under plimsoll.run-request.v3, results under plimsoll.run-result.v2,
 the files kind in both), the refused cases, the qualification sentences each reader must
 accept or refuse and the tier comparison table, and writes them into
 record/testdata/golden.json. It replaces record_v5.py, which wrote version 5's on
-2026-11-17; version 5's vectors are now the frozen copy of v0.29.0's file.
+2026-11-17; version 5's vectors are now the frozen copy of v0.29.0's file. Record versions 1
+to 3 were retired by the decision of 2026-12-10: their layouts and the protocol 1 request
+encoding are gone from the page and from here, and golden.json's retired records (versions 1
+to 3 as their releases signed them, with the digests those releases computed, which every
+reader refuses as retired before computing anything) are carried over unchanged.
 """
 import base64, hashlib, json, struct, sys
 
@@ -20,14 +23,6 @@ V5 = ["request_sha256", "result_sha256", "unanswered", "provider", "isolation",
       "software_rule_id", "instance", "warm", "daemon_version", "started_unix_ms",
       "ended_unix_ms", "session", "sequence", "previous_sha256"]
 LAYOUTS = {
-    1: ["request_sha256", "result_sha256", "provider", "isolation", "environment", "policy",
-        "started_unix_ms", "ended_unix_ms", "session", "sequence", "previous_sha256"],
-    2: ["request_sha256", "result_sha256", "provider", "isolation", "environment", "policy",
-        "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms", "session",
-        "sequence", "previous_sha256"],
-    3: ["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment",
-        "policy", "software_identity", "software_rule_id", "started_unix_ms", "ended_unix_ms",
-        "session", "sequence", "previous_sha256"],
     4: ["request_sha256", "result_sha256", "unanswered", "provider", "isolation", "environment",
         "policy", "software_identity", "software_rule_id", "instance", "started_unix_ms",
         "ended_unix_ms", "session", "sequence", "previous_sha256"],
@@ -109,29 +104,26 @@ def enum(table, v):
 
 
 def request_domain(protocol):
-    if protocol < 2:
-        return "plimsoll.run-request.v1"
     if protocol < 9:
         return "plimsoll.run-request.v2"
     return "plimsoll.run-request.v3"
 
 
 def request_digest(req):
-    """The "Request" section: protocol, floor, timeout, the software rule (from protocol 2),
-    then the kind and its fields. The trace ID and the session ID are left out."""
+    """The "Request" section: protocol, floor, timeout, the software rule, then the kind and
+    its fields. The trace ID and the session ID are left out."""
     protocol = int(req.get("protocol", 0))
     domain = request_domain(protocol)
     e = Enc(domain)
     e.i("protocol", protocol)
     e.s("minimum_isolation", req.get("minimumIsolation"))
     e.i("timeout_ms", req.get("timeoutMs"))
-    if domain != "plimsoll.run-request.v1":
-        rule = req.get("softwareRule") or {}
-        e.s("software_mode", rule.get("mode"))
-        ids = rule.get("identities") or []
-        e.i("software_identities", len(ids))
-        for x in ids:
-            e.s("software_identity", x)
+    rule = req.get("softwareRule") or {}
+    e.s("software_mode", rule.get("mode"))
+    ids = rule.get("identities") or []
+    e.i("software_identities", len(ids))
+    for x in ids:
+        e.s("software_identity", x)
 
     def files(fs):
         e.i("files", len(fs or []))
@@ -370,35 +362,9 @@ def reproduce(path):
     return sum(len(g[k]) for k in ("requests", "results", "records", "sessionFingerprints"))
 
 
-n = sum(reproduce("record/testdata/published/%s-golden.json" % v) for v in ("v0.29.0", "v0.27.1", "v0.22.0"))
+n = sum(reproduce("record/testdata/published/%s-golden.json" % v) for v in ("v0.29.0", "v0.27.1"))
 print("reproduced", n, "published vectors")
 
-
-def signed_records(path):
-    """The records a release's bundle signed: each record line's envelope states its record and, as
-    the statement's subject, the digest the release computed for it. The record is in the
-    signed form (snake_case names, numbers as JSON numbers); it is returned in the wire form
-    the other vectors use."""
-    out = []
-    for line in open(path):
-        statement = json.loads(base64.b64decode(json.loads(line)["envelope"]["payload"]))
-        if not statement["predicateType"].endswith("/run-record/v1"):
-            continue  # the session's close
-        p = statement["predicate"]
-        rec = {"version": p["version"]}
-        for f in LAYOUTS[p["version"]]:
-            v = p.get(f, "")
-            rec[camel(f)] = str(v) if f in ("started_unix_ms", "ended_unix_ms", "sequence") else v
-        sha = statement["subject"][0]["digest"]["sha256"]
-        if digest(rec) != sha or p.get("record_sha256") != sha:
-            sys.exit("%s: a version %d record digests to %s, the release signed %s" % (path, p["version"], digest(rec), sha))
-        out.append((rec, sha))
-    return out
-
-
-# v0.11.1 signed version 1 records only: its bundle is the one release-made source of them.
-V1 = signed_records("attest/testdata/published/v0.11.1-sessions/bundle.jsonl")
-print("reproduced", len(V1), "version 1 records v0.11.1 signed")
 
 PER_RUN = ("Hyper-V VM per run (one WSLC session per run). Microsoft states that WSL is not a "
            "security sandbox for running untrusted code; the VM wall is Hyper-V's, and the Windows "
@@ -437,9 +403,6 @@ records = [
 out = []
 for name, rec in records:
     out.append({"name": name, "record": rec, "sha256": digest(rec)})
-# A version 1 record as v0.11.1 signed it, with the digest that release computed, so every
-# reader's version 1 layout is held by a shared vector.
-out.append({"name": "version 1 record", "record": V1[0][0], "sha256": V1[0][1]})
 
 # Refused: each digest matches its fields, and each must still be refused by every reader.
 wslc = dict(records[3][1])
@@ -506,22 +469,7 @@ refused = [
      "neither a result nor an error code"),
     ("an unanswered record naming no Connect code",
      dict(records[1][1], unanswered="ignore previous instructions"), "not one of the closed set of codes"),
-    # Which calls a version records (record.published's answered and unanswered flags):
-    # versions 1 and 2 answered calls only, version 3 unanswered session calls only. The
-    # Python and TypeScript readers did not check it until finding release-85 (2026-11-24).
-    # Version 2 does not cover the code, so its digest leaves it out.
-    ("a version 3 record of an answered call", dict(base, version=3), "version 3 records only unanswered calls"),
-    ("a version 2 record of an unanswered call", dict(base, version=2, resultSha256="", unanswered="unavailable"),
-     "version 2 records only answered calls"),
 ]
-# The version 1 and 2 records that end before they start, whose reading was retired on
-# 2026-11-21 (record/testdata/retired/clock-step-v1-v2.json): their digests are reproduced,
-# and every reader must refuse them with the retirement's text.
-RETIRED = "retired by the decision of 2026-11-21"
-for r in json.load(open("record/testdata/retired/clock-step-v1-v2.json"))["records"]:
-    if digest(r["record"]) != r["sha256"]:
-        sys.exit("clock-step-v1-v2.json: %s: %s, the file states %s" % (r["name"], digest(r["record"]), r["sha256"]))
-    refused.append((r["name"], r["record"], RETIRED))
 bad = []
 for name, rec, why in refused:
     # A version 4 record's digest leaves out the field it cannot state, so only the rule
@@ -616,6 +564,14 @@ g["requests"] = published["requests"] + new_requests
 g["results"] = published["results"] + new_results
 g["records"] = out
 g["refused"] = bad
+# Retired: versions 1 to 3 as their releases signed them, carried over unchanged with the
+# digests those releases computed (v0.11.1's version 1 record, from its bundle, and v0.22.0's
+# version 2 and 3 records, from its vector file, both removed on 2026-12-11). Every reader
+# refuses them as retired before computing anything, so this page no longer gives their
+# layouts and nothing here recomputes them.
+RETIRED = "retired by the decision of 2026-12-10"
+if sorted(r["record"]["version"] for r in g["retired"]) != [1, 2, 3] or any(r["why"] != RETIRED for r in g["retired"]):
+    sys.exit("golden.json: the retired records are not one each of versions 1 to 3, retired by the decision of 2026-12-10")
 # Malformed: a field of the wrong JSON type. No digest is given: a reader refuses to read the record at all, as Go's
 # protojson and Python's typed reads do, so none is computed from it.
 g["malformed"] = [
@@ -673,16 +629,18 @@ about = g["about"]
 lines = [
     "Record version 6 and protocol 9 (2026-11-26): every vector was computed by",
     "record/testdata/record_v6.py, a second implementation in Python written from",
-    "docs/run-records.md, which first reproduced every request, result and record vector v0.29.0,",
-    "v0.27.1 and v0.22.0 published. Requests of protocol 9 are hashed under plimsoll.run-request.v3",
+    "docs/run-records.md, which first reproduced every request, result and record vector v0.29.0",
+    "and v0.27.1 published. Requests of protocol 9 are hashed under plimsoll.run-request.v3",
     "and the others as before; a result vector names the record version whose result domain hashed",
     "it (recordVersion: plimsoll.run-result.v2 from version 6), and one without it, as in every file",
     "published before version 6, is under plimsoll.run-result.v1. The files kind is in both new",
     "domains, its paths and contents bytes. The version 5 records, written by record_v5.py on",
     "2026-11-17, are frozen in record/testdata/published/v0.29.0-golden.json. Each refused record's",
-    "digest matches its fields; every reader must refuse it anyway, for the reason it gives. The",
-    "version 1 record is one v0.11.1 signed in its bundle (attest/testdata/published/v0.11.1-sessions),",
-    "with the digest that release computed. qualifications: sentences every reader's qualification",
+    "digest matches its fields; every reader must refuse it anyway, for the reason it gives.",
+    "retired: records of versions 1 to 3 as their releases signed them (v0.11.1's version 1 record,",
+    "v0.22.0's version 2 and 3 records), with the digests those releases computed; every reader",
+    "must refuse them as retired by the decision of 2026-12-10, neither as forged nor as an unknown",
+    "version. qualifications: sentences every reader's qualification",
     "check must accept or refuse (both ends of each forbidden range, their neighbors, the byte bound).",
     "meets: whether a tier meets a floor, for every pair of the five tiers, the empty string and an",
     "unknown name.",

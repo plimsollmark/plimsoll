@@ -79,7 +79,7 @@ const SYS_RT_SIGACTION: c_long = 13;
 #[cfg(target_arch = "aarch64")]
 const SYS_RT_SIGACTION: c_long = 134;
 
-const SIGKILL: c_int = 9;
+pub const SIGKILL: c_int = 9;
 const SIGSTOP: c_int = 19;
 const SIGCHLD: c_int = 17;
 /// The highest signal number (the kernel's _NSIG is 64 on both machines).
@@ -131,6 +131,8 @@ unsafe extern "C" {
     fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int;
     fn linkat(olddir: c_int, old: *const c_char, newdir: c_int, new: *const c_char, flags: c_int) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
+    #[link_name = "statfs"]
+    fn c_statfs(path: *const c_char, buf: *mut Statfs) -> c_int;
     fn fdopendir(fd: c_int) -> *mut c_void;
     fn readdir(dir: *mut c_void) -> *const Dirent;
     fn closedir(dir: *mut c_void) -> c_int;
@@ -266,6 +268,52 @@ pub fn process_exists(pid: i32) -> bool {
     // SAFETY: signal 0 sends nothing; kill only checks the process.
     let alive = unsafe { kill(pid, 0) } == 0;
     alive || io::Error::last_os_error().raw_os_error() != Some(3)
+}
+
+/// kill(2): sends `sig` to the process `pid`; the error carries the kernel's errno (ESRCH for a
+/// process that does not exist, EPERM for one this process may not signal).
+pub fn send_signal(pid: i32, sig: c_int) -> io::Result<()> {
+    // SAFETY: kill reads and writes no memory of ours.
+    if unsafe { kill(pid, sig) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// musl's struct statfs, the generic one both x86-64 and aarch64 use (arch/generic/bits/statfs.h),
+/// which has the kernel's layout on both 64-bit machines: every count 8 bytes, the file system's
+/// id two ints. 120 bytes, checked below. The C library fills every field; three are read.
+#[repr(C)]
+#[allow(dead_code, clippy::struct_field_names)]
+struct Statfs {
+    f_type: c_ulong,
+    f_bsize: c_ulong,
+    f_blocks: u64,
+    f_bfree: u64,
+    f_bavail: u64,
+    f_files: u64,
+    f_ffree: u64,
+    f_fsid: [c_int; 2],
+    f_namelen: c_ulong,
+    f_frsize: c_ulong,
+    f_flags: c_ulong,
+    f_spare: [c_ulong; 4],
+}
+
+const _: () = assert!(size_of::<Statfs>() == 120);
+
+/// statfs(2) of `path`: the bytes in use on its file system, (f_blocks - f_bfree) * f_bsize, what
+/// Node's `fs.statfsSync` gives as `(blocks - bfree) * bsize` (libuv calls the same function).
+/// Saturating, so no file system's answer can abort the program.
+pub fn used_bytes(path: &CStr) -> io::Result<u64> {
+    let mut buf = std::mem::MaybeUninit::<Statfs>::zeroed();
+    // SAFETY: path is a valid C string and buf is a struct of the C library's layout for statfs.
+    if unsafe { c_statfs(path.as_ptr(), buf.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statfs returned 0, so it filled the struct (zeroed before, so every byte is set).
+    let s = unsafe { buf.assume_init() };
+    Ok(s.f_blocks.saturating_sub(s.f_bfree).saturating_mul(s.f_bsize))
 }
 
 /// A folder's entries: each name and its type (DT_*).
@@ -494,7 +542,14 @@ pub fn drain(fd: c_int) {
 
 #[cfg(test)]
 mod tests {
-    use super::ignored_by_runner;
+    use super::{ignored_by_runner, used_bytes};
+
+    /// statfs answers for a folder that exists, and names ENOENT for one that does not.
+    #[test]
+    fn used_bytes_reads_a_file_system_and_names_a_missing_one() {
+        assert!(used_bytes(c"/").is_ok());
+        assert_eq!(used_bytes(c"/no/such/folder/plimsoll").unwrap_err().raw_os_error(), Some(2));
+    }
 
     /// Finding rust-native-helper-28: the runner ignores 1 to 64 but KILL (9) and STOP (19),
     /// which it cannot, and CHLD (17), which wakes it.

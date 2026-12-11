@@ -17,6 +17,10 @@ gate is the project's full check, `make audit`. In CI:
   required mode. A green check means the Python client, the TypeScript client
   and its add-ons ran, and none of the selected Go tests skipped; a missing
   runtime or dependency fails the job.
+- Its `rust` job runs `make rust-suite`: the Rust client (`clients/rust`) on the toolchain
+  its `rust-toolchain.toml` names, with rustfmt, clippy, the crate's outside-package checks and
+  its tests, the live ones against a daemon the suite starts on 127.0.0.1 (no docker, nothing
+  billed). It downloads its packages from crates.io, by the checksums `Cargo.lock` holds.
 - Its `capsule` job runs `make capsule-suite`: the capsule example
   (`examples/capsule`, its own Go module, outside the root build) is vetted and
   race-tested with the capsule project's Python reference verifier installed from the

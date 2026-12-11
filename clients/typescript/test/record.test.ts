@@ -8,12 +8,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
-  checkLostAnswer, checkRecord, filesOp, RECORD_KINDS, recordDigest, recordFromWire, requestDigest, resultDigest, sessionFingerprint, softwareRuleId,
+  checkLostAnswer, checkRecord, filesOp, recordDigest, recordFromWire, requestDigest, resultDigest, sessionFingerprint, softwareRuleId,
   statesOnlyProblem, validDaemonVersion, validQualification, type DigestPayload,
 } from "../src/record.ts";
 import { INT64, UINT32, UINT64, wholeInt } from "../src/wire.ts";
 import { meets } from "../src/client.ts";
-import { RECORD_FIELDS, RECORD_VERSION, RETIRED_END_BEFORE_START_TEXT } from "../src/tables.gen.ts";
+import { RECORD_FIELDS, RECORD_VERSION, RETIRED_RECORD_VERSION_TEXT } from "../src/tables.gen.ts";
 import { PlimsollError } from "../src/errors.ts";
 import type { WireFilesRun, WireRecord, WireRunResponse, WireSoftwareRule } from "../src/wire.ts";
 import { saysOf, saysOfProblem, verdict } from "./cases.ts";
@@ -37,6 +37,7 @@ type Golden = {
   records: { name: string; record: WireRecord; sha256: string }[];
   sessionFingerprints: { name: string; sessionId: string; sha256: string }[];
   refused: { name: string; record: WireRecord; sha256: string; why: string }[];
+  retired: { name: string; record: WireRecord; sha256: string; why: string }[];
   malformed: { name: string; record: WireRecord; why: string }[];
   qualifications: { name: string; text: string; valid: boolean }[];
   meets: { tier: string; floor: string; meets: boolean }[];
@@ -159,8 +160,8 @@ test("qualification and tier vectors", () => {
   }
 });
 
-// Every version this client digests is held by a vector a release made: golden.json (its
-// version 1 record is one v0.11.1 signed) or a release's frozen file.
+// Every version this client digests is held by a vector a release made: golden.json (the
+// live version) or a release's frozen file.
 test("every record version has a vector", () => {
   const held = new Set(golden.records.map((v) => Number(v.record.version)));
   const dir = new URL("../../../record/testdata/published/", import.meta.url);
@@ -261,8 +262,18 @@ test("the golden file's refused records are refused", () => {
     const problem = statesOnlyProblem({ ...r, sha256: v.sha256 });
     verdict(`golden/refused/${v.name}`, "states-only", saysOfProblem(problem));
     assert.ok(problem !== undefined, `${v.name} (${v.why}) passed`);
-    // A retired reading's refusal says so, and only it does (finding t6-core-1).
-    assert.equal(problem === RETIRED_END_BEFORE_START_TEXT, v.why === "retired by the decision of 2026-11-21", `${v.name}: ${problem}`);
+  }
+});
+
+// Records of versions 1 to 3 (v0.10.0 to v0.22.0) were retired by the decision of
+// 2026-12-10: golden.json's retired records, each as its release signed it, are refused as
+// retired, neither as forged nor as an unknown version.
+test("the golden file's retired records are refused as retired", () => {
+  assert.deepEqual(golden.retired.map((v) => v.record.version).sort(), [1, 2, 3]);
+  for (const v of golden.retired) {
+    const problem = statesOnlyProblem({ ...recordFromWire(v.record), sha256: v.sha256 });
+    verdict(`golden/retired/${v.name}`, "states-only", saysOfProblem(problem));
+    assert.equal(problem, `a version ${v.record.version} record: ${RETIRED_RECORD_VERSION_TEXT}`, v.name);
   }
 });
 
@@ -333,19 +344,6 @@ test("an integer string is one whole decimal", () => {
   // The version reads the same way: a whole decimal string is its number, as protojson reads it.
   assert.equal(recordFromWire({ version: "5" as unknown as number }).version, 5);
   assert.throws(() => recordFromWire({ version: "5 6" as unknown as number }), PlimsollError);
-});
-
-// Which calls each version records (record.published's flags; finding release-85): every
-// published version has a row, so a new version cannot be read before it is given one.
-test("every published record version says which calls it records", () => {
-  assert.deepEqual(Object.keys(RECORD_KINDS).sort(), Object.keys(RECORD_FIELDS).sort());
-  const v3 = golden.refused.find((v) => v.name === "a version 3 record of an answered call")!;
-  const v2 = golden.refused.find((v) => v.name === "a version 2 record of an unanswered call")!;
-  assert.equal(statesOnlyProblem({ ...recordFromWire(v3.record), sha256: v3.sha256 }), "a version 3 record records only an unanswered call");
-  assert.equal(statesOnlyProblem({ ...recordFromWire(v2.record), sha256: v2.sha256 }), "a version 2 record cannot record an unanswered call");
-  const answered3 = recordFromWire(v3.record);
-  const unanswered3 = { ...answered3, resultSha256: "", unanswered: "unavailable" };
-  assert.equal(statesOnlyProblem({ ...unanswered3, sha256: recordDigest(unanswered3) }), undefined, "version 3 records an unanswered call");
 });
 
 // record.CheckLostAnswer's rules on checkLostAnswer; the attach liar's forgeries

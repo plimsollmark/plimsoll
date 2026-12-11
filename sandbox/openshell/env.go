@@ -26,6 +26,7 @@ func FromEnv(getenv func(string) string) (sandbox.Provider, error) {
 		CAFile:             settings.OpenshellCAFile.Get(getenv),
 		CertFile:           settings.OpenshellCertFile.Get(getenv),
 		KeyFile:            settings.OpenshellKeyFile.Get(getenv),
+		GatewayStateDir:    settings.OpenshellGatewayStateDir.Get(getenv),
 		Image:              settings.OpenshellImage.Get(getenv),
 		RequirePinnedImage: pinned,
 		MemoryMB:           res.MemoryMB,

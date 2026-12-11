@@ -1,0 +1,20 @@
+{
+  "_comment": "The verdict both sweep programs must give on each case of sweep-cases.py: the exit status (SweepClean 0, SweepOverBudget 10, SweepUnmeasurable 11, or \"refused\" for any other non-zero status where the two programs refuse a malformed command with different codes) and, for each process the case started, whether it still runs. private: the case needs a file system nothing else writes to (a container's own tmpfs), so it runs in the docker test alone.",
+  "clean": {"exit": 0, "running": {}},
+  "leftovers": {"exit": 0, "running": {"a": false, "b": false, "c": false, "orphan": false}},
+  "respawner": {"exit": 0, "running": {"respawner": false}},
+  "kept": {"exit": 0, "running": {"kept": true, "stray": false}},
+  "kept-other-cmdline": {"exit": 0, "running": {"kept": false, "stray": false}},
+  "kept-other-start": {"exit": 0, "running": {"kept": false, "stray": false}},
+  "zombie": {"exit": 0, "running": {"zombie": false}},
+  "half-exited": {"exit": 0, "running": {"half": false}},
+  "statfs-under": {"exit": 0, "running": {}},
+  "statfs-over": {"exit": 10, "running": {}},
+  "statfs-exact": {"exit": [0, 10], "running": {}, "private": true},
+  "statfs-missing": {"exit": 11, "running": {}},
+  "statfs-second-missing": {"exit": 11, "running": {}},
+  "budget-zero-missing": {"exit": 0, "running": {}},
+  "budget-negative": {"exit": "refused", "running": {"stray": true}},
+  "quiesce": {"exit": 0, "running": {"kept": true, "stray": false}},
+  "quiesce-clean": {"exit": 0, "running": {}}
+}

@@ -44,7 +44,7 @@ import threading
 import warnings
 from contextvars import ContextVar
 from importlib.metadata import version as _version
-from typing import Any, List, Literal, Optional, Sequence, Set, Type
+from typing import Any, List, Optional, Sequence, Set, Type
 
 try:
     from crewai.agents.cache.cache_handler import CacheHandler
@@ -55,35 +55,19 @@ import crewai.llms.context_window as _crewai_window
 from crewai.hooks import get_before_tool_call_hooks, register_before_tool_call_hook
 from crewai.tools import BaseTool
 from crewai.utilities.string_utils import sanitize_tool_name
-from pydantic import BaseModel, Field, PrivateAttr, create_model
+from pydantic import BaseModel, PrivateAttr
 
 from . import _code_tool as ct
+from ._code_input import InputFile, args_model
 from .execution import CodeExecutor
 
 __all__ = ["PlimsollCodeTool", "InputFile"]
-
-
-class InputFile(BaseModel):
-    """One text file written into the sandbox before the code runs."""
-
-    path: str = Field(description=ct.PATH_HELP)
-    content: str = Field(description=ct.CONTENT_HELP)
 
 
 def _never_cache(_args: Any = None, _result: Any = None) -> bool:
     """A crew with caching on would answer a repeated call from its cache: a run that
     did not happen, with the last call's result (a capacity refusal included)."""
     return False
-
-
-def _args_schema(languages: Sequence[str]) -> Type[BaseModel]:
-    # The language enum names exactly the languages this tool offers.
-    return create_model(
-        "PlimsollCodeInput",
-        code=(str, Field(description=ct.CODE_HELP)),
-        language=(Literal[tuple(languages)], Field(default=languages[0], description=f'{ct.LANGUAGE_HELP} Default "{languages[0]}".')),  # type: ignore[valid-type]
-        input_files=(Optional[List[InputFile]], Field(default=None, description=ct.FILES_HELP)),
-    )
 
 
 # The names of the plimsoll tools constructed in this process, as CrewAI sanitizes them.
@@ -203,7 +187,7 @@ class PlimsollCodeTool(BaseTool):
     # The cache is closed to it by _never_read_from_cache, not by the name.
     name: str = ct.TOOL_NAME
     description: str = ct.description(ct.LANGUAGES)
-    args_schema: Type[BaseModel] = _args_schema(ct.LANGUAGES)
+    args_schema: Type[BaseModel] = args_model(ct.LANGUAGES)
 
     _executor: CodeExecutor = PrivateAttr()
     _languages: tuple = PrivateAttr()
@@ -226,7 +210,7 @@ class PlimsollCodeTool(BaseTool):
         if executor.grant is not None and "description" in kwargs:
             raise ValueError("plimsoll: a granted tool's description is plimsoll's, with the API's own; it tells the model what the code can call")
         kwargs.setdefault("description", ct.description(langs, executor.grant))
-        kwargs.setdefault("args_schema", _args_schema(langs))
+        kwargs.setdefault("args_schema", args_model(langs))
         super().__init__(**kwargs)
         _never_read_from_cache(self.name)
         _hook_window()

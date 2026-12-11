@@ -8,6 +8,10 @@
 //!                 interface to a sandbox's files (stat, read, write, join, list, readmany,
 //!                 mkdir, remove, rename), framed exactly, paged, each path resolved by the
 //!                 scope's rule, as the guest's own user and with nothing of the runner
+//!   sweep         the sweep after every call of a docker session (src/sweep.rs): kills every
+//!                 process not kept, then measures the session's mounts; the exit status is the
+//!                 verdict, as sandbox/internal/sessionkit's SweepScript's
+//!   quiesce       the same kill loop before a project call, nothing measured (QuiesceScript)
 //!   identity      prints `inputs ` and the SHA-256 of this build's inputs (build.sh sets it
 //!                 at compile time from the lines of the pin that name them), which a startup
 //!                 check that cannot read the file's bytes compares with the pinned build's
@@ -26,6 +30,7 @@ mod json;
 mod out;
 mod runner;
 mod sha256;
+mod sweep;
 mod sys;
 
 use std::ffi::OsStr;
@@ -59,9 +64,11 @@ fn main() {
         [mode] if mode.as_bytes() == b"self-check" => self_check(),
         [mode] if mode.as_bytes() == b"identity" => identity(),
         [mode, rest @ ..] if mode.as_bytes() == b"files" => files::main(rest),
+        [mode, rest @ ..] if mode.as_bytes() == b"sweep" => sweep::sweep_main(rest),
+        [mode, rest @ ..] if mode.as_bytes() == b"quiesce" => sweep::quiesce_main(rest),
         _ => {
             let _ = std::io::stderr()
-                .write_all(b"usage: plimsoll-helper run-project | self-check | identity | files COMMAND ARG...\n");
+                .write_all(b"usage: plimsoll-helper run-project | self-check | identity | files COMMAND ARG... | sweep ARG... | quiesce KEEP...\n");
             std::process::exit(2);
         }
     }

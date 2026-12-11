@@ -44,9 +44,12 @@ func (d *DockerCloud) execGuarded(ctx context.Context, vm dcVM, argv []string, c
 }
 
 // execGuardedCap is execGuarded keeping max bytes of each stream: a project step keeps
-// ProjectStepOutputCap, as on every provider.
+// ProjectStepOutputCap, as on every provider. The limit is the run's remaining budget,
+// bounded by the ceiling for a context with no deadline: remainingBudget returns the
+// smaller of the two, so bounding it by the default, as it once was, held every command
+// of a run that asked for more than the default to the default.
 func (d *DockerCloud) execGuardedCap(ctx context.Context, vm dcVM, argv []string, cwd string, max int) (dcExecOutput, error) {
-	limit := remainingBudget(ctx, clampRunTimeout(0, d.DefaultTimeout, d.MaxTimeout)) - dcGuestMargin
+	limit := remainingBudget(ctx, runCeiling(d.MaxTimeout)) - dcGuestMargin
 	secs := int(limit / time.Second)
 	if secs < 1 {
 		secs = 1

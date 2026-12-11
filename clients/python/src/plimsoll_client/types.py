@@ -28,6 +28,7 @@ __all__ = [
     "SoftwareRule",
     "RunRecord",
     "AdviceFinding",
+    "RepeatHint",
     "RunEvidence",
     "JavaScriptResult",
     "StepResult",
@@ -373,6 +374,18 @@ class Info:
     """The sentence the provider states beside its tier, empty when it has none (the WSL
     containers provider's per-run mode states Microsoft's). Show it wherever the tier is
     shown; informational, and a daemon that states none is a normal answer."""
+
+
+@dataclass(frozen=True)
+class RepeatHint:
+    """The session made the same call, with the same result, ``count`` times in a row;
+    ``after`` is the threshold the session was opened with. Advice, and no claim that the
+    caller is stuck: a poll may repeat legitimately. Digests and counts only."""
+
+    count: int
+    after: int
+    request_sha256: str  # the request digest every call of the streak shares
+    result_sha256: str  # the result digest every call of the streak shares
 
 
 @dataclass(frozen=True)

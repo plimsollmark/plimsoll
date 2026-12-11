@@ -1,0 +1,1002 @@
+plimsoll.v1.AttachSessionResponse checkpoint.calls: "-0.0": malformed answer: calls is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.calls: "0.5e1": malformed answer: calls is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.calls: "1.0": malformed answer: calls is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.calls: "1e2": malformed answer: calls is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.calls: "5 6": malformed answer: calls is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.calls: "5,": malformed answer: calls is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.calls: "5\u0000": malformed answer: calls is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.generation: "-0.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.generation: "0.5e1": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.generation: "1.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.generation: "1e2": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.generation: "5 6": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.generation: "5,": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.generation: "5\u0000": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse checkpoint.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 23: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.cell.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 31: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.durationMs: "-0.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.durationMs: "0.5e1": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.durationMs: "1.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.durationMs: "1e2": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.durationMs: "5 6": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.durationMs: "5,": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.durationMs: "5\u0000": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.error: "": malformed answer: error is "", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.error: "1": malformed answer: error is "1", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.error: "UNKNOWN_NAME": malformed answer: error is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.error: "completed": malformed answer: error is "completed", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.error: "files_error_not_found": malformed answer: error is "files_error_not_found", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.size: "-0.0": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.size: "0.5e1": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.size: "1.0": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.size: "1e2": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.size: "5 6": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.size: "5,": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.size: "5\u0000": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.type: "": malformed answer: type is "", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.type: "1": malformed answer: type is "1", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.type: "UNKNOWN_NAME": malformed answer: type is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.type: "completed": malformed answer: type is "completed", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.type: "files_entry_type_file": malformed answer: type is "files_entry_type_file", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.entries.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 52: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.list.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 40: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.makeDir.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 43: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.files.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.files.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.files.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.files.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.sizeAtOpen: "-0.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.sizeAtOpen: "0.5e1": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.sizeAtOpen: "1.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.sizeAtOpen: "1e2": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.sizeAtOpen: "5 6": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.sizeAtOpen: "5,": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.sizeAtOpen: "5\u0000": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.read.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 40: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.error: "": malformed answer: error is "", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.error: "1": malformed answer: error is "1", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.error: "UNKNOWN_NAME": malformed answer: error is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.error: "completed": malformed answer: error is "completed", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.error: "files_error_not_found": malformed answer: error is "files_error_not_found", not a name of plimsoll.v1.FilesError
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.sizeAtOpen: "-0.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.sizeAtOpen: "0.5e1": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.sizeAtOpen: "1.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.sizeAtOpen: "1e2": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.sizeAtOpen: "5 6": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.sizeAtOpen: "5,": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.sizeAtOpen: "5\u0000": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.items.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 54: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.readMany.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 44: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.mode: "-0.0": malformed answer: mode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.mode: "0.5e1": malformed answer: mode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.mode: "1.0": malformed answer: mode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.mode: "1e2": malformed answer: mode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.mode: "5 6": malformed answer: mode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.mode: "5,": malformed answer: mode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.mode: "5\u0000": malformed answer: mode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.size: "-0.0": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.size: "0.5e1": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.size: "1.0": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.size: "1e2": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.size: "5 6": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.size: "5,": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.size: "5\u0000": malformed answer: size is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.type: "": malformed answer: type is "", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.type: "1": malformed answer: type is "1", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.type: "UNKNOWN_NAME": malformed answer: type is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.type: "completed": malformed answer: type is "completed", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.type: "files_entry_type_file": malformed answer: type is "files_entry_type_file", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.AttachSessionResponse lostAnswer.files.stat.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 40: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 32: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 41: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.written: "-0.0": malformed answer: written is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.written: "0.5e1": malformed answer: written is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.written: "1.0": malformed answer: written is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.written: "1e2": malformed answer: written is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.written: "5 6": malformed answer: written is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.written: "5,": malformed answer: written is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.files.write.written: "5\u0000": malformed answer: written is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.addedLatencyMs: "-0.0": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.addedLatencyMs: "0.5e1": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.addedLatencyMs: "1.0": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.addedLatencyMs: "1e2": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.addedLatencyMs: "5 6": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.addedLatencyMs: "5,": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.addedLatencyMs: "5\u0000": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.bytesMoved: "-0.0": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.bytesMoved: "0.5e1": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.bytesMoved: "1.0": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.bytesMoved: "1e2": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.bytesMoved: "5 6": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.bytesMoved: "5,": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.bytesMoved: "5\u0000": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.extraCalls: "-0.0": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.extraCalls: "0.5e1": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.extraCalls: "1.0": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.extraCalls: "1e2": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.extraCalls: "5 6": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.extraCalls: "5,": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.extraCalls: "5\u0000": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.advice.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 48: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.javascript.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 37: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.module.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.module.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.module.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.module.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.module.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.outputs: ["1.5 2"]: malformed answer: outputs is "1.5 2", not a number
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.status: "-0.0": malformed answer: status is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.status: "0.5e1": malformed answer: status is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.status: "1.0": malformed answer: status is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.status: "1e2": malformed answer: status is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.status: "5 6": malformed answer: status is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.status: "5,": malformed answer: status is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.status: "5\u0000": malformed answer: status is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.runs.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 42: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.module.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 33: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.module.width: "-0.0": malformed answer: width is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.width: "0.5e1": malformed answer: width is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.width: "1.0": malformed answer: width is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.width: "1e2": malformed answer: width is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.width: "5 6": malformed answer: width is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.width: "5,": malformed answer: width is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.module.width: "5\u0000": malformed answer: width is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.artifacts.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 48: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.project.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.project.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.project.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.project.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.project.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.durationMs: "-0.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.durationMs: "0.5e1": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.durationMs: "1.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.durationMs: "1e2": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.durationMs: "5 6": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.durationMs: "5,": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.durationMs: "5\u0000": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostAnswer.project.steps.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 44: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.project.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 34: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostAnswer.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 23: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostRecord.endedUnixMs: "-0.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.endedUnixMs: "0.5e1": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.endedUnixMs: "1.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.endedUnixMs: "1e2": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.endedUnixMs: "5 6": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.endedUnixMs: "5,": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.endedUnixMs: "5\u0000": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.sequence: "-0.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.sequence: "0.5e1": malformed answer: sequence is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.sequence: "1.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.sequence: "1e2": malformed answer: sequence is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.sequence: "5 6": malformed answer: sequence is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.sequence: "5,": malformed answer: sequence is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.sequence: "5\u0000": malformed answer: sequence is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.startedUnixMs: "-0.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.startedUnixMs: "0.5e1": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.startedUnixMs: "1.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.startedUnixMs: "1e2": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.startedUnixMs: "5 6": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.startedUnixMs: "5,": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.startedUnixMs: "5\u0000": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 23: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse lostRecord.version: "-0.0": malformed answer: version is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.version: "0.5e1": malformed answer: version is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.version: "1.0": malformed answer: version is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.version: "1e2": malformed answer: version is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.version: "5 6": malformed answer: version is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.version: "5,": malformed answer: version is a string, not an integer
+plimsoll.v1.AttachSessionResponse lostRecord.version: "5\u0000": malformed answer: version is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.expiresUnixMs: "-0.0": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.expiresUnixMs: "0.5e1": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.expiresUnixMs: "1.0": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.expiresUnixMs: "1e2": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.expiresUnixMs: "5 6": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.expiresUnixMs: "5,": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.expiresUnixMs: "5\u0000": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.fileScopes: [""]: malformed answer: fileScopes is "", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.AttachSessionResponse sessionInfo.fileScopes: ["1"]: malformed answer: fileScopes is "1", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.AttachSessionResponse sessionInfo.fileScopes: ["UNKNOWN_NAME"]: malformed answer: fileScopes is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.AttachSessionResponse sessionInfo.fileScopes: ["completed"]: malformed answer: fileScopes is "completed", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.AttachSessionResponse sessionInfo.fileScopes: ["files_scope_work"]: malformed answer: fileScopes is "files_scope_work", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.AttachSessionResponse sessionInfo.generation: "-0.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.generation: "0.5e1": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.generation: "1.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.generation: "1e2": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.generation: "5 6": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.generation: "5,": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.generation: "5\u0000": malformed answer: generation is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.idleTimeoutMs: "-0.0": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.idleTimeoutMs: "0.5e1": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.idleTimeoutMs: "1.0": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.idleTimeoutMs: "1e2": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.idleTimeoutMs: "5 6": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.idleTimeoutMs: "5,": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.idleTimeoutMs: "5\u0000": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.repeatHintAfter: "-0.0": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.repeatHintAfter: "0.5e1": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.repeatHintAfter: "1.0": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.repeatHintAfter: "1e2": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.repeatHintAfter: "5 6": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.repeatHintAfter: "5,": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.repeatHintAfter: "5\u0000": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.AttachSessionResponse sessionInfo.softwareRule.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 40: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse sessionInfo.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 24: a key appears twice in one object
+plimsoll.v1.AttachSessionResponse top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.AttachSessionResponse unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.CloseSessionResponse calls: "-0.0": malformed answer: calls is a string, not an integer
+plimsoll.v1.CloseSessionResponse calls: "0.5e1": malformed answer: calls is a string, not an integer
+plimsoll.v1.CloseSessionResponse calls: "1.0": malformed answer: calls is a string, not an integer
+plimsoll.v1.CloseSessionResponse calls: "1e2": malformed answer: calls is a string, not an integer
+plimsoll.v1.CloseSessionResponse calls: "5 6": malformed answer: calls is a string, not an integer
+plimsoll.v1.CloseSessionResponse calls: "5,": malformed answer: calls is a string, not an integer
+plimsoll.v1.CloseSessionResponse calls: "5\u0000": malformed answer: calls is a string, not an integer
+plimsoll.v1.CloseSessionResponse ended: "": malformed answer: ended is "", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.CloseSessionResponse ended: "1": malformed answer: ended is "1", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.CloseSessionResponse ended: "UNKNOWN_NAME": malformed answer: ended is "UNKNOWN_NAME", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.CloseSessionResponse ended: "completed": malformed answer: ended is "completed", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.CloseSessionResponse ended: "session_end_closed": malformed answer: ended is "session_end_closed", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.CloseSessionResponse top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.CloseSessionResponse unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.DescribeResponse javascriptEnvironment.fileScopes: [""]: malformed answer: fileScopes is "", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.DescribeResponse javascriptEnvironment.fileScopes: ["1"]: malformed answer: fileScopes is "1", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.DescribeResponse javascriptEnvironment.fileScopes: ["UNKNOWN_NAME"]: malformed answer: fileScopes is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.DescribeResponse javascriptEnvironment.fileScopes: ["completed"]: malformed answer: fileScopes is "completed", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.DescribeResponse javascriptEnvironment.fileScopes: ["files_scope_work"]: malformed answer: fileScopes is "files_scope_work", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.DescribeResponse javascriptEnvironment.maxTimeoutMs: "-0.0": malformed answer: maxTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse javascriptEnvironment.maxTimeoutMs: "0.5e1": malformed answer: maxTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse javascriptEnvironment.maxTimeoutMs: "1.0": malformed answer: maxTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse javascriptEnvironment.maxTimeoutMs: "1e2": malformed answer: maxTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse javascriptEnvironment.maxTimeoutMs: "5 6": malformed answer: maxTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse javascriptEnvironment.maxTimeoutMs: "5,": malformed answer: maxTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse javascriptEnvironment.maxTimeoutMs: "5\u0000": malformed answer: maxTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse javascriptEnvironment.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 34: a key appears twice in one object
+plimsoll.v1.DescribeResponse maxSessionsPerCaller: "-0.0": malformed answer: maxSessionsPerCaller is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerCaller: "0.5e1": malformed answer: maxSessionsPerCaller is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerCaller: "1.0": malformed answer: maxSessionsPerCaller is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerCaller: "1e2": malformed answer: maxSessionsPerCaller is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerCaller: "5 6": malformed answer: maxSessionsPerCaller is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerCaller: "5,": malformed answer: maxSessionsPerCaller is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerCaller: "5\u0000": malformed answer: maxSessionsPerCaller is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerOwner: "-0.0": malformed answer: maxSessionsPerOwner is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerOwner: "0.5e1": malformed answer: maxSessionsPerOwner is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerOwner: "1.0": malformed answer: maxSessionsPerOwner is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerOwner: "1e2": malformed answer: maxSessionsPerOwner is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerOwner: "5 6": malformed answer: maxSessionsPerOwner is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerOwner: "5,": malformed answer: maxSessionsPerOwner is a string, not an integer
+plimsoll.v1.DescribeResponse maxSessionsPerOwner: "5\u0000": malformed answer: maxSessionsPerOwner is a string, not an integer
+plimsoll.v1.DescribeResponse protocol: "-0.0": malformed answer: protocol is a string, not an integer
+plimsoll.v1.DescribeResponse protocol: "0.5e1": malformed answer: protocol is a string, not an integer
+plimsoll.v1.DescribeResponse protocol: "1.0": malformed answer: protocol is a string, not an integer
+plimsoll.v1.DescribeResponse protocol: "1e2": malformed answer: protocol is a string, not an integer
+plimsoll.v1.DescribeResponse protocol: "5 6": malformed answer: protocol is a string, not an integer
+plimsoll.v1.DescribeResponse protocol: "5,": malformed answer: protocol is a string, not an integer
+plimsoll.v1.DescribeResponse protocol: "5\u0000": malformed answer: protocol is a string, not an integer
+plimsoll.v1.DescribeResponse resources.cpus: "1.5 2": malformed answer: cpus is "1.5 2", not a number
+plimsoll.v1.DescribeResponse resources.diskMb: "-0.0": malformed answer: diskMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.diskMb: "0.5e1": malformed answer: diskMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.diskMb: "1.0": malformed answer: diskMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.diskMb: "1e2": malformed answer: diskMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.diskMb: "5 6": malformed answer: diskMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.diskMb: "5,": malformed answer: diskMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.diskMb: "5\u0000": malformed answer: diskMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.memoryMb: "-0.0": malformed answer: memoryMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.memoryMb: "0.5e1": malformed answer: memoryMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.memoryMb: "1.0": malformed answer: memoryMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.memoryMb: "1e2": malformed answer: memoryMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.memoryMb: "5 6": malformed answer: memoryMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.memoryMb: "5,": malformed answer: memoryMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.memoryMb: "5\u0000": malformed answer: memoryMb is a string, not an integer
+plimsoll.v1.DescribeResponse resources.pids: "-0.0": malformed answer: pids is a string, not an integer
+plimsoll.v1.DescribeResponse resources.pids: "0.5e1": malformed answer: pids is a string, not an integer
+plimsoll.v1.DescribeResponse resources.pids: "1.0": malformed answer: pids is a string, not an integer
+plimsoll.v1.DescribeResponse resources.pids: "1e2": malformed answer: pids is a string, not an integer
+plimsoll.v1.DescribeResponse resources.pids: "5 6": malformed answer: pids is a string, not an integer
+plimsoll.v1.DescribeResponse resources.pids: "5,": malformed answer: pids is a string, not an integer
+plimsoll.v1.DescribeResponse resources.pids: "5\u0000": malformed answer: pids is a string, not an integer
+plimsoll.v1.DescribeResponse resources.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 22: a key appears twice in one object
+plimsoll.v1.DescribeResponse sessionIdleTimeoutMs: "-0.0": malformed answer: sessionIdleTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionIdleTimeoutMs: "0.5e1": malformed answer: sessionIdleTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionIdleTimeoutMs: "1.0": malformed answer: sessionIdleTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionIdleTimeoutMs: "1e2": malformed answer: sessionIdleTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionIdleTimeoutMs: "5 6": malformed answer: sessionIdleTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionIdleTimeoutMs: "5,": malformed answer: sessionIdleTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionIdleTimeoutMs: "5\u0000": malformed answer: sessionIdleTimeoutMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionLifetimeMs: "-0.0": malformed answer: sessionLifetimeMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionLifetimeMs: "0.5e1": malformed answer: sessionLifetimeMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionLifetimeMs: "1.0": malformed answer: sessionLifetimeMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionLifetimeMs: "1e2": malformed answer: sessionLifetimeMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionLifetimeMs: "5 6": malformed answer: sessionLifetimeMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionLifetimeMs: "5,": malformed answer: sessionLifetimeMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionLifetimeMs: "5\u0000": malformed answer: sessionLifetimeMs is a string, not an integer
+plimsoll.v1.DescribeResponse sessionPool: "-0.0": malformed answer: sessionPool is a string, not an integer
+plimsoll.v1.DescribeResponse sessionPool: "0.5e1": malformed answer: sessionPool is a string, not an integer
+plimsoll.v1.DescribeResponse sessionPool: "1.0": malformed answer: sessionPool is a string, not an integer
+plimsoll.v1.DescribeResponse sessionPool: "1e2": malformed answer: sessionPool is a string, not an integer
+plimsoll.v1.DescribeResponse sessionPool: "5 6": malformed answer: sessionPool is a string, not an integer
+plimsoll.v1.DescribeResponse sessionPool: "5,": malformed answer: sessionPool is a string, not an integer
+plimsoll.v1.DescribeResponse sessionPool: "5\u0000": malformed answer: sessionPool is a string, not an integer
+plimsoll.v1.DescribeResponse top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.DescribeResponse unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.OpenSessionResponse expiresUnixMs: "-0.0": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse expiresUnixMs: "0.5e1": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse expiresUnixMs: "1.0": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse expiresUnixMs: "1e2": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse expiresUnixMs: "5 6": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse expiresUnixMs: "5,": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse expiresUnixMs: "5\u0000": malformed answer: expiresUnixMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse fileScopes: [""]: malformed answer: fileScopes is "", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.OpenSessionResponse fileScopes: ["1"]: malformed answer: fileScopes is "1", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.OpenSessionResponse fileScopes: ["UNKNOWN_NAME"]: malformed answer: fileScopes is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.OpenSessionResponse fileScopes: ["completed"]: malformed answer: fileScopes is "completed", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.OpenSessionResponse fileScopes: ["files_scope_work"]: malformed answer: fileScopes is "files_scope_work", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.OpenSessionResponse generation: "-0.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.OpenSessionResponse generation: "0.5e1": malformed answer: generation is a string, not an integer
+plimsoll.v1.OpenSessionResponse generation: "1.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.OpenSessionResponse generation: "1e2": malformed answer: generation is a string, not an integer
+plimsoll.v1.OpenSessionResponse generation: "5 6": malformed answer: generation is a string, not an integer
+plimsoll.v1.OpenSessionResponse generation: "5,": malformed answer: generation is a string, not an integer
+plimsoll.v1.OpenSessionResponse generation: "5\u0000": malformed answer: generation is a string, not an integer
+plimsoll.v1.OpenSessionResponse idleTimeoutMs: "-0.0": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse idleTimeoutMs: "0.5e1": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse idleTimeoutMs: "1.0": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse idleTimeoutMs: "1e2": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse idleTimeoutMs: "5 6": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse idleTimeoutMs: "5,": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse idleTimeoutMs: "5\u0000": malformed answer: idleTimeoutMs is a string, not an integer
+plimsoll.v1.OpenSessionResponse repeatHintAfter: "-0.0": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.OpenSessionResponse repeatHintAfter: "0.5e1": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.OpenSessionResponse repeatHintAfter: "1.0": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.OpenSessionResponse repeatHintAfter: "1e2": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.OpenSessionResponse repeatHintAfter: "5 6": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.OpenSessionResponse repeatHintAfter: "5,": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.OpenSessionResponse repeatHintAfter: "5\u0000": malformed answer: repeatHintAfter is a string, not an integer
+plimsoll.v1.OpenSessionResponse softwareRule.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 25: a key appears twice in one object
+plimsoll.v1.OpenSessionResponse top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.OpenSessionResponse unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.RunRecord endedUnixMs: "-0.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord endedUnixMs: "0.5e1": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord endedUnixMs: "1.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord endedUnixMs: "1e2": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord endedUnixMs: "5 6": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord endedUnixMs: "5,": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord endedUnixMs: "5\u0000": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord sequence: "-0.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunRecord sequence: "0.5e1": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunRecord sequence: "1.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunRecord sequence: "1e2": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunRecord sequence: "5 6": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunRecord sequence: "5,": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunRecord sequence: "5\u0000": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunRecord startedUnixMs: "-0.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord startedUnixMs: "0.5e1": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord startedUnixMs: "1.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord startedUnixMs: "1e2": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord startedUnixMs: "5 6": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord startedUnixMs: "5,": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord startedUnixMs: "5\u0000": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunRecord top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.RunRecord unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.RunRecord version: "-0.0": malformed answer: version is a string, not an integer
+plimsoll.v1.RunRecord version: "0.5e1": malformed answer: version is a string, not an integer
+plimsoll.v1.RunRecord version: "1.0": malformed answer: version is a string, not an integer
+plimsoll.v1.RunRecord version: "1e2": malformed answer: version is a string, not an integer
+plimsoll.v1.RunRecord version: "5 6": malformed answer: version is a string, not an integer
+plimsoll.v1.RunRecord version: "5,": malformed answer: version is a string, not an integer
+plimsoll.v1.RunRecord version: "5\u0000": malformed answer: version is a string, not an integer
+plimsoll.v1.RunRequest cell.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 17: a key appears twice in one object
+plimsoll.v1.RunRequest files.join.mode: "": malformed answer: mode is "", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.join.mode: "1": malformed answer: mode is "1", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.join.mode: "UNKNOWN_NAME": malformed answer: mode is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.join.mode: "completed": malformed answer: mode is "completed", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.join.mode: "files_write_mode_replace": malformed answer: mode is "files_write_mode_replace", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.join.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.RunRequest files.list.budgetBytes: "-0.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.list.budgetBytes: "0.5e1": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.list.budgetBytes: "1.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.list.budgetBytes: "1e2": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.list.budgetBytes: "5 6": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.list.budgetBytes: "5,": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.list.budgetBytes: "5\u0000": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.list.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.RunRequest files.makeDir.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 29: a key appears twice in one object
+plimsoll.v1.RunRequest files.read.maxBytes: "-0.0": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.RunRequest files.read.maxBytes: "0.5e1": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.RunRequest files.read.maxBytes: "1.0": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.RunRequest files.read.maxBytes: "1e2": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.RunRequest files.read.maxBytes: "5 6": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.RunRequest files.read.maxBytes: "5,": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.RunRequest files.read.maxBytes: "5\u0000": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.RunRequest files.read.offset: "-0.0": malformed answer: offset is a string, not an integer
+plimsoll.v1.RunRequest files.read.offset: "0.5e1": malformed answer: offset is a string, not an integer
+plimsoll.v1.RunRequest files.read.offset: "1.0": malformed answer: offset is a string, not an integer
+plimsoll.v1.RunRequest files.read.offset: "1e2": malformed answer: offset is a string, not an integer
+plimsoll.v1.RunRequest files.read.offset: "5 6": malformed answer: offset is a string, not an integer
+plimsoll.v1.RunRequest files.read.offset: "5,": malformed answer: offset is a string, not an integer
+plimsoll.v1.RunRequest files.read.offset: "5\u0000": malformed answer: offset is a string, not an integer
+plimsoll.v1.RunRequest files.read.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.RunRequest files.readMany.budgetBytes: "-0.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.budgetBytes: "0.5e1": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.budgetBytes: "1.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.budgetBytes: "1e2": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.budgetBytes: "5 6": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.budgetBytes: "5,": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.budgetBytes: "5\u0000": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.maxBytesEach: "-0.0": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.maxBytesEach: "0.5e1": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.maxBytesEach: "1.0": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.maxBytesEach: "1e2": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.maxBytesEach: "5 6": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.maxBytesEach: "5,": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.maxBytesEach: "5\u0000": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.RunRequest files.readMany.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 30: a key appears twice in one object
+plimsoll.v1.RunRequest files.remove.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 28: a key appears twice in one object
+plimsoll.v1.RunRequest files.rename.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 28: a key appears twice in one object
+plimsoll.v1.RunRequest files.scope: "": malformed answer: scope is "", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.RunRequest files.scope: "1": malformed answer: scope is "1", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.RunRequest files.scope: "UNKNOWN_NAME": malformed answer: scope is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.RunRequest files.scope: "completed": malformed answer: scope is "completed", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.RunRequest files.scope: "files_scope_work": malformed answer: scope is "files_scope_work", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.RunRequest files.stat.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.RunRequest files.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 18: a key appears twice in one object
+plimsoll.v1.RunRequest files.write.mode: "": malformed answer: mode is "", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.write.mode: "1": malformed answer: mode is "1", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.write.mode: "UNKNOWN_NAME": malformed answer: mode is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.write.mode: "completed": malformed answer: mode is "completed", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.write.mode: "files_write_mode_replace": malformed answer: mode is "files_write_mode_replace", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.RunRequest files.write.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 27: a key appears twice in one object
+plimsoll.v1.RunRequest javascript.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 23: a key appears twice in one object
+plimsoll.v1.RunRequest module.endTime: "1.5 2": malformed answer: endTime is "1.5 2", not a number
+plimsoll.v1.RunRequest module.rows.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 28: a key appears twice in one object
+plimsoll.v1.RunRequest module.rows.values: ["1.5 2"]: malformed answer: values is "1.5 2", not a number
+plimsoll.v1.RunRequest module.step: "1.5 2": malformed answer: step is "1.5 2", not a number
+plimsoll.v1.RunRequest module.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 19: a key appears twice in one object
+plimsoll.v1.RunRequest project.files.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 30: a key appears twice in one object
+plimsoll.v1.RunRequest project.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 20: a key appears twice in one object
+plimsoll.v1.RunRequest protocol: "-0.0": malformed answer: protocol is a string, not an integer
+plimsoll.v1.RunRequest protocol: "0.5e1": malformed answer: protocol is a string, not an integer
+plimsoll.v1.RunRequest protocol: "1.0": malformed answer: protocol is a string, not an integer
+plimsoll.v1.RunRequest protocol: "1e2": malformed answer: protocol is a string, not an integer
+plimsoll.v1.RunRequest protocol: "5 6": malformed answer: protocol is a string, not an integer
+plimsoll.v1.RunRequest protocol: "5,": malformed answer: protocol is a string, not an integer
+plimsoll.v1.RunRequest protocol: "5\u0000": malformed answer: protocol is a string, not an integer
+plimsoll.v1.RunRequest softwareRule.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 25: a key appears twice in one object
+plimsoll.v1.RunRequest timeoutMs: "-0.0": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.RunRequest timeoutMs: "0.5e1": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.RunRequest timeoutMs: "1.0": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.RunRequest timeoutMs: "1e2": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.RunRequest timeoutMs: "5 6": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.RunRequest timeoutMs: "5,": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.RunRequest timeoutMs: "5\u0000": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.RunRequest top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.RunRequest unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.RunResponse cell.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse cell.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse cell.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse cell.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse cell.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse cell.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse cell.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse cell.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 17: a key appears twice in one object
+plimsoll.v1.RunResponse durationMs: "-0.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse durationMs: "0.5e1": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse durationMs: "1.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse durationMs: "1e2": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse durationMs: "5 6": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse durationMs: "5,": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse durationMs: "5\u0000": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse files.error: "": malformed answer: error is "", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.error: "1": malformed answer: error is "1", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.error: "UNKNOWN_NAME": malformed answer: error is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.error: "completed": malformed answer: error is "completed", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.error: "files_error_not_found": malformed answer: error is "files_error_not_found", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.list.entries.size: "-0.0": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.list.entries.size: "0.5e1": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.list.entries.size: "1.0": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.list.entries.size: "1e2": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.list.entries.size: "5 6": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.list.entries.size: "5,": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.list.entries.size: "5\u0000": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.list.entries.type: "": malformed answer: type is "", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.list.entries.type: "1": malformed answer: type is "1", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.list.entries.type: "UNKNOWN_NAME": malformed answer: type is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.list.entries.type: "completed": malformed answer: type is "completed", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.list.entries.type: "files_entry_type_file": malformed answer: type is "files_entry_type_file", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.list.entries.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 38: a key appears twice in one object
+plimsoll.v1.RunResponse files.list.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.RunResponse files.makeDir.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 29: a key appears twice in one object
+plimsoll.v1.RunResponse files.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse files.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse files.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse files.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse files.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse files.read.sizeAtOpen: "-0.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.read.sizeAtOpen: "0.5e1": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.read.sizeAtOpen: "1.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.read.sizeAtOpen: "1e2": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.read.sizeAtOpen: "5 6": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.read.sizeAtOpen: "5,": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.read.sizeAtOpen: "5\u0000": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.read.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.RunResponse files.readMany.items.error: "": malformed answer: error is "", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.readMany.items.error: "1": malformed answer: error is "1", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.readMany.items.error: "UNKNOWN_NAME": malformed answer: error is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.readMany.items.error: "completed": malformed answer: error is "completed", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.readMany.items.error: "files_error_not_found": malformed answer: error is "files_error_not_found", not a name of plimsoll.v1.FilesError
+plimsoll.v1.RunResponse files.readMany.items.sizeAtOpen: "-0.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.readMany.items.sizeAtOpen: "0.5e1": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.readMany.items.sizeAtOpen: "1.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.readMany.items.sizeAtOpen: "1e2": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.readMany.items.sizeAtOpen: "5 6": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.readMany.items.sizeAtOpen: "5,": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.readMany.items.sizeAtOpen: "5\u0000": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.RunResponse files.readMany.items.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 40: a key appears twice in one object
+plimsoll.v1.RunResponse files.readMany.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 30: a key appears twice in one object
+plimsoll.v1.RunResponse files.stat.mode: "-0.0": malformed answer: mode is a string, not an integer
+plimsoll.v1.RunResponse files.stat.mode: "0.5e1": malformed answer: mode is a string, not an integer
+plimsoll.v1.RunResponse files.stat.mode: "1.0": malformed answer: mode is a string, not an integer
+plimsoll.v1.RunResponse files.stat.mode: "1e2": malformed answer: mode is a string, not an integer
+plimsoll.v1.RunResponse files.stat.mode: "5 6": malformed answer: mode is a string, not an integer
+plimsoll.v1.RunResponse files.stat.mode: "5,": malformed answer: mode is a string, not an integer
+plimsoll.v1.RunResponse files.stat.mode: "5\u0000": malformed answer: mode is a string, not an integer
+plimsoll.v1.RunResponse files.stat.size: "-0.0": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.stat.size: "0.5e1": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.stat.size: "1.0": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.stat.size: "1e2": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.stat.size: "5 6": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.stat.size: "5,": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.stat.size: "5\u0000": malformed answer: size is a string, not an integer
+plimsoll.v1.RunResponse files.stat.type: "": malformed answer: type is "", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.stat.type: "1": malformed answer: type is "1", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.stat.type: "UNKNOWN_NAME": malformed answer: type is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.stat.type: "completed": malformed answer: type is "completed", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.stat.type: "files_entry_type_file": malformed answer: type is "files_entry_type_file", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.RunResponse files.stat.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.RunResponse files.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 18: a key appears twice in one object
+plimsoll.v1.RunResponse files.write.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 27: a key appears twice in one object
+plimsoll.v1.RunResponse files.write.written: "-0.0": malformed answer: written is a string, not an integer
+plimsoll.v1.RunResponse files.write.written: "0.5e1": malformed answer: written is a string, not an integer
+plimsoll.v1.RunResponse files.write.written: "1.0": malformed answer: written is a string, not an integer
+plimsoll.v1.RunResponse files.write.written: "1e2": malformed answer: written is a string, not an integer
+plimsoll.v1.RunResponse files.write.written: "5 6": malformed answer: written is a string, not an integer
+plimsoll.v1.RunResponse files.write.written: "5,": malformed answer: written is a string, not an integer
+plimsoll.v1.RunResponse files.write.written: "5\u0000": malformed answer: written is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.addedLatencyMs: "-0.0": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.addedLatencyMs: "0.5e1": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.addedLatencyMs: "1.0": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.addedLatencyMs: "1e2": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.addedLatencyMs: "5 6": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.addedLatencyMs: "5,": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.addedLatencyMs: "5\u0000": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.bytesMoved: "-0.0": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.bytesMoved: "0.5e1": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.bytesMoved: "1.0": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.bytesMoved: "1e2": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.bytesMoved: "5 6": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.bytesMoved: "5,": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.bytesMoved: "5\u0000": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.extraCalls: "-0.0": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.extraCalls: "0.5e1": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.extraCalls: "1.0": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.extraCalls: "1e2": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.extraCalls: "5 6": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.extraCalls: "5,": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.extraCalls: "5\u0000": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.RunResponse javascript.advice.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 34: a key appears twice in one object
+plimsoll.v1.RunResponse javascript.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse javascript.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse javascript.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse javascript.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse javascript.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse javascript.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse javascript.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse javascript.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 23: a key appears twice in one object
+plimsoll.v1.RunResponse module.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse module.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse module.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse module.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse module.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse module.runs.outputs: ["1.5 2"]: malformed answer: outputs is "1.5 2", not a number
+plimsoll.v1.RunResponse module.runs.status: "-0.0": malformed answer: status is a string, not an integer
+plimsoll.v1.RunResponse module.runs.status: "0.5e1": malformed answer: status is a string, not an integer
+plimsoll.v1.RunResponse module.runs.status: "1.0": malformed answer: status is a string, not an integer
+plimsoll.v1.RunResponse module.runs.status: "1e2": malformed answer: status is a string, not an integer
+plimsoll.v1.RunResponse module.runs.status: "5 6": malformed answer: status is a string, not an integer
+plimsoll.v1.RunResponse module.runs.status: "5,": malformed answer: status is a string, not an integer
+plimsoll.v1.RunResponse module.runs.status: "5\u0000": malformed answer: status is a string, not an integer
+plimsoll.v1.RunResponse module.runs.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 28: a key appears twice in one object
+plimsoll.v1.RunResponse module.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 19: a key appears twice in one object
+plimsoll.v1.RunResponse module.width: "-0.0": malformed answer: width is a string, not an integer
+plimsoll.v1.RunResponse module.width: "0.5e1": malformed answer: width is a string, not an integer
+plimsoll.v1.RunResponse module.width: "1.0": malformed answer: width is a string, not an integer
+plimsoll.v1.RunResponse module.width: "1e2": malformed answer: width is a string, not an integer
+plimsoll.v1.RunResponse module.width: "5 6": malformed answer: width is a string, not an integer
+plimsoll.v1.RunResponse module.width: "5,": malformed answer: width is a string, not an integer
+plimsoll.v1.RunResponse module.width: "5\u0000": malformed answer: width is a string, not an integer
+plimsoll.v1.RunResponse project.artifacts.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 34: a key appears twice in one object
+plimsoll.v1.RunResponse project.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse project.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse project.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse project.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse project.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.RunResponse project.steps.durationMs: "-0.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse project.steps.durationMs: "0.5e1": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse project.steps.durationMs: "1.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse project.steps.durationMs: "1e2": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse project.steps.durationMs: "5 6": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse project.steps.durationMs: "5,": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse project.steps.durationMs: "5\u0000": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.RunResponse project.steps.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse project.steps.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse project.steps.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse project.steps.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse project.steps.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse project.steps.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse project.steps.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.RunResponse project.steps.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 30: a key appears twice in one object
+plimsoll.v1.RunResponse project.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 20: a key appears twice in one object
+plimsoll.v1.RunResponse record.endedUnixMs: "-0.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.endedUnixMs: "0.5e1": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.endedUnixMs: "1.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.endedUnixMs: "1e2": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.endedUnixMs: "5 6": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.endedUnixMs: "5,": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.endedUnixMs: "5\u0000": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.sequence: "-0.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunResponse record.sequence: "0.5e1": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunResponse record.sequence: "1.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunResponse record.sequence: "1e2": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunResponse record.sequence: "5 6": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunResponse record.sequence: "5,": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunResponse record.sequence: "5\u0000": malformed answer: sequence is a string, not an integer
+plimsoll.v1.RunResponse record.startedUnixMs: "-0.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.startedUnixMs: "0.5e1": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.startedUnixMs: "1.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.startedUnixMs: "1e2": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.startedUnixMs: "5 6": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.startedUnixMs: "5,": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.startedUnixMs: "5\u0000": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.RunResponse record.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 19: a key appears twice in one object
+plimsoll.v1.RunResponse record.version: "-0.0": malformed answer: version is a string, not an integer
+plimsoll.v1.RunResponse record.version: "0.5e1": malformed answer: version is a string, not an integer
+plimsoll.v1.RunResponse record.version: "1.0": malformed answer: version is a string, not an integer
+plimsoll.v1.RunResponse record.version: "1e2": malformed answer: version is a string, not an integer
+plimsoll.v1.RunResponse record.version: "5 6": malformed answer: version is a string, not an integer
+plimsoll.v1.RunResponse record.version: "5,": malformed answer: version is a string, not an integer
+plimsoll.v1.RunResponse record.version: "5\u0000": malformed answer: version is a string, not an integer
+plimsoll.v1.RunResponse top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.RunResponse unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.SessionRunRequest cell.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 17: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.join.mode: "": malformed answer: mode is "", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.join.mode: "1": malformed answer: mode is "1", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.join.mode: "UNKNOWN_NAME": malformed answer: mode is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.join.mode: "completed": malformed answer: mode is "completed", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.join.mode: "files_write_mode_replace": malformed answer: mode is "files_write_mode_replace", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.join.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.list.budgetBytes: "-0.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.list.budgetBytes: "0.5e1": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.list.budgetBytes: "1.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.list.budgetBytes: "1e2": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.list.budgetBytes: "5 6": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.list.budgetBytes: "5,": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.list.budgetBytes: "5\u0000": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.list.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.makeDir.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 29: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.read.maxBytes: "-0.0": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.maxBytes: "0.5e1": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.maxBytes: "1.0": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.maxBytes: "1e2": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.maxBytes: "5 6": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.maxBytes: "5,": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.maxBytes: "5\u0000": malformed answer: maxBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.offset: "-0.0": malformed answer: offset is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.offset: "0.5e1": malformed answer: offset is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.offset: "1.0": malformed answer: offset is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.offset: "1e2": malformed answer: offset is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.offset: "5 6": malformed answer: offset is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.offset: "5,": malformed answer: offset is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.offset: "5\u0000": malformed answer: offset is a string, not an integer
+plimsoll.v1.SessionRunRequest files.read.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.readMany.budgetBytes: "-0.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.budgetBytes: "0.5e1": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.budgetBytes: "1.0": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.budgetBytes: "1e2": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.budgetBytes: "5 6": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.budgetBytes: "5,": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.budgetBytes: "5\u0000": malformed answer: budgetBytes is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.maxBytesEach: "-0.0": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.maxBytesEach: "0.5e1": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.maxBytesEach: "1.0": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.maxBytesEach: "1e2": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.maxBytesEach: "5 6": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.maxBytesEach: "5,": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.maxBytesEach: "5\u0000": malformed answer: maxBytesEach is a string, not an integer
+plimsoll.v1.SessionRunRequest files.readMany.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 30: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.remove.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 28: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.rename.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 28: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.scope: "": malformed answer: scope is "", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.SessionRunRequest files.scope: "1": malformed answer: scope is "1", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.SessionRunRequest files.scope: "UNKNOWN_NAME": malformed answer: scope is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.SessionRunRequest files.scope: "completed": malformed answer: scope is "completed", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.SessionRunRequest files.scope: "files_scope_work": malformed answer: scope is "files_scope_work", not a name of plimsoll.v1.FilesScope
+plimsoll.v1.SessionRunRequest files.stat.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 18: a key appears twice in one object
+plimsoll.v1.SessionRunRequest files.write.mode: "": malformed answer: mode is "", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.write.mode: "1": malformed answer: mode is "1", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.write.mode: "UNKNOWN_NAME": malformed answer: mode is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.write.mode: "completed": malformed answer: mode is "completed", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.write.mode: "files_write_mode_replace": malformed answer: mode is "files_write_mode_replace", not a name of plimsoll.v1.FilesWriteMode
+plimsoll.v1.SessionRunRequest files.write.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 27: a key appears twice in one object
+plimsoll.v1.SessionRunRequest head.calls: "-0.0": malformed answer: calls is a string, not an integer
+plimsoll.v1.SessionRunRequest head.calls: "0.5e1": malformed answer: calls is a string, not an integer
+plimsoll.v1.SessionRunRequest head.calls: "1.0": malformed answer: calls is a string, not an integer
+plimsoll.v1.SessionRunRequest head.calls: "1e2": malformed answer: calls is a string, not an integer
+plimsoll.v1.SessionRunRequest head.calls: "5 6": malformed answer: calls is a string, not an integer
+plimsoll.v1.SessionRunRequest head.calls: "5,": malformed answer: calls is a string, not an integer
+plimsoll.v1.SessionRunRequest head.calls: "5\u0000": malformed answer: calls is a string, not an integer
+plimsoll.v1.SessionRunRequest head.generation: "-0.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.SessionRunRequest head.generation: "0.5e1": malformed answer: generation is a string, not an integer
+plimsoll.v1.SessionRunRequest head.generation: "1.0": malformed answer: generation is a string, not an integer
+plimsoll.v1.SessionRunRequest head.generation: "1e2": malformed answer: generation is a string, not an integer
+plimsoll.v1.SessionRunRequest head.generation: "5 6": malformed answer: generation is a string, not an integer
+plimsoll.v1.SessionRunRequest head.generation: "5,": malformed answer: generation is a string, not an integer
+plimsoll.v1.SessionRunRequest head.generation: "5\u0000": malformed answer: generation is a string, not an integer
+plimsoll.v1.SessionRunRequest head.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 17: a key appears twice in one object
+plimsoll.v1.SessionRunRequest javascript.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 23: a key appears twice in one object
+plimsoll.v1.SessionRunRequest project.files.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 30: a key appears twice in one object
+plimsoll.v1.SessionRunRequest project.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 20: a key appears twice in one object
+plimsoll.v1.SessionRunRequest protocol: "-0.0": malformed answer: protocol is a string, not an integer
+plimsoll.v1.SessionRunRequest protocol: "0.5e1": malformed answer: protocol is a string, not an integer
+plimsoll.v1.SessionRunRequest protocol: "1.0": malformed answer: protocol is a string, not an integer
+plimsoll.v1.SessionRunRequest protocol: "1e2": malformed answer: protocol is a string, not an integer
+plimsoll.v1.SessionRunRequest protocol: "5 6": malformed answer: protocol is a string, not an integer
+plimsoll.v1.SessionRunRequest protocol: "5,": malformed answer: protocol is a string, not an integer
+plimsoll.v1.SessionRunRequest protocol: "5\u0000": malformed answer: protocol is a string, not an integer
+plimsoll.v1.SessionRunRequest softwareRule.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 25: a key appears twice in one object
+plimsoll.v1.SessionRunRequest timeoutMs: "-0.0": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.SessionRunRequest timeoutMs: "0.5e1": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.SessionRunRequest timeoutMs: "1.0": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.SessionRunRequest timeoutMs: "1e2": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.SessionRunRequest timeoutMs: "5 6": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.SessionRunRequest timeoutMs: "5,": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.SessionRunRequest timeoutMs: "5\u0000": malformed answer: timeoutMs is a string, not an integer
+plimsoll.v1.SessionRunRequest top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.SessionRunRequest unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object
+plimsoll.v1.SessionRunResponse ended: "": malformed answer: ended is "", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.SessionRunResponse ended: "1": malformed answer: ended is "1", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.SessionRunResponse ended: "UNKNOWN_NAME": malformed answer: ended is "UNKNOWN_NAME", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.SessionRunResponse ended: "completed": malformed answer: ended is "completed", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.SessionRunResponse ended: "session_end_closed": malformed answer: ended is "session_end_closed", not a name of plimsoll.v1.SessionEnd
+plimsoll.v1.SessionRunResponse repeatHint.after: "-0.0": malformed answer: after is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.after: "0.5e1": malformed answer: after is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.after: "1.0": malformed answer: after is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.after: "1e2": malformed answer: after is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.after: "5 6": malformed answer: after is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.after: "5,": malformed answer: after is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.after: "5\u0000": malformed answer: after is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.count: "-0.0": malformed answer: count is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.count: "0.5e1": malformed answer: count is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.count: "1.0": malformed answer: count is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.count: "1e2": malformed answer: count is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.count: "5 6": malformed answer: count is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.count: "5,": malformed answer: count is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.count: "5\u0000": malformed answer: count is a string, not an integer
+plimsoll.v1.SessionRunResponse repeatHint.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 23: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.cell.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.cell.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.cell.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.cell.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.cell.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.cell.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.cell.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.cell.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 24: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.durationMs: "-0.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.durationMs: "0.5e1": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.durationMs: "1.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.durationMs: "1e2": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.durationMs: "5 6": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.durationMs: "5,": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.durationMs: "5\u0000": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.error: "": malformed answer: error is "", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.error: "1": malformed answer: error is "1", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.error: "UNKNOWN_NAME": malformed answer: error is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.error: "completed": malformed answer: error is "completed", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.error: "files_error_not_found": malformed answer: error is "files_error_not_found", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.list.entries.size: "-0.0": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.list.entries.size: "0.5e1": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.list.entries.size: "1.0": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.list.entries.size: "1e2": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.list.entries.size: "5 6": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.list.entries.size: "5,": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.list.entries.size: "5\u0000": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.list.entries.type: "": malformed answer: type is "", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.list.entries.type: "1": malformed answer: type is "1", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.list.entries.type: "UNKNOWN_NAME": malformed answer: type is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.list.entries.type: "completed": malformed answer: type is "completed", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.list.entries.type: "files_entry_type_file": malformed answer: type is "files_entry_type_file", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.list.entries.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 45: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.list.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 33: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.makeDir.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 36: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.files.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.files.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.files.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.files.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.files.read.sizeAtOpen: "-0.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.read.sizeAtOpen: "0.5e1": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.read.sizeAtOpen: "1.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.read.sizeAtOpen: "1e2": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.read.sizeAtOpen: "5 6": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.read.sizeAtOpen: "5,": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.read.sizeAtOpen: "5\u0000": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.read.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 33: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.readMany.items.error: "": malformed answer: error is "", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.readMany.items.error: "1": malformed answer: error is "1", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.readMany.items.error: "UNKNOWN_NAME": malformed answer: error is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.readMany.items.error: "completed": malformed answer: error is "completed", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.readMany.items.error: "files_error_not_found": malformed answer: error is "files_error_not_found", not a name of plimsoll.v1.FilesError
+plimsoll.v1.SessionRunResponse run.files.readMany.items.sizeAtOpen: "-0.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.readMany.items.sizeAtOpen: "0.5e1": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.readMany.items.sizeAtOpen: "1.0": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.readMany.items.sizeAtOpen: "1e2": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.readMany.items.sizeAtOpen: "5 6": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.readMany.items.sizeAtOpen: "5,": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.readMany.items.sizeAtOpen: "5\u0000": malformed answer: sizeAtOpen is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.readMany.items.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 47: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.readMany.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 37: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.stat.mode: "-0.0": malformed answer: mode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.mode: "0.5e1": malformed answer: mode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.mode: "1.0": malformed answer: mode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.mode: "1e2": malformed answer: mode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.mode: "5 6": malformed answer: mode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.mode: "5,": malformed answer: mode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.mode: "5\u0000": malformed answer: mode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.size: "-0.0": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.size: "0.5e1": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.size: "1.0": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.size: "1e2": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.size: "5 6": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.size: "5,": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.size: "5\u0000": malformed answer: size is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.stat.type: "": malformed answer: type is "", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.stat.type: "1": malformed answer: type is "1", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.stat.type: "UNKNOWN_NAME": malformed answer: type is "UNKNOWN_NAME", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.stat.type: "completed": malformed answer: type is "completed", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.stat.type: "files_entry_type_file": malformed answer: type is "files_entry_type_file", not a name of plimsoll.v1.FilesEntryType
+plimsoll.v1.SessionRunResponse run.files.stat.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 33: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 25: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.write.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 34: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.files.write.written: "-0.0": malformed answer: written is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.write.written: "0.5e1": malformed answer: written is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.write.written: "1.0": malformed answer: written is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.write.written: "1e2": malformed answer: written is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.write.written: "5 6": malformed answer: written is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.write.written: "5,": malformed answer: written is a string, not an integer
+plimsoll.v1.SessionRunResponse run.files.write.written: "5\u0000": malformed answer: written is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.addedLatencyMs: "-0.0": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.addedLatencyMs: "0.5e1": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.addedLatencyMs: "1.0": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.addedLatencyMs: "1e2": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.addedLatencyMs: "5 6": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.addedLatencyMs: "5,": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.addedLatencyMs: "5\u0000": malformed answer: addedLatencyMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.bytesMoved: "-0.0": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.bytesMoved: "0.5e1": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.bytesMoved: "1.0": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.bytesMoved: "1e2": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.bytesMoved: "5 6": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.bytesMoved: "5,": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.bytesMoved: "5\u0000": malformed answer: bytesMoved is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.extraCalls: "-0.0": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.extraCalls: "0.5e1": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.extraCalls: "1.0": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.extraCalls: "1e2": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.extraCalls: "5 6": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.extraCalls: "5,": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.extraCalls: "5\u0000": malformed answer: extraCalls is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.advice.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 41: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.javascript.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.javascript.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 30: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.module.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.module.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.module.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.module.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.module.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.module.runs.outputs: ["1.5 2"]: malformed answer: outputs is "1.5 2", not a number
+plimsoll.v1.SessionRunResponse run.module.runs.status: "-0.0": malformed answer: status is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.runs.status: "0.5e1": malformed answer: status is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.runs.status: "1.0": malformed answer: status is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.runs.status: "1e2": malformed answer: status is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.runs.status: "5 6": malformed answer: status is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.runs.status: "5,": malformed answer: status is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.runs.status: "5\u0000": malformed answer: status is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.runs.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 35: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.module.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.module.width: "-0.0": malformed answer: width is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.width: "0.5e1": malformed answer: width is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.width: "1.0": malformed answer: width is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.width: "1e2": malformed answer: width is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.width: "5 6": malformed answer: width is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.width: "5,": malformed answer: width is a string, not an integer
+plimsoll.v1.SessionRunResponse run.module.width: "5\u0000": malformed answer: width is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.artifacts.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 41: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.project.outcome: "": malformed answer: outcome is "", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.project.outcome: "1": malformed answer: outcome is "1", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.project.outcome: "UNKNOWN_NAME": malformed answer: outcome is "UNKNOWN_NAME", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.project.outcome: "completed": malformed answer: outcome is "completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.project.outcome: "project_outcome_completed": malformed answer: outcome is "project_outcome_completed", not a name of plimsoll.v1.ProjectOutcome
+plimsoll.v1.SessionRunResponse run.project.steps.durationMs: "-0.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.durationMs: "0.5e1": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.durationMs: "1.0": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.durationMs: "1e2": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.durationMs: "5 6": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.durationMs: "5,": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.durationMs: "5\u0000": malformed answer: durationMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.exitCode: "-0.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.exitCode: "0.5e1": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.exitCode: "1.0": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.exitCode: "1e2": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.exitCode: "5 6": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.exitCode: "5,": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.exitCode: "5\u0000": malformed answer: exitCode is a string, not an integer
+plimsoll.v1.SessionRunResponse run.project.steps.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 37: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.project.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 27: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.record.endedUnixMs: "-0.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.endedUnixMs: "0.5e1": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.endedUnixMs: "1.0": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.endedUnixMs: "1e2": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.endedUnixMs: "5 6": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.endedUnixMs: "5,": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.endedUnixMs: "5\u0000": malformed answer: endedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.sequence: "-0.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.sequence: "0.5e1": malformed answer: sequence is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.sequence: "1.0": malformed answer: sequence is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.sequence: "1e2": malformed answer: sequence is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.sequence: "5 6": malformed answer: sequence is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.sequence: "5,": malformed answer: sequence is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.sequence: "5\u0000": malformed answer: sequence is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.startedUnixMs: "-0.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.startedUnixMs: "0.5e1": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.startedUnixMs: "1.0": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.startedUnixMs: "1e2": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.startedUnixMs: "5 6": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.startedUnixMs: "5,": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.startedUnixMs: "5\u0000": malformed answer: startedUnixMs is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 26: a key appears twice in one object
+plimsoll.v1.SessionRunResponse run.record.version: "-0.0": malformed answer: version is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.version: "0.5e1": malformed answer: version is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.version: "1.0": malformed answer: version is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.version: "1e2": malformed answer: version is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.version: "5 6": malformed answer: version is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.version: "5,": malformed answer: version is a string, not an integer
+plimsoll.v1.SessionRunResponse run.record.version: "5\u0000": malformed answer: version is a string, not an integer
+plimsoll.v1.SessionRunResponse run.unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 16: a key appears twice in one object
+plimsoll.v1.SessionRunResponse top level: 70 levels of nesting in an unknown field: invalid JSON at byte 71: nested too deeply
+plimsoll.v1.SessionRunResponse unknown or empty: {"zzz":1,"zzz":2}: invalid JSON at byte 9: a key appears twice in one object

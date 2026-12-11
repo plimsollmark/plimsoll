@@ -28,8 +28,9 @@
 //   - The verdict is the sweep's exit status alone, which code in the sandbox cannot
 //     forge without attaching to it. The provider prevents that: openshell refuses a
 //     host whose Yama ptrace_scope would allow it, and docker refuses the same host
-//     (which covers the moment before the guard loads) and runs the sweep
-//     non-dumpable under the runner guard (which covers the rest). Node's own
+//     (which covers the moment before the guard loads) and runs the sweep as the
+//     native helper (NativeSweeper), non-dumpable from its exec (which covers the
+//     rest); a node sweep elsewhere is made non-dumpable by a runner guard. Node's own
 //     debugger is the other way in, opened by SIGUSR1 from any process of the same
 //     user; every script here starts with it shut (NodeArgv, node.go).
 package sessionkit
@@ -43,6 +44,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 )
 
 // Sweep exit statuses; any other status, or no status, means the boundary is unproven.
@@ -275,6 +278,45 @@ const (
 func SweepArgv(diskBytes int64, measure Measure, dirs []string, keep []string) []string {
 	return append(NodeArgv("-e", SweepScript, strconv.FormatInt(diskBytes, 10),
 		strconv.Itoa(MaxDiskEntries), string(measure), strings.Join(dirs, ",")), keep...)
+}
+
+// Sweeper is the program a session's sweep and quiesce run as. The rule is one, written twice:
+// the node scripts above, which every provider can run (node is in every image a session
+// starts), and the native helper's sweep and quiesce commands
+// (sandbox/internal/nativehelper/program/src/sweep.rs), which only a provider whose images
+// carry the helper verified at startup can run, and which start without node. Both take the
+// same arguments and exit with the same statuses; sandbox's TestDockerSweepProgramsAgree and
+// this package's TestSweepProgramsAgreeInANamespace run the same leftover cases against both
+// and require the same verdicts.
+type Sweeper int
+
+const (
+	// NodeSweeper runs SweepScript and QuiesceScript under node: the zero value, every
+	// provider's but docker's.
+	NodeSweeper Sweeper = iota
+	// NativeSweeper runs the native helper at nativehelper.InContainer (nativehelper.Sweep,
+	// nativehelper.Quiesce). It measures by statfs only: with a budget and MeasureWalk it
+	// refuses the command (exit 2), which Life reads as an unproven sweep, so a provider that
+	// set it with the walk would end its sessions at the first sweep, never pass one unmeasured.
+	NativeSweeper
+)
+
+// SweepArgv is the sweep's command line for s: the same arguments as the package's SweepArgv,
+// behind node and SweepScript or behind the helper's sweep command.
+func (s Sweeper) SweepArgv(diskBytes int64, measure Measure, dirs []string, keep []string) []string {
+	if s == NativeSweeper {
+		return append(append(append([]string(nil), nativehelper.Sweep...), strconv.FormatInt(diskBytes, 10),
+			strconv.Itoa(MaxDiskEntries), string(measure), strings.Join(dirs, ",")), keep...)
+	}
+	return SweepArgv(diskBytes, measure, dirs, keep)
+}
+
+// QuiesceArgv is the quiesce's command line for s.
+func (s Sweeper) QuiesceArgv(own []string) []string {
+	if s == NativeSweeper {
+		return append(append([]string(nil), nativehelper.Quiesce...), own...)
+	}
+	return QuiesceArgv(own)
 }
 
 // QuiesceArgv is the quiesce's command line: the identities to leave alone, which are

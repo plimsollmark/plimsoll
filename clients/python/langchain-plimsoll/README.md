@@ -215,20 +215,20 @@ number, which holds the code (`plimsoll_client.langchain` and `plimsoll_client.d
 `PlimsollCodeTool` and `PlimsollSandbox` here are plimsoll-client's own classes, gathered so an agent imports from one
 place.
 
-- **The tool.** The package accepts langchain-core from 1.8.5 up to, not including, 1.9, and was tested at 1.8.5 before it
-  was released. pip installs the newest release in that range, which may be newer than 1.8.5 and may not have been tested
+- **The tool.** The package accepts langchain-core from 1.9.2 up to, not including, 1.10, and was tested at 1.9.2 before it
+  was released. pip installs the newest release in that range, which may be newer than 1.9.2 and may not have been tested
   with this package yet: once a week, a run installs the newest one and runs the tool's tests on it
   ([the workflow (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/.github/workflows/newest-frameworks.yml)),
   and a failure is fixed in the next plimsoll release, not before it. LangChain says only a major release breaks its API
   ([LangChain's versioning (EXTERNAL · official docs ↗)](https://docs.langchain.com/oss/python/versioning)). The range
   stops at the next minor release anyway, because minor releases have changed things a user sees: 1.7.0 changed how tool
   calls stream, and 1.8.0 dropped Python 3.10. To install the version the tests ran on before the release:
-  `pip install langchain-plimsoll langchain-core==1.8.5`.
+  `pip install langchain-plimsoll langchain-core==1.9.2`.
 - **The `deepagents` extra.** It installs exactly deepagents 0.7.38 and the newest langchain-core in the range above, with
-  the newest langchain and langgraph that fit (on 2026-12-01: langchain-core 1.8.5, langchain 1.5.2 and langgraph 1.2.25).
+  the newest langchain and langgraph that fit (on 2026-12-08: langchain-core 1.9.2, langchain 1.5.2 and langgraph 1.2.25).
   **That set has not been tested together.** The Deep Agents backend's tests run on deepagents 0.7.38 with langchain-core
   1.8.0, langchain 1.5.0 and langgraph 1.2.22, and the weekly run does not cover the extra. Those versions cannot be
-  installed beside this package, whose range starts at 1.8.5. They can be installed with plimsoll-client's own extra,
+  installed beside this package, whose range starts at 1.9.2. They can be installed with plimsoll-client's own extra,
   which holds the same backend (`plimsoll_client.deepagents.PlimsollSandbox`):
   `pip install 'plimsoll-client[deepagents]' langchain-core==1.8.0 langchain==1.5.0 langgraph==1.2.22`.
 

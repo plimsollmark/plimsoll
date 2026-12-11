@@ -28,6 +28,10 @@ func TestDockerSeccompAllowsOnlyFIFOs(t *testing.T) {
 	code := `import os, stat
 os.mkfifo("fifo")
 print("fifo", stat.S_ISFIFO(os.stat("fifo").st_mode))
+# Control for "file denied": the same directory takes a regular file by open(), so a denial
+# below is mknod's, not a folder that refuses regular files.
+os.close(os.open("plain", os.O_CREAT | os.O_WRONLY, 0o600))
+print("plain", stat.S_ISREG(os.stat("plain").st_mode))
 for name, mode, dev in [("file", stat.S_IFREG | 0o600, 0), ("char", stat.S_IFCHR | 0o600, os.makedev(1, 3))]:
     try:
         os.mknod(name, mode, dev)
@@ -42,6 +46,9 @@ for name, mode, dev in [("file", stat.S_IFREG | 0o600, 0), ("char", stat.S_IFCHR
 		t.Fatalf("probe: %+v, %v", res, err)
 	}
 	out := res.Steps[0].Stdout
+	if !strings.Contains(out, "plain True") {
+		t.Fatalf("control: a regular file by open() was not created, so a denied mknod proves nothing: %q", out)
+	}
 	if !strings.Contains(out, "fifo True") || !strings.Contains(out, "char denied") {
 		t.Fatalf("probe printed %q", out)
 	}

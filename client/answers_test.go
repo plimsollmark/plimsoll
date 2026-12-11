@@ -32,6 +32,7 @@ func TestEveryClientReadsTheSharedAnswersAlike(t *testing.T) {
 				Code, NotDispatched, SessionEnded string
 				AnswerNotBound                    bool
 				CapacityLimit                     string
+				RetryAfterMs                      int64
 			}
 		}
 	}
@@ -56,7 +57,8 @@ func TestEveryClientReadsTheSharedAnswersAlike(t *testing.T) {
 			w.WriteHeader(a.Status)
 			_, _ = w.Write([]byte(a.Body))
 		}))
-		_, err := newRemote(t, srv.URL).Describe(context.Background())
+		// Retries off: the case is how the answer reads, not whether it is sent again.
+		_, err := newRemote(t, srv.URL, WithRateLimitRetries(0, 0)).Describe(context.Background())
 		srv.Close()
 		if err == nil {
 			t.Errorf("%s: no error", a.Name)
@@ -75,11 +77,19 @@ func TestEveryClientReadsTheSharedAnswersAlike(t *testing.T) {
 			Code, NotDispatched, SessionEnded string
 			AnswerNotBound                    bool
 			CapacityLimit                     string
-		}{connect.CodeOf(err).String(), nd, end, errors.Is(err, ErrAnswerNotBound), capacityLimitName(err)}
+			RetryAfterMs                      int64
+		}{connect.CodeOf(err).String(), nd, end, errors.Is(err, ErrAnswerNotBound), capacityLimitName(err), retryAfterMs(err)}
 		if got != a.Expect {
 			t.Errorf("%s: read as %+v, want %+v (%v)", a.Name, got, a.Expect, err)
 		}
 	}
+}
+
+// retryAfterMs is the wait a refusal states (sandbox.RetryAfterOf) in milliseconds, 0 when
+// it states none.
+func retryAfterMs(err error) int64 {
+	wait, _ := sandbox.RetryAfterOf(err)
+	return wait.Milliseconds()
 }
 
 // capacityLimitName is the limit a capacity refusal states, as the shared answers name

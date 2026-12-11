@@ -31,7 +31,9 @@ class SharedAnswers(unittest.TestCase):
                 if isinstance(e, AtCapacityError):
                     self.assertEqual(e.limit, e.capacity_limit)
                 got = {"code": e.code, "notDispatched": e.not_dispatched or "", "sessionEnded": end,
-                       "answerNotBound": e.answer_not_bound, "capacityLimit": limit}
+                       "answerNotBound": e.answer_not_bound, "capacityLimit": limit,
+                       # The wait a capacity refusal states, in whole milliseconds (queue item 26).
+                       "retryAfterMs": round(e.retry_after * 1000) if e.retry_after is not None else 0}
                 verdict("answers/" + a["name"], "error-answer", got)
                 self.assertEqual(got, a["expect"])
 

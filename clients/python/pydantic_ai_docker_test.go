@@ -60,8 +60,8 @@ func TestPydanticAIDocker(t *testing.T) {
 }
 
 // pydanticAIPasses is how many cases of the docker check pass: the 20 conformance rules the package promises and the
-// check's 11 agent and backend cases.
-const pydanticAIPasses = 20 + 11
+// check's 12 agent and backend cases.
+const pydanticAIPasses = 20 + 12
 
 const noCommands = "backend does not implement SupportsCommands"
 

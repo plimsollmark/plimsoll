@@ -111,6 +111,12 @@ type Config struct {
 	CAFile   string
 	CertFile string
 	KeyFile  string
+	// GatewayStateDir, when set, is the directory the gateway keeps its state under, as the
+	// gateway sees it ($XDG_STATE_HOME, or ~/.local/state). From v0.1.11 its docker driver
+	// listens on a Unix socket beneath it, and validate refuses a directory too long for one
+	// (checkDriverSocketRoom). Plimsoll reaches the gateway over the network and cannot read
+	// the path, so it checks only what the operator states.
+	GatewayStateDir string
 	// Image is the OCI image every sandbox boots. It must carry node, sh, /usr/bin/env and
 	// the project runner, plimsoll's native helper, at /usr/local/libexec/plimsoll-helper
 	// (root's, the bytes this plimsolld carries: the smoke test refuses any other), as
@@ -156,6 +162,9 @@ func (c Config) validate() error {
 	if _, err := parseGatewayURL(c.GatewayURL); err != nil {
 		return err
 	}
+	if err := checkDriverSocketRoom(c.GatewayStateDir); err != nil {
+		return err
+	}
 	if c.CAFile == "" || c.CertFile == "" || c.KeyFile == "" {
 		return errors.New("openshell: the gateway CA, client certificate and client key files are all required (the gateway uses mutual TLS)")
 	}
@@ -180,6 +189,35 @@ func (c Config) validate() error {
 	}
 	if c.DiskMB < 0 || c.DiskMB > maxDiskMB {
 		return fmt.Errorf("openshell: disk limit %d MiB must be 0 (no limit) or at most %d MiB", c.DiskMB, maxDiskMB)
+	}
+	return nil
+}
+
+// maxSocketPath is the longest Unix socket path Linux takes (sun_path holds 108 bytes, one of them the NUL).
+const maxSocketPath = 107
+
+// driverSocketMid and driverSocketName are what v0.1.11's gateway puts around the id between its state
+// directory and the driver's socket: <state>/openshell/run/docker/<id>/driver.sock. driverSocketIDLen is the
+// id's length: six letters and digits (for example "Xkhl5K"), a fresh one at each gateway start, measured on a
+// live v0.1.11 gateway in 9 starts on 2026-12-08, every one six bytes.
+const (
+	driverSocketMid   = "/openshell/run/docker/"
+	driverSocketName  = "/driver.sock"
+	driverSocketIDLen = 6
+)
+
+// checkDriverSocketRoom refuses a gateway state directory whose driver socket path cannot fit, counting
+// the id at its measured length, so it refuses every directory the gateway would refuse with "path must be
+// shorter than SUN_LEN" and none it would not (on the v0.1.11 release measured; a release with longer ids
+// would need the figure changed).
+func checkDriverSocketRoom(stateDir string) error {
+	if stateDir == "" {
+		return nil
+	}
+	path := len(stateDir) + len(driverSocketMid) + driverSocketIDLen + len(driverSocketName)
+	if path > maxSocketPath {
+		return fmt.Errorf("openshell: the gateway state directory is %d bytes, so the docker driver's socket path (%s<id>%s, the id %d bytes) takes %d, past the %d a Unix socket path holds on Linux, and the gateway would stop with \"path must be shorter than SUN_LEN\"; point the gateway's XDG_STATE_HOME at a shorter directory (SANDBOX_OPENSHELL_GATEWAY_STATE_DIR)",
+			len(stateDir), driverSocketMid, driverSocketName, driverSocketIDLen, path, maxSocketPath)
 	}
 	return nil
 }

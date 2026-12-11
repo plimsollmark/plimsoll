@@ -22,6 +22,7 @@ export {
   type GrantRunOptions,
   type RunOptions,
   type SessionOptions,
+  type RepeatHint,
   type SessionSummary,
   type SoftwareRule,
   type StepResult,

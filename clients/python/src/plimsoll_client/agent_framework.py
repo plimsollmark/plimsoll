@@ -106,7 +106,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Type
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 try:
     from agent_framework import AgentFileStore, Content, FileSearchResult, FileStoreEntry, FunctionTool, MiddlewareFailure, tool
@@ -137,9 +137,9 @@ except ImportError as e:  # pragma: no cover
         "and _run_search_with_timeout in agent_framework._harness._file_access, which the file store's search uses; "
         "they were checked on agent-framework-core 1.26.0"
     ) from e
-from pydantic import BaseModel, Field, create_model
 
 from . import _code_tool as ct
+from ._code_input import InputFile, args_model
 from . import _validate as v
 from ._langsmith import KEYS as LABEL_KEYS
 from ._langsmith import labels as _closed_set_labels
@@ -1090,23 +1090,6 @@ def harness_options(
 # ---- the stateless code tool ----
 
 
-class InputFile(BaseModel):
-    """One text file written into the sandbox before the code runs."""
-
-    path: str = Field(description=ct.PATH_HELP)
-    content: str = Field(description=ct.CONTENT_HELP)
-
-
-def _code_schema(languages: Sequence[str]) -> Type[BaseModel]:
-    # The language enum names exactly the languages this tool offers.
-    return create_model(
-        "PlimsollCodeInput",
-        code=(str, Field(description=ct.CODE_HELP)),
-        language=(Literal[tuple(languages)], Field(default=languages[0], description=f'{ct.LANGUAGE_HELP} Default "{languages[0]}".')),  # type: ignore[valid-type]
-        input_files=(Optional[List[InputFile]], Field(default=None, description=ct.FILES_HELP)),
-    )
-
-
 def plimsoll_code_tool(
     executor: CodeExecutor,
     *,
@@ -1142,4 +1125,4 @@ def plimsoll_code_tool(
 
     text = ct.description(langs, executor.grant)
     _run_code.__doc__ = text
-    return tool(func=_run_code, name=name, description=text, schema=_code_schema(langs), result_parser=_parse)
+    return tool(func=_run_code, name=name, description=text, schema=args_model(langs), result_parser=_parse)

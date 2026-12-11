@@ -43,7 +43,10 @@
 // little-endian float64: per tick the state (sim_width values), then the inputs
 // (sim_nin values). Stdout carries one JSON line: the SHA-256 of OUT (the
 // fingerprint), the tick count, the tick, the width, the input count, the
-// parameters and the final state.
+// parameters and the final state. A plant may end the run before its last tick
+// (sim_step returns 0); OUT then holds the ticks run, and the line adds
+// "ended_early": {"planned": N}, N being round(t_end / h). A full run has no
+// "ended_early", so a reader tells a short run from a full one without knowing N.
 //
 // --jac is differentiable access for the controller. Before every tick the runner
 // asks the plant for a Jacobian and appends it to the state line after a '|'. A
@@ -252,6 +255,7 @@ const summary = {
   ticks: done_ticks, h, width, nin, params,
   final: Array.from(last),
 };
+if (done_ticks < ticks) summary.ended_early = { planned: ticks };
 if (jac) {
   const jb = Buffer.from(jacRecord.buffer, 0, done_ticks * jacLen * 8);
   writeFileSync(jacPath, jb);

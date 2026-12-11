@@ -22,7 +22,8 @@ import (
 )
 
 // SessionOptions is what OpenSession asks for. A zero duration takes the
-// daemon's; a longer one than the daemon's is cut to it.
+// daemon's; a longer one than the daemon's is cut to it; a positive one is sent in
+// whole milliseconds, at least 1.
 type SessionOptions struct {
 	MinimumIsolation sandbox.IsolationClass
 	Software         sandbox.SoftwareRule
@@ -53,6 +54,22 @@ type SessionOptions struct {
 	// gets it back (LostCall.Answer). Set it when the application promises its users that
 	// the daemon retains no output; it holds for the whole session.
 	KeepNoAnswer bool
+	// RepeatHint asks for the repeat hint: when the session makes the same call with the
+	// same result several times in a row, the answer says so (Session.LastRepeatHint).
+	// Advice only, and off unless the operator enabled it on the daemon
+	// (SANDBOX_SESSION_REPEAT_HINT), which ignores the ask otherwise: Session.RepeatHintAfter
+	// is 0 then. It did not move the protocol number.
+	RepeatHint bool
+}
+
+// RepeatHint says the session made the same call, with the same result, Count times in a
+// row, and what the daemon's threshold (After) was. It claims nothing about whether the
+// caller is stuck: a poll may repeat legitimately. Digests and counts only.
+type RepeatHint struct {
+	Count         uint32
+	After         uint32
+	RequestSHA256 string // the request digest every call of the streak shares
+	ResultSHA256  string // the result digest every call of the streak shares
 }
 
 // ownerDigest is what an owner is sent as: hex(HMAC-SHA256(key = SHA-256("plimsoll
@@ -95,6 +112,7 @@ type Session struct {
 	idle          time.Duration
 	fileScopes    []sandbox.FilesScope // the scopes the open stated the session takes file calls in
 	workDir       string               // the work folder's absolute path, as the open stated it
+	repeatAfter   uint32               // the streak at which the daemon gives the hint, 0 for none
 
 	mu    sync.Mutex
 	calls uint64
@@ -103,6 +121,8 @@ type Session struct {
 	// State accessors must not wait for mu, held across a network exchange.
 	stateMu sync.Mutex
 	end     *sandbox.SessionEndedError
+	// repeatHint is the hint the last answered call carried, nil when it carried none.
+	repeatHint *RepeatHint
 	// recovering is the lost call this session is recovering from, set by an attach
 	// across an explained gap or from a checkpoint saved while recovering, nil otherwise.
 	// While it is set every call is refused before anything is sent (ErrRecovering), until
@@ -256,6 +276,7 @@ func (r *Remote) OpenSession(ctx context.Context, opts SessionOptions) (*Session
 		Owner:            ownerDigest(r.token, opts.Owner),
 		WarmOnly:         opts.WarmOnly,
 		KeepNoAnswer:     opts.KeepNoAnswer,
+		RepeatHint:       opts.RepeatHint,
 	})
 	r.auth(req)
 	resp, err := r.client.OpenSession(ctx, req)
@@ -279,6 +300,9 @@ func (r *Remote) OpenSession(ctx context.Context, opts SessionOptions) (*Session
 		idle:          time.Duration(m.GetIdleTimeoutMs()) * time.Millisecond,
 		fileScopes:    fileswire.ScopesFrom(m.GetFileScopes()),
 		workDir:       m.GetWorkDir(),
+	}
+	if opts.RepeatHint {
+		s.repeatAfter = m.GetRepeatHintAfter()
 	}
 	// A session refused here is closed (it exists on the daemon either way, and nothing
 	// else holds its ID), but its close is not signed: it names whatever fingerprint the
@@ -311,11 +335,16 @@ func (r *Remote) OpenSession(ctx context.Context, opts SessionOptions) (*Session
 	return s, nil
 }
 
+// durationMs converts a session lifetime or idle timeout to the uint32 milliseconds of the
+// wire, where 0 asks for the daemon's own. A positive time under a millisecond is sent as
+// 1, as timeoutMs sends a run's: cut down to 0 it would ask for the daemon's whole default,
+// the opposite of the almost no time the caller asked for (finding hunt-quality-96, point d).
+// A time past the field is clamped, never wrapped.
 func durationMs(d time.Duration) uint32 {
 	if d <= 0 {
 		return 0
 	}
-	return uint32(min(d.Milliseconds(), int64(^uint32(0))))
+	return uint32(max(1, min(d.Milliseconds(), int64(^uint32(0)))))
 }
 
 // rejectedCloseBudget bounds closing a session refused at its open. The close runs
@@ -767,12 +796,42 @@ func (s *Session) call(ctx context.Context, msg *plimsollv1.SessionRunRequest) (
 		return run, nil, connect.NewError(connect.CodeDataLoss, err)
 	}
 	s.calls, s.last = rec.Sequence, rec.SHA256
+	s.setRepeatHint(resp.Msg.GetRepeatHint(), digest, rec.ResultSHA256)
 	if s.r.recorder != nil {
 		if err := s.r.recorder.Record(record.AsRunRequest(msg), run); err != nil {
 			return run, rec, fmt.Errorf("%w: %w", ErrNotRecorded, err)
 		}
 	}
 	return run, rec, nil
+}
+
+// RepeatHintAfter is the streak at which the daemon gives this session the repeat hint, 0
+// when the session has none: the open did not ask, or the operator has not enabled it.
+func (s *Session) RepeatHintAfter() uint32 { return s.repeatAfter }
+
+// LastRepeatHint is the repeat hint the last answered call carried, or nil. Advice: the
+// run it came with is whole without it. A hint is kept only when the session asked for it
+// and it names this call's own request and result digests, so a hint the call's record
+// does not bear out is dropped.
+func (s *Session) LastRepeatHint() *RepeatHint {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.repeatHint == nil {
+		return nil
+	}
+	h := *s.repeatHint
+	return &h
+}
+
+func (s *Session) setRepeatHint(w *plimsollv1.RepeatHint, requestSHA256, resultSHA256 string) {
+	var h *RepeatHint
+	if w != nil && s.repeatAfter > 0 && w.GetRequestSha256() == requestSHA256 && w.GetResultSha256() == resultSHA256 &&
+		w.GetAfter() == s.repeatAfter && w.GetCount() >= w.GetAfter() {
+		h = &RepeatHint{Count: w.GetCount(), After: w.GetAfter(), RequestSHA256: requestSHA256, ResultSHA256: resultSHA256}
+	}
+	s.stateMu.Lock()
+	s.repeatHint = h
+	s.stateMu.Unlock()
 }
 
 // SessionSummary is what CloseSession states about the session's chain.

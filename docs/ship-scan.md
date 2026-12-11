@@ -546,7 +546,8 @@ exempt, and neither is a caller holding the `*` scope unless it is listed.
 
 The scan is the last check before admission, after the request's validation, its grant,
 its isolation floor and its software rule. A call it reads takes its rate token
-(`SANDBOX_RATE_PER_MIN`) first, because the scan is work the daemon does whatever
+first, from the bucket of its kind (`SANDBOX_RATE_PER_MIN` for a run,
+`SANDBOX_SESSION_CALLS_PER_MIN` for a session call), because the scan is work the daemon does whatever
 happens next: with the token taken at admission instead, a call the scan refused never
 paid one, and a caller whose rate was spent could still have every call scanned, so the
 rate would bound none of the scan's work. A caller whose rate is spent is refused before
@@ -601,8 +602,13 @@ a zlib header with no checksum, 0.53 s; 64 MiB written by tries whose checksum f
 0.03 s. The costliest call is unchanged.
 
 Since each scanned call spends a rate token, one caller's scans cost at most about 4 s of
-a core per token: at the default `SANDBOX_RATE_PER_MIN` of 30, two cores' worth over a
-minute, while its share of the scan slots bounds how many cores it holds at any moment.
+a core per token: through fresh runs, at the default `SANDBOX_RATE_PER_MIN` of 30, two
+cores' worth over a minute. Session calls have a rate of their own, 600 a minute by
+default, which at that worst case would be far more than the scan slots allow; so for a
+caller scanning session calls back to back, its share of the scan slots (a quarter of
+them) bounds the cores its scans hold, at any moment and over the minute. The measured
+cost of an ordinary scanned call is far below the worst case: about 0.3 s of a core for a
+4 MiB file write (one development machine, 2026-12-10).
 
 ## What it states
 

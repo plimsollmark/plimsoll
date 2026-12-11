@@ -8,14 +8,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
 // The runner guard (docker/guard/runner.c, installed as dockerRunnerGuard) is a library
-// plimsoll loads through LD_PRELOAD into five of its programs in a docker sandbox: the
-// project runner, the granted-run forwarder in front of it, and through guarded a
-// session's sweep, its quiesce before a project call and every cell relay. It makes each
-// one non-dumpable, so code of the guest user, which those programs share a uid with,
+// plimsoll loads through LD_PRELOAD into its node programs in a docker sandbox: the
+// granted-run forwarder and, through guarded, every cell relay. The native helper (the project
+// runner, a session's sweep and its quiesce before a project call) loads nothing: it is
+// installed readable by root alone, so the kernel makes it non-dumpable at its exec, and it
+// makes itself so with one call. Either way the program is non-dumpable, so code of the guest user, which those programs share a uid with,
 // can neither open their descriptors nor read their memory. A loader that cannot find
 // the library starts the program without it and without a word (measured on the Alpine
 // image, 2026-11-19, rust-native-helper-1), so these tests catch each program as plimsoll
@@ -42,7 +44,7 @@ try{r.owner=fs.statSync("/proc/"+pid+"/environ").uid}catch(e){return null}r.t=Da
 const open=(p,f)=>{try{fs.closeSync(fs.openSync(p,f));return "open"}catch(e){return e.code||"unknown"}};
 r.fd0=open("/proc/"+pid+"/fd/0",fs.constants.O_RDONLY);r.fd1=open("/proc/"+pid+"/fd/1",fs.constants.O_WRONLY);
 r.mem=open("/proc/"+pid+"/mem",fs.constants.O_RDONLY);r.uid=process.getuid();
-try{fs.readFileSync("/proc/"+pid+"/maps");r.maps="read"}catch(e){r.maps=e.code||"unknown"}
+try{r.maps=fs.readFileSync("/proc/"+pid+"/maps").length>0?"read":"empty"}catch(e){r.maps=e.code||"unknown"}
 r.guarded=r.owner!==r.uid&&["fd0","fd1","maps"].every(k=>r[k]==="EACCES"||r[k]==="EPERM");return r}
 function plimsollParent(pid){try{const st=require("node:fs").readFileSync("/proc/"+pid+"/stat","latin1");return +st.slice(st.lastIndexOf(")")+2).split(" ")[1]}catch{return 0}}
 `
@@ -71,18 +73,22 @@ func jsString(t *testing.T, s string) string {
 }
 
 // guardWatcher is a cell that installs, in the session's interpreter, a timer that scans
-// /proc as fast as it can for a process whose command line starts node -e script and
-// samples it at every pass. log, when not empty, is a file each sample is appended to as
-// a JSON line, for a program (the quiesce) that kills the interpreter itself.
-func guardWatcher(t *testing.T, script, log string) string {
+// /proc as fast as it can for a process whose command line starts with want and samples it
+// at every pass. log, when not empty, is a file each sample is appended to as a JSON line,
+// for a program (the quiesce) that kills the interpreter itself.
+func guardWatcher(t *testing.T, want []string, log string) string {
 	t.Helper()
-	return guardInspectJS + `globalThis.plimsollGuard = {want: ` + jsString(t, script) + `, log: ` + jsString(t, log) + `, seen: {}};
+	w, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return guardInspectJS + `globalThis.plimsollGuard = {want: ` + string(w) + `, log: ` + jsString(t, log) + `, seen: {}};
 globalThis.plimsollGuardTimer = setInterval(() => {
   const fs = require("node:fs"), g = globalThis.plimsollGuard;
   for (const d of fs.readdirSync("/proc")) {
     if (!/^[0-9]+$/.test(d)) continue;
     const a = plimsollArgv(d);
-    if (!a || a[0] !== "node" || a[1] !== "--disable-sigusr1" || a[2] !== "-e" || a[3] !== g.want) continue;
+    if (!a || a.length < g.want.length || g.want.some((w, i) => a[i] !== w)) continue;
     const r = plimsollInspect(d);
     if (!r) continue;
     (g.seen[d] = g.seen[d] || []).length < 2000 && g.seen[d].push(r);
@@ -99,21 +105,33 @@ console.log("watching")`
 // dumpable never loaded the guard.
 func judgeGuardSamples(t *testing.T, what string, byPID map[int][]guardSample) {
 	t.Helper()
-	if len(byPID) == 0 {
-		t.Fatalf("the %s was never seen running, so its guard was not checked", what)
-	}
+	attackMarkerSeen(t, len(byPID), "the "+what+" running (with none seen, its guard was not checked)")
+	all := 0
 	for pid, samples := range byPID {
-		guarded := 0
+		guarded, exiting := 0, 0
 		for _, s := range samples {
 			if s.Guarded {
 				guarded++
 			}
+			// Its memory map gone (the maps read, the last attempt, read nothing): the process
+			// was exiting, and a process past exit_mm is listed as root's whatever its dumpable
+			// state, so the sample shows nothing about the guard (the native sweep exits about a
+			// millisecond after its last kill).
+			if s.Maps == "empty" {
+				exiting++
+			}
+		}
+		all += guarded
+		if guarded == 0 && exiting == len(samples) {
+			t.Logf("the %s (pid %d): %d samples, every one taken as it exited; not a check", what, pid, len(samples))
+			continue
 		}
 		if guarded == 0 {
 			t.Fatalf("the %s (pid %d) ran dumpable: %d samples from a process of the guest user over %d ms, none guarded; first %+v, last %+v", what, pid, len(samples), samples[len(samples)-1].T-samples[0].T, samples[0], samples[len(samples)-1])
 		}
 		t.Logf("the %s (pid %d): %d of %d samples guarded, over %d ms", what, pid, guarded, len(samples), samples[len(samples)-1].T-samples[0].T)
 	}
+	attackMarkerSeen(t, all, "a guarded sample of the "+what+" (with none, every sample was taken as it exited and its guard was not checked)")
 }
 
 // guardSession opens a docker session under the suite's runtime.
@@ -143,16 +161,20 @@ func guardCell(t *testing.T, s Session, code string) string {
 }
 
 // TestDockerGuardKeepsTheSweepUninspectable: the sweep after a call, which decides
-// whether the session's boundary holds, runs guarded. The watcher lives in the
+// whether the session's boundary holds, runs non-dumpable (the native helper's sweep). The watcher lives in the
 // interpreter, which the sweep keeps, and the next cell reads what it saw.
 func TestDockerGuardKeepsTheSweepUninspectable(t *testing.T) {
 	t.Parallel()
 	s := guardSession(t)
-	if got := guardCell(t, s, guardWatcher(t, sessionkit.SweepScript, "")); got != "watching" {
+	if got := guardCell(t, s, guardWatcher(t, nativehelper.Sweep, "")); got != "watching" {
 		t.Fatalf("installing the watcher printed %q", got)
 	}
-	// Two more calls, so at least two sweeps have run while the watcher scanned.
-	guardCell(t, s, "1")
+	// Two more calls, each leaving a process for the sweep to kill, so at least two sweeps run
+	// while the watcher scans, and each lives through a round's 20 ms pause: a sweep with
+	// nothing to kill ends about a millisecond after its exec, before a timer can see it.
+	const leave = `require("node:child_process").spawn("sleep", ["30"], {detached: true, stdio: "ignore"}).unref(); 1`
+	guardCell(t, s, leave)
+	guardCell(t, s, leave)
 	out := guardCell(t, s, `clearInterval(globalThis.plimsollGuardTimer); console.log(JSON.stringify(globalThis.plimsollGuard.seen))`)
 	var seen map[int][]guardSample
 	if err := json.Unmarshal([]byte(out), &seen); err != nil {
@@ -161,32 +183,11 @@ func TestDockerGuardKeepsTheSweepUninspectable(t *testing.T) {
 	judgeGuardSamples(t, "sweep", seen)
 }
 
-// TestDockerGuardKeepsTheQuiesceUninspectable: the quiesce before a project call, which
-// kills every process of the session's while plimsoll starts the runner, runs guarded.
-// It kills the watcher too, so the watcher writes each sample to a file as it takes it,
-// and the project call's step reads the file.
-func TestDockerGuardKeepsTheQuiesceUninspectable(t *testing.T) {
-	t.Parallel()
-	s := guardSession(t)
-	const log = "/tmp/plimsoll-guard-quiesce.log"
-	if got := guardCell(t, s, guardWatcher(t, sessionkit.QuiesceScript, log)); got != "watching" {
-		t.Fatalf("installing the watcher printed %q", got)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	res, err := s.RunProject(ctx, ProjectRequest{Steps: []string{"cat " + log}, Timeout: 30 * time.Second})
-	if err != nil || res.Outcome != ProjectOutcomeCompleted || len(res.Steps) != 1 || res.Steps[0].ExitCode != 0 {
-		t.Fatalf("the project call after the watcher: %+v, %v", res, err)
-	}
-	seen := map[int][]guardSample{}
-	for _, line := range strings.Split(strings.TrimSpace(res.Steps[0].Stdout), "\n") {
-		var sample guardSample
-		if json.Unmarshal([]byte(line), &sample) == nil && sample.PID > 0 {
-			seen[sample.PID] = append(seen[sample.PID], sample)
-		}
-	}
-	judgeGuardSamples(t, "quiesce", seen)
-}
+// The quiesce before a project call has no test of this kind: it is the native helper's command
+// and kills every process of the session's, this watcher included, in its first scan, about a
+// millisecond after its exec, so a timer in an interpreter never sees it (measured 2026-12-10).
+// TestDockerGuardWindowQuiesce's watcher, a thread scanning /proc without pause, does, and
+// requires every sample of the helper after its exec to find it non-dumpable.
 
 // TestDockerGuardKeepsTheRelayUninspectable: a cell's relay, whose frames carry every
 // cell's result, runs guarded. A cell finds its own relay by its exact command line.
