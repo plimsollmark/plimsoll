@@ -21,7 +21,9 @@ import (
 	"github.com/plimsollmark/plimsoll/internal/boundary"
 	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/egress"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/guestguard"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/runtimeclass"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
@@ -75,7 +77,7 @@ const read = f => { try { return fs.readFileSync(f, "utf8"); } catch (e) { retur
 const status = read("/proc/self/status");
 const field = n => ((status.match(new RegExp("^" + n + ":[ \\t]*(.*)$", "m")) || [])[1] || "").trim();
 const report = { node: process.version, uid: field("Uid"), gid: field("Gid"), groups: field("Groups"),
-  capEff: field("CapEff"), capPrm: field("CapPrm"), noNewPrivs: field("NoNewPrivs"), seccomp: field("Seccomp"),
+  capEff: field("CapEff"), capPrm: field("CapPrm"), noNewPrivs: field("NoNewPrivs"), seccomp: field("Seccomp"), seccompFilters: field("Seccomp_filters"),
   env: Object.keys(process.env).sort(), resolv: read("/etc/resolv.conf"), version: read("/proc/version").trim() };
 try { report.dmesg = cp.execFileSync("dmesg", { encoding: "utf8", timeout: 3000, maxBuffer: 1 << 20 }).split("\n")[0]; }
 catch (e) { report.dmesg = "error: " + (e.code || e.status); }
@@ -268,8 +270,16 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 		return fmt.Errorf("agentsandbox smoke: after the boundary test's guest got no answer from another sandbox's TLS terminator, plimsolld could not reach it either, so the silence proves nothing: %w", err)
 	}
 	// The guest cannot read the project runner (it is readable by root alone); root can, on
-	// the peer, a pod of the pool in which nothing but plimsoll's own programs has run.
+	// the peer, a pod of the pool in which nothing but plimsoll's own programs has run. The
+	// guest guard is held to plimsolld's copy the same way, then proved from a guest-started
+	// program, the last command sent to the peer (smokeGuardAsRoot, smokeGuestGuard).
 	if err := p.smokeHelperAsRoot(ctx, peer, proof); err != nil {
+		return fmt.Errorf("agentsandbox smoke: %w", err)
+	}
+	if err := p.smokeGuardAsRoot(ctx, peer, proof); err != nil {
+		return fmt.Errorf("agentsandbox smoke: %w", err)
+	}
+	if err := p.smokeGuestGuard(ctx, peer, proof); err != nil {
 		return fmt.Errorf("agentsandbox smoke: %w", err)
 	}
 	release()
@@ -342,21 +352,24 @@ type boundaryReport struct {
 	CapPrm     string                  `json:"capPrm"`
 	NoNewPrivs string                  `json:"noNewPrivs"`
 	Seccomp    string                  `json:"seccomp"`
-	Env        []string                `json:"env"`
-	Resolv     string                  `json:"resolv"`
-	Version    string                  `json:"version"`
-	Dmesg      string                  `json:"dmesg"`
-	Mounts     []string                `json:"mounts"`
-	Swept      int                     `json:"swept"`
-	Writable   []string                `json:"writable"`
-	Files      []string                `json:"files"`
-	Created    []string                `json:"created"`
-	Msgqueue   string                  `json:"msgqueue"`
-	Interfaces []string                `json:"interfaces"`
-	Gateway    string                  `json:"gateway"`
-	Egress     map[string]string       `json:"egress"`
-	TLSKey     string                  `json:"tlsKey"` // "open", or the error code the guest's open of the TLS key got
-	Fill       map[string]struct {
+	// SeccompFilters is the status's Seccomp_filters line, the count of filters on the guest
+	// (the guest guard's and the runtime's); "" where the kernel prints none (gVisor).
+	SeccompFilters string            `json:"seccompFilters"`
+	Env            []string          `json:"env"`
+	Resolv         string            `json:"resolv"`
+	Version        string            `json:"version"`
+	Dmesg          string            `json:"dmesg"`
+	Mounts         []string          `json:"mounts"`
+	Swept          int               `json:"swept"`
+	Writable       []string          `json:"writable"`
+	Files          []string          `json:"files"`
+	Created        []string          `json:"created"`
+	Msgqueue       string            `json:"msgqueue"`
+	Interfaces     []string          `json:"interfaces"`
+	Gateway        string            `json:"gateway"`
+	Egress         map[string]string `json:"egress"`
+	TLSKey         string            `json:"tlsKey"` // "open", or the error code the guest's open of the TLS key got
+	Fill           map[string]struct {
 		Wrote int64  `json:"wrote"`
 		Code  string `json:"code"`
 	} `json:"fill"`
@@ -426,7 +439,7 @@ func (p *Provider) smokeBoundary(ctx context.Context, tier sandbox.IsolationClas
 	}
 	// The kernel's log is held to the tier only at the kernel and vm tiers, and the seccomp
 	// mode only at the container tier (checkKernel, checkSeccompMode).
-	kernelErr, seccompErr := checkKernel(tier, r.Dmesg), checkSeccompMode(tier, r.Seccomp)
+	kernelErr, seccompErr := checkKernel(tier, r.Dmesg), checkSeccompMode(tier, r.Seccomp, r.SeccompFilters)
 	if tier == sandbox.IsolationKernel || tier == sandbox.IsolationVM {
 		kernelErr = proof.Check(boundary.TierInside, "smokeBoundary", kernelErr)
 	} else {
@@ -484,11 +497,11 @@ func checkChannelFromInside(r boundaryReport) error {
 // root, on peer: the guest's reading in the boundary test proves its read is refused and its
 // size, which two builds can share; root alone can read the file (nativehelper.InstalledMode).
 // sandboxd starts every command as root, and plimsoll's programs drop to the guest only
-// through guestArgv, so this one, plimsoll's own node program under sessionkit.ControlArgv,
-// stays root. Peer is a pod of the pool claimed for the smoke test, deleted after it, in which
+// through guestArgv, so this one, plimsoll's own node program under sessionkit.ControlArgv
+// behind the guest guard (rootArgv), stays root. Peer is a pod of the pool claimed for the smoke test, deleted after it, in which
 // nothing of a guest's has run.
 func (p *Provider) smokeHelperAsRoot(ctx context.Context, peer box, proof *boundary.Proof) error {
-	argv, err := sessionkit.ControlArgv(nil, sessionkit.StartupNodeArgv("--eval", nativehelper.CheckJS, nativehelper.InContainer)...)
+	argv, err := rootArgv(sessionkit.StartupNodeArgv("--eval", nativehelper.CheckJS, nativehelper.InContainer)...)
 	if err != nil {
 		return err
 	}
@@ -515,6 +528,65 @@ func (p *Provider) smokeHelperAsRoot(ctx context.Context, peer box, proof *bound
 		return fmt.Errorf("image %q: %w; plimsoll starts that file as the project runner of every project, so the image must be built FROM a plimsoll/sandbox built from this plimsolld's source (make docker-images, then docker/agentsandbox.Dockerfile)", p.cfg.Image, err)
 	}
 	proof.Proved(boundary.ControlChannel, "smokeHelperAsRoot")
+	return nil
+}
+
+// smokeGuardAsRoot holds the image's guard to the bytes inside plimsolld, read as root on peer
+// (guardRootScript): a regular file, root's, mode 0711 (so the guest may run it and not read it,
+// and the kernel makes a process started from it non-dumpable), of the same size and SHA-256.
+// The guard runs in front of the command that reads it, so a pod with no guard fails here too.
+// As the project runner's check says, this proves the image is the one plimsoll built, not that
+// a hostile image could not lie.
+func (p *Provider) smokeGuardAsRoot(ctx context.Context, peer box, proof *boundary.Proof) error {
+	argv, err := rootArgv("sh", "-c", guardRootScript)
+	if err != nil {
+		return err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := p.exec(cctx, peer.ch, argv, nil, 4096, 4096)
+	if err != nil {
+		return fmt.Errorf("the guest guard check as root: %w", err)
+	}
+	if !out.exited || out.exitCode != 0 || out.stdoutTruncated {
+		return fmt.Errorf("image %q: the guest guard check as root exited %d (%s); the image must carry the guest guard at %s (docker/agentsandbox.Dockerfile)", p.cfg.Image, out.exitCode, truncate(out.stderr, 200), guardPath)
+	}
+	if err := checkGuardFile(string(out.stdout)); err != nil {
+		return fmt.Errorf("image %q: %w; plimsoll starts every command in a pod behind that file, so the image must be built from docker/agentsandbox.Dockerfile of this plimsolld's source", p.cfg.Image, err)
+	}
+	proof.Proved(boundary.GuestGuard, "smokeGuardAsRoot")
+	return nil
+}
+
+// smokeGuestGuard proves, from a program started the way a guest's program is started, that the
+// guest guard's filter is on it, as the docker provider's smoke test does (findings guest-guard-18
+// and guest-guard-11): the check's first request gets the answer only the guard's filter gives,
+// then a request for a user namespace, clone3, a tracing request and a mount are each refused as
+// the guard's table says, then an ordinary write works. A program without the guard's filter
+// stops at the first request, so nothing here runs the road without the guard. It runs on peer,
+// last, after plimsoll's root commands there: the check is plimsoll's own program, but it is
+// written to a folder the guest can write, and nothing is sent to that pod after it.
+func (p *Provider) smokeGuestGuard(ctx context.Context, peer box, proof *boundary.Proof) error {
+	check, err := guestguard.CheckProgram(guardGOARCH)
+	if err != nil {
+		return err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := p.exec(cctx, peer.ch, guestArgv(nil, "sh", "-c", guardCheckScript, "sh", workDir), check, 4096, 4096)
+	if err != nil {
+		return fmt.Errorf("the guest guard check: %w", err)
+	}
+	if !out.exited || out.stdoutTruncated {
+		return fmt.Errorf("the guest guard check did not finish (truncated %t)", out.stdoutTruncated)
+	}
+	if err := guardCheckResult(int(out.exitCode), string(out.stdout)); err != nil {
+		return err
+	}
+	proof.Proved(boundary.GuestGuard, "smokeGuestGuard")
+	// The code cannot add a writable place of its own: the namespace and the mount it would need
+	// are refused (the writable-places claim's second half).
+	proof.Proved(boundary.WritablePlaces, "smokeGuestGuard")
 	return nil
 }
 
@@ -776,30 +848,12 @@ func checkCrossPod(outcomes map[string]string, target, ranIn, peer string) error
 	return nil
 }
 
-// gvisorBoot is the first line of gVisor's kernel log, as its Sentry writes it at boot.
-var gvisorBoot = regexp.MustCompile(`^\[ *0\.000000\] Starting gVisor\.\.\.$`)
-
-// linuxBoot is the first line a Linux kernel writes to its log at boot.
-var linuxBoot = regexp.MustCompile(`^\[ *0\.000000\] Linux version \S+ `)
-
-// checkKernel holds the kernel tier to gVisor's own kernel log, and the vm tier to a
-// Linux kernel's boot line. The runtime class's handler is only a name in the node's
-// runtime configuration, which could map runsc (or a handler declared as gVisor) to runc; under gVisor an unprivileged guest
-// reads gVisor's log, and under runc the host's is refused. The line must be gVisor's boot
-// line exactly: a host's log can name gVisor too (live on kind, a runc pod read the host's
-// "Killed process (gvisor_sentry)"). Under Kata the guest reads its VM's log, which begins
-// with that kernel's boot; so can a runc pod on a node whose log has not yet wrapped, which
-// is why the vm tier also needs checkOwnKernel. Like docker's runtime banner this is not
-// attestation, but a handler that names one runtime and a guest that sees another kernel is
-// refused rather than reported.
+// checkKernel holds the kernel tier to gVisor's own kernel log and the vm tier to a Linux
+// kernel's boot line (runtimeclass.CheckKernel, shared with the OpenShell provider). Under
+// Kata a runc pod on a node whose log has not yet wrapped can read a boot line too, which
+// is why the vm tier also needs checkOwnKernel.
 func checkKernel(tier sandbox.IsolationClass, dmesg string) error {
-	switch {
-	case tier == sandbox.IsolationKernel && !gvisorBoot.MatchString(dmesg):
-		return fmt.Errorf("the runtime class's handler claims gVisor (the kernel tier) but the guest's kernel log begins %q, not gVisor's", truncate([]byte(dmesg), 120))
-	case tier == sandbox.IsolationVM && !linuxBoot.MatchString(dmesg):
-		return fmt.Errorf("the runtime class's handler is Kata's but the guest's kernel log begins %q, not a Linux kernel's boot", truncate([]byte(dmesg), 120))
-	}
-	return nil
+	return runtimeclass.CheckKernel(tier, dmesg)
 }
 
 // bootID is the form of /proc/sys/kernel/random/boot_id, a random UUID each boot.
@@ -829,14 +883,28 @@ func checkOwnKernel(tier sandbox.IsolationClass, guest, node string) error {
 	return nil
 }
 
-// checkSeccompMode holds the container tier to a seccomp filter in force on the guest: its
-// status says mode 2 (filter), which the read-back's RuntimeDefault or Localhost profile
-// should give (checkSeccomp) and a runtime that ignored it would not. It proves a filter,
-// not which one. Under gVisor the guest's status is the Sentry's emulation, which says nothing about the
-// host filter the Sentry itself runs under, so the kernel tier is held to checkKernel.
-func checkSeccompMode(tier sandbox.IsolationClass, mode string) error {
-	if tier == sandbox.IsolationContainer && mode != "2" {
+// checkSeccompMode holds the container tier to a seccomp filter of the runtime's in force on
+// the guest, which the read-back's RuntimeDefault or Localhost profile should give
+// (checkSeccomp) and a runtime that ignored it would not. Every guest process runs behind the
+// guest guard (guard.go), whose own filter makes its status say mode 2 (filter) whatever the
+// runtime did, so mode 2 alone proves nothing here (finding guest-guard-2): its Seccomp_filters
+// count must be more than the guard's own guardFilters. It proves a filter, not which one.
+// Under gVisor the guest's status is the Sentry's emulation, which prints no Seccomp_filters
+// line and says nothing about the host filter the Sentry itself runs under, so the kernel
+// tier is held to checkKernel.
+func checkSeccompMode(tier sandbox.IsolationClass, mode, filters string) error {
+	if tier != sandbox.IsolationContainer {
+		return nil
+	}
+	if mode != "2" {
 		return fmt.Errorf("the container tier needs a seccomp filter on the guest, and its status says mode %q, not 2", mode)
+	}
+	n, err := strconv.Atoi(filters)
+	if err != nil {
+		return fmt.Errorf("the container tier needs a seccomp filter of the runtime's on the guest, and its status says Seccomp_filters %q, not a count, so the runtime's filter cannot be told from the guest guard's own", filters)
+	}
+	if n <= guardFilters {
+		return fmt.Errorf("the container tier needs a seccomp filter of the runtime's on the guest, and its status counts %d filter(s), no more than the guest guard's own %d: the runtime applied none", n, guardFilters)
 	}
 	return nil
 }

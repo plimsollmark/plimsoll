@@ -17,6 +17,7 @@ import (
 
 	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/runtimeclass"
 )
 
 const (
@@ -189,24 +190,12 @@ func (p *Provider) readBack(ctx context.Context, b box, c claim) (box, error) {
 	return b, nil
 }
 
-// handlerTiers are the runtime class handlers plimsoll has run, and the tier each one
-// claims: runsc (gVisor) the kernel tier, runc the container tier, and Kata Containers'
-// Cloud Hypervisor shims, as kata-deploy 4.2.0 names them for the Go runtime and for
-// runtime-rs, the vm tier (each pod its own VM and kernel; run on kind, 2026-10-18), and
-// kata, the handler of AKS Pod Sandboxing's kata-vm-isolation class (Kata on Cloud
-// Hypervisor over Hyper-V; run on AKS, 2026-10-18). kata is a generic name another cluster
-// may map to another Kata shim; the per-pod check holds that one to the vm tier the same
-// way. Any other handler is refused until plimsoll has tested it: Kata's QEMU shims never
-// started a pod on kind (the agent in the VM did not answer within the shim's 10 s). An
-// operator may declare further gVisor handlers (Config.RunscHandlers), which each provider
-// adds to its own copy of this table at the kernel tier; this table is never written.
-var handlerTiers = map[string]sandbox.IsolationClass{
-	"runsc":               sandbox.IsolationKernel,
-	"runc":                sandbox.IsolationContainer,
-	"kata":                sandbox.IsolationVM,
-	"kata-clh":            sandbox.IsolationVM,
-	"kata-clh-runtime-rs": sandbox.IsolationVM,
-}
+// handlerTiers are the runtime class handlers plimsoll has run and the tier each one
+// claims, from the table shared with the OpenShell provider (runtimeclass.Tiers, whose
+// comment says which runtime was run where). An operator may declare further gVisor
+// handlers (Config.RunscHandlers), which each provider adds to its own copy of this table
+// at the kernel tier; this table is never written.
+var handlerTiers = runtimeclass.Tiers()
 
 // runtimeTier reads the runtime class, holds it to the one bound to the startup smoke test
 // (checkClass), and returns the tier the provider's table gives its handler. Every check and every
@@ -279,9 +268,13 @@ func (p *Provider) bindClass(ctx context.Context) error {
 
 // tierCheck is the first command plimsoll sends to a claimed pod, before any of the run's
 // code, as the guest: the first line of the kernel log, the kernel's boot ID and the
-// seccomp mode of the guest's processes. The pod is fresh, so nothing of a guest's has run
-// in it yet.
-var tierCheck = guestArgv(nil, "sh", "-c", `printf 'kernel %s\n' "$(dmesg 2>/dev/null | head -n 1)"; printf 'boot %s\n' "$(cat /proc/sys/kernel/random/boot_id)"; grep '^Seccomp:' /proc/self/status; printf 'mounts\n'; cat /proc/mounts`)
+// seccomp mode of the guest's processes with their count of filters (Seccomp_filters, which
+// gVisor does not print), then the mount table. The pod is fresh, so nothing of a guest's has
+// run in it yet. It runs behind the guest guard, as every guest command does, so the mode
+// reads 2 whatever the runtime did; checkSeccompMode reads the count.
+// It starts with the identity lines OpenShell's per-sandbox check reads too
+// (runtimeclass.IdentityScript).
+var tierCheck = guestArgv(nil, "sh", "-c", runtimeclass.IdentityScript+`; grep -E '^Seccomp(_filters)?:' /proc/self/status; printf 'mounts\n'; cat /proc/mounts`)
 
 // tierCheckBytes gives the mount table headroom over the measured 2 KiB kind report,
 // while bounding metadata before any guest code. A larger report fails closed.
@@ -313,20 +306,32 @@ func (p *Provider) proveTier(ctx context.Context, b box) error {
 		}
 		nodeBoot = n.Status.NodeInfo.BootID
 	}
-	if err := errors.Join(checkKernel(b.tier, t.kernel), checkSeccompMode(b.tier, t.seccomp), checkOwnKernel(b.tier, t.boot, nodeBoot), checkPodMounts(b.tier, t.mounts, b.roots)); err != nil {
+	if err := errors.Join(checkKernel(b.tier, t.kernel), checkSeccompMode(b.tier, t.seccomp, t.seccompFilters), checkOwnKernel(b.tier, t.boot, nodeBoot), checkPodMounts(b.tier, t.mounts, b.roots)); err != nil {
 		return fmt.Errorf("agentsandbox: claim %s: %w", b.claim, err)
 	}
 	return nil
 }
 
-// parseTierCheck reads the three identity lines and the complete mount table.
+// parseTierCheck reads the identity lines, the Seccomp line, the Seccomp_filters line where
+// the kernel prints one, and the complete mount table.
 func parseTierCheck(stdout []byte) (t tierReport, ok bool) {
-	lines := strings.Split(strings.TrimSuffix(string(stdout), "\n"), "\n")
-	if len(lines) < 5 || lines[3] != "mounts" || !strings.HasPrefix(lines[0], "kernel ") || !strings.HasPrefix(lines[1], "boot ") || !strings.HasPrefix(lines[2], "Seccomp:") {
+	id, lines, ok := runtimeclass.ParseIdentity(strings.Split(strings.TrimSuffix(string(stdout), "\n"), "\n"))
+	if !ok || len(lines) < 2 {
 		return t, false
 	}
-	return tierReport{kernel: strings.TrimPrefix(lines[0], "kernel "), boot: strings.TrimPrefix(lines[1], "boot "),
-		seccomp: strings.TrimSpace(strings.TrimPrefix(lines[2], "Seccomp:")), mounts: lines[4:]}, true
+	mode, ok := strings.CutPrefix(lines[0], "Seccomp:")
+	if !ok {
+		return t, false
+	}
+	lines = lines[1:]
+	filters := ""
+	if f, found := strings.CutPrefix(lines[0], "Seccomp_filters:"); found {
+		filters, lines = strings.TrimSpace(f), lines[1:]
+	}
+	if len(lines) < 2 || lines[0] != "mounts" {
+		return t, false
+	}
+	return tierReport{kernel: id.Kernel, boot: id.Boot, seccomp: strings.TrimSpace(mode), seccompFilters: filters, mounts: lines[1:]}, true
 }
 
 // tierReport is what the tier check reads in the guest.
@@ -335,6 +340,9 @@ type tierReport struct {
 	kernel  string   // the kernel log's first line, empty when the guest cannot read it
 	boot    string   // the guest kernel's boot ID
 	seccomp string   // the seccomp mode of the guest's processes
+	// seccompFilters is how many seccomp filters the guest's processes have, the guest
+	// guard's among them; "" where the kernel prints no count (gVisor).
+	seccompFilters string
 }
 
 // deleteLater deletes the claim off the caller's path and holds the run's admitted

@@ -192,3 +192,38 @@ func TestRedirectRefusedLive(t *testing.T) {
 		t.Fatalf("pod A, dialed as itself after the refusal: %v", err)
 	}
 }
+
+// TestGuardRefusesAMountOfItsOwnLive runs, as a caller's snippet on a real cluster, the two
+// attempts of the no-execute question (a program copied into /work and started from there; a
+// user and mount namespace of the code's own, a fresh tmpfs mounted in it, a program copied there
+// and started), and requires the second refused at its first step: behind the guest guard no
+// namespace is made, under every runtime class, gVisor's included, where nothing else refuses it.
+// The first is recorded, not judged: an emptyDir volume carries no no-execute mark, so on this
+// provider a caller's program may start from /work.
+func TestGuardRefusesAMountOfItsOwnLive(t *testing.T) {
+	p := liveProvider(t)
+	defer drained(t, p)
+	res, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: `
+const cp = require("child_process");
+const run = s => { const r = cp.spawnSync("sh", ["-c", s], { encoding: "utf8", timeout: 10000 }); return { exit: r.status, out: (r.stdout + r.stderr).trim() }; };
+console.log(JSON.stringify({
+  work: run("cp /bin/busybox /work/echo && /work/echo ran"),
+  ownMount: run("unshare -Urm sh -c 'mount -t tmpfs none /mnt && cp /bin/busybox /mnt/echo && /mnt/echo ran'"),
+}));`, MinimumIsolation: p.IsolationClass(), Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Work, OwnMount struct {
+			Exit int
+			Out  string
+		}
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+		t.Fatalf("exit %d, unparseable %q (stderr %q): %v", res.ExitCode, res.Stdout, res.Stderr, err)
+	}
+	t.Logf("tier %s: a program in /work: exit %d %q; a mount of its own: exit %d %q", res.Isolation, got.Work.Exit, got.Work.Out, got.OwnMount.Exit, got.OwnMount.Out)
+	if got.OwnMount.Exit == 0 || strings.Contains(got.OwnMount.Out, "ran") || !strings.Contains(got.OwnMount.Out, "unshare") {
+		t.Fatalf("the code made a namespace of its own, or failed elsewhere than at unshare: exit %d %q", got.OwnMount.Exit, got.OwnMount.Out)
+	}
+}

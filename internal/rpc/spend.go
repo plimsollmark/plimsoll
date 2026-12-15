@@ -16,11 +16,13 @@ import (
 // a caller's own daily allowance (its paid_seconds_per_day in PLIMSOLL_CLIENTS_FILE) and
 // one daemon-wide allowance (SANDBOX_PAID_SECONDS_PER_DAY), both in seconds of wall
 // time measured by the daemon around the provider call, which covers the microVM's
-// create, the run and its delete. A run whose microVM the provider could not delete
-// (sandbox.TeardownGaveUp) is charged its whole reservation instead: the microVM bills
-// until the provider's own lifetime for it ends, the run's deadline plus 10 s on E2B
-// or 30 s on Docker Cloud, which the reservation's teardown bound covers. Days are UTC
-// calendar days.
+// create (within sandbox.StartAllowance, before the run's timeout begins), the run and
+// its delete; the reservation is the timeout plus the provider's BillingTeardown, which
+// covers the start, the artifacts and the delete. A run whose microVM the provider could
+// not delete (sandbox.TeardownGaveUpUntil) is charged its whole reservation instead, and
+// owes until the provider's own lifetime for the microVM ends when that is later: the
+// run's start allowance, its timeout and 10 s on E2B or 30 s on Docker Cloud, from the
+// create. Days are UTC calendar days.
 //
 // A UTC day's counters hold what ran in it: a run that crosses midnight is counted in
 // the new day for the part it ran after midnight (today).

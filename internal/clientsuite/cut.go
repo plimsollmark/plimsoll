@@ -68,8 +68,9 @@ type StatusAnswer struct {
 	Path        string `json:"path"`
 	Status      int    `json:"status"`
 	ContentType string `json:"contentType"` // "" sends no Content-Type
-	// Body is the answer's body, with $PROTOCOL for protocol.Number and $OTHER_PROTOCOL
-	// for the next number.
+	// Body is the answer's body, with $PROTOCOL for protocol.Number, $OTHER_PROTOCOL
+	// for the next number, and $BYTE_FF for the byte 0xff, which is never UTF-8 and so
+	// cannot be written in the JSON file itself.
 	Body string `json:"body"`
 	// Expect is "accepted", or the error's code and its not-dispatched mark.
 	Expect json.RawMessage `json:"expect"`
@@ -91,7 +92,7 @@ func StatusAnswers(t testing.TB) []StatusAnswer {
 // the status line, the content type, the echo, a close, the body's length and the body.
 func (a StatusAnswer) Bytes() string {
 	body := strings.NewReplacer("$OTHER_PROTOCOL", strconv.FormatUint(uint64(protocol.Number+1), 10),
-		"$PROTOCOL", strconv.FormatUint(uint64(protocol.Number), 10)).Replace(a.Body)
+		"$PROTOCOL", strconv.FormatUint(uint64(protocol.Number), 10), "$BYTE_FF", "\xff").Replace(a.Body)
 	reason := http.StatusText(a.Status)
 	if reason == "" {
 		reason = "Status"

@@ -62,6 +62,13 @@ type guardSample struct {
 	T       int64  `json:"t"` // when it was taken, in milliseconds
 }
 
+// showsNothing reports a sample taken as its process exited: its memory map gone (read
+// empty), or the process reaped entirely (every read ENOENT). Either way the kernel lists
+// it as root's whatever its dumpable state, so it says nothing about the guard.
+func (s guardSample) showsNothing() bool {
+	return s.Maps == "empty" || (s.FD0 == "ENOENT" && s.FD1 == "ENOENT" && s.Maps == "ENOENT")
+}
+
 // jsString is s as a JavaScript string literal.
 func jsString(t *testing.T, s string) string {
 	t.Helper()
@@ -117,7 +124,11 @@ func judgeGuardSamples(t *testing.T, what string, byPID map[int][]guardSample) {
 			// was exiting, and a process past exit_mm is listed as root's whatever its dumpable
 			// state, so the sample shows nothing about the guard (the native sweep exits about a
 			// millisecond after its last kill).
-			if s.Maps == "empty" {
+			// Gone entirely: every read found no such entry (ENOENT), so the process was reaped
+			// between the listing and the reads (CI, 2026-12-11: owner 0, fd0, fd1, mem and maps
+			// all ENOENT, the sweep about a millisecond past its last kill). Such a sample shows
+			// nothing about the guard either.
+			if s.showsNothing() {
 				exiting++
 			}
 		}

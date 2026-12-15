@@ -4,11 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-
-	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 )
 
 // PayloadEnvironment is what a provider states about where one payload kind runs.
@@ -145,12 +142,14 @@ func (e *E2B) Environments() Environments {
 
 // Environments states the image digest when the image is pinned by one and the API
 // reports the digest each sandbox booted, so every run verifies it (Connect); a tag is
-// not an identity. The REST API reports no booted digest, so there a pin is what was
-// asked for, not evidence, and no identity is stated: a caller's software rule then
-// fails closed, as on E2B.
+// not an identity. A store image is always named with its digest and needs Connect, so
+// it is stated too (until 2026-12-11 only a registry image was, and a store image's
+// runs carried no environment although each one checked the digest). The REST API
+// reports no booted digest, so there a pin is what was asked for, not evidence, and no
+// identity is stated: a caller's software rule then fails closed, as on E2B.
 func (d *DockerCloud) Environments() Environments {
 	identity := ""
-	if digest, pinned := providerkit.PinnedDigest(strings.TrimSpace(d.Image)); pinned && !d.rest() {
+	if digest, pinned := d.pinnedDigest(); pinned && !d.rest() {
 		identity = "dockercloud-image:" + digest
 	}
 	ceiling := runCeiling(d.MaxTimeout)

@@ -237,8 +237,11 @@ func sayAnswerCase(t *testing.T, c recordCase, say func(id, path string, says an
 	if err := protojson.Unmarshal(c.Input.Request, req); err != nil {
 		t.Fatalf("%s: %v", c.ID, err)
 	}
+	// Read as stored JSON evidence is (record.UnmarshalJSON): protojson alone reads an
+	// integer in a string from its leading number, so an exit code of "1.0" read as 1 here
+	// where every other client refuses it (typed-answer/exit-code-a-fraction).
 	resp := &plimsollv1.RunResponse{}
-	if err := protojson.Unmarshal(c.Input.Response, resp); err != nil {
+	if err := record.UnmarshalJSON(c.Input.Response, resp); err != nil {
 		for _, p := range c.Paths {
 			say(c.ID, p, "may_have_run/malformed")
 		}

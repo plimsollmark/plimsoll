@@ -122,10 +122,13 @@ func TestDockerCloudOrphanListingLive(t *testing.T) {
 // TestDockerCloudGuardRuleLive applies a grant run's one network rule to a real
 // sandbox, through the same undocumented call a grant run makes, and reads the
 // effective policy back, as sealNetwork does before any granted code runs. No guest
-// code runs. On REST it is a tripwire: on 2026-10-04 the call was accepted on a
+// code runs. On REST it was a tripwire: on 2026-10-04 the call was accepted on a
 // REST-created sandbox but the REST API then refused to report the policy (409
-// "installed network policy is unavailable for this sandbox"), which is why REST
-// refuses grants; if the read-back starts to work, grants on REST can be reconsidered.
+// "installed network policy is unavailable for this sandbox"), which is why openGuard
+// refuses grants on REST. The read-back worked on 2026-12-11 and 2026-12-15, so the
+// tripwire's job is done: on REST the test now logs what the read-back gave and passes,
+// and whether grants on REST can be verified like Connect's is measured under queue 296
+// before openGuard's refusal is lifted.
 func TestDockerCloudGuardRuleLive(t *testing.T) {
 	d := dockerCloudLive(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -145,9 +148,10 @@ func TestDockerCloudGuardRuleLive(t *testing.T) {
 	err = d.verifyEgress(ctx, vm, allow)
 	if d.APIName() == dcAPIREST {
 		if err == nil {
-			t.Fatal("the REST API now reports the policy after the rule: grants on REST can be verified, so revisit openGuard's refusal")
+			t.Logf("REST read-back after the rule works: the policy reads back as %v; grants on REST stay refused until queue 296 measures them", allow)
+		} else {
+			t.Logf("REST read-back after the rule refused again, as on 2026-10-04 (openGuard's refusal of grants on REST stays right; queue 296): %v", err)
 		}
-		t.Logf("REST read-back after the rule, as expected: %v", err)
 		return
 	}
 	if err != nil {

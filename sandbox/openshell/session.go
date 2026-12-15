@@ -14,6 +14,7 @@ import (
 	"github.com/plimsollmark/plimsoll/gen/go/openshell/openshellv1"
 	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/deadline"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/runnerwire"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
@@ -23,8 +24,11 @@ import (
 // boundary between calls is the shared sweep (sandbox/internal/sessionkit, which
 // says what makes its verdict trustworthy). What is particular to OpenShell:
 //
-//   - The sweep's verdict stands only where code in the sandbox cannot attach to it,
-//     so OpenSession refuses a host whose Yama ptrace_scope would allow that.
+//   - The sweep's verdict stands only where code in the sandbox cannot attach to it, so
+//     every open and start tries the attach, as a call's code would, against a program of
+//     plimsoll's started as the sweep is, and refuses the session unless every route is
+//     refused (proveNoAttach). It once read Yama's ptrace_scope instead, which Kata's guest
+//     kernels lack.
 //   - When the sweep does not prove the boundary, a stop and start (the platform
 //     killing every process) is the recovery, and when that fails the session ends.
 //   - The main process is sleep, not the gateway's default login shell: a spared shell
@@ -93,7 +97,7 @@ var _ sandbox.Session = (*session)(nil)
 
 // OpenSession creates a session's sandbox (the run policy, sleep as the main process,
 // the session's lifetime declared on it), verifies it as a run's sandbox is verified,
-// checks that the host's ptrace_scope lets the sweep's verdict stand, and records the
+// proves that code of a call cannot attach to the sweep (proveNoAttach), and records the
 // sandbox's own processes, which every sweep spares. With a session pool
 // (StartSessionPool) it hands over a waiting member made the same way instead,
 // whenever one may be handed over.
@@ -165,7 +169,7 @@ func (p *Provider) newSession(ctx context.Context, tier sandbox.IsolationClass, 
 
 // hooks are what the session's lifecycle does to its sandbox.
 func (s *session) hooks() sessionkit.Hooks {
-	return sessionkit.Hooks{
+	h := sessionkit.Hooks{
 		Provider: Name, Unit: "sandbox",
 		Refuse: sessionkit.Refusals{Ended: sandbox.RefuseEndedSession, GaveUp: sandbox.RefuseGaveUp, Unreadable: sandbox.RefuseUnreadable},
 		// A stopped container holds no memory or CPU and keeps its files; the next call
@@ -193,6 +197,18 @@ func (s *session) hooks() sessionkit.Hooks {
 		Unproven: s.recover,
 		Teardown: func() { s.p.destroyAndWait(s.b) },
 	}
+	if s.p.cfg.RuntimeClass != "" {
+		// On the kubernetes driver a stop deletes the pod and a start creates it again: only
+		// the gateway's workspace volume (/sandbox) survives, and /tmp, where a session's
+		// files are, is gone (measured 2026-12-11, OpenShell v0.1.12 under Kata: a file
+		// written before a suspend read back empty after it). A suspend therefore leaves the
+		// sandbox running and says so: it holds its memory, as a paused container does, and
+		// keeps its files and live interpreters.
+		h.Suspend = func(context.Context) error { return nil }
+		h.Resume = func(context.Context) error { return nil }
+		h.SuspendHoldsMemory = true
+	}
+	return h
 }
 
 func (s *session) Isolation() sandbox.IsolationClass { return s.tier }
@@ -212,7 +228,8 @@ func (s *session) Close(context.Context) error {
 }
 
 // Suspend stops the sandbox: a stopped container holds no memory or CPU and keeps its
-// files; the next call starts it again.
+// files; the next call starts it again. On the kubernetes driver it leaves the sandbox
+// running, holding its memory, since a stop there discards the files (hooks).
 func (s *session) Suspend(ctx context.Context) (bool, error) { return s.life.Suspend(ctx) }
 
 func (s *session) stop(ctx context.Context) error {
@@ -240,9 +257,12 @@ func (s *session) stop(ctx context.Context) error {
 	}
 }
 
-// start starts a stopped sandbox, waits until it is ready and records its processes
-// again: the main process is a new one after a start.
+// start starts a stopped sandbox, waits until it is ready, checks it from inside again at the
+// vm tier and records its processes again: the main process is a new one after a start, and
+// under Kata the start boots a new VM, possibly on another node, so the evidence read at open
+// no longer describes it (private review of 2026-12-10, its finding openshell-vm-10).
 func (s *session) start(ctx context.Context) error {
+	asked := time.Now()
 	if _, err := s.p.client.StartSandbox(ctx, connect.NewRequest(&openshellv1.StartSandboxRequest{WorkspaceScope: ws(), Name: s.b.name})); err != nil {
 		return fmt.Errorf("openshell start sandbox: %w", err)
 	}
@@ -265,13 +285,16 @@ func (s *session) start(ctx context.Context) error {
 			return err
 		}
 	}
+	if _, err := s.p.proveInside(ctx, s.b, asked); err != nil {
+		return err
+	}
 	return s.recordBaseline(ctx)
 }
 
 // recordBaseline lists the processes of a sandbox no call has touched (just created,
 // or just started) and keeps them as the sandbox's own. It refuses anything but PID 1
-// and one main process running the session command, and a host whose ptrace_scope is
-// missing or 0.
+// and one main process running the session command, and a sandbox in which the attach
+// test reaches one of plimsoll's own programs (proveNoAttach).
 func (s *session) recordBaseline(ctx context.Context) error {
 	out, err := s.control(ctx, nil, sessionkit.ListArgv(), nil, 1<<20, maxOutputBytes)
 	if err != nil {
@@ -280,12 +303,93 @@ func (s *session) recordBaseline(ctx context.Context) error {
 	if out.ExitCode != 0 {
 		return fmt.Errorf("openshell session: the process list exited %d: %q", out.ExitCode, out.Stderr)
 	}
-	keep, err := sessionkit.Baseline([]byte(out.Stdout), sessionCommand, true)
+	// The kernel's Yama setting is evidence only: the attach test below proves the guarantee
+	// it stands for, on kernels without Yama too (Kata's guests).
+	keep, err := sessionkit.Baseline([]byte(out.Stdout), sessionCommand, false)
 	if err != nil {
 		return fmt.Errorf("openshell session: %w", err)
 	}
+	report, err := s.proveNoAttach(ctx)
+	if err != nil {
+		return fmt.Errorf("openshell session: %w", err)
+	}
+	ptrace := ""
+	if l, err := sessionkit.ParseListing([]byte(out.Stdout)); err == nil {
+		ptrace = l.Ptrace
+	}
+	slog.Debug("openshell session: attach test refused every route", "sandbox", s.b.name, "report", report.String(), "ptrace_scope", ptrace)
 	s.life.SetBaseline(keep)
 	return nil
+}
+
+// attachTargetScript is the attach test's target: one of plimsoll's own node programs, started
+// as the sweep is (sessionkit.ControlArgv), idle until its exec stream is cancelled.
+const attachTargetScript = "setInterval(() => {}, 1000)"
+
+// proveNoAttach proves that code of a call cannot attach to the sweep and forge its exit
+// status, by trying: it starts a target the way the sweep is started, then runs the native
+// helper's attach test the way a call's code is started (the gateway's environment, the
+// sandbox user), and requires every route to be refused (nativehelper.AttachReport.Refused).
+// It stands in for reading the kernel's Yama ptrace_scope, which Kata's and Firecracker's
+// guest kernels lack: OpenShell v0.1.12 refuses ptrace, process_vm_writev and pidfd_getfd by
+// their native numbers in its own seccomp filter for every sandboxed process, and Landlock
+// refuses the memory file's write (source read; the outcome is measured here, at every open
+// and start). On x86-64 the test tries the three calls by their x32 numbers too, which a
+// filter comparing native numbers alone lets through on a kernel built with x32: v0.1.12's
+// workload filter compares native numbers alone, and its filter for the sandbox's children
+// kills every x32 call (both read at the tag; the kill measured live on 2026-12-14, a runc pod
+// on a kernel with x32 and a Kata guest). The helper runs each attempt in a child of its own
+// and reads that kill as `killed`, a refusal (hunt-security-61: before, the kill ended the
+// helper itself and no session opened). A session opens only where the kernel or a filter
+// refuses every route. The target is killed when its stream is cancelled, before this
+// returns waiting for the stream to end; the first sweep kills anything of it left.
+func (s *session) proveNoAttach(ctx context.Context) (nativehelper.AttachReport, error) {
+	marker := "plimsoll-attach-" + providerkit.RandHex(6)
+	target, err := sessionkit.ControlArgv(nil, sessionkit.NodeArgv("-e", attachTargetScript, marker)...)
+	if err != nil {
+		return nativehelper.AttachReport{}, err
+	}
+	attack, err := nativehelper.AttachTestArgv(marker)
+	if err != nil {
+		return nativehelper.AttachReport{}, err
+	}
+	tctx, stop := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = s.p.exec(tctx, s.b, target, nil, nil, 4096, 4096)
+	}()
+	defer func() {
+		stop()
+		<-ended
+	}()
+	for deadline := time.Now().Add(s.p.attachWait); ; {
+		out, err := s.p.exec(ctx, s.b, attack, nil, nil, 4096, 4096)
+		if err != nil {
+			return nativehelper.AttachReport{}, fmt.Errorf("attach test: %w", err)
+		}
+		report, perr := nativehelper.ParseAttachReport(out.stdout)
+		switch {
+		case errors.Is(perr, nativehelper.ErrNoTarget) && out.exitCode == 3:
+		case perr != nil:
+			return nativehelper.AttachReport{}, fmt.Errorf("%w (it exited %d)", perr, out.exitCode)
+		case out.exitCode != 0:
+			return nativehelper.AttachReport{}, fmt.Errorf("attach test exited %d with %s", out.exitCode, report)
+		default:
+			return report, report.Refused()
+		}
+		select {
+		case <-ended:
+			return nativehelper.AttachReport{}, errors.New("attach test: its target ended before it was found")
+		default:
+		}
+		if time.Now().After(deadline) {
+			return nativehelper.AttachReport{}, fmt.Errorf("attach test: its target did not appear within %v", s.p.attachWait)
+		}
+		if err := providerkit.Sleep(ctx, 100*time.Millisecond); err != nil {
+			return nativehelper.AttachReport{}, err
+		}
+	}
 }
 
 // admit is the checks a call shares before it takes its turn: no grant, the call's
@@ -348,6 +452,11 @@ func (s *session) readBack(ctx context.Context) error {
 // killing every process) gives the next call a clean sandbox, and when that fails the
 // session ends.
 func (s *session) recover(ctx context.Context, sweep string) *sandbox.SessionEndedError {
+	if s.p.cfg.RuntimeClass != "" {
+		// A stop and start would hand the next call an empty /tmp under the session's name
+		// (on the kubernetes driver the pod is created again; hooks), so the session ends.
+		return &sandbox.SessionEndedError{Reason: sandbox.SessionBoundaryFailed, Detail: sweep + "; on the kubernetes driver a restart would discard the session's files, so the session ends"}
+	}
 	ctx, cancel := context.WithTimeout(ctx, stopBudget+projectMax)
 	defer cancel()
 	resp, err := s.p.client.GetSandbox(ctx, connect.NewRequest(&openshellv1.GetSandboxRequest{WorkspaceScope: ws(), Name: s.b.name}))

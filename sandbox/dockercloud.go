@@ -110,6 +110,8 @@ type DockerCloud struct {
 	MaxTimeout      time.Duration
 	MaxOutputBytes  int    // per stream; default 64 KiB
 	ProjectDir      string // default /tmp/plimsoll-project
+	// startAllowance is a run's start allowance; 0 is StartAllowance. Only tests set it.
+	startAllowance time.Duration
 
 	// The per-run envelope. CPU and memory are requested at create and verified
 	// against the created sandbox. The contract has no disk or process-count
@@ -137,8 +139,9 @@ type DockerCloud struct {
 
 func (*DockerCloud) Name() string { return "dockercloud" }
 
-// BillingTeardown is how long a run's microVM can outlive its deadline, being
-// deleted: every run creates a microVM the operator pays for by the second
+// BillingTeardown is how long a run's microVM can bill beyond the run's timeout: its
+// start before the timeout begins, its artifacts and its delete after its deadline
+// (meteredBillingTail): every run creates a microVM the operator pays for by the second
 // (sandbox.Metered).
 func (*DockerCloud) BillingTeardown() time.Duration { return meteredBillingTail }
 
@@ -166,9 +169,9 @@ const (
 	// dcNamePrefix starts every sandbox name; the instance ID follows it, so the
 	// reconciler can recognize this instance's sandboxes by name alone.
 	dcNamePrefix = "plimsoll-"
-	// dcTTLSlack is added to the run budget for the sandbox's own cloud TTL, so a
-	// slow run is ended by our context, not by the sandbox expiring under it. The
-	// TTL (with ON_TIMEOUT_DELETE) is the backstop if every delete fails.
+	// dcTTLSlack is added to the run's start allowance and budget for the sandbox's
+	// own cloud TTL, so a slow run is ended by our context, not by the sandbox expiring
+	// under it. The TTL (with ON_TIMEOUT_DELETE) is the backstop if every delete fails.
 	dcTTLSlack = 30 * time.Second
 	// dcGuestMargin is how much earlier than the host deadline the in-guest
 	// `timeout` fires, so a timed-out step returns its captured output before the

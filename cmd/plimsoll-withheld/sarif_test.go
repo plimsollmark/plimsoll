@@ -480,6 +480,14 @@ func TestSARIFCanaryHoldsNoWithheldValue(t *testing.T) {
 	write(t, filepath.Join(task, m[1]+".json"), `{"a": "`+m[2]+`"}`+"\n")
 	write(t, filepath.Join(task, "helpers", "h.py"), harness)
 	write(t, filepath.Join(task, "deps.tar.gz"), tarGz(t, map[string]string{m[3] + ".txt": m[0] + "\n"}))
+	// Symbolic links, which scan follows: one whose target text holds a marker, one to
+	// nothing named after a marker, one to a file outside the folder holding a marker.
+	write(t, filepath.Join(dir, "outside", "o.txt"), "seed "+m[1]+"\n")
+	for _, l := range [][2]string{{"/opt/" + m[2] + "/data", "named"}, {filepath.Join(dir, "nothing"), m[3] + ".lnk"}, {filepath.Join(dir, "outside", "o.txt"), "linked.txt"}} {
+		if err := os.Symlink(l[0], filepath.Join(task, l[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	var out bytes.Buffer
 	code, err := run([]string{"scan", "-set", setPath, "-format", "sarif", task}, &out, io.Discard)

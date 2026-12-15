@@ -129,6 +129,23 @@ func TestSignAndCheck(t *testing.T) {
 	if err := run([]string{"-log", fixtureLog, "-key", key, "-out", filepath.Join(dir, "x.json"), "-bundle", otherRun, "-line", "1"}, io.Discard); err == nil {
 		t.Error("signed a receipt joined to another pod's run")
 	}
+
+	// Anything after the envelope is refused, as plimsoll-attest open-statement refuses it:
+	// two checkers of one file give one answer.
+	signed, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tail := range map[string]string{"a second JSON value": "{}\n", "a stray byte": "x"} {
+		p := filepath.Join(dir, "trailing.intoto.json")
+		if err := os.WriteFile(p, append(append([]byte{}, signed...), tail...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := run([]string{"-check", p, "-pub", pub, "-log", plain, "-bundle", runBundle, "-line", "1"}, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "trailing data") {
+			t.Errorf("an envelope followed by %s: %v; want refused for trailing data", name, err)
+		}
+	}
 }
 
 // A guest picks how many destinations its log names, so the one-line summary counts them

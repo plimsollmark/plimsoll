@@ -10,13 +10,14 @@ import (
 
 // A provider billed by the second deletes each run's microVM before it returns,
 // retrying within its BillingTeardown. When every try fails, the microVM bills on
-// until the provider's own lifetime for it ends, which it set at create: the run's
-// deadline plus 10 s on E2B, plus 30 s on Docker Cloud, both within BillingTeardown.
-// A caller that meters runs (internal/rpc's SpendCap) watches the call's context with
-// WatchTeardown and, when the provider reports TeardownGaveUp, charges the run its
-// whole reservation (its timeout plus BillingTeardown, which covers that lifetime)
-// instead of the time the call took, so no later call spends seconds the leaked
-// microVM is still billing.
+// until the provider's own lifetime for it ends, which it set at create: the run's start
+// allowance, its timeout and 10 s on E2B, or 30 s on Docker Cloud, from the create's
+// answer, so at least the run's deadline plus that slack. A caller that meters runs
+// (internal/rpc's SpendCap) watches the call's context with WatchTeardownUntil and, when
+// the provider reports TeardownGaveUpUntil, charges the run its whole reservation (its
+// timeout plus BillingTeardown) instead of the time the call took, and owes until the
+// lifetime's end when that is later, so no later call spends seconds the leaked microVM
+// is still billing.
 
 type teardownKey struct{}
 

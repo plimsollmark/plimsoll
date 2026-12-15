@@ -38,6 +38,9 @@ type dcVM struct {
 	name     string
 	id       string
 	endpoint string
+	// billEnd is when its cloud TTL ends it, taken from the create's answer: the latest a
+	// sandbox whose delete gives up bills until (TeardownGaveUpUntil); zero before then.
+	billEnd time.Time
 }
 
 func (d *DockerCloud) instance() string {
@@ -71,6 +74,9 @@ func (d *DockerCloud) create(ctx context.Context, budget time.Duration) (dcVM, e
 func (d *DockerCloud) createLabeled(ctx context.Context, budget time.Duration, labels map[string]string) (dcVM, error) {
 	vm := dcVM{name: d.namePrefix() + providerkit.RandHex(8)}
 	d.leases.Track(vm.name) // before the request, so the reconciler never races this create
+	// The cloud TTL: for a run, its start allowance and its own budget (start), and
+	// dcTTLSlack more.
+	ttl := budget + dcTTLSlack
 	ok, unknown, unsent := false, false, false
 	defer func() {
 		switch {
@@ -80,7 +86,9 @@ func (d *DockerCloud) createLabeled(ctx context.Context, budget time.Duration, l
 		case !d.destroy(ctx, vm) && unknown:
 			slog.Error("dockercloud: a create whose outcome is unknown left no sandbox to delete; it may still appear, and orphan reconciliation or its cloud TTL will reap it",
 				"sandbox", vm.name)
-			TeardownGaveUp(ctx)
+			// The TTL runs from when the service made the sandbox, no later than now, so
+			// it ends no later than this.
+			TeardownGaveUpUntil(ctx, time.Now().Add(ttl))
 		}
 	}()
 
@@ -89,7 +97,7 @@ func (d *DockerCloud) createLabeled(ctx context.Context, budget time.Duration, l
 		name:      vm.name,
 		image:     strings.TrimSpace(d.Image),
 		startCmd:  dcStartCmd,
-		ttl:       budget + dcTTLSlack,
+		ttl:       ttl,
 		cpus:      cpus,
 		memoryMiB: memMiB,
 		labels:    labels,
@@ -136,6 +144,10 @@ func (d *DockerCloud) createLabeled(ctx context.Context, budget time.Duration, l
 		}
 		return dcVM{}, err
 	}
+	// The TTL runs from when the service made the sandbox, no later than its answer, so
+	// it ends no later than this: from here a delete that gives up charges until then
+	// (destroy).
+	vm.billEnd = time.Now().Add(ttl)
 	sb := reported.view()
 	// The reported ID is used, for the run and for its delete, only once the same answer
 	// names the sandbox this create requested: an ID under another name could be
@@ -256,7 +268,12 @@ func (d *DockerCloud) destroy(ctx context.Context, vm dcVM) (removed bool) {
 		if i == attempts-1 {
 			slog.Error("dockercloud: failed to delete sandbox; orphan reconciliation or its cloud TTL will reap it",
 				"sandbox", vm.name, "id", vm.id, "attempts", attempts, "error", err)
-			TeardownGaveUp(ctx) // it bills until that TTL: the run's deadline plus 30 s
+			// It bills until its TTL ends: for a run, at least the run's deadline plus 30 s.
+			if vm.billEnd.IsZero() {
+				TeardownGaveUp(ctx)
+			} else {
+				TeardownGaveUpUntil(ctx, vm.billEnd)
+			}
 			return false
 		}
 		time.Sleep(time.Duration(i+1) * time.Second)

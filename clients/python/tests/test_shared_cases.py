@@ -87,7 +87,10 @@ class SharedRecordCases(unittest.TestCase):
                     # session's call checks it (check, with the request's operation).
                     req = inp["request"]
                     try:
-                        check(request_digest(req), "files", None, Msg(inp["response"], "run"), files_op(Msg(req["files"], "files")))
+                        if "files" in req:
+                            check(request_digest(req), "files", None, Msg(inp["response"], "run"), files_op(Msg(req["files"], "files")))
+                        else:  # a cell's (the typed-answer family)
+                            check(request_digest(req), "cell", None, Msg(inp["response"], "run"))
                     except PlimsollError as e:
                         err = e
                 elif path == "lost-answer":

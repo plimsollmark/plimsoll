@@ -30,7 +30,7 @@ import {
 } from "./tables.gen.ts";
 
 import {
-  INT32, INT64, UINT32, UINT64, wholeInt, wireBytes, WireShapeError, type WireFilesResult, type WireFilesRun, type WireRecord, type WireRunResponse,
+  INT32, INT64, UINT32, UINT64, wholeInt, wireFieldBytes, WireShapeError, type WireFilesResult, type WireFilesRun, type WireRecord, type WireRunResponse,
   type WireSoftwareRule,
 } from "./wire.ts";
 
@@ -467,14 +467,128 @@ function versionProblem(version: number): string {
     : `the daemon answered with run record version ${version}; this client requires version ${RECORD_VERSION} of a live answer`;
 }
 
-/** The wire enum's number; an unknown name is undefined, which fails the check. */
-export function outcomeNumber(name: string | number | undefined): number | undefined {
-  if (name === undefined) return 0;
-  if (typeof name === "number") return name;
-  return OUTCOMES[name];
+const b64 = wireFieldBytes;
+
+/** A 32-bit integer field: a whole number or one whole decimal in a string, in range, or absent (0). */
+function wireInt32(v: unknown, name: string): number {
+  if (v === undefined || v === null) return 0;
+  const n = wholeInt(v, INT32);
+  if (n === undefined) throw new WireShapeError(`${name} is not a 32-bit integer`);
+  return Number(n);
 }
 
-const b64 = wireBytes;
+/** A 64-bit integer field: a whole number or one whole decimal in a string, in range, or absent (0). */
+function wireInt64(v: unknown, name: string): bigint {
+  if (v === undefined || v === null) return 0n;
+  const n = wholeInt(v, INT64);
+  if (n === undefined) throw new WireShapeError(`${name} is not a 64-bit integer`);
+  return n;
+}
+
+/** The fields of a Run response no digest covers, decoded once into typed values. */
+export type EvidenceValues = { durationMs: number; warm: boolean };
+
+/**
+ * The fields of a Run response no digest covers, read by the same checked readers as the
+ * ones a digest covers: a duration that is not a 64-bit integer (95.5, true, "fast") or a warm
+ * flag that is not a boolean throws WireShapeError, as Go's protojson, the Python client and
+ * the Rust client refuse it, never handed to the caller as NaN, a string or an object. The
+ * record checks read them (checkRecord, checkLostAnswer), so such an answer is refused before a
+ * session's chain moves on, and the results read their values from here.
+ */
+export function decodeEvidence(resp: WireRunResponse): EvidenceValues {
+  return {
+    durationMs: Number(wireInt64(resp.durationMs, "durationMs")),
+    warm: wireBool(resp.warm, "warm"),
+  };
+}
+
+/** One advice finding (AdviceFinding) decoded into typed values; no digest covers it. */
+export type AdviceValues = {
+  pattern: string; severity: string; remedy: string; method: string; route: string; detail: string;
+  suggestedMethod: string; suggestedRoute: string; extraCalls: number; addedLatencyMs: number; bytesMoved: number;
+};
+
+/** A result's advice list decoded by the checked readers, as the Python client reads it (_advice). */
+export function decodeAdvice(v: unknown, name: string): AdviceValues[] {
+  return wireObjects(v as Record<string, unknown>[] | undefined, name).map((f) => ({
+    pattern: wireStr(f.pattern, `${name}.pattern`),
+    severity: wireStr(f.severity, `${name}.severity`),
+    remedy: wireStr(f.remedy, `${name}.remedy`),
+    method: wireStr(f.method, `${name}.method`),
+    route: wireStr(f.route, `${name}.route`),
+    detail: wireStr(f.detail, `${name}.detail`),
+    suggestedMethod: wireStr(f.suggestedMethod, `${name}.suggestedMethod`),
+    suggestedRoute: wireStr(f.suggestedRoute, `${name}.suggestedRoute`),
+    extraCalls: wireInt32(f.extraCalls, `${name}.extraCalls`),
+    addedLatencyMs: Number(wireInt64(f.addedLatencyMs, `${name}.addedLatencyMs`)),
+    bytesMoved: Number(wireInt64(f.bytesMoved, `${name}.bytesMoved`)),
+  }));
+}
+
+/** A JavaScript or cell result (RunResult, CellResult) decoded once into typed values. */
+export type OutputValues = {
+  exitCode: number; timedOut: boolean; stdout: Buffer; stderr: Buffer; stdoutTruncated: boolean; stderrTruncated: boolean;
+  interpreterStarted: boolean; interpreterEnded: boolean;
+};
+
+/** A project result decoded once into typed values. */
+export type ProjectValues = {
+  outcome: number; outcomeDetail: string; artifactsTruncated: boolean;
+  steps: {
+    command: string; exitCode: number; timedOut: boolean; durationMs: number; stdout: Buffer; stderr: Buffer; stdoutTruncated: boolean;
+    stderrTruncated: boolean;
+  }[];
+  artifacts: { path: string; content: Buffer }[];
+};
+
+/**
+ * A JavaScript or cell result decoded once into typed values, which its digest covers and the
+ * client returns, as a file call's result is (decodeFilesResult): a flag that is not a boolean
+ * (the string "false", the number 1) or an exit code that is not a 32-bit integer (true) throws
+ * WireShapeError, as Go's protojson, the Python client and the Rust client refuse it, never
+ * hashed by its truthiness or by BigInt's reading while the caller gets the raw value (the
+ * differential hunt of 2026-12-10).
+ */
+export function decodeOutput(v: unknown, name: string): OutputValues {
+  if (v !== undefined && v !== null && !isMessage(v)) throw new WireShapeError(`${name} is not a message`);
+  const o = (v ?? {}) as Record<string, unknown>;
+  return {
+    exitCode: wireInt32(o.exitCode, `${name}.exitCode`),
+    timedOut: wireBool(o.timedOut, `${name}.timedOut`),
+    stdout: b64(o.stdout),
+    stderr: b64(o.stderr),
+    stdoutTruncated: wireBool(o.stdoutTruncated, `${name}.stdoutTruncated`),
+    stderrTruncated: wireBool(o.stderrTruncated, `${name}.stderrTruncated`),
+    interpreterStarted: wireBool(o.interpreterStarted, `${name}.interpreterStarted`),
+    interpreterEnded: wireBool(o.interpreterEnded, `${name}.interpreterEnded`),
+  };
+}
+
+/** A project result decoded once into typed values (decodeOutput says why). An unknown outcome name throws. */
+export function decodeProject(v: unknown): ProjectValues {
+  if (v !== undefined && v !== null && !isMessage(v)) throw new WireShapeError("project is not a message");
+  const p = (v ?? {}) as Record<string, unknown>;
+  return {
+    outcome: wireEnum(OUTCOMES, p.outcome, "project.outcome"),
+    outcomeDetail: wireStr(p.outcomeDetail, "project.outcomeDetail"),
+    artifactsTruncated: wireBool(p.artifactsTruncated, "project.artifactsTruncated"),
+    steps: wireObjects(p.steps as Record<string, unknown>[] | undefined, "project.steps").map((s) => ({
+      command: wireStr(s.command, "project.steps.command"),
+      exitCode: wireInt32(s.exitCode, "project.steps.exitCode"),
+      timedOut: wireBool(s.timedOut, "project.steps.timedOut"),
+      durationMs: Number(wireInt64(s.durationMs, "project.steps.durationMs")), // no digest covers it; read all the same
+      stdout: b64(s.stdout),
+      stderr: b64(s.stderr),
+      stdoutTruncated: wireBool(s.stdoutTruncated, "project.steps.stdoutTruncated"),
+      stderrTruncated: wireBool(s.stderrTruncated, "project.steps.stderrTruncated"),
+    })),
+    artifacts: wireObjects(p.artifacts as Record<string, unknown>[] | undefined, "project.artifacts").map((a) => ({
+      path: wireStr(a.path, "project.artifacts.path"),
+      content: b64(a.content),
+    })),
+  };
+}
 
 /**
  * The result digest of a Run response as it arrived on the wire, as a record of the given
@@ -486,48 +600,46 @@ export function resultDigest(resp: WireRunResponse, version: number = RECORD_VER
   const domain = RESULT_DOMAINS[version] ?? RESULT_DOMAINS[RECORD_VERSION]!;
   const e = new Encoder(domain);
   if (resp.javascript) {
-    const j = resp.javascript;
+    const j = decodeOutput(resp.javascript, "javascript");
     e.str("kind", "javascript");
-    e.int("exit_code", j.exitCode ?? 0);
-    e.bool("timed_out", j.timedOut ?? false);
-    e.bytes("stdout", b64(j.stdout));
-    e.bytes("stderr", b64(j.stderr));
-    e.bool("stdout_truncated", j.stdoutTruncated ?? false);
-    e.bool("stderr_truncated", j.stderrTruncated ?? false);
+    e.int("exit_code", j.exitCode);
+    e.bool("timed_out", j.timedOut);
+    e.bytes("stdout", j.stdout);
+    e.bytes("stderr", j.stderr);
+    e.bool("stdout_truncated", j.stdoutTruncated);
+    e.bool("stderr_truncated", j.stderrTruncated);
   } else if (resp.project) {
-    const p = resp.project;
+    const p = decodeProject(resp.project);
     e.str("kind", "project");
-    e.int("outcome", outcomeNumber(p.outcome) ?? -1);
-    e.str("outcome_detail", p.outcomeDetail ?? "");
-    e.bool("artifacts_truncated", p.artifactsTruncated ?? false);
-    const steps = p.steps ?? [];
-    e.int("steps", steps.length);
-    for (const s of steps) {
-      e.str("step_command", s.command ?? "");
-      e.int("step_exit_code", s.exitCode ?? 0);
-      e.bool("step_timed_out", s.timedOut ?? false);
-      e.bytes("step_stdout", b64(s.stdout));
-      e.bytes("step_stderr", b64(s.stderr));
-      e.bool("step_stdout_truncated", s.stdoutTruncated ?? false);
-      e.bool("step_stderr_truncated", s.stderrTruncated ?? false);
+    e.int("outcome", p.outcome);
+    e.str("outcome_detail", p.outcomeDetail);
+    e.bool("artifacts_truncated", p.artifactsTruncated);
+    e.int("steps", p.steps.length);
+    for (const s of p.steps) {
+      e.str("step_command", s.command);
+      e.int("step_exit_code", s.exitCode);
+      e.bool("step_timed_out", s.timedOut);
+      e.bytes("step_stdout", s.stdout);
+      e.bytes("step_stderr", s.stderr);
+      e.bool("step_stdout_truncated", s.stdoutTruncated);
+      e.bool("step_stderr_truncated", s.stderrTruncated);
     }
-    const artifacts = p.artifacts ?? [];
-    e.int("artifacts", artifacts.length);
-    for (const a of artifacts) {
-      e.str("artifact_path", a.path ?? "");
-      e.bytes("artifact_content", b64(a.content));
+    e.int("artifacts", p.artifacts.length);
+    for (const a of p.artifacts) {
+      e.str("artifact_path", a.path);
+      e.bytes("artifact_content", a.content);
     }
   } else if (resp.cell) {
-    const c = resp.cell;
+    const c = decodeOutput(resp.cell, "cell");
     e.str("kind", "cell");
-    e.int("exit_code", c.exitCode ?? 0);
-    e.bool("timed_out", c.timedOut ?? false);
-    e.bytes("stdout", b64(c.stdout));
-    e.bytes("stderr", b64(c.stderr));
-    e.bool("stdout_truncated", c.stdoutTruncated ?? false);
-    e.bool("stderr_truncated", c.stderrTruncated ?? false);
-    e.bool("interpreter_started", c.interpreterStarted ?? false);
-    e.bool("interpreter_ended", c.interpreterEnded ?? false);
+    e.int("exit_code", c.exitCode);
+    e.bool("timed_out", c.timedOut);
+    e.bytes("stdout", c.stdout);
+    e.bytes("stderr", c.stderr);
+    e.bool("stdout_truncated", c.stdoutTruncated);
+    e.bool("stderr_truncated", c.stderrTruncated);
+    e.bool("interpreter_started", c.interpreterStarted);
+    e.bool("interpreter_ended", c.interpreterEnded);
   } else if (resp.files && domain === FILES_RESULT_DOMAIN) {
     // plimsoll.run-result.v1 covers four kinds; a files result is none of them there.
     e.str("kind", "files");
@@ -769,6 +881,7 @@ export function checkRecord(
   let result: string;
   try {
     result = resultDigest(resp, r.version);
+    decodeEvidence(resp);
   } catch (e) {
     if (e instanceof WireShapeError) return { problem: `the answer is malformed: ${e.message}` };
     throw e;
@@ -886,6 +999,7 @@ export function checkLostAnswer(resp: WireRunResponse, lost: RunRecord): { kind:
   let result: string;
   try {
     result = resultDigest(resp, r.version);
+    decodeEvidence(resp);
   } catch (e) {
     if (e instanceof WireShapeError) return { problem: `the lost call's answer is malformed: ${e.message}` };
     throw e;

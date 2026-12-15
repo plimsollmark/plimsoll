@@ -342,9 +342,11 @@ not implemented" where it answered "Invalid argument"; and tracing, as above.
   there. No filter of this kind stops that, under either runtime ([limitations](limitations.md)).
 - The other providers. <dfn>*E2B*</dfn> (a hosted service that runs each sandbox in a small virtual machine) and Docker Cloud (and any provider whose wall is a virtual machine)
   start each command through the service's own process interface and state no no-execute mark,
-  so the guest guard is not applied there; the Kubernetes, WSL containers and <dfn>*OpenShell*</dfn> (NVIDIA's agent sandbox runtime) providers do
-  not start their commands behind it yet. Each provider's `guest-guard` line in
-  [isolation-tiers.md](isolation-tiers.md) says which.
+  so the guest guard is not applied there; the WSL containers and <dfn>*OpenShell*</dfn> (NVIDIA's agent sandbox runtime) providers do
+  not start their commands behind it yet. The Kubernetes provider (<dfn>*agent-sandbox*</dfn>, a Kubernetes add-on that runs each sandbox as a pod) does: its
+  image carries the guest guard, and its startup test checks the file and the filter as above
+  ([agentsandbox.md](agentsandbox.md#every-command-starts-behind-the-guest-guard)). Each
+  provider's `guest-guard` line in [isolation-tiers.md](isolation-tiers.md) says which.
 
 The guest guard is a second layer in front of the code, not the sandbox's wall: the wall is the
 container under `runc`, or gVisor's kernel. Every run's record names the guest guard by the SHA-256

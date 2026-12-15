@@ -577,9 +577,10 @@ type OrphanReconciler interface {
 // (internal/rpc SpendCap: a caller's paid_seconds_per_day, SANDBOX_PAID_SECONDS_PER_DAY),
 // and hardened mode requires a bound on every caller.
 type Metered interface {
-	// BillingTeardown is the longest a run's microVM can still bill after the run's
-	// deadline: its delete, retried (meteredTeardown); 0 for a provider that does not
-	// bill by the second. A run reserves its timeout plus this.
+	// BillingTeardown is the longest a run's microVM can bill beyond the run's own
+	// timeout: its start (StartAllowance) before the timeout begins, then its artifacts
+	// and its delete, retried, after its deadline (meteredBillingTail); 0 for a provider
+	// that does not bill by the second. A run reserves its timeout plus this.
 	BillingTeardown() time.Duration
 }
 
@@ -597,16 +598,20 @@ func MeteredTeardown(p any) time.Duration {
 // meteredDeleteAttempts and meteredDeleteBudget bound how E2B and Docker Cloud delete a
 // run's microVM: that many tries of that long each, a pause of one second after the
 // first and two after the second. meteredTeardown is the sum; meteredBillingTail below
-// adds the artifact grace and is the BillingTeardown both report, so the reservation and
-// the loops cannot drift apart.
+// adds the start allowance and the artifact grace and is the BillingTeardown both report,
+// so the reservation and the loops cannot drift apart.
 const (
 	meteredDeleteAttempts = 3
 	meteredDeleteBudget   = 10 * time.Second
 	meteredTeardown       = meteredDeleteAttempts*meteredDeleteBudget + (meteredDeleteAttempts-1)*meteredDeleteAttempts/2*time.Second
-	// meteredBillingTail is how long a metered run's microVM can outlive its deadline:
-	// its artifacts read within projectArtifactGrace, then its delete. Both providers'
-	// BillingTeardown, so the reservation covers both.
-	meteredBillingTail = projectArtifactGrace + meteredTeardown
+	// meteredBillingTail is how long a metered run's microVM can bill beyond the run's
+	// timeout: its start, within StartAllowance, before the timeout begins (the run's
+	// clock starts when its microVM is ready), then its artifacts read within
+	// projectArtifactGrace and its delete after its deadline: 30 + 5 + 33 = 68 s. Both
+	// providers' BillingTeardown, so the reservation covers all three. A microVM whose
+	// delete gave up bills on until the provider's own lifetime for it ends, which each
+	// provider states (TeardownGaveUpUntil).
+	meteredBillingTail = StartAllowance + projectArtifactGrace + meteredTeardown
 )
 
 // Drainer is an optional interface a provider implements when a run can leave

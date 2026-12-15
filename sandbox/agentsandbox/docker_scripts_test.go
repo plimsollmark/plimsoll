@@ -72,7 +72,7 @@ func TestDockerRunsTheAgentSandboxBoundaryScript(t *testing.T) {
 	if err := checkKernel(tier, r.Dmesg); err != nil {
 		t.Error(err)
 	}
-	if err := checkSeccompMode(tier, r.Seccomp); err != nil {
+	if err := checkSeccompMode(tier, r.Seccomp, r.SeccompFilters); err != nil {
 		t.Error(err)
 	}
 }
@@ -114,8 +114,8 @@ func TestDockerRunsTheAgentSandboxRunnerScript(t *testing.T) {
 }
 
 // TestDockerRunsTheAgentSandboxTierCheck runs the shell command every run sends into its pod
-// before any code (tierCheck, without the setpriv and env -i that drop to the guest in a
-// pod: docker's snippet already runs as the guest) and holds its output to the parser and
+// before any code (tierCheck, without the setpriv, guard and env -i that drop to the guest in
+// a pod: docker's snippet already runs as the guest, behind docker's own copy of the guard) and holds its output to the parser and
 // to the kernel and seccomp checks for docker's own tier: under runc a filter is in force
 // (and the kernel log unreadable), under runsc the log begins with gVisor's boot line; under
 // either the boot ID reads as one.
@@ -139,7 +139,7 @@ func TestDockerRunsTheAgentSandboxTierCheck(t *testing.T) {
 	}
 	tier := d.IsolationClass()
 	t.Logf("tier %s: kernel log %q, boot ID %q, seccomp %q", tier, tc.kernel, tc.boot, tc.seccomp)
-	if err := errors.Join(checkKernel(tier, tc.kernel), checkSeccompMode(tier, tc.seccomp)); err != nil {
+	if err := errors.Join(checkKernel(tier, tc.kernel), checkSeccompMode(tier, tc.seccomp, tc.seccompFilters)); err != nil {
 		t.Error(err)
 	}
 	if err := errors.Join(checkNestedMounts(tc.mounts, []string{"/tmp", "/dev/shm"}), checkRootMountKinds(tc.mounts, []string{"/tmp", "/dev/shm"}, []string{"tmpfs"})); err != nil {

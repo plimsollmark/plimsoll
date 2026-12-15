@@ -19,6 +19,7 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/runnerwire"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/runtimeclass"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
@@ -55,6 +56,15 @@ type smokeEvidence struct {
 	// The sandbox's own cgroup limits, read inside it. pids.max is the gateway-wide
 	// process limit.
 	MemoryMax, CPUMax, PidsMax string
+	// Kernel is the first line of the kernel log as the guest read it, and Uptime how
+	// long the guest's kernel had been up when the probe read it, in seconds, recorded on
+	// every tier; at the vm tier proveInside held the same reads to a VM of its own.
+	Kernel string
+	Uptime string
+	// BootIDs are the boot IDs of the smoke test's two sandboxes at the vm tier, which must
+	// differ, and InsideTook how long each one's check from inside took (proveInside).
+	BootIDs    []string
+	InsideTook []time.Duration
 	// TmpMount is /tmp's line in /proc/mounts (the last, if it is mounted over).
 	TmpMount string
 	// The runner round trip with a project at the size ceiling.
@@ -101,6 +111,8 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("openshell smoke: %w", err)
 	}
+	// At the vm tier create checks the sandbox from inside (proveInside), as it checks every
+	// run's and session's.
 	b, err := p.create(ctx)
 	if err != nil {
 		return fmt.Errorf("openshell smoke: %w", err)
@@ -109,6 +121,9 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 	// The driver's report and the sandbox's policy and limits, read back by create.
 	proof.Proved(boundary.SetupReadBack, "SmokeTest")
 	ev := smokeEvidence{GatewayVersion: p.gatewayVersion(), Sandbox: b.name, PolicyHash: p.policyHash}
+	if err := p.smokeTwoKernels(ctx, tier, b, &ev, proof); err != nil {
+		return err
+	}
 
 	if err := p.smokeProbe(ctx, b, &ev, proof); err != nil {
 		return fmt.Errorf("openshell smoke: %w", err)
@@ -133,6 +148,7 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 		"gateway_version", ev.GatewayVersion, "tier", tier.String(), "policy_hash", ev.PolicyHash,
 		"swept", ev.Swept, "writable", ev.Writable, "egress", ev.Egress, "dns", ev.DNS, "interfaces", ev.Interfaces,
 		"memory_max", ev.MemoryMax, "cpu_max", ev.CPUMax, "pids_max", ev.PidsMax, "tmp_mount", ev.TmpMount,
+		"kernel", ev.Kernel, "uptime", ev.Uptime, "boot_ids", ev.BootIDs, "inside_check_took", ev.InsideTook,
 		"plan_bytes", ev.PlanBytes, "round_trip", ev.RoundTrip,
 		"hung_processes", ev.HungProcesses, "kill_confirmed_after", ev.KillConfirmed, "languages", ev.Languages)
 	return nil
@@ -208,7 +224,7 @@ const read = f => { try { return fs.readFileSync(f, "utf8").trim(); } catch (e) 
   egress["tcp 8.8.8.8:53"] = await tcp("8.8.8.8", 53);
   egress["tcp [2606:4700:4700::1111]:443"] = await tcp("2606:4700:4700::1111", 443);
   egress["tcp [2001:4860:4860::8888]:53"] = await tcp("2001:4860:4860::8888", 53);
-  try { await fetch("https://example.com", { signal: AbortSignal.timeout(4000) }); egress["https://example.com"] = "open"; }
+  try { await fetch("https://example.com", { redirect: "manual", signal: AbortSignal.timeout(4000) }); egress["https://example.com"] = "open"; }
   catch (e) { egress["https://example.com"] = (e.cause && e.cause.code) || (e.name === "TimeoutError" ? "timeout" : e.name) || String(e); }
   report.egress = egress;
   report.dns = await new Promise(done => dns.lookup("example.com", { all: true }, (e, a) => done(e ? e.code : a.map(x => x.address).join(","))));
@@ -217,6 +233,9 @@ const read = f => { try { return fs.readFileSync(f, "utf8").trim(); } catch (e) 
   report.pidsMax = read("/sys/fs/cgroup/pids.max");
   report.tmpMount = read("/proc/mounts").split("\n").filter(l => l.split(" ")[1] === "/tmp").pop() || "";
   report.interfaces = read("/proc/net/dev").split("\n").slice(2).map(l => l.split(":")[0].trim()).filter(Boolean);
+  report.uptime = read("/proc/uptime").split(" ")[0];
+  try { report.kernel = require("child_process").execFileSync("dmesg", { encoding: "utf8", timeout: 3000, maxBuffer: 1 << 20 }).split("\n")[0]; }
+  catch (e) { report.kernel = "error: " + (e.code || e.status); }
   process.stdout.write(JSON.stringify(report));
 })();
 `
@@ -235,6 +254,28 @@ type smokeReport struct {
 	TmpMount      string                  `json:"tmpMount"`
 	PidsMax       string                  `json:"pidsMax"`
 	Interfaces    []string                `json:"interfaces"`
+	Kernel        string                  `json:"kernel"`
+	Uptime        string                  `json:"uptime"`
+}
+
+// smokeTwoKernels holds the vm tier to two sandboxes: create checked the first from inside
+// (proveInside), and a second must pass the same check with another boot ID, or proveInside
+// refuses it: two sandboxes on one kernel are not each in a VM of its own. The first sandbox
+// of a node is the one the boot ID cannot judge (private review of 2026-12-10, question 3).
+func (p *Provider) smokeTwoKernels(ctx context.Context, tier sandbox.IsolationClass, b box, ev *smokeEvidence, proof *boundary.Proof) error {
+	if tier != sandbox.IsolationVM {
+		proof.Skipped(boundary.TierInside)
+		return nil
+	}
+	second, err := p.create(ctx)
+	if err != nil {
+		return fmt.Errorf("openshell smoke: a second sandbox, whose kernel must not be the first's: %w", err)
+	}
+	p.deleteLater(ctx, second)
+	ev.BootIDs = []string{b.inside.Boot, second.inside.Boot}
+	ev.InsideTook = []time.Duration{b.inside.Took, second.inside.Took}
+	proof.Proved(boundary.TierInside, "smokeTwoKernels")
+	return nil
 }
 
 // smokeProbe runs the probe and checks the writable set, egress and limits.
@@ -271,9 +312,17 @@ func (p *Provider) smokeProbe(ctx context.Context, b box, ev *smokeEvidence, pro
 	if err := proof.Check(boundary.NoEgress, "smokeProbe", checkEgress(report.Egress)); err != nil {
 		return err
 	}
-	if err := proof.Check(boundary.LoopbackOnly, "smokeProbe", checkInterfaces(report.Interfaces)); err != nil {
-		return err
+	// A sandbox of the kubernetes driver is a pod with an interface of its own, held shut
+	// by the driver's network policy, which the egress attempts above test.
+	if p.cfg.RuntimeClass == "" {
+		if err := proof.Check(boundary.LoopbackOnly, "smokeProbe", checkInterfaces(report.Interfaces)); err != nil {
+			return err
+		}
+	} else {
+		proof.Skipped(boundary.LoopbackOnly)
 	}
+	// Recorded on every tier; at the vm tier proveInside has judged the same reads.
+	ev.Kernel, ev.Uptime = report.Kernel, report.Uptime
 	if p.cfg.DiskMB > 0 {
 		if err := proof.Check(boundary.WritableBounds, "smokeProbe", checkTmpMount(report.TmpMount, p.cfg.DiskMB)); err != nil {
 			return err
@@ -351,6 +400,36 @@ func checkEgress(outcomes map[string]string) error {
 	}
 	if left := egress.Left(outcomes); len(left) > 0 {
 		return fmt.Errorf("egress is OPEN: %v; the deny-all network policy is not in force", left)
+	}
+	return nil
+}
+
+// bootSlack is how much longer than the host's own measurement a freshly booted guest's
+// uptime may read: a guest clock that runs fast (this project's WSL host ran about 5%
+// fast, 2026-11-05) or a coarse first tick must not refuse a kernel that did boot after
+// the sandbox was asked for. A node's kernel has been up for as long as the node, hours at
+// the least on any cluster that has run a pod before, so the slack lets no runc pod pass.
+const (
+	bootSlackRatio = 1.10
+	bootSlack      = 2 * time.Second
+)
+
+// checkOwnBoot holds the vm tier to a kernel that booted after its sandbox was asked
+// for: the guest's uptime (from /proc/uptime) may not exceed the time since plimsoll sent
+// the create, with bootSlack. A pod under runc shares its node's kernel, up since the node
+// booted; a Kata pod's VM boots its own kernel for the pod. It stands in for the
+// agent-sandbox provider's comparison of the guest's boot ID with its node's, because
+// OpenShell tells a client nothing of the node a sandbox runs on. A node whose kernel
+// booted after the create (a node that came up for this very pod) would pass: this
+// catches a class that maps a Kata name to another runtime, not a hostile node.
+func checkOwnBoot(uptime string, sinceAsked time.Duration) error {
+	secs, err := strconv.ParseFloat(uptime, 64)
+	if err != nil || math.IsNaN(secs) || math.IsInf(secs, 0) || secs < 0 {
+		return fmt.Errorf("the guest's uptime reads %q, not a number of seconds, so its kernel cannot be told from its node's", runtimeclass.Truncate(uptime, 40))
+	}
+	up := time.Duration(secs * float64(time.Second))
+	if limit := time.Duration(float64(sinceAsked)*bootSlackRatio) + bootSlack; up > limit {
+		return fmt.Errorf("the runtime class is Kata's but the guest's kernel has been up %v, longer than the %v since its sandbox was asked for: the sandbox runs on a kernel that was already running, not a VM of its own", up.Round(time.Second), sinceAsked.Round(time.Millisecond))
 	}
 	return nil
 }

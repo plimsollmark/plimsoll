@@ -52,6 +52,52 @@ func hardenedDockerFacts() hardenedFacts {
 	}
 }
 
+// TestHardenedTierMessageNamesNoRefusedProvider: the refusal of a provider by its tier tells
+// the operator which providers meet hardened mode at vm and at verified kernel; it names no
+// provider that hardenedRefusedAt then refuses at that tier, and every provider it names exists.
+// openshell on a Kata class was named at vm while hardenedRefusedAt refuses it there.
+func TestHardenedTierMessageNamesNoRefusedProvider(t *testing.T) {
+	f := hardenedDockerFacts()
+	f.Provider, f.Isolation = "wasm", sandbox.IsolationProcess
+	err := enforceHardenedPolicy(getenvFrom(hardenedEnv()), f)
+	if err == nil {
+		t.Fatal("hardened mode accepted the process tier")
+	}
+	msg := err.Error()
+	groups := map[sandbox.IsolationClass]string{}
+	for tier, open := range map[sandbox.IsolationClass]string{sandbox.IsolationVM: "requires vm (", sandbox.IsolationKernel: "or verified kernel ("} {
+		i := strings.Index(msg, open)
+		if i < 0 {
+			t.Fatalf("the message has no %q group: %s", open, msg)
+		}
+		rest := msg[i+len(open):]
+		groups[tier] = rest[:strings.Index(rest, ")")]
+	}
+	word := func(text, name string) bool {
+		for _, w := range strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == ',' || r == '=' }) {
+			if w == name {
+				return true
+			}
+		}
+		return false
+	}
+	named := 0
+	for name, desc := range providers {
+		for tier, group := range groups {
+			if !word(group, name) {
+				continue
+			}
+			named++
+			if desc.hardenedRefusedAt != nil && desc.hardenedRefusedAt(tier) != "" {
+				t.Errorf("the message names %s at %s (%q), and hardenedRefusedAt refuses it there", name, tier, group)
+			}
+		}
+	}
+	if named == 0 {
+		t.Fatalf("the message names no provider: %s", msg)
+	}
+}
+
 // TestHardenedPolicyRequiresTheGuestGuardProven: on docker, whose commands start behind the
 // guest guard, hardened mode refuses to serve once the smoke test has run unless the provider
 // states the guard proven, and says why; the early pass (before the smoke test) does not ask, and

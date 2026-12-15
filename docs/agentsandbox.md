@@ -117,7 +117,18 @@ the control channel was encrypted, so its pods ran sandboxd directly on cleartex
   ([docker/sandboxdtls](../docker/sandboxdtls/main.go), Go's standard library only), which
   starts sandboxd and stands in front of it ([below](#the-control-channel-is-tls)); the
   directory `/etc/plimsoll`, root's and mode 0700, where each pod's own key is mounted; and
-  util-linux's `setpriv` at `/bin/setpriv`, which drops every command to the guest user.
+  util-linux's `setpriv` at `/bin/setpriv`, which drops every command to the guest user; and
+  plimsoll's guest guard at `/usr/local/libexec/plimsoll-guard`, root's, mode 0711
+  ([below](#every-command-starts-behind-the-guest-guard)). The guard's bytes are the build
+  committed in plimsoll's source, handed to the build as a named context and checked there
+  against their pinned SHA-256:
+
+  ```sh
+  docker build -f docker/agentsandbox.Dockerfile \
+    --build-context guestguard=sandbox/internal/guestguard/program \
+    -t plimsoll/sandbox-agentsandbox docker
+  ```
+
   `SANDBOX_AGENTSANDBOX_IMAGE` names it exactly as the template writes it; with
   `SANDBOX_REQUIRE_PINNED_IMAGES=1` it must be pinned by `@sha256:`, and that digest is
   checked against each pod's image on every run. plimsoll's runner is the native helper it
@@ -394,14 +405,17 @@ so an operator who changes the class restarts the daemon, as for a changed templ
    first line of the kernel log, which under the kernel tier must be gVisor's boot line and
    under Kata a Linux kernel's; the kernel's boot ID, which under Kata must differ from the
    one the pod's node reports, since a pod on the node's own kernel shares it; and the seccomp
-   mode, which under runc must show a filter. A handler's name is configuration on
+   status, which under runc must show a filter of the runtime's: the command runs behind the
+   guest guard, whose own filter makes the mode read 2 whatever the runtime did, so the check
+   counts filters (`Seccomp_filters`) and requires more than the guard's one. A handler's name is configuration on
    each node, which the API does not show: live on kind, with a node's runsc handler remapped
    to runc after the smoke test had passed, a run was signed at the kernel tier on the host's
    kernel until this check was added. A pod that fails it is refused, not dispatched, reason
    `environment`; one that passes is held to the run's floor at its tier, reason `isolation`. On kind it cost nothing measurable (a median of 75 ms per snippet with and
    without it).
 5. Sends one command to sandboxd: the snippet to `node -`, or a project's plan to the
-   runner, as the guest user (uid 61000, no capabilities, `no_new_privs`, under `env -i`).
+   runner, as the guest user (uid 61000, no capabilities, `no_new_privs`, behind the guest
+   guard, under `env -i`).
    Every request that carries sandboxd's token is sent before the guest's code starts. The
    deadline is plimsoll's: when it passes, plimsoll cancels the stream, which makes sandboxd
    kill the command's process group; sandboxd itself bounds neither time nor output, so
@@ -440,9 +454,11 @@ the read-back cannot see:
 - under the kernel tier, the guest's kernel log begins with gVisor's boot line (a handler
   named `runsc` is only a name in the node's configuration, and a host's own log can name
   gVisor too); under Kata, the log begins with a Linux kernel's boot and the boot ID is not
-  the node's; under runc, a seccomp filter is in force on the guest. Every run repeats this
-  check in its own pod (step 4 above), since the smoke test sees only the nodes its three
-  pods landed on;
+  the node's; under runc, a seccomp filter of the runtime's is in force on the guest, beside
+  the guest guard's. Every run repeats this check in its own pod (step 4 above), since the
+  smoke test sees only the nodes its three pods landed on;
+- the guest guard is the one plimsolld carries and its filter is on the guest
+  ([below](#every-command-starts-behind-the-guest-guard));
 - sandboxd refuses the guest's process starts on its loopback port without the token and
   with a wrong one;
 - the guest's open of the TLS key fails for lack of permission, and a cleartext process start
@@ -454,6 +470,46 @@ the read-back cannot see:
 A failure refuses startup. The test takes three sandboxes from the warm pool, so from a pool
 of fewer than three warm pods it waits for the pool to start one, and it must finish within
 two minutes, plimsolld's bound on startup.
+
+## Every command starts behind the guest guard
+
+The guest guard is plimsoll's own small program that stands first on every command plimsoll
+starts in a sandbox: it puts on a seccomp filter (a list of kernel requests the process may not
+make) that refuses the requests that make a namespace or a mount, a new root, `clone3` and
+tracing, then starts the command, and every process that command starts keeps the filter
+([what it refuses and why](seccomp.md#the-guest-guard-a-second-filter-in-front-of-every-program)).
+Under gVisor nothing else refuses those requests from inside: without the guard, the code
+could make a user namespace of its own and mount a folder in it.
+
+On agent-sandbox the image carries the guard (a pod cannot take a file from plimsolld's
+machine, which is how the docker provider hands it in). Every guest command is `setpriv`'s
+drop to the guest, then the guard, then `env -i` and the program; plimsoll's own command as
+root (the startup test's reads of the runner and the guard) is the guard, then `env -i` and the
+program. plimsolld refuses to send a pod any command of another shape, so a later change
+cannot send one around the guard.
+
+The startup test checks it twice on the second pod it claims, in which none of a caller's code
+has run:
+
+- read as root, `/usr/local/libexec/plimsoll-guard` must be a regular file, root's, mode 0711,
+  with the size and SHA-256 of the copy inside plimsolld (so an image built without it, or from
+  another release, is refused);
+- then a small check program, written into `/work` and started exactly as a guest's program is
+  started, must find the guard's filter on itself (its first request gets an answer only that
+  filter gives), have a user namespace, `clone3`, tracing and a mount refused as the guard's
+  table says, and an ordinary write work; and the guest's read of the guard file must be
+  refused.
+
+What a caller loses: no debugger (`gdb`, `strace`, `py-spy`), and no program that builds a
+sandbox of its own from namespaces (`unshare`, bubblewrap, rootless Podman), under every
+runtime class. The guard is a second layer in front of the code, not the sandbox's wall: the
+wall is the runtime class's (runc's container, gVisor's kernel, Kata's VM).
+
+What a run's code can do with a program of its own, measured on kind on 2026-12-11 under runc, gVisor and both Kata classes (`kata-clh`, `kata-clh-runtime-rs`): a program copied
+into `/work` starts, since the pod's `emptyDir` volumes carry no no-execute mark; a folder of
+the code's own, made by a user and mount namespace and a fresh tmpfs mounted in it, is refused
+at the first step (`unshare: Operation not permitted`), by the guard, so no program starts
+from it.
 
 ## Claims a crashed daemon leaves behind
 

@@ -4,11 +4,13 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/record"
@@ -120,5 +122,70 @@ func TestBundlesAreOwnerOnly(t *testing.T) {
 	}
 	if st, _ := os.Stat(bundle); st.Mode().Perm() != 0o640 {
 		t.Fatalf("the bundle's mode became %v; a run never changes it", st.Mode().Perm())
+	}
+}
+
+// hugeFile is a sparse file stating 1 TiB: a reader that reads to its end does not return
+// within a test's wait, and one that stops at a bound returns at once.
+func hugeFile(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "huge")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(1 << 40); err != nil {
+		f.Close()
+		t.Skipf("the file system holds no 1 TiB sparse file: %v", err)
+	}
+	f.Close()
+	return p
+}
+
+// TestOpenStatementReadsNoMoreThanAnEnvelope: open-statement refused a file over
+// MaxLineBytes only after reading the whole of it, so a file of any size was held in memory
+// first. It now stops reading one byte past the bound.
+func TestOpenStatementReadsNoMoreThanAnEnvelope(t *testing.T) {
+	harness := filepath.Join(t.TempDir(), "harness")
+	if err := keygen([]string{"-out", harness}); err != nil {
+		t.Fatal(err)
+	}
+	p := hugeFile(t)
+	done := make(chan error, 1)
+	go func() {
+		done <- openStatement([]string{"-pub", harness + ".pub", "-type", "https://example.com/t", p}, io.Discard)
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "larger than") {
+			t.Fatalf("open-statement on a file past the bound: %v", err)
+		}
+	case <-time.After(30 * time.Second): // 64 MiB of a sparse file reads in well under a second here
+		t.Fatal("open-statement is still reading a file past the bound: it reads to the end before refusing")
+	}
+}
+
+// TestOpenStatementRefusesANamedPipe: an os.Open of a named pipe with no writer waits until
+// one appears, so a pipe passed as the envelope hung open-statement. It is refused at once.
+func TestOpenStatementRefusesANamedPipe(t *testing.T) {
+	harness := filepath.Join(t.TempDir(), "harness")
+	if err := keygen([]string{"-out", harness}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- openStatement([]string{"-pub", harness + ".pub", "-type", "https://example.com/t", p}, io.Discard)
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("open-statement on a named pipe: %v; want refused as not a regular file", err)
+		}
+	case <-time.After(10 * time.Second): // the refusal takes microseconds; the old open never returned
+		t.Fatal("open-statement is still waiting on a named pipe with no writer")
 	}
 }

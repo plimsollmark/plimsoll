@@ -14,6 +14,39 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
+// start is a run's start, on its own clock (StartAllowance) before the run's timeout
+// begins: the guard's credential (a granted run), the create with its read-back
+// (verifySandbox), and the network made and proven what the run is entitled to
+// (sealNetwork). Staging the run's files is not start: that is sending its code. The
+// credential and the sandbox's cloud TTL are given the allowance and the timeout (the TTL
+// dcTTLSlack more), so a slow start never leaves the run's code to be cut off by either; a
+// caller's earlier deadline shortens both (remainingBudget). On success the caller owns
+// both: it closes the guard and destroys the sandbox. A failure is reported by
+// refuseStart: past the allowance it is a not-dispatched refusal.
+func (d *DockerCloud) start(ctx context.Context, grant *HostAPIGrant, timeout time.Duration) (guard *dcGuard, closeGuard func(), vm dcVM, err error) {
+	allowance := startAllowanceOr(d.startAllowance)
+	startCtx, cancel := context.WithTimeout(ctx, allowance)
+	defer cancel()
+	fail := func(err error) (*dcGuard, func(), dcVM, error) {
+		return nil, func() {}, dcVM{}, refuseStart(ctx, startCtx, d.Name(), allowance, err)
+	}
+	lifetime := remainingBudget(ctx, allowance+timeout)
+	guard, closeGuard, err = d.openGuard(startCtx, grant, lifetime)
+	if err != nil {
+		return fail(err)
+	}
+	if vm, err = d.create(startCtx, lifetime); err != nil {
+		closeGuard()
+		return fail(err)
+	}
+	if err := d.sealNetwork(startCtx, vm, guard); err != nil {
+		d.destroy(ctx, vm)
+		closeGuard()
+		return fail(err)
+	}
+	return guard, closeGuard, vm, nil
+}
+
 // RunJavaScript runs one snippet with node from a staged CommonJS file.
 func (d *DockerCloud) RunJavaScript(ctx context.Context, req Request) (res Result, err error) {
 	fail := Result{Sandbox: d.Name(), Isolation: IsolationVM}
@@ -27,18 +60,11 @@ func (d *DockerCloud) RunJavaScript(ctx context.Context, req Request) (res Resul
 		return fail, err
 	}
 	timeout := clampRunTimeout(req.Timeout, d.DefaultTimeout, d.MaxTimeout)
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	guard, closeGuard, err := d.openGuard(runCtx, req.Grant, timeout)
+	guard, closeGuard, vm, err := d.start(ctx, req.Grant, timeout)
 	if err != nil {
 		return fail, err
 	}
 	defer closeGuard()
-
-	vm, err := d.create(runCtx, remainingBudget(runCtx, timeout))
-	if err != nil {
-		return fail, d.deadlineAware(runCtx, err)
-	}
 	defer d.destroy(ctx, vm) // every exit path, including cancellation and panics
 	// Runs before the destroy: the grant ends with the run's code, not with a
 	// teardown during which a process the guest detached could keep calling the API,
@@ -50,9 +76,9 @@ func (d *DockerCloud) RunJavaScript(ctx context.Context, req Request) (res Resul
 			res.CallTrace = trace
 		}
 	}()
-	if err := d.sealNetwork(runCtx, vm, guard); err != nil {
-		return fail, d.deadlineAware(runCtx, err)
-	}
+	// The run's timeout starts now, with its sandbox ready and its network proven (start).
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	code := req.Code
 	if guard != nil {
 		code = withGuardHostSDK(code, req.Grant, guard.endpoint.URL, guard.token)
@@ -116,15 +142,8 @@ func (d *DockerCloud) RunProject(ctx context.Context, req ProjectRequest) (res P
 	if err := d.admit(req.MinimumIsolation, req.Software); err != nil {
 		return fail, err
 	}
-	timeout := clampRunTimeout(req.Timeout, d.DefaultTimeout, d.MaxTimeout)
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	guard, closeGuard, err := d.openGuard(runCtx, req.Grant, timeout)
-	if err != nil {
-		return fail, err
-	}
-	defer closeGuard()
-
+	// The files and steps are staged before the start, so a path that would escape
+	// the project dir is refused without a sandbox being made.
 	dir := d.projectDir()
 	staged := make([]File, 0, len(req.Files)+len(req.Steps))
 	dirs := map[string]struct{}{dir: {}}
@@ -146,18 +165,12 @@ func (d *DockerCloud) RunProject(ctx context.Context, req ProjectRequest) (res P
 		staged = append(staged, File{Path: stepPaths[i], Content: step})
 	}
 
-	// A grant preloads the guard client into every Node step, as on E2B: the same
-	// host.* global for snippets and projects.
-	var stepPrefix []string
-	if guard != nil {
-		staged = append(staged, File{Path: dcHostModulePath, Content: hostGuardSDKModule(req.Grant, guard.endpoint.URL, guard.token)})
-		stepPrefix = []string{"env", "NODE_OPTIONS=--import " + dcHostModulePath}
-	}
-
-	vm, err := d.create(runCtx, remainingBudget(runCtx, timeout))
+	timeout := clampRunTimeout(req.Timeout, d.DefaultTimeout, d.MaxTimeout)
+	guard, closeGuard, vm, err := d.start(ctx, req.Grant, timeout)
 	if err != nil {
-		return fail, d.deadlineAware(runCtx, err)
+		return fail, err
 	}
+	defer closeGuard()
 	defer d.destroy(ctx, vm)
 	// Runs before the destroy: the grant ends with the run's code, not with a
 	// teardown during which a process the guest detached could keep calling the API,
@@ -169,8 +182,16 @@ func (d *DockerCloud) RunProject(ctx context.Context, req ProjectRequest) (res P
 			res.CallTrace = trace
 		}
 	}()
-	if err := d.sealNetwork(runCtx, vm, guard); err != nil {
-		return fail, d.deadlineAware(runCtx, err)
+	// The run's timeout starts now, with its sandbox ready and its network proven (start).
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// A grant preloads the guard client into every Node step, as on E2B: the same
+	// host.* global for snippets and projects.
+	var stepPrefix []string
+	if guard != nil {
+		staged = append(staged, File{Path: dcHostModulePath, Content: hostGuardSDKModule(req.Grant, guard.endpoint.URL, guard.token)})
+		stepPrefix = []string{"env", "NODE_OPTIONS=--import " + dcHostModulePath}
 	}
 
 	timedOut := func() ProjectResult {
@@ -273,18 +294,6 @@ func deadlineOr(ctx context.Context, fallback time.Time) time.Time {
 		return dl
 	}
 	return fallback
-}
-
-// deadlineAware keeps the caller's own deadline recognizable: a create that ran out
-// of time is reported as context.DeadlineExceeded rather than as whatever transport
-// error the cancelled request produced. err stays wrapped too, so a refusal it carries
-// keeps its not-dispatched mark: a quota refusal whose cleanup outlived the caller's
-// deadline ran nothing, and the caller may retry it (found in review, 2026-10-27).
-func (d *DockerCloud) deadlineAware(ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
-		return fmt.Errorf("%w: %w", ctxErr, err)
-	}
-	return err
 }
 
 // runCeiling is the longest one E2B or Docker Cloud run may take: the configured

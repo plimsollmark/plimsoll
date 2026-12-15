@@ -283,6 +283,8 @@ func TestEachPodIsHeldToItsTier(t *testing.T) {
 		{"a host log line naming gVisor", "runsc", "kernel [178086.727419] Starting gVisor...\nboot " + fakeBoot + "\nSeccomp:\t0\n", "not gVisor's"},
 		{"no kernel log readable under a runsc handler", "runsc", "kernel \nboot " + fakeBoot + "\nSeccomp:\t0\n", "not gVisor's"},
 		{"runc with no seccomp filter", "runc", "kernel \nboot " + fakeBoot + "\nSeccomp:\t0\n", "seccomp filter"},
+		{"runc with the guest guard's filter alone", "runc", "kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t1\n", "the runtime applied none"},
+		{"runc with no filter count", "runc", "kernel \nboot " + fakeBoot + "\nSeccomp:\t2\n", "not a count"},
 		{"a check that answers one line", "runsc", "kernel [   0.000000] Starting gVisor...\n", "tier check exited"},
 	}
 	for _, c := range cases {

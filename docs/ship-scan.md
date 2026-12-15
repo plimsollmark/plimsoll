@@ -441,6 +441,133 @@ the push. A scan catches the mistake of shipping withheld material; it does not 
 image from its host, which can read what it stores and runs, scanned or not
 ([INTERNAL · Docker Cloud →](dockercloud.md)).
 
+## Before an upload
+
+Some uploads never pass through plimsoll: a Kaggle dataset, a Hugging Face Space, the
+folder a Modal function mounts. The daemon never sees them, so no call scan can. Run the
+same scan over what is about to go, as a step before the upload command, or as a git hook:
+
+```sh
+plimsoll-withheld scan -set withheld.json dataset/ && kaggle datasets version -p dataset/ -m "v2"
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | clean: nothing found, every file read whole; the last line names the set's digest |
+| 1 | an entry was found, in either mode; each find names the entry's label and the file |
+| 3 | nothing was found, but a file was not read whole (the reasons are under "Archives" above and below); the last line names the set |
+| 2 | the scan could not run (a bad set, a path that does not exist) |
+
+The codes are `scan-image`'s. A step that tests for exit 0, as the line above does, stops
+the upload on a find and on a file it could not read, as a set with a `refuse` entry would
+refuse such a call. The scan never says what the upload's destination may do with what it
+holds: a clean scan means the listed material was not found in what was scanned, and the
+host still reads everything sent to it.
+
+How it reads a folder:
+
+- **Each file is its own call.** Each file is scanned with its path as the daemon scans a
+  call carrying that one file, with the archive bounds of "Archives" counted per file, so
+  one dataset's many compressed parts do not share one 8 MiB, and memory holds one file at
+  a time. A file is read whole up to 1 GiB; a larger one is scanned up to there and stated
+  not read whole (exit 3). The scan of one file peaked at 3 to 4 times its size in memory
+  (a 300 MB file, 952 MB; one development machine, 2026-12-13), so the 1 GiB bound keeps
+  a scan within about 4 GiB. A folder of twenty 10 MiB files peaked at 49 MB, where a scan
+  of the whole folder as one call took 422 MB.
+- **Symbolic links are followed**, because uploaders send a linked file's bytes:
+  Hugging Face's `upload_folder` lists `folder.glob("**/*")` and keeps each `is_file()`,
+  which follows links
+  ([EXTERNAL · source repo ↗](https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/hf_api.py));
+  the Kaggle CLI tests each entry with `os.path.isfile` and `os.path.isdir`, which follow
+  links ([EXTERNAL · source repo ↗](https://github.com/Kaggle/kaggle-api/blob/main/src/kaggle/api/kaggle_api_extended.py));
+  Modal's mounts upload each file's resolved path, its target, even one outside the
+  folder ([EXTERNAL · source repo ↗](https://github.com/modal-labs/modal-client/blob/main/py/modal/mount.py)).
+  A link to a file is scanned as that file under the link's path; a link to a directory is
+  walked; a directory reached a second time (two links to it, or a link to a folder above
+  it) is walked once. Each link's target text is scanned too, as `scan-image` scans a
+  layer's links. A link to nothing, or to anything but a file or a directory (a named pipe,
+  a device), is skipped and said on stderr. Secret scanners for git, which see a link as
+  its target's path, skip links by default; an upload is not a commit. A scan that follows
+  a link an upload does not (git sends a link's target path, not its bytes) reads more than
+  is sent, which can add a find, never hide one.
+- **What a git push sends is history**, not the working tree. A Hugging Face Space or any
+  repository pushed with git carries every commit's files and messages, so a file the
+  latest commit deleted still goes. A scan of the folder misses it, and a scan of `.git`
+  reads loose objects with a header before the content, which a file entry does not
+  match. This pre-push hook writes every file version and commit message the push sends
+into a temporary folder and scans that:
+
+```sh
+#!/bin/sh
+# .git/hooks/pre-push: scan every file version and commit message this push sends.
+set -eu
+set_file=/path/to/withheld.json # outside the repository: short values are as secret as the set
+remote=$1
+zero=0000000000000000000000000000000000000000
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 1' HUP INT TERM # so a stopped hook removes its copies too
+mkdir "$dir/blobs"
+: > "$dir/commit-messages"
+: > "$dir/objects"
+while read -r _ local_sha _ remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue # a deleted branch sends nothing
+  if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    held=$remote_sha # the remote's branch, a commit held here
+  else
+    held=--remotes=$remote # a new branch: what no branch of this remote held when last fetched
+  fi
+  git log --format=%B "$local_sha" --not "$held" >> "$dir/commit-messages"
+  git rev-list --objects "$local_sha" --not "$held" >> "$dir/objects"
+done
+git cat-file --batch-check='%(objecttype) %(objectname) %(rest)' < "$dir/objects" > "$dir/paths"
+rm "$dir/objects"
+while read -r type sha path; do
+  [ "$type" = blob ] || continue
+  case "/$path/" in
+  *//* | */./* | */../*)
+    echo "pre-push: refused: a file path with an empty, '.' or '..' part: $path" >&2
+    exit 1 ;;
+  esac
+  git cat-file blob "$sha" > "$dir/blobs/$sha"
+done < "$dir/paths"
+plimsoll-withheld scan -set "$set_file" "$dir"
+```
+
+Each file version is written under its object's ID alone, so a find names the object
+(`git log --all --find-object=ID` lists the commits that hold it), and the file `paths`
+lists each object's ID beside its path in the commits, scanned with the rest, so a value
+in a path is found there. A file's path in a commit is never part of a path the hook
+writes: the commits' author chooses those names, and git does not check a fetch by
+default (`fetch.fsckObjects`,
+[EXTERNAL · official docs ↗](https://git-scm.com/docs/git-config#Documentation/git-config.txt-fetchfsckObjects)),
+so a pushed commit can hold a folder named `..`, which joined into a path would leave the
+temporary folder and could overwrite `.git/config`. The hook refuses such a path
+outright. A path with a line break reaches the hook cut at the break (`git rev-list`
+prints each name up to its first line feed, measured with git 2.43), and since no path is
+written to disk, the cut loses nothing but part of the name in `paths`.
+
+A new branch is scanned less what a branch of the same remote held when last fetched,
+because git sends what that remote lacks: a branch another remote holds is still scanned
+in full. A remote branch at a commit this repository does not hold (someone pushed it
+since the last fetch) is read the same way, so a forced push over it is scanned and not
+refused for the unknown commit. Every git command writes to a file before the scan, so
+one that fails stops the push (`set -e`) instead of leaving a file version out.
+
+It is the scan by whole file a file entry needs: secret scanners such as gitleaks read
+`git log -p`, the changed lines, which suits a pattern, not a digest of a whole file or a
+third of its lines. The hook blocks the push on exit 1 or 3; `git push --no-verify` skips
+it, so it guards against a mistake, as the scan does. A test runs this hook, as printed
+here, against a repository whose pushed history holds a harness file deleted in a later
+commit and a seed in a commit message, against a push of that history to a second remote,
+a forced push over a commit the repository does not hold, a commit whose tree holds
+folders named `..`, and a stop part way (Ctrl-C), after which no copy is left behind: a
+trap on `EXIT` alone does not run on a signal in dash, the `/bin/sh` of Debian and Ubuntu.
+
+- **An image** is scanned with `scan-image` before it is pushed ("Images" above); a
+  `docker save` archive given to `scan` is read as one tar file, without the per-layer
+  account.
+
 ## SARIF output
 
 `plimsoll-withheld scan` and `scan-image` take `-format sarif` and write their result as a
@@ -463,8 +590,8 @@ its release 18.11, behind its `sarif_ingestion` feature flag
   the message names the layer.
 - **One result per file not read whole**, rule `unreadable`, level `warning`, with the reason in
   words (an xz stream, a file over 64 MiB).
-- **The exit status is the text output's**: 1 on a find; for `scan-image`, 3 when nothing was
-  found but a file was not read whole; 0 when clean.
+- **The exit status is the text output's**: 1 on a find; 3 when nothing was found but a file
+  was not read whole; 0 when clean.
 
 **What it never holds**, since it is made to be uploaded: a withheld value, a file's content,
 or any text of a scanned file but its path. A path in which the scan finds a withheld value (a

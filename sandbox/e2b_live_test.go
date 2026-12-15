@@ -113,7 +113,7 @@ func TestE2BEgressDeniedLive(t *testing.T) {
   let open = false;
   for (const target of ["https://1.1.1.1", "https://example.com"]) {
     try {
-      await fetch(target, { signal: AbortSignal.timeout(5000) });
+      await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(5000) });
       console.log("EGRESS-OPEN", target);
       open = true;
     } catch (err) {

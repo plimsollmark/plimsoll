@@ -38,6 +38,7 @@ func TestOpenShellDaemonSessionLive(t *testing.T) {
 		}
 		env = append(env, name+"="+os.Getenv(name))
 	}
+	env = withRuntimeClass(env)
 	gw := liveGatewayClient(t)
 	before := runSandboxes(t, gw)
 	d := startDaemon(t, env, 2*time.Minute)

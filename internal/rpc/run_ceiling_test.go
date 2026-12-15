@@ -26,7 +26,7 @@ func (f *ceilingFake) RunJavaScript(ctx context.Context, req sandbox.Request) (s
 }
 
 // TestRunCeilingRaisesTheEdge: the daemon's edge ceiling (5 minutes) holds a run, its
-// context, a metered run's reservation and Describe's statement unless RunCeiling
+// context (with the start allowance), a metered run's reservation and Describe's statement unless RunCeiling
 // raises it, and a RunCeiling under it changes nothing; a provider configured for 10
 // minute runs then gets them.
 func TestRunCeilingRaisesTheEdge(t *testing.T) {
@@ -47,8 +47,10 @@ func TestRunCeilingRaisesTheEdge(t *testing.T) {
 		if fake.lastReq.Timeout != c.want {
 			t.Errorf("%s: the provider was asked for %v, want %v", c.name, fake.lastReq.Timeout, c.want)
 		}
-		if fake.remaining > c.want || fake.remaining < c.want-time.Minute {
-			t.Errorf("%s: the run's context has %v left, want about %v", c.name, fake.remaining, c.want)
+		// The run's context carries the start allowance on top: on a provider that
+		// creates its sandbox for the run, the timeout starts when it is ready.
+		if want := c.want + sandbox.StartAllowance; fake.remaining > want || fake.remaining < want-10*time.Second {
+			t.Errorf("%s: the run's context has %v left, want about %v", c.name, fake.remaining, want)
 		}
 		resp, err := svc.Describe(context.Background(), connect.NewRequest(&plimsollv1.DescribeRequest{}))
 		if err != nil {

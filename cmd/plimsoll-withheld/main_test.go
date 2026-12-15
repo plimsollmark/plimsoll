@@ -287,7 +287,7 @@ func TestScanReadsArchives(t *testing.T) {
 	write(t, filepath.Join(big, "zeros.gz"), bomb.String())
 	out.Reset()
 	code, err = run([]string{"scan", "-set", setPath, big}, &out, io.Discard)
-	if want := "incomplete: " + filepath.ToSlash(filepath.Join(big, "zeros.gz")) + ": " + withheld.BoundArchiveBytes.Text(); err != nil || code != 1 || !strings.Contains(out.String(), want) {
+	if want := "incomplete: " + filepath.ToSlash(filepath.Join(big, "zeros.gz")) + ": " + withheld.BoundArchiveBytes.Text(); err != nil || code != 3 || !strings.Contains(out.String(), want) {
 		t.Fatalf("scan: %d, %v; want %q in:\n%s", code, err, want, out.String())
 	}
 }

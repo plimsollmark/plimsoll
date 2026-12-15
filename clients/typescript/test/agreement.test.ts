@@ -25,6 +25,17 @@ const inputs: {
   durations: { name: string; ms: number; expect: Record<string, number> }[];
 } = JSON.parse(readFileSync(new URL("../../../internal/clientcases/testdata/inputs.json", import.meta.url), "utf8"));
 
+// What this client says instead, where internal/clientcases/testdata/differences.json states a difference.
+const stated = new Map<string, unknown>(
+  (
+    JSON.parse(readFileSync(new URL("../../../internal/clientcases/testdata/differences.json", import.meta.url), "utf8")) as {
+      differences: { client: string; cases: string[]; says: unknown }[];
+    }
+  ).differences
+    .filter((d) => d.client === "typescript")
+    .flatMap((d) => d.cases.map((c) => [c, d.says] as [string, unknown])),
+);
+
 const cutUrl = process.env.PLIMSOLL_CUT_URL;
 const liarUrl = process.env.PLIMSOLL_LIAR_URL;
 const through = "run through `go test ./clients/typescript`";
@@ -44,7 +55,8 @@ test("every status answer reads as the file says", { skip: !cutUrl && through },
       got = { code: e.code, notDispatched: e.notDispatched ?? "" };
     }
     verdict(`status-answers/${a.name}`, "answer-status", got);
-    if (JSON.stringify(got) !== JSON.stringify(a.expect)) wrong.push(`${a.name}: ${JSON.stringify(got)}, the file states ${JSON.stringify(a.expect)}`);
+    const want = stated.get(`status-answers/${a.name}`) ?? a.expect;
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${a.name}: ${JSON.stringify(got)}, the files state ${JSON.stringify(want)}`);
   }
   assert.deepEqual(wrong, []);
 });

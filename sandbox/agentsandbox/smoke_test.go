@@ -40,10 +40,15 @@ func TestSmokeChecksRefuse(t *testing.T) {
 		err  error
 		want string // "" passes
 	}{
-		{"seccomp filter under runc", checkSeccompMode(sandbox.IsolationContainer, "2"), ""},
-		{"no seccomp filter under runc", checkSeccompMode(sandbox.IsolationContainer, "0"), "mode \"0\""},
-		{"no seccomp field under runc", checkSeccompMode(sandbox.IsolationContainer, ""), "not 2"},
-		{"gVisor's emulated status", checkSeccompMode(sandbox.IsolationKernel, "0"), ""},
+		{"the runtime's filter and the guard's under runc", checkSeccompMode(sandbox.IsolationContainer, "2", "2"), ""},
+		{"two filters of the runtime's and the guard's under runc", checkSeccompMode(sandbox.IsolationContainer, "2", "3"), ""},
+		{"the guard's filter alone under runc", checkSeccompMode(sandbox.IsolationContainer, "2", "1"), "the runtime applied none"},
+		{"no Seccomp_filters line under runc", checkSeccompMode(sandbox.IsolationContainer, "2", ""), "not a count"},
+		{"no seccomp filter under runc", checkSeccompMode(sandbox.IsolationContainer, "0", "0"), "mode \"0\""},
+		{"no seccomp field under runc", checkSeccompMode(sandbox.IsolationContainer, "", ""), "not 2"},
+		{"gVisor's emulated status", checkSeccompMode(sandbox.IsolationKernel, "0", ""), ""},
+		{"gVisor's status behind the guard", checkSeccompMode(sandbox.IsolationKernel, "2", ""), ""},
+		{"a Kata guest behind the guard alone", checkSeccompMode(sandbox.IsolationVM, "2", "1"), ""},
 
 		{"gVisor's kernel log", checkKernel(sandbox.IsolationKernel, "[   0.000000] Starting gVisor..."), ""},
 		{"a handler named runsc on another kernel", checkKernel(sandbox.IsolationKernel, "error: 1"), "not gVisor's"},
@@ -167,9 +172,9 @@ func TestCrossPodCheckRefuses(t *testing.T) {
 }
 
 // The smoke test claims a third sandbox, the peer, before the boundary test; the boundary
-// script dials the peer's terminator port; plimsolld reaches the peer (its tier check, and
-// then the root check of the project runner, and nothing else) only after the boundary
-// command; and all three sandboxes are deleted.
+// script dials the peer's terminator port; plimsolld reaches the peer (its tier check, then
+// the root checks of the project runner and the guest guard, then the guard check, and
+// nothing else) only after the boundary command; and all three sandboxes are deleted.
 func TestSmokeDialsAnotherSandboxsTerminator(t *testing.T) {
 	p, api, sd := testProvider(t)
 	fakeSmoke(t, p, sd, nil)
@@ -195,9 +200,9 @@ func TestSmokeDialsAnotherSandboxsTerminator(t *testing.T) {
 		t.Fatalf("the boundary script's targets %v leave out the peer's terminator %s", targets, want)
 	}
 	// The boundary pod's tier check and its command, then the peer's tier check (the
-	// positive control) and the root check of the project runner, then the runner pod's tier
-	// check and its command.
-	if want := []string{boundaryPod, boundaryPod, peer, peer, runnerPod, runnerPod}; !slices.Equal(dialed, want) {
+	// positive control), the root checks of the project runner and the guest guard and the
+	// guard check, then the runner pod's tier check and its command.
+	if want := []string{boundaryPod, boundaryPod, peer, peer, peer, peer, runnerPod, runnerPod}; !slices.Equal(dialed, want) {
 		t.Fatalf("pods dialed in order %v, want %v (peer %s)", dialed, want, peer)
 	}
 }

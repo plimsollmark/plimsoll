@@ -229,3 +229,20 @@ console.log(fs.readFileSync("/tmp/z.txt","utf8")+" alive="+alive+" zombies="+zom
 		t.Logf("after the sweep: %s", got)
 	}
 }
+
+// TestOpenShellSessionAttachTestLive: the attach test a session open runs (proveNoAttach),
+// run again in an open session's sandbox and its report logged, route by route: every route
+// must be refused. It is the live half of openshell-vm-4; the helper's own tests hold the
+// negative control (a child of its own, every route open).
+func TestOpenShellSessionAttachTestLive(t *testing.T) {
+	p := liveProvider(t, nil)
+	s := openLive(t, p, sandbox.SessionOptions{Lifetime: 2 * time.Minute})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	report, err := s.proveNoAttach(ctx)
+	if err != nil {
+		t.Fatalf("the attach test in an open session (runtime class %q): %v", p.cfg.RuntimeClass, err)
+	}
+	t.Logf("runtime class %q: %s, in %v", p.cfg.RuntimeClass, report, time.Since(start).Round(time.Millisecond))
+}

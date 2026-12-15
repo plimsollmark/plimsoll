@@ -315,6 +315,86 @@ export function wireBytes(v: unknown): Buffer {
   return Buffer.from(core, "base64");
 }
 
+// One character class each, repeated, with the padding counted off the end: a repeated group
+// of four (the form used before 2026-12-15) ran out of V8's backtracking stack, throwing
+// RangeError on any field over 3,355,435 bytes (4,473,916 base64 characters).
+const B64_STD = /^[A-Za-z0-9+/]*$/;
+const B64_URL = /^[A-Za-z0-9_-]*$/;
+
+/**
+ * Decodes a bytes field of a message (a result's output, a file's content), by protojson's
+ * rule (google.golang.org/protobuf v1.36, unmarshalBytes), which the Go and Rust clients
+ * follow: the URL-safe alphabet when the text holds - or _, else the standard one, never
+ * both; padded when its length is a multiple of four, else unpadded; a carriage return or
+ * line feed anywhere is skipped, as Go's decoder skips them. So "Mgo==" (a pad too many),
+ * "Mg=" (one short) and "+_" (both alphabets) are refused, as every client refuses them
+ * (the differential hunt of 2026-12-10). A Connect error detail keeps wireBytes.
+ */
+export function wireFieldBytes(v: unknown): Buffer {
+  if (v === undefined || v === null) return Buffer.alloc(0);
+  if (typeof v !== "string") throw new WireShapeError(`a bytes field holds a ${Array.isArray(v) ? "list" : typeof v}, not base64 text`);
+  const url = v.includes("-") || v.includes("_");
+  const core = v.replace(/[\r\n]/g, "");
+  const pads = trailing(core, "=");
+  const body = core.slice(0, core.length - pads);
+  // Padded (the text's length a multiple of four): whole groups of four, the last ending in at
+  // most two pads. Unpadded: no pad, and no group of one character, which encodes no byte. A
+  // pad anywhere but the end stays in body and fails the alphabet.
+  const ok = v.length % 4 === 0 ? core.length % 4 === 0 && pads <= 2 : pads === 0 && core.length % 4 !== 1;
+  if (!ok || !(url ? B64_URL : B64_STD).test(body)) throw new WireShapeError("a bytes field is not base64 text");
+  return Buffer.from(body, "base64");
+}
+
+/**
+ * The first key an object of a JSON text gives twice, counting a field's proto name
+ * (request_sha256) as its JSON name (requestSha256), or undefined: the field's JSON name, the
+ * key it was given under first and the key it is given under again (the same key, or its
+ * other name). JSON.parse keeps the last
+ * of two, where Go's protojson ("duplicate field"), the Python client and the Rust client
+ * refuse the text: two readers could believe two values for one field, and a record sealed
+ * over the second was believed here alone (the differential hunt of 2026-12-10). The text
+ * must already have parsed; one pass, each key decoded once. plimsoll's messages hold no
+ * map, so every object's keys are field names.
+ */
+export function repeatedKey(text: string): { field: string; first: string; again: string } | undefined {
+  const objects: (Map<string, string> | null)[] = [];
+  let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x22) {
+      let j = i + 1;
+      for (;;) {
+        const d = text.charCodeAt(j);
+        if (d === 0x5c) j += 2;
+        else if (d === 0x22 || Number.isNaN(d)) break;
+        else j++;
+      }
+      const top = objects[objects.length - 1];
+      if (expectKey && top) {
+        const key = JSON.parse(text.slice(i, j + 1)) as string;
+        const name = key.replace(/_([a-z])/g, (_m, ch: string) => ch.toUpperCase()).replace(/_/g, "");
+        const first = top.get(name);
+        if (first !== undefined) return { field: name, first, again: key };
+        top.set(name, key);
+        expectKey = false;
+      }
+      i = j;
+    } else if (c === 0x7b) {
+      objects.push(new Map());
+      expectKey = true;
+    } else if (c === 0x5b) {
+      objects.push(null);
+      expectKey = false;
+    } else if (c === 0x7d || c === 0x5d) {
+      objects.pop();
+      expectKey = false;
+    } else if (c === 0x2c) {
+      expectKey = !!objects[objects.length - 1];
+    }
+  }
+  return undefined;
+}
+
 /** How many times ch (one UTF-16 unit) ends s, counted from the end in one pass. */
 export function trailing(s: string, ch: string): number {
   const c = ch.charCodeAt(0);

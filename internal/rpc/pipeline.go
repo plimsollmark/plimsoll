@@ -140,7 +140,10 @@ func (s *SandboxService) run(ctx context.Context, env envelope, k kind, t target
 	defer release()
 
 	s.runsTotal.Add(1)
-	runCtx, cancel := runContext(ctx, s.EdgeCeiling())
+	// The edge carries the start allowance: a provider that creates its sandbox for the
+	// run (e2b, dockercloud, openshell, agentsandbox) starts the run's timeout when the
+	// sandbox is ready, so a run asking for the whole ceiling still gets it.
+	runCtx, cancel := runContext(ctx, s.EdgeCeiling()+sandbox.StartAllowance)
 	defer cancel()
 	// A microVM the provider could not delete bills on until the provider's own
 	// lifetime for it ends: the run is charged its whole reservation, and owes until

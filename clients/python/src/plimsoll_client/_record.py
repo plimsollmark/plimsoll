@@ -536,6 +536,18 @@ def _files_answer_problem(f: Msg, asked: Optional[str]) -> str:
     return f"the outcome {outcome} is not one a file call has"
 
 
+def _read_unhashed(resp: Msg) -> None:
+    """Reads the response's durations, which no digest covers, as the result built from it
+    reads them (get_int, INT64), so an answer the client could not return is refused by the
+    record check, before a session's chain moves on, not after. warm is read where the check
+    compares it with the record."""
+    resp.get_int("durationMs", INT64)
+    project = resp.get_msg("project")
+    if project is not None:
+        for s in project.get_msgs("steps"):
+            s.get_int("durationMs", INT64)
+
+
 def check(req_digest: str, kind: str, rule: Optional[SoftwareRule], resp: Msg, op: str = "") -> RunRecord:
     """Everything a record states that the caller can recompute (record.check):
     the version, that the result is of the request's kind, both digests, the
@@ -550,6 +562,7 @@ def check(req_digest: str, kind: str, rule: Optional[SoftwareRule], resp: Msg, o
     if r.version != VERSION:
         raise RecordVersionError(_version_problem(r.version))
     result = result_digest(resp, r.version)
+    _read_unhashed(resp)
     if r.unanswered:
         raise RecordMismatchError("plimsoll: an answered call's record states an unanswered code")
     # The kind, inside the check as in Go's record.check since 2026-10-26: a result of
@@ -648,6 +661,7 @@ def check_lost_answer(resp: Msg, lost: RunRecord) -> RunRecord:
         if problem:
             raise RecordMismatchError(f"plimsoll: the lost call's answer: {problem}")
     result = result_digest(resp, lost.version)
+    _read_unhashed(resp)
     if lost.result_sha256 != result:
         raise RecordMismatchError(f"plimsoll: result digest {lost.result_sha256}, the lost call's answer digests to {result}")
     if lost.provider != resp.get_str("sandbox") or lost.isolation != resp.get_str("isolation"):

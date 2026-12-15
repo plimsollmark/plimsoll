@@ -32,7 +32,7 @@ type RecordCase = {
     checkpoint: string;
     lost: string;
     // An answered call's case: the request sent and the response, its record inside.
-    request: { protocol: number; minimumIsolation?: string; timeoutMs?: number; files: WireFilesRun };
+    request: { protocol: number; minimumIsolation?: string; timeoutMs?: number; files?: WireFilesRun; cell?: { language: string; code: string; files?: { path: string; content: string }[] } };
     response: WireRunResponse;
   };
   expect: Record<string, string>;
@@ -53,8 +53,16 @@ test("every shared record case on every path this client has", () => {
         // The answered call's response against the request sent, as the session's call
         // checks it (checkRecord, with the request's operation).
         const req = inp.request;
-        const digest = requestDigest({ protocol: req.protocol, minimumIsolation: req.minimumIsolation ?? "", timeoutMs: req.timeoutMs ?? 0, softwareRule: undefined, payload: { kind: "files", files: req.files } });
-        const checked = checkRecord(digest, "files", undefined, inp.response, filesOp(req.files));
+        const head = { protocol: req.protocol, minimumIsolation: req.minimumIsolation ?? "", timeoutMs: req.timeoutMs ?? 0, softwareRule: undefined };
+        let checked: ReturnType<typeof checkRecord>;
+        if (req.files) {
+          checked = checkRecord(requestDigest({ ...head, payload: { kind: "files", files: req.files } }), "files", undefined, inp.response, filesOp(req.files));
+        } else {
+          // A cell's (the typed-answer family).
+          const cell = req.cell!;
+          const payload = { kind: "cell" as const, language: cell.language, code: cell.code, files: cell.files ?? [] };
+          checked = checkRecord(requestDigest({ ...head, payload }), "cell", undefined, inp.response);
+        }
         got = saysOfProblem("problem" in checked ? checked.problem : undefined);
       } else if (path === "lost-answer") {
         // The same response as an attach's lost answer, against its own record.

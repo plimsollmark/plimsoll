@@ -135,15 +135,31 @@ func (p *Provider) readDriver(ctx context.Context) (sandbox.IsolationClass, stri
 	if len(drivers) != 1 {
 		return sandbox.IsolationUnknown, version, fmt.Errorf("openshell: the gateway reports %d compute drivers, want exactly one", len(drivers))
 	}
+	// Without a runtime class the driver must be docker, the container tier; with one it
+	// must be kubernetes, the only driver that turns the class into the pod's, and the
+	// tier is the class's (validate admits only a vm-tier class). Any other driver, or a
+	// class on docker (which has none), is refused.
+	want, tier := "docker", sandbox.IsolationContainer
+	if p.cfg.RuntimeClass != "" {
+		want, tier = "kubernetes", sandbox.IsolationVM
+	}
 	d := drivers[0]
-	if d.GetName() != "docker" || d.GetCapabilities().GetDriverName() != "docker" {
-		return sandbox.IsolationUnknown, version, fmt.Errorf("openshell: the gateway runs compute driver %q (reported as %q); only docker has been tested with plimsoll, so it is refused", d.GetName(), d.GetCapabilities().GetDriverName())
+	if d.GetName() != want || d.GetCapabilities().GetDriverName() != want {
+		return sandbox.IsolationUnknown, version, fmt.Errorf("openshell: the gateway runs compute driver %q (reported as %q), and %s; it is refused", d.GetName(), d.GetCapabilities().GetDriverName(), driverRule(p.cfg.RuntimeClass))
 	}
 	rc := d.GetCapabilities().GetResourceCapabilities()
 	if !rc.GetMemory().GetLimitSupported() || !rc.GetCpu().GetLimitSupported() {
-		return sandbox.IsolationUnknown, version, errors.New("openshell: the gateway's docker driver does not report per-sandbox memory and CPU limit support, which every run requests")
+		return sandbox.IsolationUnknown, version, fmt.Errorf("openshell: the gateway's %s driver does not report per-sandbox memory and CPU limit support, which every run requests", want)
 	}
-	return sandbox.IsolationContainer, version, nil
+	return tier, version, nil
+}
+
+// driverRule says which driver a configuration requires, for the refusal of another.
+func driverRule(class string) string {
+	if class == "" {
+		return "without SANDBOX_OPENSHELL_RUNTIME_CLASS only the docker driver has been tested with plimsoll"
+	}
+	return fmt.Sprintf("runtime class %s needs the kubernetes driver, the one that sets a sandbox pod's runtime class", class)
 }
 
 // ---- lifecycle: create, exec, delete ----
@@ -152,6 +168,8 @@ func (p *Provider) readDriver(ctx context.Context) (sandbox.IsolationClass, stri
 type box struct {
 	name string
 	id   string
+	// inside is what proveInside read in it before any code, at the vm tier (zero below it).
+	inside insideReport
 }
 
 // create starts a sandbox with the run policy and resources, waits until it is ready,
@@ -167,6 +185,12 @@ func (p *Provider) create(ctx context.Context) (box, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		lifetime = time.Until(dl)
 	}
+	return p.createFor(ctx, lifetime)
+}
+
+// createFor is create declaring lifetime: a run's start allowance and its own budget, since
+// the run's clock starts only when the sandbox is ready (providerkit.StartAllowance).
+func (p *Provider) createFor(ctx context.Context, lifetime time.Duration) (box, error) {
 	b, _, err := p.createBox(ctx, lifetime, nil, nil, p.runDisk)
 	return b, err
 }
@@ -209,7 +233,7 @@ func (p *Provider) createBox(ctx context.Context, lifetime time.Duration, comman
 		Name:           b.name,
 		Labels:         labels,
 		Spec: &openshellv1.SandboxSpec{
-			Template: &openshellv1.SandboxTemplate{Image: p.cfg.Image, Resources: p.resources, DriverConfig: disk},
+			Template: &openshellv1.SandboxTemplate{Image: p.cfg.Image, RuntimeClassName: p.cfg.RuntimeClass, Resources: p.resources, DriverConfig: disk},
 			Policy:   p.policy,
 			Command:  command,
 		},
@@ -232,6 +256,11 @@ func (p *Provider) createBox(ctx context.Context, lifetime time.Duration, comman
 		return box{}, nil, err
 	}
 	if err := p.verifyConfig(ctx, b.name); err != nil {
+		return box{}, nil, err
+	}
+	// At the vm tier, the sandbox is held to a VM of its own from inside before anything
+	// else is sent to it: a run's code, a session's first call, the smoke test's probes.
+	if b.inside, err = p.proveInside(ctx, b, issued); err != nil {
 		return box{}, nil, err
 	}
 	ok = true
@@ -290,6 +319,11 @@ func (p *Provider) verifySandbox(sb *openshellv1.Sandbox, labels map[string]stri
 		return errors.New("openshell verify sandbox: the ready sandbox has no id")
 	case spec.GetTemplate().GetImage() != p.cfg.Image:
 		return fmt.Errorf("openshell verify sandbox: image reads back %q, requested %q", spec.GetTemplate().GetImage(), p.cfg.Image)
+	case spec.GetTemplate().GetRuntimeClassName() != p.cfg.RuntimeClass:
+		// The class names the boundary the tier states: none on docker, the configured
+		// Kata class on kubernetes. A gateway default (default_runtime_class_name) or a
+		// driver config that replaced it reads back here.
+		return fmt.Errorf("openshell verify sandbox: runtime class reads back %q, requested %q", truncate([]byte(spec.GetTemplate().GetRuntimeClassName()), 64), p.cfg.RuntimeClass)
 	case !proto.Equal(spec.GetTemplate().GetResources(), p.resources):
 		return fmt.Errorf("openshell verify sandbox: resources read back as %v, requested %v", spec.GetTemplate().GetResources().AsMap(), p.resources.AsMap())
 	case !sameStruct(spec.GetTemplate().GetDriverConfig(), disk):
@@ -302,7 +336,7 @@ func (p *Provider) verifySandbox(sb *openshellv1.Sandbox, labels map[string]stri
 		return fmt.Errorf("openshell verify sandbox: the sandbox was made from workload template %q; plimsoll sends its spec inline", sb.GetCreatedFromWorkloadTemplate().GetName())
 	case unsetFields(spec) != "":
 		// Fields plimsoll never sets must read back empty: an agent socket, injected
-		// environment, another runtime class, user namespaces, or platform labels or
+		// environment, user namespaces, or platform labels or
 		// annotations would each change the sandbox from the one asked for.
 		return fmt.Errorf("openshell verify sandbox: %s reads back set; plimsoll sets none", unsetFields(spec))
 	case command != nil && !slices.Equal(spec.GetCommand(), command):
@@ -361,8 +395,6 @@ func unsetFields(spec *openshellv1.SandboxSpec) string {
 		return "template.environment"
 	case len(spec.GetEnvironment()) > 0:
 		return "environment"
-	case t.GetRuntimeClassName() != "":
-		return "template.runtime_class_name"
 	case t.UserNamespaces != nil:
 		return "template.user_namespaces"
 	case len(t.GetLabels()) > 0:

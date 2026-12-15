@@ -200,7 +200,9 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // HTTP is allowed for local development; cleartext transport to any other host
 // requires the explicit WithInsecureHTTP option.
 func New(baseURL string, opts ...Option) (*Remote, error) {
-	cfg := &config{httpClient: &http.Client{Timeout: 6 * time.Minute, CheckRedirect: refuseRedirect},
+	// Seven minutes: the daemon's five-minute ceiling on a run, plus 30 s to start a provider's
+	// sandbox and 38 s to read its artifacts and delete it (6 min 8 s), with margin.
+	cfg := &config{httpClient: &http.Client{Timeout: 7 * time.Minute, CheckRedirect: refuseRedirect},
 		rateRetries: DefaultRateLimitRetries, rateMaxWait: DefaultRateLimitMaxWait, sleep: sleepFor}
 	for _, o := range opts {
 		o(cfg)

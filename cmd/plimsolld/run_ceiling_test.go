@@ -28,13 +28,15 @@ func TestRunCeilingOnlyForTheCloudProviders(t *testing.T) {
 	}
 }
 
-// TestRPCWriteBoundFollowsTheEdge: the RPC listener's write timeout and the drain stay
-// the 6 minutes they were at the 5 minute edge, and follow a raised edge.
+// TestRPCWriteBoundFollowsTheEdge: the RPC listener's write timeout and the drain give
+// a run the edge, the start allowance before its timeout begins, and a minute for its
+// teardown and the answer's write: 6m30s at the 5 minute edge, and they follow a raised
+// edge.
 func TestRPCWriteBoundFollowsTheEdge(t *testing.T) {
-	if got := rpcWriteBound(5 * time.Minute); got != 6*time.Minute {
-		t.Fatalf("at the 5m edge: %v, want 6m", got)
+	if got := rpcWriteBound(5 * time.Minute); got != 6*time.Minute+30*time.Second {
+		t.Fatalf("at the 5m edge: %v, want 6m30s", got)
 	}
-	if got := rpcWriteBound(time.Hour); got != 61*time.Minute {
-		t.Fatalf("at a 1h edge: %v, want 61m", got)
+	if got := rpcWriteBound(time.Hour); got != 61*time.Minute+30*time.Second {
+		t.Fatalf("at a 1h edge: %v, want 61m30s", got)
 	}
 }

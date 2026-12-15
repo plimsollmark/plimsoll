@@ -860,17 +860,9 @@ func openStatement(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(fs.Arg(0))
+	env, err := attest.ReadEnvelopeFile(fs.Arg(0))
 	if err != nil {
 		return err
-	}
-	if len(raw) > attest.MaxLineBytes {
-		// Every other reader is bounded; this one read a file whole (review, 2026-10-26).
-		return fmt.Errorf("%s is larger than %d bytes, the most an envelope may be", fs.Arg(0), attest.MaxLineBytes)
-	}
-	var env attest.Envelope
-	if err := decodeOne(raw, &env); err != nil {
-		return fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
 	var predicate json.RawMessage
 	subjects, err := attest.NewVerifier(pub).OpenStatement(env, *predicateType, &predicate)

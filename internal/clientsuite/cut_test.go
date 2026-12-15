@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // The file is held to what it says of each answer: Go's HTTP reader reads a whole one to
@@ -84,8 +87,12 @@ func TestStatusAnswersAreWholeAndSayWhatTheFileStates(t *testing.T) {
 		if strings.Contains(string(body), "$") {
 			t.Errorf("%s: the body still holds a placeholder: %s", a.Name, body)
 		}
+		// A 200 of application/json is accepted exactly when its body is a well-formed
+		// description by protojson (which refuses a field given twice or under both its
+		// names, and a byte that is not UTF-8).
 		accepted := string(a.Expect) == `"accepted"`
-		success := a.Status == http.StatusOK && strings.HasPrefix(a.ContentType, "application/json")
+		success := a.Status == http.StatusOK && strings.HasPrefix(a.ContentType, "application/json") &&
+			protojson.Unmarshal(body, &plimsollv1.DescribeResponse{}) == nil
 		if accepted != success {
 			t.Errorf("%s: a %d of %q is expected %s", a.Name, a.Status, a.ContentType, a.Expect)
 		}

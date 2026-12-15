@@ -74,6 +74,39 @@ const SYS_STATX: c_long = 332;
 #[cfg(target_arch = "aarch64")]
 const SYS_STATX: c_long = 291;
 
+// The attach test's calls (src/attach.rs): pidfd_open and pidfd_getfd have the generic
+// table's numbers on both machines.
+#[cfg(target_arch = "x86_64")]
+const SYS_PTRACE: c_long = 101;
+#[cfg(target_arch = "aarch64")]
+const SYS_PTRACE: c_long = 117;
+#[cfg(target_arch = "x86_64")]
+const SYS_PROCESS_VM_WRITEV: c_long = 311;
+#[cfg(target_arch = "aarch64")]
+const SYS_PROCESS_VM_WRITEV: c_long = 271;
+const SYS_PIDFD_OPEN: c_long = 434;
+const SYS_PIDFD_GETFD: c_long = 438;
+// The same calls through x86-64's x32 entry: the number with the x32 bit (0x4000_0000) set,
+// which the kernel runs as a compat call on a kernel built with CONFIG_X86_X32_ABI and answers
+// ENOSYS on one without. A seccomp filter that compares the number with the native one alone
+// lets these through (measured 2026-12-14 on a 6.18 kernel with x32: a filter that refused
+// native ptrace with EPERM let PTRACE_SEIZE through by the x32 number). From
+// arch/x86/entry/syscalls/syscall_64.tbl (Linux v6.18): ptrace and process_vm_writev are
+// "64" rows (101, 311) with x32 rows of their own (521 compat_sys_ptrace, 540
+// sys_process_vm_writev); pidfd_open and pidfd_getfd are "common" rows, so their x32 numbers
+// are their own (434, 438) with the bit set.
+#[cfg(target_arch = "x86_64")]
+const SYS_PTRACE_X32: c_long = 0x4000_0209;
+#[cfg(target_arch = "x86_64")]
+const SYS_PROCESS_VM_WRITEV_X32: c_long = 0x4000_021c;
+#[cfg(target_arch = "x86_64")]
+const SYS_PIDFD_OPEN_X32: c_long = 0x4000_01b2;
+#[cfg(target_arch = "x86_64")]
+const SYS_PIDFD_GETFD_X32: c_long = 0x4000_01b6;
+const PTRACE_SEIZE: c_long = 0x4206;
+const EFAULT: i32 = 14;
+const EBADF: i32 = 9;
+
 #[cfg(target_arch = "x86_64")]
 const SYS_RT_SIGACTION: c_long = 13;
 #[cfg(target_arch = "aarch64")]
@@ -124,6 +157,9 @@ unsafe extern "C" {
     #[link_name = "write"]
     fn c_write(fd: c_int, buf: *const c_void, n: usize) -> isize;
     fn getppid() -> c_int;
+    fn fork() -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    fn _exit(code: c_int) -> !;
     fn __errno_location() -> *mut c_int;
     static mut environ: *const *const c_char;
     fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
@@ -391,16 +427,168 @@ pub fn set_non_dumpable() -> bool {
     }
 }
 
-/// Makes this process dumpable, for the runner's test-only argument alone (main.rs): a helper
-/// installed readable by root alone is non-dumpable from its exec (the kernel's rule for a
-/// program its user cannot read), so only this call makes the runner reachable again for the
-/// test of its own refusal. Reads the setting back.
+/// Makes this process dumpable, for two test-only uses: the runner's test-only argument
+/// (main.rs) and the attach test's negative-control target (`attach-test --idle`, src/attach.rs).
+/// A helper installed readable by root alone is non-dumpable from its exec (the kernel's rule
+/// for a program its user cannot read), so only this call makes the runner reachable again for
+/// the test of its own refusal, and keeps the control from reading the file mode as a wall.
+/// Reads the setting back.
 pub fn set_dumpable_for_test() -> bool {
     // SAFETY: prctl with these options reads and writes no memory of ours.
     unsafe {
         prctl(PR_SET_DUMPABLE, 1 as c_ulong, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong) == 0
             && prctl(PR_GET_DUMPABLE) == 1
     }
+}
+
+/// The system call numbers one route of the attach test (src/attach.rs) goes through: the
+/// machine's own, or on x86-64 the x32 entry's. An x32 call reads its iovecs in the compat
+/// layout (two 32-bit words), as every compat call does (lib/iov_iter.c, in_compat_syscall).
+pub struct AttachCalls {
+    ptrace: c_long,
+    process_vm_writev: c_long,
+    pidfd_open: c_long,
+    pidfd_getfd: c_long,
+    compat_iovec: bool,
+}
+
+/// The machine's own numbers.
+pub const NATIVE: AttachCalls = AttachCalls {
+    ptrace: SYS_PTRACE,
+    process_vm_writev: SYS_PROCESS_VM_WRITEV,
+    pidfd_open: SYS_PIDFD_OPEN,
+    pidfd_getfd: SYS_PIDFD_GETFD,
+    compat_iovec: false,
+};
+
+/// x86-64's x32 entry.
+#[cfg(target_arch = "x86_64")]
+pub const X32: AttachCalls = AttachCalls {
+    ptrace: SYS_PTRACE_X32,
+    process_vm_writev: SYS_PROCESS_VM_WRITEV_X32,
+    pidfd_open: SYS_PIDFD_OPEN_X32,
+    pidfd_getfd: SYS_PIDFD_GETFD_X32,
+    compat_iovec: true,
+};
+
+/// ptrace(PTRACE_SEIZE, pid): attaches without stopping the target; the attach ends when
+/// this process exits.
+pub fn ptrace_seize(calls: &AttachCalls, pid: i32) -> io::Result<()> {
+    // SAFETY: PTRACE_SEIZE with a zero address and zero options reads and writes no memory.
+    if unsafe { syscall(calls.ptrace, PTRACE_SEIZE, c_long::from(pid), 0 as c_long, 0 as c_long) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// process_vm_writev of one byte from this process to address 1 of pid's, where no page is
+/// ever mapped (mmap_min_addr): the kernel checks permission to attach first, so a refusal is
+/// EPERM, and a permitted call faults on the address (EFAULT), which is returned as Ok: the
+/// route is open. Nothing is written in either case. The compat layout's local iovec names
+/// address 1 too (this process's byte has no 32-bit address): the kernel checks it only against
+/// the address limit before the permission check (import_iovec), and never reads it, since the
+/// remote address faults first (mm/process_vm_access.c).
+pub fn process_vm_write_probe(calls: &AttachCalls, pid: i32) -> io::Result<()> {
+    let byte = 0u8;
+    let local = [IoVec { base: (&raw const byte).cast_mut().cast(), len: 1 }];
+    let remote = [IoVec { base: std::ptr::without_provenance_mut(1), len: 1 }];
+    let compat: [u32; 2] = [1, 1];
+    let (lvec, rvec): (*const c_void, *const c_void) = if calls.compat_iovec {
+        ((&raw const compat).cast(), (&raw const compat).cast())
+    } else {
+        (local.as_ptr().cast(), remote.as_ptr().cast())
+    };
+    // SAFETY: local names one readable byte of ours (or, in the compat layout, an address the
+    // kernel never reads); the kernel reads the iovecs and writes nothing of ours; remote is
+    // only an address in the other process.
+    let r = unsafe {
+        syscall(calls.process_vm_writev, c_long::from(pid), lvec, 1 as c_ulong, rvec, 1 as c_ulong, 0 as c_ulong)
+    };
+    if r >= 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(EFAULT) { Ok(()) } else { Err(e) }
+}
+
+/// The kernel's struct iovec.
+#[repr(C)]
+struct IoVec {
+    base: *mut c_void,
+    len: usize,
+}
+
+/// pidfd_open(pid, 0).
+pub fn pidfd_open(calls: &AttachCalls, pid: i32) -> io::Result<OwnedFd> {
+    // SAFETY: pidfd_open reads no memory and returns a new descriptor or -1.
+    let fd = unsafe { syscall(calls.pidfd_open, c_long::from(pid), 0 as c_long) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is the descriptor pidfd_open just returned, owned by nothing else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as c_int) })
+}
+
+/// pidfd_getfd(pidfd, target, 0): a copy of the process's descriptor target, closed at once.
+/// The kernel checks permission to attach before it looks the descriptor up, so EBADF (no
+/// such descriptor) is returned as Ok: the route is open.
+pub fn pidfd_getfd(calls: &AttachCalls, pidfd: &OwnedFd, target: c_int) -> io::Result<()> {
+    // SAFETY: pidfd_getfd reads no memory and returns a new descriptor or -1.
+    let fd = unsafe { syscall(calls.pidfd_getfd, c_long::from(pidfd.as_raw_fd()), c_long::from(target), 0 as c_long) };
+    if fd >= 0 {
+        // SAFETY: fd is the descriptor pidfd_getfd just returned, owned by nothing else.
+        drop(unsafe { OwnedFd::from_raw_fd(fd as c_int) });
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(EBADF) { Ok(()) } else { Err(e) }
+}
+
+/// A pipe, both ends close-on-exec (a program a child of this one starts inherits neither),
+/// blocking, as files: the read end first.
+pub fn pipe_files() -> io::Result<(std::fs::File, std::fs::File)> {
+    let mut fds = [0 as c_int; 2];
+    // SAFETY: fds has room for the two descriptors pipe2 writes.
+    if unsafe { pipe2(fds.as_mut_ptr(), O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors are the ones pipe2 just returned, owned by nothing else.
+    Ok(unsafe { (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1])) })
+}
+
+/// fork(2): the child's pid in the parent, 0 in the child.
+///
+/// # Safety
+///
+/// The caller must be single-threaded (the attach test, src/attach.rs, starts no thread), so
+/// the child may allocate and use the standard library: no lock another thread held at the
+/// fork is left held in it.
+pub unsafe fn fork_process() -> io::Result<i32> {
+    // SAFETY: the caller's promise.
+    let pid = unsafe { fork() };
+    if pid < 0 { Err(io::Error::last_os_error()) } else { Ok(pid) }
+}
+
+/// waitpid(pid, 0): the child's wait status once it has ended, retried on EINTR.
+pub fn wait_status(pid: i32) -> io::Result<i32> {
+    let mut status: c_int = 0;
+    loop {
+        // SAFETY: status is valid for the one int waitpid writes.
+        if unsafe { waitpid(pid, &raw mut status, 0) } == pid {
+            return Ok(status);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// _exit(2): ends this process at once, no handler run and no buffer flushed (a forked child's
+/// copy of its parent's buffers is not its own to write).
+pub fn exit_now(code: c_int) -> ! {
+    // SAFETY: _exit ends the process; nothing of ours is used after it.
+    unsafe { _exit(code) }
 }
 
 pub fn parent_pid() -> i32 {

@@ -53,6 +53,8 @@ func liveProvider(t *testing.T, adjust func(*Config)) *Provider {
 	if len(missing) > 0 {
 		t.Fatalf("OPENSHELL_LIVE=1 but %s not set", strings.Join(missing, ", "))
 	}
+	// Optional: a Kata runtime class on a gateway with the kubernetes driver, the vm tier.
+	cfg.RuntimeClass = os.Getenv("SANDBOX_OPENSHELL_RUNTIME_CLASS")
 	if adjust != nil {
 		adjust(&cfg)
 	}
@@ -94,9 +96,18 @@ func TestOpenShellSmokeLive(t *testing.T) {
 	t.Logf("cgroup: memory.max %s, cpu.max %q, pids.max %s", ev.MemoryMax, ev.CPUMax, ev.PidsMax)
 	t.Logf("runner round trip: %d-byte plan (%.2f MiB) in %v", ev.PlanBytes, float64(ev.PlanBytes)/(1<<20), ev.RoundTrip.Round(time.Millisecond))
 	t.Logf("kill: %d processes of the hung command alive; none left %v after the cancel", ev.HungProcesses, ev.KillConfirmed.Round(time.Millisecond))
-	if p.IsolationClass() != sandbox.IsolationContainer {
-		t.Fatalf("tier %v after smoke, want container", p.IsolationClass())
+	if want := liveTier(); p.IsolationClass() != want {
+		t.Fatalf("tier %v after smoke, want %v", p.IsolationClass(), want)
 	}
+}
+
+// liveTier is the tier the live gateway must give: vm with a runtime class (a Kata class
+// on the kubernetes driver), container without one (the docker driver).
+func liveTier() sandbox.IsolationClass {
+	if os.Getenv("SANDBOX_OPENSHELL_RUNTIME_CLASS") != "" {
+		return sandbox.IsolationVM
+	}
+	return sandbox.IsolationContainer
 }
 
 // TestOpenShellSmokeEnvelopeLive proves a non-default envelope, a fractional CPU
@@ -116,7 +127,7 @@ func TestOpenShellRunJavaScriptLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunJavaScript: %v", err)
 	}
-	if res.ExitCode != 3 || res.Stdout != "openshell 42\n" || res.Stderr != "to stderr\n" || res.TimedOut || res.Isolation != sandbox.IsolationContainer || res.Sandbox != Name {
+	if res.ExitCode != 3 || res.Stdout != "openshell 42\n" || res.Stderr != "to stderr\n" || res.TimedOut || res.Isolation != liveTier() || res.Sandbox != Name {
 		t.Fatalf("got %+v", res)
 	}
 	t.Logf("snippet ran in %v", res.Duration.Round(time.Millisecond))
@@ -161,7 +172,7 @@ func TestOpenShellRunProjectLive(t *testing.T) {
 		t.Fatalf("RunProject: %v", err)
 	}
 	if res.Outcome != sandbox.ProjectOutcomeCompleted || len(res.Steps) != 2 || res.Steps[0].ExitCode != 0 ||
-		res.Steps[0].Stdout != "sum 5 "+workDir+"\n" || res.Steps[1].ExitCode != 7 || res.Isolation != sandbox.IsolationContainer {
+		res.Steps[0].Stdout != "sum 5 "+workDir+"\n" || res.Steps[1].ExitCode != 7 || res.Isolation != liveTier() {
 		t.Fatalf("got %+v", res)
 	}
 	if len(res.Artifacts) != 1 || res.Artifacts[0].Path != "out.txt" || string(res.Artifacts[0].Content) != "5" {
@@ -256,7 +267,9 @@ func TestOpenShellReconcileLive(t *testing.T) {
 // TestOpenShellReconcileOtherInstanceLive: a sandbox another instance left behind (its
 // process died, so nothing tracks or deletes it) is reaped by this one only once its
 // declared lifetime plus the margin has passed, measured from the gateway's own
-// creation time. The margin is shortened from five minutes to three seconds here.
+// creation time. The margin is shortened from five minutes to three seconds here, and the
+// declared lifetime is 12 s: longer than a create under Kata (5 to 7 s on kind), so the
+// sandbox is still within it when the create returns.
 func TestOpenShellReconcileOtherInstanceLive(t *testing.T) {
 	crashed := liveProvider(t, nil)
 	reaper := liveProvider(t, nil)
@@ -271,9 +284,9 @@ func TestOpenShellReconcileOtherInstanceLive(t *testing.T) {
 	if _, known := reaper.gatewaySkew(); !known {
 		t.Fatal("a create measured no clock skew")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	b, err := crashed.create(ctx)
-	cancel()
+	const lifetime = 12 * time.Second
+	asked := time.Now()
+	b, err := crashed.createFor(context.Background(), lifetime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,8 +299,8 @@ func TestOpenShellReconcileOtherInstanceLive(t *testing.T) {
 	if _, err := reaper.client.GetSandbox(context.Background(), connect.NewRequest(&openshellv1.GetSandboxRequest{WorkspaceScope: ws(), Name: b.name})); err != nil {
 		t.Fatalf("another instance's sandbox was reaped within its declared lifetime: %v", err)
 	}
-	// fixed-wait: the wait is the thing under test: past the sandbox's 2 s lifetime plus the 3 s margin
-	time.Sleep(6 * time.Second) // past the 2 s lifetime plus the 3 s margin
+	// fixed-wait: the wait is the thing under test: past the sandbox's lifetime plus the 3 s margin
+	time.Sleep(time.Until(asked.Add(lifetime + reaper.staleAfter + time.Second)))
 	if n, err := reaper.ReconcileOrphans(context.Background()); err != nil || n < 1 {
 		t.Fatalf("ReconcileOrphans after the lifetime = %d, %v; want the abandoned sandbox", n, err)
 	}
@@ -304,5 +317,5 @@ func TestOpenShellReconcileOtherInstanceLive(t *testing.T) {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	t.Logf("another instance's sandbox %s: kept within its 2 s lifetime, reaped after it plus the margin", b.name)
+	t.Logf("another instance's sandbox %s: kept within its %v lifetime, reaped after it plus the margin", b.name, lifetime)
 }

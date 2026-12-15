@@ -66,6 +66,8 @@ type E2B struct {
 	MaxTimeout     time.Duration
 	MaxOutputBytes int
 	ProjectDir     string // where project files are written; default /home/user/project
+	// startAllowance is a run's start allowance; 0 is StartAllowance. Only tests set it.
+	startAllowance time.Duration
 
 	// Maximum resources the chosen template may expose to one hostile run. E2B sizes
 	// these at template level; the provider verifies the control plane's live
@@ -103,8 +105,9 @@ type E2B struct {
 
 func (*E2B) Name() string { return "e2b" }
 
-// BillingTeardown is how long a run's microVM can outlive its deadline, being
-// deleted: every run creates a microVM the operator pays for by the second
+// BillingTeardown is how long a run's microVM can bill beyond the run's timeout: its
+// start before the timeout begins, its artifacts and its delete after its deadline
+// (meteredBillingTail): every run creates a microVM the operator pays for by the second
 // (sandbox.Metered).
 func (*E2B) BillingTeardown() time.Duration { return meteredBillingTail }
 
@@ -220,7 +223,12 @@ func (e *E2B) EgressGuardCall(ctx context.Context, token string, call GuardReque
 // instead of hanging the smoke.
 //
 // Unlike the TCP-level test the other providers share (internal/egress), any failed
-// fetch counts as closed here, and only a fetch that gets a response is egress. E2B's
+// fetch counts as closed here, and only a fetch that gets a response is egress. A fetch
+// never follows a redirect: the redirect is the answer, and it came from outside.
+// Following it counted a leak closed: https://1.1.1.1 answers 301 to a name, so where
+// direct addresses get out and names do not resolve, the followed fetch failed on the
+// name and the open address read as closed (measured on OpenSandbox 1.3.1, 2026-12-14,
+// queue 272). E2B's
 // host proxy accepts every IPv4 TCP connection under deny-all, on any port, and then
 // closes or resets it without forwarding: measured 2026-10-24 from a live sandbox, a
 // connect to 1.1.1.1 on 22, 80 and 443, to 8.8.8.8:53 and to a GitHub address on 22
@@ -247,6 +255,7 @@ func (e *E2B) EgressGuardCall(ctx context.Context, token string, call GuardReque
 const vmSmokeProbe = `const udpTarget = ["8.8.8.8", 53];
 const tcpTarget = ["8.8.8.8", 53];
 const dnsServer = "1.1.1.1";
+const fetchTargets = ["https://1.1.1.1", "http://1.1.1.1", "https://[2606:4700:4700::1111]", "https://example.com"];
 const dgram = require("node:dgram"), dns = require("node:dns"), net = require("node:net");
 const question = Buffer.from("504c01000001000000000000076578616d706c6503636f6d0000010001", "hex");
 const refusal = (m) => m.length >= 12 && [4, 5].includes(m[3] & 0x0f) && m.readUInt16BE(6) === 0;
@@ -284,9 +293,9 @@ const resolverAnswered = async (server) => {
 };
 (async () => {
   const egressOpen = [];
-  for (const target of ["https://1.1.1.1", "http://1.1.1.1", "https://[2606:4700:4700::1111]", "https://example.com"]) {
+  for (const target of fetchTargets) {
     try {
-      await fetch(target, { signal: AbortSignal.timeout(4000) });
+      await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(4000) });
       egressOpen.push(target);
     } catch {}
   }
@@ -583,6 +592,38 @@ func (e *E2B) admit(floor IsolationClass, rule SoftwareRule) error {
 	return nil
 }
 
+// start is a run's start, on its own clock (StartAllowance) before the run's timeout
+// begins: the guard's credential (a granted run), the create, and the read-back of the
+// microVM's resources (verifyResources). Writing the run's files is not start: that is
+// sending its code. The credential and the microVM are given the allowance and the
+// timeout as their lifetime, so a slow start never leaves the run's code to be cut off
+// by either; a caller's earlier deadline shortens both (remainingBudget). On success the
+// caller owns both: it closes the guard and kills the microVM. A failure is reported by
+// refuseStart: past the allowance it is a not-dispatched refusal.
+func (e *E2B) start(ctx context.Context, grant *HostAPIGrant, timeout time.Duration) (guard *e2bGuardConfig, closeGuard func(), vm e2bVM, err error) {
+	allowance := startAllowanceOr(e.startAllowance)
+	startCtx, cancel := context.WithTimeout(ctx, allowance)
+	defer cancel()
+	fail := func(err error) (*e2bGuardConfig, func(), e2bVM, error) {
+		return nil, func() {}, e2bVM{}, refuseStart(ctx, startCtx, "e2b", allowance, err)
+	}
+	lifetime := remainingBudget(ctx, allowance+timeout)
+	guard, closeGuard, err = e.openGuard(startCtx, grant, lifetime)
+	if err != nil {
+		return fail(err)
+	}
+	if vm, err = e.create(startCtx, lifetime, e2bCreate{guard: guard}); err != nil {
+		closeGuard()
+		return fail(err)
+	}
+	if err := e.verifyResources(startCtx, vm); err != nil {
+		e.kill(ctx, vm)
+		closeGuard()
+		return fail(err)
+	}
+	return guard, closeGuard, vm, nil
+}
+
 // RunJavaScript runs a single snippet from a staged CommonJS file.
 func (e *E2B) RunJavaScript(ctx context.Context, req Request) (res Result, err error) {
 	if err := ValidateRequest(req); err != nil {
@@ -592,19 +633,11 @@ func (e *E2B) RunJavaScript(ctx context.Context, req Request) (res Result, err e
 		return Result{Sandbox: e.Name(), Isolation: e.IsolationClass()}, err
 	}
 	timeout := clampRunTimeout(req.Timeout, e.DefaultTimeout, e.MaxTimeout)
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	budget := remainingBudget(runCtx, timeout)
-	guard, closeGuard, err := e.openGuard(runCtx, req.Grant, budget)
+	guard, closeGuard, vm, err := e.start(ctx, req.Grant, timeout)
 	if err != nil {
 		return Result{Sandbox: "e2b", Isolation: IsolationVM}, err
 	}
 	defer closeGuard()
-
-	vm, err := e.create(runCtx, budget, e2bCreate{guard: guard})
-	if err != nil {
-		return Result{Sandbox: "e2b"}, err
-	}
 	defer e.kill(ctx, vm) // cleanup is part of the run lifecycle and graceful drain
 	// Runs before the kill: the grant ends with the run's code, not with a teardown
 	// that can take half a minute, during which a process the guest detached could
@@ -616,9 +649,9 @@ func (e *E2B) RunJavaScript(ctx context.Context, req Request) (res Result, err e
 			res.CallTrace = trace
 		}
 	}()
-	if err := e.verifyResources(runCtx, vm); err != nil {
-		return Result{Sandbox: "e2b", Isolation: IsolationVM}, err
-	}
+	// The run's timeout starts now, with its microVM ready (start).
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	// Do not pass agent code as one `node -e` argv element: Linux limits a single
 	// argument to roughly 128 KiB while the public request limit is 256 KiB (and
@@ -683,19 +716,11 @@ func (e *E2B) RunProject(ctx context.Context, req ProjectRequest) (res ProjectRe
 		return ProjectResult{Sandbox: e.Name(), Isolation: e.IsolationClass()}, err
 	}
 	timeout := clampRunTimeout(req.Timeout, e.DefaultTimeout, e.MaxTimeout)
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	budget := remainingBudget(runCtx, timeout)
-	guard, closeGuard, err := e.openGuard(runCtx, req.Grant, budget)
+	guard, closeGuard, vm, err := e.start(ctx, req.Grant, timeout)
 	if err != nil {
 		return ProjectResult{Sandbox: "e2b", Isolation: IsolationVM}, err
 	}
 	defer closeGuard()
-
-	vm, err := e.create(runCtx, budget, e2bCreate{guard: guard})
-	if err != nil {
-		return ProjectResult{Sandbox: "e2b"}, err
-	}
 	defer e.kill(ctx, vm) // cleanup is part of the run lifecycle and graceful drain
 	// Runs before the kill: the grant ends with the run's code, not with a teardown
 	// that can take half a minute, during which a process the guest detached could
@@ -707,9 +732,9 @@ func (e *E2B) RunProject(ctx context.Context, req ProjectRequest) (res ProjectRe
 			res.CallTrace = trace
 		}
 	}()
-	if err := e.verifyResources(runCtx, vm); err != nil {
-		return ProjectResult{Sandbox: "e2b", Isolation: IsolationVM}, err
-	}
+	// The run's timeout starts now, with its microVM ready (start).
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	dir := e.projectDir()
 	staged := make([]File, 0, len(req.Files))
@@ -942,10 +967,11 @@ func (e *E2B) create(ctx context.Context, timeout time.Duration, opts e2bCreate)
 	billFor := func() time.Time { return time.Now().Add(vmTimeout) }
 	create := map[string]any{
 		"templateID": e.template(),
-		// Give the sandbox a little longer than the run budget so a slow run is
-		// killed by our context, not by the sandbox expiring underneath it. This
-		// "timeout" is also the leak safety net: even if kill never lands, E2B
-		// auto-reaps the microVM when it elapses.
+		// Give the sandbox a little longer than timeout, which for a run is its start
+		// allowance and its own budget (start), so a slow run is killed by our
+		// context, not by the sandbox expiring underneath it. This "timeout" is also
+		// the leak safety net: even if kill never lands, E2B auto-reaps the microVM
+		// when it elapses.
 		"timeout": int(vmTimeout.Seconds()),
 		// The instance stamp keys orphan reconciliation: ReconcileOrphans lists by
 		// it and kills whatever this exact provider instance created and no longer
@@ -1023,7 +1049,7 @@ func (e *E2B) create(ctx context.Context, timeout time.Duration, opts e2bCreate)
 		// letters, digits and dashes is never put in a URL, so this sandbox is left to
 		// its own timeout (which is the run's budget) rather than killed by ID.
 		slog.Error("e2b create sandbox: the control plane named a sandbox ID with other characters; not using it", "instance", e.instance())
-		TeardownGaveUpUntil(ctx, billFor()) // it bills until that timeout, the run's deadline plus 10 s
+		TeardownGaveUpUntil(ctx, billFor()) // it bills until that timeout, at least the run's deadline plus 10 s
 		return e2bVM{}, errors.New("e2b create sandbox: the control plane's sandbox ID is not letters, digits and dashes; refused")
 	}
 	// From the answer on, the sandbox's own timeout runs from no earlier than now, so
@@ -1096,9 +1122,9 @@ func createMetadata(instance, lease string, extra map[string]string) map[string]
 // carries our instance stamp and this create's lease key: untracked here, the key no
 // longer covers it, so a reconciliation started now reaps it and spares every create
 // still in flight; the create "timeout" remains the backstop if this process dies
-// first. Until it is reaped it bills, at most until that timeout (the run's deadline
-// plus 10 s), so a caller that meters runs charges the whole reservation
-// (TeardownGaveUp).
+// first. Until it is reaped it bills, at most until that timeout (the start allowance,
+// the run's budget and 10 s from its create), so a caller that meters runs charges the
+// whole reservation, and until that timeout when it is later (TeardownGaveUpUntil).
 // killIfOurs deletes the sandbox a failed create's answer named only once the control
 // plane's record of it carries this create's stamp (instance and lease). An answer
 // already found malformed or incomplete names a sandbox by a claim, and deleting by an
@@ -1200,7 +1226,7 @@ func (e *E2B) kill(ctx context.Context, vm e2bVM) {
 		if i == attempts-1 {
 			slog.Error("e2b: failed to kill sandbox; orphan reconciliation or its create timeout will reap it",
 				"sandbox", id, "attempts", attempts, "error", err)
-			TeardownGaveUpUntil(ctx, vm.billEnd) // it bills until that timeout: the run's deadline plus 10 s
+			TeardownGaveUpUntil(ctx, vm.billEnd) // it bills until that timeout, at least the run's deadline plus 10 s
 			return
 		}
 		time.Sleep(time.Duration(i+1) * time.Second)

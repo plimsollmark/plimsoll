@@ -3,11 +3,13 @@
 // accept and reject logic was ported three times, with vectors for the digests alone).
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { errorFromWire } from "../src/errors.ts";
-import { wireBytes, WireShapeError, type WireError } from "../src/wire.ts";
+import { PlimsollClient, PlimsollError, PROTOCOL } from "../src/index.ts";
+import { wireBytes, wireFieldBytes, WireShapeError, type WireError } from "../src/wire.ts";
 import { verdict } from "./cases.ts";
 
 type Answer = {
@@ -85,6 +87,22 @@ test("a long run of '=' in a bytes field is refused in one pass", () => {
   }
 });
 
+// Finding hunt-security-60: a message's bytes field (a run's output, an artifact) was matched
+// with a repeated group of four characters, which ran out of V8's backtracking stack and threw
+// RangeError on any field over 3,355,435 bytes (node 26, 2026-12-15). An 8 MiB artifact, about
+// 11 million base64 characters, now reads whole in either alphabet, and is still refused with
+// a pad inside or a character of the other alphabet.
+test("a bytes field of 8 MiB reads whole", () => {
+  const data = randomBytes(8 << 20);
+  for (const text of [data.toString("base64"), data.toString("base64url")]) {
+    assert.ok(wireFieldBytes(text).equals(data));
+  }
+  const text = data.toString("base64");
+  for (const bad of [text.slice(0, 1000) + "=" + text.slice(1001), text.slice(0, -8) + "-" + text.slice(-7)]) {
+    assert.throws(() => wireFieldBytes(bad), WireShapeError);
+  }
+});
+
 // Finding release-88: the Go client panicked on a null in the details list. Every client
 // reads such an answer as one it cannot read: the HTTP status's code, no mark (the
 // header's included), no session end, no unanswered call's record.
@@ -102,4 +120,29 @@ test("an answer with a null detail is believed in nothing", () => {
     const e = errorFromWire(503, body, { bound: true, mark: "capacity" });
     assert.deepEqual([e.code, e.notDispatched], ["unavailable", undefined], JSON.stringify(first));
   }
+});
+
+// A field given under its JSON name and its proto name is named as the Python client names
+// it, "under both" its two names; a key given twice is named once. The message named only the
+// later spelling ("supports_project" twice), which read as one key given twice.
+test("an answer giving a field twice or under both its names says which", async () => {
+  const describe = async (body: string) => {
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      const id = (init.headers as Record<string, string>)["Plimsoll-Request-Id"]!;
+      return new Response(body, { status: 200, headers: { "Content-Type": "application/json", "Plimsoll-Request-Id": id } });
+    }) as unknown as typeof fetch;
+    const e = await new PlimsollClient({ baseUrl: "http://127.0.0.1:1", fetch: fetchImpl }).describe().catch((e: unknown) => e);
+    assert.ok(e instanceof PlimsollError, String(e));
+    return e.message;
+  };
+  const head = `"sandbox":"stub","isolation":"process","protocol":${PROTOCOL}`;
+  assert.equal(
+    await describe(`{${head},"supportsProject":true,"supports_project":true}`),
+    `plimsoll: the daemon's answer gives the field "supportsProject" under both "supportsProject" and "supports_project"`,
+  );
+  assert.equal(
+    await describe(`{${head},"supports_project":true,"supportsProject":true}`),
+    `plimsoll: the daemon's answer gives the field "supportsProject" under both "supports_project" and "supportsProject"`,
+  );
+  assert.equal(await describe(`{${head},"sandbox":"x"}`), `plimsoll: the daemon's answer gives the field "sandbox" twice in one object`);
 });

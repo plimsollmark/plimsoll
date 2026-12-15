@@ -1159,7 +1159,7 @@ Tested offline by `tests/test_tripwire.py`.
   answer that ends before its stated length or its last chunk is refused as cut short
   (`TransportError`), never handed over as a result. None of these says that nothing ran.
 - **The response size and the time.** An answer over 32 MiB is refused, and
-  `request_timeout` (default 360 seconds, above the daemon's five-minute ceiling on a run)
+  `request_timeout` (default 420 seconds, above the daemon's five-minute ceiling on a run plus a provider's 30-second start and its teardown)
   bounds the whole HTTP exchange, not each socket read. Redirects are never followed and
   proxy settings in the environment are not used.
 

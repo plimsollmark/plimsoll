@@ -4,8 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
+
+	"github.com/plimsollmark/plimsoll/sandbox/internal/deadline"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 )
+
+// StartAllowance is the time a provider that creates its sandbox over an API for each run
+// (e2b, dockercloud, and the openshell and agentsandbox providers) gives that start, on a
+// clock of its own: a run's timeout starts when its sandbox is ready, and a start past the
+// allowance is refused before any code is sent (providerkit.StartAllowance says why 30 s).
+// A run on one of them can take its timeout plus this, so the daemon's edge deadline on a
+// run and its write bound carry it too.
+const StartAllowance = providerkit.StartAllowance
 
 // Refusal says why a run was refused before any code executed, in the terms a
 // caller (or a router choosing among backends) acts on: whether another backend
@@ -251,3 +263,50 @@ func refused(err error) error {
 		return err
 	}
 }
+
+// startAllowanceOr is allowance when it is set (a test's), StartAllowance otherwise.
+func startAllowanceOr(allowance time.Duration) time.Duration {
+	if allowance > 0 {
+		return allowance
+	}
+	return StartAllowance
+}
+
+// refuseStart is how e2b and dockercloud report a failed start: everything a run does
+// before its code is sent, on its own clock (startCtx, StartAllowance), under the caller's
+// ctx. A refusal already marked keeps its mark. A start cut by the caller's own deadline or
+// cancellation is the caller's (RefuseDeadline). A start that outlasted the allowance ran
+// nothing, so it is a not-dispatched capacity refusal of the provider's (startOverdue): a
+// caller may retry it. Any other failure is returned as it was, unmarked, as before the
+// allowance existed.
+func refuseStart(ctx, startCtx context.Context, provider string, allowance time.Duration, err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, marked := NotDispatchedReason(err); marked {
+		return err
+	}
+	if deadline.Expired(ctx) != nil {
+		return RefuseDeadline(ctx, err)
+	}
+	if deadline.Expired(startCtx) != nil {
+		// The cause stays in the log: a vendor's transport error can name hosts and
+		// addresses, and the caller learns all it can act on from the refusal.
+		slog.Warn(provider+": the sandbox was not ready within its start allowance", "allowance", allowance, "error", err.Error())
+		return AtCapacity(CapacityProvider, startOverdue{provider: provider, allowance: allowance})
+	}
+	return err
+}
+
+// startOverdue is a run whose sandbox was not ready within its start allowance: nothing
+// was sent to it. It is ErrAtCapacity to the daemon (ResourceExhausted, retry later), and
+// deliberately carries no context error, so it never reads as the caller's own deadline.
+type startOverdue struct {
+	provider  string
+	allowance time.Duration
+}
+
+func (s startOverdue) Error() string {
+	return fmt.Sprintf("%s: the sandbox was not ready within the %v start allowance, so nothing was sent to it; retry shortly", s.provider, s.allowance)
+}
+func (startOverdue) Is(target error) bool { return target == ErrAtCapacity }

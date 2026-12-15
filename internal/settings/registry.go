@@ -352,6 +352,13 @@ too long for one stops the gateway with "path must be
 shorter than SUN_LEN"; with this set, startup refuses a
 directory whose socket path cannot fit and names its
 length and the limit`})
+	OpenshellRuntimeClass = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_RUNTIME_CLASS", Doc: `optional: a Kata runtime class (kata, kata-clh or
+kata-clh-runtime-rs) every sandbox is created with, on
+a gateway that runs OpenShell's kubernetes driver; the
+tier is then vm, each sandbox's class is read back,
+and the smoke test requires a Linux kernel that booted
+after the sandbox was asked for. Unset, the gateway
+must run the docker driver (the container tier)`})
 	OpenshellImage = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_IMAGE", Doc: `the image every sandbox boots; it must carry node, sh,
 /usr/bin/env and the project runner,
 /usr/local/libexec/plimsoll-helper (the native
@@ -543,11 +550,13 @@ Each counts as one run against
 SANDBOX_TOTAL_MEMORY_MB.`})
 	MaxRunTimeout = sectionLimits.duration(Meta{Name: "SANDBOX_MAX_RUN_TIMEOUT", Default: "120s", Doc: `the longest one e2b or dockercloud run may take
 (default 120s, the ceiling before it could be set;
-1s to 59m50s; any other provider refuses it). A
+1s to 59m20s; any other provider refuses it). A
 request asking for more gets this, and the daemon's
-own edge ceiling (5m) rises to meet it. 59m50s: E2B
-lets a sandbox live 1h on its base plan, and an e2b
-run's sandbox lives 10s past the run. A run billed by
+own edge ceiling (5m) rises to meet it. A run's
+timeout starts when its sandbox is ready, with 30s
+to start before it. 59m20s: E2B lets a sandbox live
+1h on its base plan, and an e2b run's sandbox lives
+its 30s start and 10s past the run. A run billed by
 the second reserves its whole timeout against the
 paid allowances before it starts, and one that leaves
 its timeout to the default reserves this ceiling.

@@ -666,7 +666,8 @@ dockercloud-suite:
 # skipped test fails the target. The packages run one after the other, because
 # the daemon test requires the gateway to hold no new plimsoll sandbox after the
 # daemon exits, and the provider tests would add some if they ran at the same time
-# (the two run one after the other).
+# (the two run one after the other). The provider package gets GO_TEST_TIMEOUT, not go
+# test's 10 minutes: at the vm tier each sandbox takes 5 to 7 s to create.
 # The daemon package runs only its OpenShell tests, since its other live tests need other
 # infrastructure and would skip here.
 #
@@ -676,9 +677,15 @@ dockercloud-suite:
 #   SANDBOX_OPENSHELL_KEY_FILE      the client key (PEM)
 #   SANDBOX_OPENSHELL_IMAGE         e.g. plimsoll/sandbox:latest
 #
+# At the vm tier (a gateway with the kubernetes driver and Kata), also:
+#
+#   SANDBOX_OPENSHELL_RUNTIME_CLASS  the Kata runtime class, e.g. kata-clh-runtime-rs
+#   OPENSHELL_KUBE_CONTEXT           the kubectl context of the gateway's cluster, in which
+#                                    the remap test creates, remaps and deletes a class kata
+#
 ## openshell-suite: the live OpenShell provider and daemon tests; a missing gateway or a skipped test FAILS
 openshell-suite:
-	@$(SUITE_BEGIN) OPENSHELL_LIVE=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./sandbox/openshell -run 'Live' -count=1 && \
+	@$(SUITE_BEGIN) OPENSHELL_LIVE=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./sandbox/openshell -run 'Live' -count=1 -timeout $(GO_TEST_TIMEOUT) && \
 	   OPENSHELL_LIVE=1 $(NO_PAID_KEYS) $(SUITE_TEST) ./cmd/plimsolld -run 'OpenShell.*Live' -count=1; $(SUITE_END)
 
 # The live agent-sandbox suite: the provider's tests and a daemon test against a cluster

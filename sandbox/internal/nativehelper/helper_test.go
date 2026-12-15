@@ -453,6 +453,29 @@ func TestSysConstantsMatchGo(t *testing.T) {
 			"STATX_MNT_ID":          xsysConst(t, "unix/zerrors_linux.go", "STATX_MNT_ID"),
 			"SYS_OPENAT2":           xsysConst(t, "unix/zsysnum_linux_"+g+".go", "SYS_OPENAT2"),
 			"SYS_STATX":             xsysConst(t, "unix/zsysnum_linux_"+g+".go", "SYS_STATX"),
+			// The attach test's calls (attach.rs). EFAULT and EBADF are the kernel's
+			// asm-generic/errno-base.h values, the same on every Linux machine, which Go's
+			// tables write as Errno values this reader does not parse.
+			"SYS_PTRACE":            xsysConst(t, "unix/zsysnum_linux_"+g+".go", "SYS_PTRACE"),
+			"SYS_PROCESS_VM_WRITEV": xsysConst(t, "unix/zsysnum_linux_"+g+".go", "SYS_PROCESS_VM_WRITEV"),
+			"SYS_PIDFD_OPEN":        xsysConst(t, "unix/zsysnum_linux_"+g+".go", "SYS_PIDFD_OPEN"),
+			"SYS_PIDFD_GETFD":       xsysConst(t, "unix/zsysnum_linux_"+g+".go", "SYS_PIDFD_GETFD"),
+			"PTRACE_SEIZE":          xsysConst(t, "unix/zerrors_linux.go", "PTRACE_SEIZE"),
+			"EFAULT":                14,
+			"EBADF":                 9,
+		}
+		if arch == "x86_64" {
+			// The attach test's x32 routes. Go has no table for x32, so these are the kernel's
+			// arch/x86/entry/syscalls/syscall_64.tbl (Linux v6.18) with the x32 bit
+			// (__X32_SYSCALL_BIT, 0x40000000): ptrace and process_vm_writev are "64" rows with x32
+			// rows of their own ("521 x32 ptrace compat_sys_ptrace", "540 x32 process_vm_writev
+			// sys_process_vm_writev"); pidfd_open and pidfd_getfd are "common" rows, so their x32
+			// numbers are the native ones with the bit set.
+			const x32Bit = 0x40000000
+			want["SYS_PTRACE_X32"] = x32Bit | 521
+			want["SYS_PROCESS_VM_WRITEV_X32"] = x32Bit | 540
+			want["SYS_PIDFD_OPEN_X32"] = x32Bit | want["SYS_PIDFD_OPEN"]
+			want["SYS_PIDFD_GETFD_X32"] = x32Bit | want["SYS_PIDFD_GETFD"]
 		}
 		for name, v := range consts {
 			w, checked := want[name]

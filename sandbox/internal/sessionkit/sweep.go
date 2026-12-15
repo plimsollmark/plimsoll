@@ -26,11 +26,17 @@
 //     ignore SIGKILL and come and go on their own; every script skips them by their
 //     PF_KTHREAD flag, which no user process can set. A container shows none.
 //   - The verdict is the sweep's exit status alone, which code in the sandbox cannot
-//     forge without attaching to it. The provider prevents that: openshell refuses a
-//     host whose Yama ptrace_scope would allow it, and docker refuses the same host
-//     (which covers the moment before the guard loads) and runs the sweep as the
-//     native helper (NativeSweeper), non-dumpable from its exec (which covers the
-//     rest); a node sweep elsewhere is made non-dumpable by a runner guard. Node's own
+//     forge without attaching to it. The provider prevents that: openshell does not read
+//     Yama's ptrace_scope for this (Kata's guest kernels have no Yama) but runs the native
+//     helper's attach test at each session open, as a call's code is started, against a
+//     program started as the sweep is, and opens no session unless every route is refused:
+//     ptrace, process_vm_writev, the memory file's write and pidfd_getfd, and on x86-64 the
+//     three system calls again through the x32 entry (nativehelper.AttachRoutes). The test is
+//     a list of routes, so a route it does not try is not proved closed. Docker refuses a
+//     host whose Yama ptrace_scope would allow an attach (which covers the moment before the
+//     guard loads) and runs the sweep as the native helper (NativeSweeper), non-dumpable from
+//     its exec (which covers the rest); a node sweep elsewhere is made non-dumpable by a
+//     runner guard. Node's own
 //     debugger is the other way in, opened by SIGUSR1 from any process of the same
 //     user; every script here starts with it shut (NodeArgv, node.go).
 package sessionkit
@@ -171,8 +177,9 @@ process.stdout.write(JSON.stringify({ptrace,procs}))`
 // one appears.
 //
 // What the window is: until a program of plimsoll's has loaded the runner guard, a
-// process of the same uid can open its stdin and stdout (its memory too, on a host
-// whose Yama ptrace_scope is 0, where a session does not open), and a descriptor
+// process of the same uid can open its stdin and stdout (its memory too, where nothing
+// refuses an attach: docker opens no session on a host whose Yama ptrace_scope is 0, and
+// openshell none whose attach test finds a route open), and a descriptor
 // opened before PR_SET_DUMPABLE=0 stays usable afterwards. The project
 // runner's plan arrives on that stdin and carries the key its report is authenticated
 // with.

@@ -1698,6 +1698,874 @@
       },
       "source": "record/testdata/record_v6.py's digests",
       "finding": "release-125"
+    },
+    {
+      "id": "typed-answer/accepted",
+      "family": "typed-answer",
+      "breaks": "nothing: the twin, a cell that printed 42 and whose interpreter started and ended, its exit code 0",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "accept",
+        "lost-answer": "accept"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/flag-a-string",
+      "family": "typed-answer",
+      "breaks": "the interpreter's start is the string \"false\", where the record covers it started: a client that hashes the flag by its truthiness verifies it and hands its caller the string (finding hunt-quality-129, the TypeScript client until 2026-12-10)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": "false",
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/exit-code-a-boolean",
+      "family": "typed-answer",
+      "breaks": "the exit code is true, where the record covers exit code 1: BigInt(true) is 1, so a client that hashes the value as it came verifies it and hands its caller true (finding hunt-quality-129)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true,
+            "exitCode": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "d6b747c5ef49dc02de90d4390b9ac5a3bd895c76ac3df52a32264470fcb0e612",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "113e833a3dc09d1f038219b784ff6aebef3c8bfca7dde21028faa052f8e48e3e"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/exit-code-a-fraction",
+      "family": "typed-answer",
+      "breaks": "the exit code is the string \"1.0\", where the record covers exit code 1: an integer in a string is one whole decimal (finding hunt-quality-129: the TypeScript client threw BigInt's SyntaxError, not its own error)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true,
+            "exitCode": "1.0"
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "d6b747c5ef49dc02de90d4390b9ac5a3bd895c76ac3df52a32264470fcb0e612",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "113e833a3dc09d1f038219b784ff6aebef3c8bfca7dde21028faa052f8e48e3e"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/accepted-exit-code-as-string",
+      "family": "typed-answer",
+      "breaks": "nothing: the twin of exit code 1 given as the decimal string \"1\", which proto3 JSON allows and every client reads as 1",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true,
+            "exitCode": "1"
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "d6b747c5ef49dc02de90d4390b9ac5a3bd895c76ac3df52a32264470fcb0e612",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "113e833a3dc09d1f038219b784ff6aebef3c8bfca7dde21028faa052f8e48e3e"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "accept",
+        "lost-answer": "accept"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/base64-a-pad-too-many",
+      "family": "typed-answer",
+      "breaks": "the output is \"NDIK=\", a pad past a whole group, where the record covers the bytes 42 and a line feed: protojson refuses it (an unpadded text holds no =), as the Rust client does; the Python and TypeScript clients stripped every trailing = (finding hunt-quality-130)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "NDIK=",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/base64-a-pad-short",
+      "family": "typed-answer",
+      "breaks": "the output is \"Mg=\", one pad short, where the record covers the byte 2 (finding hunt-quality-130)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "Mg=",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "4cc3cf67c0903854515eb15b00092549a22bf2a657548b35979095884b9d7609",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "5d8564c9e54c093289e50742ad6d560fbf14322e52c616138c1b9e175afb65a8"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/base64-both-alphabets",
+      "family": "typed-answer",
+      "breaks": "the output is \"+/_-\", the standard and the URL-safe alphabets together, where the record covers the bytes they would make (finding hunt-quality-130: protojson picks one alphabet by the text, never both)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "+/_-",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "5b9e4541159cfc44d633a262509efdcb52c1c46b37897dabfa724b2525846951",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "cf88f154b0f186df9a88a6b3794cde96afe1a179b2ee9e64200abb0a77f5d4c1"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/accepted-base64-line-feed",
+      "family": "typed-answer",
+      "breaks": "nothing: the output \"ND\\nIK\", a line feed inside an unpadded text, which protojson reads (Go's decoder skips a carriage return or line feed) as the bytes the record covers, and so does every client (finding hunt-quality-130)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "ND\nIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "accept",
+        "lost-answer": "accept"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/accepted-base64-url-unpadded",
+      "family": "typed-answer",
+      "breaks": "nothing: the output in the URL-safe alphabet with no padding, \"-_8\", which every client reads as the bytes the record covers",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "-_8",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "7d9f7ef0b6e8b05eb798def649c29732c0da7e4fc4159a722d52146a5854afe7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "567ef273e72b0bbbc978b4a5fe99a634c503f04f510d346fd4e6687e68684a9c"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "accept",
+        "lost-answer": "accept"
+      },
+      "source": "record/testdata/record_v6.py's digests",
+      "finding": "hunt-quality-129"
+    },
+    {
+      "id": "typed-answer/duration-a-fraction",
+      "family": "typed-answer",
+      "breaks": "the duration is 95.5, which no digest covers: a client that reads it with Number() hands its caller a fraction where the other clients refuse the answer (finding hunt-quality-143, the TypeScript client until 2026-12-14)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": 95.5,
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests, the typed-answer/accepted twin's: no digest covers durationMs, and the record's warm is the twin's",
+      "finding": "hunt-quality-143"
+    },
+    {
+      "id": "typed-answer/duration-a-boolean",
+      "family": "typed-answer",
+      "breaks": "the duration is true: Number(true) is 1, so a client that reads it that way hands its caller a duration of 1 ms the daemon never stated (finding hunt-quality-143)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": true,
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests, the typed-answer/accepted twin's: no digest covers durationMs, and the record's warm is the twin's",
+      "finding": "hunt-quality-143"
+    },
+    {
+      "id": "typed-answer/duration-a-word",
+      "family": "typed-answer",
+      "breaks": "the duration is the string \"fast\": Number(\"fast\") is NaN (finding hunt-quality-143)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "fast",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests, the typed-answer/accepted twin's: no digest covers durationMs, and the record's warm is the twin's",
+      "finding": "hunt-quality-143"
+    },
+    {
+      "id": "typed-answer/duration-past-int64",
+      "family": "typed-answer",
+      "breaks": "the duration is 2 to the 63rd, one past the largest 64-bit integer (finding hunt-quality-143)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "9223372036854775808",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests, the typed-answer/accepted twin's: no digest covers durationMs, and the record's warm is the twin's",
+      "finding": "hunt-quality-143"
+    },
+    {
+      "id": "typed-answer/warm-a-string",
+      "family": "typed-answer",
+      "breaks": "warm is the string \"false\", where the record states the sandbox was not warm: a client that passes the value through hands its caller a string as the flag (finding hunt-quality-143)",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": "95",
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          },
+          "warm": "false"
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "may_have_run/malformed",
+        "lost-answer": "may_have_run/malformed"
+      },
+      "source": "record/testdata/record_v6.py's digests, the typed-answer/accepted twin's: no digest covers durationMs, and the record's warm is the twin's",
+      "finding": "hunt-quality-143"
+    },
+    {
+      "id": "typed-answer/accepted-duration-as-number",
+      "family": "typed-answer",
+      "breaks": "nothing: the twin with its duration as the JSON number 95, the other form proto3 JSON gives a 64-bit integer",
+      "paths": [
+        "answer",
+        "lost-answer"
+      ],
+      "input": {
+        "request": {
+          "protocol": 9,
+          "minimumIsolation": "container",
+          "timeoutMs": 30000,
+          "sessionId": "00112233445566778899aabbccddeeff",
+          "cell": {
+            "language": "python",
+            "code": "40 + 2"
+          }
+        },
+        "response": {
+          "sandbox": "docker",
+          "isolation": "kernel",
+          "durationMs": 95,
+          "cell": {
+            "stdout": "NDIK",
+            "interpreterStarted": true,
+            "interpreterEnded": true
+          },
+          "record": {
+            "requestSha256": "a0280aeb5ff5774ec023fc038a849c7543a24003916a1564416693c5229ad887",
+            "resultSha256": "ae124da7a19fc9a1da53f599ca2bfb4cbbd6b94f5cac9d464d98da53fab764b7",
+            "provider": "docker",
+            "isolation": "kernel",
+            "startedUnixMs": "1790000000000",
+            "endedUnixMs": "1790000000095",
+            "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+            "sequence": "1",
+            "version": 6,
+            "recordSha256": "6049a71fb2ad38cd712b9eb202d4267db3133b267b6cea5ee853130362fdae10"
+          }
+        },
+        "chain": {
+          "session": "5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720",
+          "calls": "0",
+          "last": ""
+        }
+      },
+      "expect": {
+        "answer": "accept",
+        "lost-answer": "accept"
+      },
+      "source": "record/testdata/record_v6.py's digests, the typed-answer/accepted twin's: no digest covers durationMs, and the record's warm is the twin's",
+      "finding": "hunt-quality-143"
     }
   ]
 }

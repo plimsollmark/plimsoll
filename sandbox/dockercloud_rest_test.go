@@ -403,6 +403,14 @@ func (f *dcFake) restCreate(w http.ResponseWriter, r *http.Request, in map[strin
 	f.creates = append(f.creates, norm)
 	f.mu.Unlock()
 	rs := f.restState()
+	if f.createDelay > 0 {
+		f.mu.Lock()
+		rs.live = true // the request arrived; its answer is late
+		f.mu.Unlock()
+		if !f.waitCreate(r) {
+			return
+		}
+	}
 	if f.createDrop {
 		f.mu.Lock()
 		rs.live = true // the request arrived; only its answer is lost

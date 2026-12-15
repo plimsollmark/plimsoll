@@ -9,9 +9,13 @@ through the gateway's gRPC API. The provider also keeps <dfn>*sessions*</dfn>: o
 sandbox kept open for many calls ([Sessions](#sessions) below).
 
 It is reported at the `container` <dfn>*isolation tier*</dfn>, one of four levels of wall
-strength (`process`, `container`, `kernel`, `vm`), and for that the gateway must use its
-docker compute driver (the part of the gateway that turns a sandbox into a docker
-container), the only driver plimsoll has tested. The code is
+strength (`process`, `container`, `kernel`, `vm`), when the gateway uses its docker compute
+driver (the part of the gateway that turns a sandbox into a docker container). With
+`SANDBOX_OPENSHELL_RUNTIME_CLASS` set to a [Kata Containers](trainers/glossary.html#kata-containers) runtime class, on a gateway that
+uses its kubernetes driver, it is reported at the `vm` tier: each sandbox is a Kubernetes
+pod in a small virtual machine with a Linux kernel of its own
+([Kata runtime class: the vm tier](#kata-runtime-class-the-vm-tier) below). No other driver
+is accepted. The code is
 [sandbox/openshell](../sandbox/openshell/openshell.go), and plimsolld builds it in
 [cmd/plimsolld/openshell.go](../cmd/plimsolld/openshell.go).
 
@@ -97,8 +101,10 @@ unset counts as off, as on v0.1.2 and v0.1.10 (below).
 
 ## What the operator sets up
 
-- **A gateway with the docker compute driver.** Any other driver (podman, vm,
-  kubernetes) is refused until plimsoll has tested it.
+- **A gateway with the docker compute driver**, or the kubernetes driver with a Kata runtime
+  class ([below](#kata-runtime-class-the-vm-tier)). Any other driver (podman, vm, mxc) is
+  refused until plimsoll has tested it, and so is the kubernetes driver without a class or
+  the docker driver with one.
 - **Mutual TLS files** (in mutual TLS, both sides present a certificate).
   `SANDBOX_OPENSHELL_GATEWAY_URL` (`https://host:port`), `SANDBOX_OPENSHELL_CA_FILE` (the
   certificate authority the gateway's certificate chains to), and
@@ -176,6 +182,96 @@ unset counts as off, as on v0.1.2 and v0.1.10 (below).
   need a separate setting, `enable_bind_mounts`, off by default; that was read from the
   v0.1.2 source, not tested. This is one more reason to give plimsoll the gateway of its
   own that [Sessions](#sessions) asks for.
+
+## Kata runtime class: the vm tier
+
+`SANDBOX_OPENSHELL_RUNTIME_CLASS` names the Kubernetes *runtime class* (the
+cluster's name for the program that runs a pod's containers) every sandbox is created with.
+It is accepted only on the kubernetes driver, and only for one of Kata Containers' classes
+plimsoll has run: `kata-clh` and `kata-clh-runtime-rs` (Kata on Cloud [Hypervisor](trainers/glossary.html#hypervisor), as
+kata-deploy names them for Kata's two runtimes) and `kata` (the handler AKS Pod Sandboxing
+uses). [Kata Containers (EXTERNAL · official docs ↗)](https://katacontainers.io/docs/)
+starts each pod in a virtual machine with its own Linux kernel. The tier is then `vm`; any
+other class, such as `runc` or a [gVisor](trainers/glossary.html#gvisor) class, fails startup. The class table is the one the
+[agent-sandbox](trainers/glossary.html#agent-sandbox) provider ([agentsandbox.md](agentsandbox.md)) reads its handlers from.
+
+What the operator sets up, beyond the list above:
+
+- **OpenShell on Kubernetes with Kata.** The gateway runs the kubernetes driver (OpenShell's
+  Helm chart installs it this way), on a cluster running agent-sandbox, Kata
+  installed (for example with kata-deploy), and a network plugin that enforces network
+  policies, which the driver requires.
+- **The class approved for sandboxes.** The gateway attaches a runtime class to a sandbox
+  only when the class carries its approval labels: by default
+  `openshell.ai/sandbox-attachable=true` and `openshell.ai/sandbox-attachable-workspace`
+  set to the workspace's name (`default` for plimsoll). Without them the create is refused
+  (the gateway's [admission](trainers/glossary.html#admission) check: "external resource not admitted by required labels").
+- **Agent policy proposals off, gateway-wide.** On v0.1.12 the setting must be reported as
+  `false` (`openshell settings set --global --key agent_policy_proposals_enabled --value
+  false`), since no measurement shows that release's default.
+- **No `SANDBOX_DISK_MB`.** The sized `/tmp` is a mount of the docker driver's, so it is
+  refused with a runtime class. Nothing then bounds a run's `/tmp` but the node's own disk
+  ([below](#what-bounds-tmp-at-the-vm-tier)), and [hardened mode](trainers/glossary.html#hardened-mode) refuses the provider at `vm`
+  for that reason.
+
+What plimsoll checks:
+
+- every sandbox is created with the class and must read it back; one that reads back
+  without it, or with another (a gateway default, `default_runtime_class_name`, replaces only
+  an empty one), is refused before code runs;
+- every sandbox is held to the `vm` tier from inside before any code runs in it: the
+  startup smoke test's two sandboxes, every run's, and every session's at its open and again
+  after each start (a start boots a new VM). One command reads three things, which cover each
+  other's gaps: the first line of the kernel log must be a Linux kernel's boot line (not
+  gVisor's, and not a node's log that has run for a while); the [guest](trainers/glossary.html#guest)'s kernel must have
+  been up no longer than the time since the sandbox was asked for (plus a tenth and two
+  seconds), since a pod under `runc` runs on its node's kernel, up since the node booted; and
+  the guest's boot ID (the kernel's random identity for one boot) must be one this provider has
+  never seen, since two pods on one node's kernel share it. A sandbox that fails any of them is
+  refused before any of a caller's code is sent, and deleted. A runtime class is only a name in each node's
+  configuration, and a node can be remapped after the smoke test; this is how a class named
+  `kata` that a node maps to `runc` is refused, at startup or later. OpenShell tells a client
+  nothing of the node a sandbox runs on, so these stand in for the agent-sandbox provider's
+  comparison with the node's boot ID. The command took 23 to 31 milliseconds per sandbox on
+  kind. Like every tier plimsoll reports, this is configuration plus a behavioral check, not
+  runtime [attestation](trainers/glossary.html#attestation), and it catches a class mapped to the wrong runtime, not a
+  hostile node.
+
+What differs from the docker driver, as measured: a sandbox is a pod with a network
+interface of its own (`eth0`), so the smoke test checks that outbound connections are
+refused but not that loopback is the only interface (on the kubernetes driver OpenShell's
+own sandbox process refuses the connections, `EACCES`, before the driver's network policy is
+reached); the guest's `pids.max` reads `max`, so the sandbox has no process limit of the
+gateway's (a fork bomb stays inside the virtual machine, bounded by its memory); and a
+sandbox took about 5 to 6 seconds to become ready on kind, against about half a second on the
+docker driver.
+
+Two things follow from that cluster's measurements:
+
+- **A run's timeout starts when its sandbox is ready.** Creating the sandbox has 30 seconds
+  of its own (on both drivers), so a 5-second snippet gets its 5 seconds of code however
+  long the create took. A create that takes longer than 30 seconds fails the run before any
+  of its code is sent. The sandbox's lifetime at the gateway is the allowance plus the run's budget.
+  30 seconds is well short of the minutes a newly added node takes to boot, which the uptime
+  read relies on.
+- **Sessions run on a guest kernel without Yama.** The guest kernel Kata 4.2.0 ships has no
+  Yama (the kernel module behind `kernel.yama.ptrace_scope`), which a session read until
+  2026-12-11 and refused when it was missing. A session needs code of a call unable to
+  attach to the program that ends each call, so at each open plimsoll now tries the attach
+  itself ([Sessions](#sessions)) and opens the session only when every route is refused.
+
+Measured on 2026-12-10 and 2026-12-11 against an OpenShell v0.1.12 gateway (kubernetes
+driver, Helm chart) on a single-node kind cluster (Kubernetes 1.37.0, agent-sandbox v1.0.7,
+Kata Containers 4.2.0 through kata-deploy, class `kata-clh-runtime-rs`): the smoke test passed
+at `vm`, the guest reporting Linux 6.18.35 against the node's 6.18.58 and an uptime of about 2
+to 3 seconds, its two sandboxes with different boot IDs. A class named `kata` mapped to the
+same handler passed the smoke test, and once remapped to `runc` the next run and the next
+session open were each refused before any code by all three reads (no kernel log readable, an
+uptime of 38 hours, and for the session a boot ID seen before). The attach test refused every
+route: `ptrace` and `process_vm_writev` with `EPERM`, the memory file with `EACCES`, and
+`pidfd_open` absent (`ENOSYS`). The whole live suite (`make openshell-suite`, the image
+`plimsoll/sandbox-python`, which the daemon's pooled session test needs, since it runs Python code in a kept interpreter)
+passed on 2026-12-11: 143 tests, none skipped, sessions and the session pool included.
 
 ## What each run does
 
@@ -258,6 +354,27 @@ container's changes), so a run can write there until its deadline, at most two m
 for a project, and the delete frees it. Size that disk with this in mind. A session's
 `/tmp` is always on that disk, whatever `SANDBOX_DISK_MB` says ([Sessions](#sessions)).
 
+### What bounds /tmp at the vm tier
+
+Nothing but the node's own disk. Under Kata the guest's root filesystem is the node's
+container snapshot, shared into the VM (a `virtiofs` mount, read and write), and `/tmp` is a
+directory on it, not a mount of its own. Measured on 2026-12-11 (OpenShell v0.1.12, kind,
+Kata 4.2.0, class `kata-clh-runtime-rs`):
+
+- a 512 MiB file a run wrote to `/tmp` was on the node, in containerd's snapshot of the
+  sandbox's container (`/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/N/fs/tmp/`),
+  on the node's own filesystem, and the guest's `statfs` of `/tmp` reported that filesystem's
+  size and free space (about 373 GB free);
+- asking the cluster for an `ephemeral-storage` limit of 1 GiB (in the template's resources,
+  which the gateway passes to the pod) did not stop a write: the kubelet (the node's agent)
+  evicted the pod some seconds later ("Pod ephemeral local storage usage exceeds the total
+  limit of containers 1Gi"), after 4.3 GiB in one run and the whole 6 GiB the run attempted in
+  another; in a third run a write was refused with `ENOMEM` at 77 MiB, with the guest's 256 MiB
+  of memory under the writes' cache. plimsoll sends no such limit.
+
+The fill to the node's disk itself was not run, since it would fill the machine. Hardened
+mode therefore refuses the provider at `vm`.
+
 ## Sandboxes a crashed daemon leaves behind
 
 OpenShell sandboxes never expire. Each one plimsoll creates carries three labels: its
@@ -277,7 +394,11 @@ Before the provider serves, one throwaway sandbox must prove, from inside:
 - the policy read back equals the one sent;
 - a write attempted at every mount point and standard directory succeeds only under
   `/tmp`;
-- outbound connections are refused, and loopback is the only network interface;
+- outbound connections are refused, and loopback is the only network interface (on the
+  docker driver; a sandbox of the kubernetes driver has a pod interface of its own);
+- with a Kata runtime class, in its sandbox and in a second one, the guest's kernel log
+  begins with a Linux kernel's boot line, its kernel booted after the sandbox was asked for,
+  and the two boot IDs differ ([above](#kata-runtime-class-the-vm-tier));
 - the sandbox's own <dfn>*cgroup*</dfn> (the kernel feature that caps the memory, CPU
   time and process count of a group of processes) holds the requested memory and CPU
   limits;
@@ -380,11 +501,37 @@ v0.1.2 gateway with the docker driver:
 
   The sweep's script travels in its arguments, not on its input, so a leftover process
   cannot append to it, and only its exit status counts. Code in the sandbox cannot forge
-  an exit status without attaching to the sweep the way a debugger does (`ptrace`), which
-  the kernel's Yama `ptrace_scope` setting forbids at 1 or more, so a session is refused
-  on a gateway host where it is 0 or unreadable. When the sweep does not prove the
-  sandbox clean, the sandbox is stopped and started, which ends every process; when that
+  an exit status without attaching to the sweep: the way a debugger does (`ptrace`), by
+  writing its memory (`process_vm_writev`, or `/proc/PID/mem` opened for writing), or by
+  taking a copy of one of its open files (`pidfd_getfd`). At each open, before the session
+  serves, plimsoll proves each refused: it starts one of its own programs as the sweep
+  is started and runs the native helper's attach test against it as a call's code is run,
+  and the session opens only when every route is refused (OpenShell's [system call](trainers/glossary.html#syscall) filter
+  refuses the first, second and fourth, and Landlock the third). On x86-64 it tries the three
+  system calls a second time through the x32 entry, the kernel's second set of numbers for
+  x86-64 programs (each number with bit `0x40000000` set), which a kernel built with x32 runs
+  as the same calls, so a filter that compares the native numbers only would let them pass.
+  OpenShell v0.1.12's filter for the sandbox's processes ends any process that makes a call
+  through the x32 entry (measured on 2026-12-14, under Kata and in a plain container on a
+  kernel built with x32), so the helper makes each attempt in a short-lived child process of
+  its own and reads a child ended that way (by `SIGSYS`) as `killed`, which counts as
+  refused: the call never ran. A kernel without x32 answers them `ENOSYS`, which counts as
+  refused too. Any other end of an attempt (another signal, no answer) counts as no wall, and
+  the session does not open. This replaces a read of the
+  kernel's Yama `ptrace_scope` setting, which the guest kernels of small VMs commonly lack.
+  The helper's own tests run the same attack against a child of its own, which a parent may
+  attach to wherever nothing refuses it, so a test that could never succeed is not taken for
+  a wall; that child first marks itself dumpable (open to a debugger of its own user), since
+  the helper is installed so its user cannot read it, and the kernel refuses every route to
+  such a program by that alone. When the sweep does not prove the sandbox clean, the sandbox is stopped and started, which ends every process; when that
   fails, the session ends.
+- **On the kubernetes driver a suspend keeps the sandbox running.** There a stop deletes
+  the pod and a start creates it again: only the gateway's workspace volume (`/sandbox`)
+  survives, and `/tmp`, where a session's files are, comes back empty (measured on v0.1.12
+  under Kata, 2026-12-11). So with a runtime class a suspend stops nothing and reports that
+  the session still holds its memory, which a session layer keeps counting; its files and
+  live interpreters are kept. A sweep that does not prove the sandbox clean ends the
+  session, since a restart would hand the next call an empty `/tmp`.
 - **Each exec is walled off from the others.** A process of one exec could not open the
   input or output of a process another exec started, not even the sandbox's own `sleep`,
   although all run as the same user and the relay stays readable by it (measured on v0.1.2,
@@ -532,6 +679,7 @@ workspace only its identity belongs to.
   parameter table) returns `ErrUnsupported`.
 - **Serve in the strict production mode.** <dfn>*Hardened mode*</dfn> (`PLIMSOLL_HARDENED=1`, under which the
   daemon refuses to start unless every production safeguard is configured) refuses the
-  provider: the docker driver is a container boundary, and plimsoll cannot tell which
+  provider on both drivers. With a Kata runtime class it refuses it at `vm` because nothing
+  bounds a run's `/tmp` but the node's disk ([measured](#what-bounds-tmp-at-the-vm-tier)). On the docker driver: the docker driver is a container boundary, and plimsoll cannot tell which
   <dfn>*OCI runtime*</dfn> (the program docker hands a container to, which builds its
   walls) the gateway's docker uses, because OpenShell neither selects nor reports one.

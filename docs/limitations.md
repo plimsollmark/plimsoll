@@ -96,11 +96,14 @@ Part of the [plimsoll README](../README.md).
   so the single rule a granted run would get, the guard's `host:443`, would not keep the
   run's code at the guard. Use docker, E2B or OpenShell for granted runs
   ([INTERNAL · Docker Cloud guide →](dockercloud.md#host-api-grants)).
-- **One run lasts at most five minutes, or up to 59m50s on e2b and dockercloud.** The daemon
+- **One run lasts at most five minutes, or up to 59m20s on e2b and dockercloud.** The daemon
   holds every run to five minutes, and each provider to its own ceiling under that (120 s
   for a project on docker). On e2b and dockercloud `SANDBOX_MAX_RUN_TIMEOUT` sets the
   ceiling (default 120 s; at most 270 s on Docker Cloud's REST API), and the daemon's limit
-  rises to meet it. A client must wait at least as long as the run
+  rises to meet it. On e2b, dockercloud, openshell and agentsandbox a run's timeout starts
+  when its sandbox is ready, with 30 seconds to start before it, so such a run can take its
+  timeout plus 30 seconds plus its teardown, and a start past the 30 seconds is refused
+  before any code is sent. A client must wait at least that long
   ([INTERNAL · Docker Cloud guide →](dockercloud.md#what-each-run-does)).
 - **An upload has 30 seconds to arrive.** The daemon's read timeout covers the request
   body, up to its 8 MiB limit, so a client slower than about 280 KB/s on a full-size

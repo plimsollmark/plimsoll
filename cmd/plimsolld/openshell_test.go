@@ -75,7 +75,8 @@ func TestBuildOpenShellFromEnv(t *testing.T) {
 
 // TestHardenedPolicyOpenShell: hardened mode refuses the provider by its tier
 // (container), asks for a pinned image and the disk limit it enforces, and never for
-// the process limit the provider itself rejects.
+// the process limit the provider itself rejects; at the vm tier it refuses it for its
+// unbounded disk.
 func TestHardenedPolicyOpenShell(t *testing.T) {
 	f := hardenedDockerFacts()
 	f.Provider, f.Isolation = "openshell", sandbox.IsolationContainer
@@ -86,5 +87,20 @@ func TestHardenedPolicyOpenShell(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SANDBOX_PIDS") {
 		t.Fatalf("err = %v, demands a limit the provider rejects", err)
+	}
+	// At the vm tier (a Kata runtime class on the kubernetes driver) hardened mode refuses it
+	// too, pinned and with its envelope: nothing bounds a run's /tmp there but the node's disk
+	// (openshell-vm-2, measured 2026-12-11). It does not ask for the disk limit the provider
+	// refuses at that tier, and says nothing while the tier is not yet proven.
+	f.Isolation = sandbox.IsolationVM
+	env := map[string]string{"SANDBOX_MEMORY_MB": "256", "SANDBOX_CPUS": "1", "SANDBOX_REQUIRE_PINNED_IMAGES": "1"}
+	err = enforceHardenedPolicy(getenvFrom(env), f)
+	if err == nil || !strings.Contains(err.Error(), "refuses openshell at the vm tier") || !strings.Contains(err.Error(), "node's disk") ||
+		strings.Contains(err.Error(), "set SANDBOX_DISK_MB") || strings.Contains(err.Error(), "requires vm") {
+		t.Fatalf("openshell at the vm tier: err = %v, want the unbounded disk refusal alone", err)
+	}
+	f.IsolationPending = true
+	if err := enforceHardenedPolicy(getenvFrom(env), f); err != nil {
+		t.Fatalf("openshell before its tier is proven: %v", err)
 	}
 }

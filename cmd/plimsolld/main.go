@@ -775,10 +775,14 @@ const readyzLogEvery = 30 * time.Second
 // instead of first waiting for that body, which a slow client could hold back until
 // the read timeout.
 // rpcWriteBound is how long the RPC listener gives one answer, and the drain at
-// shutdown gives the runs in flight: the edge ceiling on a run plus a minute for the
-// sandbox's teardown and the answer's write. At the 5 minute edge it is the 6 minutes
-// these always were; a provider configured for longer runs raises it with them.
-func rpcWriteBound(edge time.Duration) time.Duration { return edge + time.Minute }
+// shutdown gives the runs in flight: the edge ceiling on a run, the start allowance a
+// provider that creates its sandbox for the run gives before the run's timeout begins
+// (sandbox.StartAllowance), and a minute for the sandbox's teardown and the answer's
+// write. At the 5 minute edge it is 6m30s; a provider configured for longer runs raises
+// it with them.
+func rpcWriteBound(edge time.Duration) time.Duration {
+	return edge + sandbox.StartAllowance + time.Minute
+}
 
 func newHTTPServer(addr string, handler http.Handler, tlsConf *tls.Config) *http.Server {
 	protocols := new(http.Protocols)

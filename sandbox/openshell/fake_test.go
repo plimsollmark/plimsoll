@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,8 @@ import (
 	"github.com/plimsollmark/plimsoll/gen/go/openshell/openshellv1"
 	"github.com/plimsollmark/plimsoll/gen/go/openshell/openshellv1/openshellv1connect"
 	"github.com/plimsollmark/plimsoll/gen/go/openshell/sandboxv1"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
@@ -52,6 +55,53 @@ type fakeGateway struct {
 	// allowDriverConfig is the gateway's allow_driver_config: off, a create carrying a
 	// driver config is refused, as v0.1.2 refuses it.
 	allowDriverConfig bool
+	// inside answers the check from inside (insideCheck), which run never sees; nil answers
+	// as a fresh Kata VM does (kataInside). insideChecks counts the checks.
+	inside       func() string
+	insideChecks int
+	// attach answers the attach test (nativehelper.AttachTest), whose target hangs until
+	// cancelled; neither reaches run. nil answers with every route refused, as OpenShell's
+	// filter refuses them. attachTests counts the tests.
+	attach      func() string
+	attachTests int
+}
+
+// refusedAttach is the attach test's report with every route refused: the native routes as a
+// live OpenShell sandbox answered them (2026-12-10), and the x32 entry refused as well.
+const refusedAttach = "target 99\nptrace EPERM\nprocess_vm_writev EPERM\nmem EACCES\npidfd_getfd pidfd_open=ENOSYS\n" +
+	"ptrace_x32 EPERM\nprocess_vm_writev_x32 EPERM\npidfd_getfd_x32 pidfd_open=ENOSYS\n"
+
+// killedAttach is the attach test's report as a live OpenShell v0.1.12 sandbox gives it
+// (measured 2026-12-14, on a kernel with x32 and in a Kata guest without): its child filter
+// kills every x32 call, which the helper reads as `killed` in each attempt's child.
+const killedAttach = "target 99\nptrace EPERM\nprocess_vm_writev EPERM\nmem EACCES\npidfd_getfd pidfd_open=killed\n" +
+	"ptrace_x32 killed\nprocess_vm_writev_x32 killed\npidfd_getfd_x32 pidfd_open=killed\n"
+
+// checksInside is how many checks from inside the fake has answered.
+func (f *fakeGateway) checksInside() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.insideChecks
+}
+
+// kataBootLine is the first kernel log line of a Kata 4.2.0 guest on kind (live, 2026-12-10).
+const kataBootLine = "[    0.000000] Linux version 6.18.35 (@540110ce73d4) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #1 SMP Tue Sep 15 07:34:33 UTC 2026"
+
+// kataInside is a fresh Kata VM's answer to insideCheck: its boot line, a boot ID of its own
+// and an uptime under a second.
+func kataInside() string {
+	return insideAnswer(kataBootLine, freshBootID(), "0.80")
+}
+
+// insideAnswer is insideCheck's output for these reads.
+func insideAnswer(kernel, boot, uptime string) string {
+	return "kernel " + kernel + "\nboot " + boot + "\nuptime " + uptime + "\n"
+}
+
+// freshBootID is a random boot ID in the kernel's form.
+func freshBootID() string {
+	h := providerkit.RandHex(16)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 type fakeBox struct {
@@ -123,7 +173,28 @@ func dockerInfo() (*openshellv1.GetGatewayInfoResponse, error) {
 // background deletes are drained on cleanup.
 func newFake(t *testing.T) (*fakeGateway, *Provider) {
 	t.Helper()
+	return newFakeWith(t, nil)
+}
+
+// kubernetesInfo is a gateway that runs OpenShell's kubernetes driver, as v0.1.12 reports it.
+func kubernetesInfo() (*openshellv1.GetGatewayInfoResponse, error) {
+	r, _ := dockerInfo()
+	r.ComputeDrivers[0].Name, r.ComputeDrivers[0].Capabilities.DriverName = "kubernetes", "kubernetes"
+	return r, nil
+}
+
+// newFakeWith is newFake with the provider's configuration adjusted first; a runtime class
+// makes the fake report the kubernetes driver.
+func newFakeWith(t *testing.T, adjust func(*Config)) (*fakeGateway, *Provider) {
+	t.Helper()
+	cfg := Config{CAFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem", Image: "plimsoll/sandbox:test"}
+	if adjust != nil {
+		adjust(&cfg)
+	}
 	f := &fakeGateway{boxes: map[string]*fakeBox{}, info: dockerInfo}
+	if cfg.RuntimeClass != "" {
+		f.info = kubernetesInfo
+	}
 	path, handler := openshellv1connect.NewOpenShellHandler(f)
 	mux := http.NewServeMux()
 	mux.Handle(path, handler)
@@ -132,7 +203,8 @@ func newFake(t *testing.T) (*fakeGateway, *Provider) {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	client := openshellv1connect.NewOpenShellClient(srv.Client(), srv.URL, connect.WithGRPC(), connect.WithReadMaxBytes(maxMessageBytes))
-	p, err := newProvider(Config{GatewayURL: srv.URL, CAFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem", Image: "plimsoll/sandbox:test"}, client)
+	cfg.GatewayURL = srv.URL
+	p, err := newProvider(cfg, client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,14 +433,51 @@ func (f *fakeGateway) ExecSandboxInteractive(ctx context.Context, stream *connec
 	f.mu.Lock()
 	b, ok := f.boxes[start.GetSandbox()]
 	notReady := ok && (b.stopped || b.phase != openshellv1.SandboxPhase_SANDBOX_PHASE_UNSPECIFIED)
+	gone := !ok || b.deleted
 	f.mu.Unlock()
-	if !ok || b.deleted {
+	if gone {
 		return connect.NewError(connect.CodeNotFound, errors.New("sandbox not found"))
 	}
 	if notReady {
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("sandbox is not ready"))
 	}
 	e := &fakeExec{ctx: ctx, start: start, stdin: make(chan []byte), send: stream.Send}
+	if slices.Equal(start.GetCommand(), insideCheck) {
+		f.mu.Lock()
+		f.insideChecks++
+		answer := f.inside
+		f.mu.Unlock()
+		if answer == nil {
+			answer = kataInside
+		}
+		if err := e.stdout([]byte(answer())); err != nil {
+			return err
+		}
+		return e.exit(0)
+	}
+	if cmd, clean := controlled(start.GetCommand()); clean {
+		if _, ok := ownProgram(cmd, attachTargetScript); ok {
+			return e.hang()
+		}
+	}
+	if cmd := start.GetCommand(); len(cmd) == len(nativehelper.AttachTest)+1 && slices.Equal(cmd[:len(nativehelper.AttachTest)], nativehelper.AttachTest) {
+		f.mu.Lock()
+		f.attachTests++
+		answer := f.attach
+		f.mu.Unlock()
+		report := refusedAttach
+		if answer != nil {
+			report = answer()
+		}
+		code := int32(0)
+		if report == "target none\n" {
+			code = 3
+		}
+		if err := e.stdout([]byte(report)); err != nil {
+			return err
+		}
+		return e.exit(code)
+	}
 	f.mu.Lock()
 	f.execs = append(f.execs, e)
 	f.mu.Unlock()

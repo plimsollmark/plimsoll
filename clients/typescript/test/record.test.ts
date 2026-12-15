@@ -8,10 +8,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
-  checkLostAnswer, checkRecord, filesOp, recordDigest, recordFromWire, requestDigest, resultDigest, sessionFingerprint, softwareRuleId,
+  checkLostAnswer, checkRecord, decodeAdvice, decodeEvidence, decodeProject, filesOp, recordDigest, recordFromWire, requestDigest, resultDigest, sessionFingerprint, softwareRuleId,
   statesOnlyProblem, validDaemonVersion, validQualification, type DigestPayload,
 } from "../src/record.ts";
-import { INT64, UINT32, UINT64, wholeInt } from "../src/wire.ts";
+import { INT64, UINT32, UINT64, wholeInt, WireShapeError } from "../src/wire.ts";
 import { meets } from "../src/client.ts";
 import { RECORD_FIELDS, RECORD_VERSION, RETIRED_RECORD_VERSION_TEXT } from "../src/tables.gen.ts";
 import { PlimsollError } from "../src/errors.ts";
@@ -444,4 +444,32 @@ test("a files payload is no kind before the domains that cover it", () => {
   const none: WireRunResponse = { sandbox: resp.sandbox, isolation: resp.isolation };
   assert.equal(resultDigest(resp, 5), resultDigest(none, 5));
   assert.notEqual(resultDigest(resp, 6), resultDigest(none, 6));
+});
+
+// hunt-quality-143: the fields no digest covers (a run's duration, a step's, warm, an advice
+// finding's) are read by the same checked readers as the hashed ones, as the Python client
+// reads them (get_int, get_bool, get_str): a value of the wrong JSON type is refused, never
+// handed to the caller as NaN, a fraction or a string. The record checks' verdicts on such
+// answers are the shared typed-answer cases (internal/clientcases).
+test("the fields no digest covers are read by the checked readers", () => {
+  assert.deepEqual(decodeEvidence({ durationMs: "95", warm: true }), { durationMs: 95, warm: true });
+  assert.deepEqual(decodeEvidence({ durationMs: 95 }), { durationMs: 95, warm: false });
+  assert.deepEqual(decodeEvidence({}), { durationMs: 0, warm: false });
+  for (const bad of [95.5, true, "fast", "9223372036854775808", {}, [1], "1e3"]) {
+    assert.throws(() => decodeEvidence({ durationMs: bad } as unknown as WireRunResponse), WireShapeError, `durationMs ${JSON.stringify(bad)}`);
+  }
+  for (const bad of ["false", 0, 1, {}, "true"]) {
+    assert.throws(() => decodeEvidence({ warm: bad } as unknown as WireRunResponse), WireShapeError, `warm ${JSON.stringify(bad)}`);
+  }
+  assert.equal(decodeProject({ steps: [{ command: "make", durationMs: "12" }] }).steps[0]!.durationMs, 12);
+  assert.throws(() => decodeProject({ steps: [{ command: "make", durationMs: 1.5 }] }), WireShapeError);
+  const finding = { pattern: "p", extraCalls: 2, addedLatencyMs: "30", bytesMoved: 4 };
+  assert.deepEqual(decodeAdvice([finding], "advice")[0], {
+    pattern: "p", severity: "", remedy: "", method: "", route: "", detail: "", suggestedMethod: "", suggestedRoute: "",
+    extraCalls: 2, addedLatencyMs: 30, bytesMoved: 4,
+  });
+  for (const bad of [{ pattern: 7 }, { extraCalls: "2.5" }, { addedLatencyMs: true }, { bytesMoved: "lots" }]) {
+    assert.throws(() => decodeAdvice([bad], "advice"), WireShapeError, JSON.stringify(bad));
+  }
+  assert.throws(() => decodeAdvice("not a list", "advice"), WireShapeError);
 });

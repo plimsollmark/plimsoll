@@ -52,6 +52,18 @@ func ClampTimeout(req, def, max time.Duration) time.Duration {
 	return min(req, max)
 }
 
+// StartAllowance is the time a provider that creates or claims its sandbox over an API
+// (openshell, agentsandbox) gives that start: its own clock, on top of the run's timeout,
+// which starts when the sandbox is ready, so a timeout means time for the code on every
+// provider. The usual form: wslc's StartAllowance and lambdamicrovm's StartTimeout here,
+// Modal's startup_timeout, Daytona's create timeout, the agent-sandbox client's
+// sandbox_ready_timeout (private review of 2026-12-10, question 1). A Kata sandbox on kind
+// took 5 to 6 s to become ready (2026-12-10), past the 5 s snippet default. 30 s is short
+// of the minutes a newly added cluster node takes to boot, which the openshell provider's
+// uptime check relies on (checkOwnBoot), and with the longest project budget stays well
+// under the daemon's 5-minute edge ceiling.
+const StartAllowance = 30 * time.Second
+
 // RandHex is n bytes from crypto/rand in hexadecimal: a name no other sandbox, session or
 // socket of this process will take. crypto/rand.Read never returns an error (it crashes
 // the program instead, Go 1.24 on), so there is none to handle.

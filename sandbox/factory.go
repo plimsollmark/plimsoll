@@ -178,11 +178,11 @@ func Build(getenv func(string) string) (Provider, error) {
 }
 
 // MaxCloudRunCeiling bounds SANDBOX_MAX_RUN_TIMEOUT: E2B lets a sandbox run for one hour
-// on its base plan, and the sandbox of an e2b run lives 10 s past the run (E2B.create),
-// so 59m50s is the longest run that plan can create; a run on a
-// provider billed by the second reserves its whole timeout against the paid allowances
-// before it starts.
-const MaxCloudRunCeiling = time.Hour - 10*time.Second
+// on its base plan, and the sandbox of an e2b run lives its start allowance
+// (StartAllowance, 30 s) and 10 s past the run (E2B.start, E2B.create), so 59m20s is
+// the longest run that plan can create; a run on a provider billed by the second
+// reserves its whole timeout against the paid allowances before it starts.
+const MaxCloudRunCeiling = time.Hour - StartAllowance - 10*time.Second
 
 // CloudRunCeiling reads SANDBOX_MAX_RUN_TIMEOUT, the longest one e2b or dockercloud run
 // may take: 120 seconds when unset, and an error for a value that is malformed or

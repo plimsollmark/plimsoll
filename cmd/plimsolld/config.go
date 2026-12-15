@@ -343,9 +343,12 @@ func enforceHardenedPolicy(getenv func(string) string, f hardenedFacts) error {
 	// Boundary: only a hardware VM or a verified user-space kernel is a
 	// hostile-code boundary. f.Isolation is post-EnsureReady evidence, so for
 	// docker this is true only after the pinned daemon proved a runsc runtime. The
-	// same level is the floor the daemon then holds every run to (isolationFloor).
+	// same level is the floor the daemon then holds every run to (isolationFloor). The message
+	// names no provider whose hardenedRefusedAt refuses it at the tier named
+	// (TestHardenedTierMessageNamesNoRefusedProvider): openshell reaches vm on a Kata class and
+	// is refused there all the same.
 	if !f.IsolationPending && !f.Isolation.Meets(hardenedFloor) {
-		fail("provider %q reports isolation %q; hardened mode requires vm (e2b, dockercloud, agentsandbox on a Kata runtime class) or verified kernel (docker with SANDBOX_DOCKER_RUNTIME=runsc, agentsandbox on a runsc runtime class)",
+		fail("provider %q reports isolation %q; hardened mode requires vm (e2b, dockercloud, or agentsandbox on a Kata runtime class) or verified kernel (docker with SANDBOX_DOCKER_RUNTIME=runsc, agentsandbox on a runsc runtime class)",
 			f.Provider, f.Isolation.String())
 	}
 
@@ -419,6 +422,11 @@ func enforceHardenedPolicy(getenv func(string) string, f hardenedFacts) error {
 	}
 	if desc.hardenedEnvelopeAt != nil && !f.IsolationPending {
 		required = append(slices.Clone(required), desc.hardenedEnvelopeAt(f.Isolation)...)
+	}
+	if desc.hardenedRefusedAt != nil && !f.IsolationPending {
+		if why := desc.hardenedRefusedAt(f.Isolation); why != "" {
+			fail("hardened mode refuses %s at the %s tier: %s", f.Provider, f.Isolation, why)
+		}
 	}
 	var missing, nonPositive []string
 	for _, size := range required {

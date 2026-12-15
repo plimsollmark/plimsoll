@@ -15,7 +15,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"compress/gzip"
 	"crypto/ed25519"
 	"encoding/json"
@@ -119,18 +118,11 @@ func sign(priv ed25519.PrivateKey, logPath string, rec *sandbox.RunRecord, out s
 }
 
 func check(pub ed25519.PublicKey, envPath, logPath string, rec *sandbox.RunRecord, stdout io.Writer) error {
-	raw, err := os.ReadFile(envPath)
+	// The one envelope reader plimsoll-attest uses too: bounded, never waiting on a pipe,
+	// one JSON value and nothing after it.
+	env, err := attest.ReadEnvelopeFile(envPath)
 	if err != nil {
 		return err
-	}
-	if len(raw) > attest.MaxLineBytes {
-		return fmt.Errorf("%s is larger than %d bytes, the most an envelope may be", envPath, attest.MaxLineBytes)
-	}
-	var env attest.Envelope
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&env); err != nil {
-		return fmt.Errorf("%s: %w", envPath, err)
 	}
 	log, closeLog, err := openLog(logPath)
 	if err != nil {

@@ -340,16 +340,14 @@
       "id": "openshell-compute-driver-docker",
       "file": "sandbox/openshell/lifecycle.go",
       "symbol": "Provider.readDriver",
-      "shapes": [
-        "provider-name"
-      ],
+      "shapes": [],
       "kind": "provider-name",
-      "fact": "An OpenShell gateway names its compute driver; plimsoll has been tested with the driver named docker alone, and reads that name in two fields of the gateway's answer.",
-      "owner": "NVIDIA OpenShell (gateway info)",
-      "version": "OpenShell v0.1.2 and v0.1.10 measured; v0.1.11 read in source",
-      "read": "read 2026-11-20 in the code and its comments; v0.1.10 reports name and driver_name docker (live suite against a v0.1.10 gateway, docker driver, 2026-11-25); v0.1.11 read in source 2026-12-06: the docker driver, now its own program the gateway launches, still advertises driver_name \"docker\" (crates/openshell-driver-docker/src/lib.rs, capabilities), and the gateway compares the configured name with the advertised one (crates/openshell-server/src/compute/mod.rs); not run, no v0.1.11 gateway here",
+      "fact": "An OpenShell gateway names its compute driver; plimsoll has been tested with the driver named docker, and with the driver named kubernetes under a Kata runtime class, and reads that name in two fields of the gateway's answer. The kubernetes driver gives a sandbox's pod the runtime class of SandboxTemplate.runtime_class_name, ahead of its driver config's and the gateway's default, and reads it back in the sandbox's spec; the docker driver has no runtime class.",
+      "owner": "NVIDIA OpenShell (gateway info, kubernetes compute driver)",
+      "version": "OpenShell v0.1.2, v0.1.10 and v0.1.12 measured; v0.1.11 read in source",
+      "read": "read 2026-11-20 in the code and its comments; v0.1.10 reports name and driver_name docker (live suite against a v0.1.10 gateway, docker driver, 2026-11-25); v0.1.11 read in source 2026-12-06: the docker driver, now its own program the gateway launches, still advertises driver_name \"docker\" (crates/openshell-driver-docker/src/lib.rs, capabilities), and the gateway compares the configured name with the advertised one (crates/openshell-server/src/compute/mod.rs); not run, no v0.1.11 gateway here. v0.1.12 measured 2026-12-10: a Helm-installed gateway reports name and driver_name kubernetes, and a sandbox created with runtime_class_name kata-clh-runtime-rs reads it back and runs in a Kata VM (the smoke test's guest kernel line and uptime, live on kind); the precedence is the README's and driver.rs's (read 2026-12-08).",
       "fails": "closed",
-      "refusal": "\"openshell: the gateway runs compute driver ... only docker has been tested with plimsoll, so it is refused\".",
+      "refusal": "\"openshell: the gateway runs compute driver ..., and without SANDBOX_OPENSHELL_RUNTIME_CLASS only the docker driver has been tested with plimsoll; it is refused\", or \"... runtime class X needs the kubernetes driver ...\"; a class read back otherwise is refused before code runs.",
       "real_test": "sandbox/openshell/live_test.go::TestOpenShellSmokeLive",
       "boundary": "allow-list",
       "number": "none"
@@ -372,6 +370,24 @@
       "boundary": "none",
       "number": "none",
       "note": "From v0.1.10 the setting sits in the driver's table, [openshell.drivers.docker] allow_driver_config = true."
+    },
+    {
+      "id": "openshell-seccomp-x32",
+      "file": "sandbox/openshell/session.go",
+      "symbol": "session.proveNoAttach",
+      "shapes": [],
+      "kind": "behavior",
+      "fact": "OpenShell's sandbox installs two kinds of seccomp filter. The workload filter (crates/openshell-sandbox/src/sandbox/linux/seccomp.rs) is default-allow and refuses ptrace (101), process_vm_writev (311) and pidfd_getfd (438) by their native x86-64 numbers, built with seccompiler, whose architecture check compares the architecture with AUDIT_ARCH_X86_64 and compares nothing of the x32 bit (0x40000000). A second, hand-written BPF filter for the workload's children (crates/openshell-sandbox/src/linux/child_seccomp.rs) returns SECCOMP_RET_KILL_PROCESS for any system call carrying the x32 bit, before it mediates ptrace, process_vm_readv, process_vm_writev, pidfd_getfd, pidfd_send_signal, kcmp, process_madvise, process_mrelease, unshare, setns, mount, umount2 and pivot_root. So in a v0.1.12 sandbox on a kernel built with x32, every x32-numbered call, getpid included, kills the process with SIGSYS; the x32 entry is closed, not missed. plimsoll's attach test, which since 2026-12-14 tries the x32 numbers of ptrace, process_vm_writev and pidfd_getfd, was therefore killed before it printed its report, and every OpenShell session open failed (hunt-security-61); since 2026-12-15 it makes each attempt in a child process of its own and reads a child ended by SIGSYS at the call as killed, a refusal.",
+      "owner": "NVIDIA OpenShell (the sandbox's workload and child seccomp filters) and the seccompiler crate",
+      "version": "OpenShell v0.1.12 (both filter sources read at the tag, 2026-12-14; its Cargo.lock pins seccompiler 0.5.0) and seccompiler 0.5.0 (the crates.io crate, sha256 a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884)",
+      "read": "Read and measured 2026-12-14, private/hunts/measure/hs57-live-2026-12-14/. Read: sandbox/linux/seccomp.rs builds SeccompFilter::new(rules, SeccompAction::Allow, blocked_action, arch) with the native numbers, and linux/child_seccomp.rs's build() emits an arch check, then jump(BPF_JMP_JSET_K, X32_SYSCALL_BIT, 0, 1) and SECCOMP_RET_KILL_PROCESS; seccompiler 0.5.0's own code (src/backend/bpf.rs build_arch_validation_sequence, src/backend/filter.rs TryFrom<SeccompFilter>) compares the architecture and each listed number and nothing of the x32 bit. Measured in a live v0.1.12 sandbox (kubernetes driver, no runtime class, so a runc pod on this laptop's 6.18.58.1-microsoft-standard-WSL2 kernel with CONFIG_X86_X32_ABI=y, Seccomp_filters 6): ptrace EPERM, process_vm_writev EPERM, pidfd_open ENOSYS, and ptrace_x32, process_vm_writev_x32, pidfd_getfd_x32 and plain getpid_x32, write_x32 and nanosleep_x32 all killed by SIGSYS. Controls on the same kernel: a plain runc pod and a runc pod under containerd's RuntimeDefault profile let every x32 number through (RuntimeDefault refuses pidfd_getfd by both entries and kills nothing). The Kata 4.2.0 guest kernel 6.18.35 answers every x32 number ENOSYS.",
+      "fails": "closed",
+      "refusal": "The attach test reports each x32 route as killed and each pidfd route as pidfd_open=killed, and nativehelper.AttachReport.Refused counts killed with EPERM, EACCES and ENOSYS as refusals, so the session opens (measured 2026-12-15, private/hunts/measure/hs61-live-2026-12-15/: the vm tier's suite 143 passed, and the same report by hand in a no-class runc pod on a kernel with x32). Before the fix the helper was killed and the open failed with \"openshell session: attach test: unreadable report \\\"\\\" (it exited 159)\". Any other end of an attempt (another signal, no answer) is no wall and the open is refused.",
+      "real_test": "sandbox/openshell/session_live_test.go::TestOpenShellSessionAttachTestLive",
+      "boundary": "none",
+      "number": "copied",
+      "finding": "hunt-security-57",
+      "note": "The hunt round of 2026-12-14 read the workload filter alone and concluded OpenShell's filter misses x32; the live run showed the child filter closes it with a kill. What the live run did find is a plimsoll regression: the attach test must read a kill as a refusal (each x32 probe in a child process of its own) before any OpenShell session can open. Starting OpenShell's commands behind plimsoll's guest guard would close the route for every provider and needs no route list."
     },
     {
       "id": "session-smoke-node-arithmetic",
@@ -1191,16 +1207,35 @@
       "file": "sandbox/dockercloud_guard.go",
       "symbol": "DockerCloud.openGuard",
       "kind": "behavior",
-      "fact": "On a sandbox made through the REST API, the service accepts the policy call and then refuses to report the sandbox's policy (409).",
+      "fact": "On a sandbox made through the REST API, the service accepted the policy call and then refused to report the sandbox's policy (409, live 2026-10-04); on 2026-12-11 and 2026-12-15 the live suite read the policy back after a rule.",
       "owner": "Docker (Docker Cloud Sandboxes, REST API)",
-      "version": "live 2026-10-04",
+      "version": "live 2026-10-04; read back live 2026-12-11 and 2026-12-15",
       "read": "read 2026-11-20 in the code and its comments",
       "fails": "closed",
       "refusal": "\"dockercloud host-API grants cannot be verified on the REST API; use SANDBOX_DOCKERCLOUD_API=connect\": refused whether or not the service still answers 409.",
       "real_test": "sandbox/dockercloud_test.go::TestDockerCloud",
       "boundary": "none",
       "number": "none",
-      "hosted": true
+      "hosted": true,
+      "note": "Whether grants on REST can now be verified like Connect's is queue 296; until it is measured, openGuard refuses them on REST either way, and TestDockerCloudGuardRuleLive logs what the read-back gives."
+    },
+    {
+      "id": "dockercloud-ttl-from-create",
+      "file": "sandbox/dockercloud_lifecycle.go",
+      "symbol": "DockerCloud.createLabeled",
+      "kind": "behavior",
+      "fact": "A cloud sandbox's TTL (the create's timeout, with delete on timeout) runs from when the service makes the sandbox, no later than the create's answer, so it ends no later than the answer plus the TTL, and no earlier than the request plus the TTL.",
+      "owner": "Docker (Docker Cloud Sandboxes)",
+      "version": "read 2026-12-15 in Docker's docs (sbx --ttl; renewTimeout counts from when the renewal is accepted)",
+      "read": "read 2026-12-15 in docs.docker.com/ai/sandboxes-api/cookbook/keep-a-cloud-sandbox-running/; the create's own counting is not documented and was not measured",
+      "fails": "open",
+      "refusal": "Nothing is refused. If the TTL ran from later than the answer (from the sandbox running, say), a run whose every delete failed would be charged until the answer plus the TTL while the sandbox billed a little past it.",
+      "real_test": "none: only a paid run on Docker Cloud, reading the sandbox's expiry against its create, can measure it",
+      "boundary": "none",
+      "number": "none",
+      "hosted": true,
+      "finding": "hunt-quality-145",
+      "note": "A run's TTL is its start allowance, its timeout and dcTTLSlack (DockerCloud.start), so the run's code is never cut by it whichever way it counts; only the charge for a leaked sandbox rests on this."
     },
     {
       "id": "dockercloud-image-digest-recorded",
@@ -3850,6 +3885,54 @@
       "fails": "closed",
       "refusal": "a gateway that stopped accepting the token would refuse each stream; the grant path then reports the broker unreachable and the run is not granted its host API.",
       "real_test": "sandbox/openshell/grant_live_test.go::*"
+    },
+    {
+      "id": "openshell-attach-test-target-none-exit",
+      "file": "sandbox/openshell/session.go",
+      "symbol": "session.proveNoAttach",
+      "shapes": [
+        "exit-code"
+      ],
+      "kind": "exit-code",
+      "fact": "The native helper's attach test exits 3 with \"target none\" when no process holds its marker yet (program/src/attach.rs); proveNoAttach retries only on that pair, until its wait ends. The code is plimsoll's own helper's; the gateway relays the exit status whole.",
+      "owner": "plimsoll (the native helper's attach-test), relayed by NVIDIA OpenShell's exec",
+      "version": "this tree; OpenShell v0.1.12",
+      "read": "read 2026-12-11 in the helper's source and its tests (program/tests/attach.rs), and live under Kata",
+      "fails": "closed",
+      "refusal": "\"attach test: its target did not appear within ...\", or any other exit status or output refused as an unreadable report: the session does not open.",
+      "real_test": "sandbox/openshell/session_live_test.go::TestOpenShellSessionAttachTestLive",
+      "boundary": "none",
+      "number": "none"
+    },
+    {
+      "id": "ship-scan-hook-rev-list-names",
+      "file": "docs/ship-scan.md",
+      "symbol": "git rev-list --objects \"$local_sha\" --not \"$held\"",
+      "kind": "format",
+      "fact": "git rev-list --objects prints each object's ID and its path, joined from tree entry names the commits' author chooses (\"..\" included, since a fetch is not checked by default), each name cut at its first line feed, so one object is one line; git cat-file --batch-check with %(rest) splits each line at its first space.",
+      "owner": "git (rev-list's show_object_with_name, cat-file's batch mode)",
+      "version": "git 2.43.0",
+      "read": "measured 2026-12-15: a tree entry named \"a\\nb/../c\" printed as \"a\"; three \"..\" entries printed as ../../../outside.txt",
+      "fails": "closed",
+      "refusal": "No path from git is written to disk: each blob goes under its object ID. A path with an empty, '.' or '..' part fails the push with \"pre-push: refused\". A git that printed a line feed whole would split a name across two lines; the second reads as an unknown object or as another object's path, and neither reaches a file path.",
+      "real_test": "cmd/plimsoll-withheld/upload_test.go::TestPrePushHookRefusesADotDotTreeEntry",
+      "boundary": "refuse-list",
+      "number": "none"
+    },
+    {
+      "id": "ship-scan-hook-remotes-pattern",
+      "file": "docs/ship-scan.md",
+      "symbol": "held=--remotes=$remote",
+      "kind": "behavior",
+      "fact": "git's --remotes=<pattern> without a glob character matches refs/remotes/<pattern>/*, so --remotes=origin excludes origin's branches only (not origin-old's), and a URL given where a remote name goes matches nothing.",
+      "owner": "git (rev-list's --remotes)",
+      "version": "git 2.43.0",
+      "read": "measured 2026-12-15: --remotes=orig matched nothing beside origin/main, --remotes=/srv/x.git and a https URL matched nothing",
+      "fails": "closed",
+      "refusal": "Nothing is refused: a pattern that matches nothing scans the whole history, more than is sent.",
+      "real_test": "cmd/plimsoll-withheld/upload_test.go::TestPrePushHookOfTheDocs",
+      "boundary": "none",
+      "number": "none"
     }
   ]
 }

@@ -72,7 +72,17 @@ const (
 	BoundZstd         Bound = "archive_zstd"
 	Bound7z           Bound = "archive_7z"
 	BoundRar          Bound = "archive_rar"
+
+	// BoundFileBytes is a file plimsoll-withheld scan read only the first
+	// MaxFileBytes of.
+	BoundFileBytes Bound = "file_bytes"
 )
+
+// MaxFileBytes bounds the bytes plimsoll-withheld scan reads of one file of a folder.
+// A file is held in memory whole while it is scanned, with its decoded views: the peak
+// was 3 to 4 times the file's size (a 300 MB file, 952 MB; docs/ship-scan.md, "Before an
+// upload"), so this bound keeps one scan within about 4 GiB.
+const MaxFileBytes = 1 << 30
 
 // boundText says each bound in words a refusal can carry.
 var boundText = map[Bound]string{
@@ -88,6 +98,7 @@ var boundText = map[Bound]string{
 	BoundZstd:         "a zstd frame, a format the scan does not read",
 	Bound7z:           "a 7z archive, a format the scan does not read",
 	BoundRar:          "a rar archive, a format the scan does not read",
+	BoundFileBytes:    fmt.Sprintf("the file is larger than the %d GiB the scan reads of one file", MaxFileBytes>>30),
 }
 
 // Text says the bound in words a refusal can carry.

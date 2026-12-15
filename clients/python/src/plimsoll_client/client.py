@@ -105,9 +105,10 @@ from ._tables import PROTOCOL
 
 __all__ = ["PROTOCOL", "Client", "Session"]
 
-DEFAULT_REQUEST_TIMEOUT = 360.0
-"""Seconds one HTTP exchange may take: the Go client's six minutes, above the
-daemon's five-minute ceiling on a run."""
+DEFAULT_REQUEST_TIMEOUT = 420.0
+"""Seconds one HTTP exchange may take: the Go client's seven minutes, above the
+daemon's five-minute ceiling on a run, plus 30 s to start a provider's sandbox and
+38 s to read its artifacts and delete it (6 min 8 s), with margin."""
 
 _REJECTED_CLOSE_BUDGET = 10.0
 """Seconds the close of a session refused at its open may take (Go: rejectedCloseBudget),

@@ -45,15 +45,16 @@ type dcFake struct {
 	uploads  [][]dcFakeFile
 
 	// knobs
-	createStatus   int    // non-zero: CreateSandbox fails with this HTTP status
-	createCode     string // the Connect code it fails with; default resource_exhausted
-	createDrop     bool   // CreateSandbox reads the request and drops the connection
-	opNeverDone    bool   // the create operation never finishes
-	deleteNotFound bool   // DeleteSandbox answers not_found
-	opPending      bool   // CreateSandbox returns a not-done operation
-	waitUnimpl     bool   // WaitOperation answers unimplemented, forcing GetOperation polling
-	opError        bool   // the create operation finishes with an error
-	reportedName   string // non-empty: the create's answer names its sandbox this, not the requested name
+	createStatus   int           // non-zero: CreateSandbox fails with this HTTP status
+	createCode     string        // the Connect code it fails with; default resource_exhausted
+	createDrop     bool          // CreateSandbox reads the request and drops the connection
+	createDelay    time.Duration // CreateSandbox answers this much later, or not at all once its request is cancelled
+	opNeverDone    bool          // the create operation never finishes
+	deleteNotFound bool          // DeleteSandbox answers not_found
+	opPending      bool          // CreateSandbox returns a not-done operation
+	waitUnimpl     bool          // WaitOperation answers unimplemented, forcing GetOperation polling
+	opError        bool          // the create operation finishes with an error
+	reportedName   string        // non-empty: the create's answer names its sandbox this, not the requested name
 	reportedCPUs   int
 	reportedMemMiB int
 	policyMode     string // default NETWORK_POLICY_MODE_DENY_ALL
@@ -123,6 +124,22 @@ func (f *dcFake) provider() *DockerCloud {
 		Image:          "registry.example/plimsoll/sandbox@sha256:" + strings.Repeat("a", 64),
 		DefaultTimeout: 10 * time.Second,
 		MaxTimeout:     20 * time.Second,
+	}
+}
+
+// waitCreate holds a create for createDelay, as a slow service does; false when its
+// request was cancelled first, which then gets no answer.
+func (f *dcFake) waitCreate(r *http.Request) bool {
+	if f.createDelay <= 0 {
+		return true
+	}
+	t := time.NewTimer(f.createDelay)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-r.Context().Done():
+		return false
 	}
 }
 
@@ -338,6 +355,9 @@ func (f *dcFake) handle(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.creates = append(f.creates, in)
 		f.mu.Unlock()
+		if !f.waitCreate(r) {
+			return
+		}
 		if f.createDrop {
 			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 				conn.Close()

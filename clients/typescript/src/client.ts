@@ -5,6 +5,7 @@
 // isolation evidence against the caller's floor, and tracks a session's chain of
 // records so a call it did not make is caught.
 
+import { isUtf8 } from "node:buffer";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { BlockList, isIP } from "node:net";
 
@@ -12,6 +13,10 @@ import {
   checkLostAnswer,
   checkRecord,
   checkUnanswered,
+  decodeAdvice,
+  decodeEvidence,
+  decodeOutput,
+  decodeProject,
   filesOp,
   recordDigest,
   recordFromWire,
@@ -68,7 +73,7 @@ import type {
   WireSessionRunResponse,
   WireSoftwareRule,
 } from "./wire.ts";
-import { INT64, trailing, UINT32, UINT64, wholeInt, wireBytes } from "./wire.ts";
+import { INT64, repeatedKey, trailing, UINT32, UINT64, wholeInt } from "./wire.ts";
 
 // PROTOCOL, the wire protocol number this client speaks, and MAX_RESPONSE_BYTES, above the
 // largest legitimate project response so a misbehaving daemon cannot make the client buffer
@@ -130,7 +135,9 @@ export type ClientOptions = {
   daemonName?: string;
   /**
    * Bounds each HTTP exchange, sending and reading the answer, in milliseconds.
-   * Default 6 minutes, as the Go and Python clients. A run's timeoutMs bounds what
+   * Default 7 minutes, as the Go, Python and Rust clients: the daemon's five-minute
+   * ceiling on a run, plus 30 s to start a provider's sandbox and 38 s to read its
+   * artifacts and delete it (6 min 8 s), with margin. A run's timeoutMs bounds what
    * the daemon executes, not a stalled connection; a call cut off here may have run.
    */
   requestTimeoutMs?: number;
@@ -149,7 +156,7 @@ export type ClientOptions = {
   rateLimitMaxWaitMs?: number;
 };
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 6 * 60_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 7 * 60_000;
 
 /** The Content-Type values connect-go v1.20.0 reads an error answer's body under, exactly. */
 const JSON_ERROR_TYPES: readonly string[] = ["application/json", "application/json; charset=utf-8"];
@@ -569,24 +576,10 @@ function mergeRules(a: WireSoftwareRule | undefined, b: WireSoftwareRule | undef
   return { mode: ids.length === 1 ? "exact" : "approved", identities: ids };
 }
 
-const num = (v: string | number | undefined): number => Number(v ?? 0);
-const bytes = (s: string | undefined): Uint8Array => new Uint8Array(wireBytes(s));
 const text = (b: Uint8Array): string => Buffer.from(b).toString("utf8");
 
-function adviceFromWire(a: WireAdvice[] | undefined): AdviceFinding[] {
-  return (a ?? []).map((f) => ({
-    pattern: f.pattern ?? "",
-    severity: f.severity ?? "",
-    remedy: f.remedy ?? "",
-    method: f.method ?? "",
-    route: f.route ?? "",
-    detail: f.detail ?? "",
-    suggestedMethod: f.suggestedMethod ?? "",
-    suggestedRoute: f.suggestedRoute ?? "",
-    extraCalls: f.extraCalls ?? 0,
-    addedLatencyMs: num(f.addedLatencyMs),
-    bytesMoved: num(f.bytesMoved),
-  }));
+function adviceFromWire(a: WireAdvice[] | undefined, name: string): AdviceFinding[] {
+  return decodeAdvice(a, name);
 }
 
 function evidence(resp: WireRunResponse, record: RunRecord): Evidence {
@@ -597,26 +590,27 @@ function evidence(resp: WireRunResponse, record: RunRecord): Evidence {
     softwareIdentity: resp.softwareIdentity ?? "",
     environment: resp.environment ?? "",
     instance: resp.instance ?? "",
-    durationMs: num(resp.durationMs),
+    durationMs: decodeEvidence(resp).durationMs,
     record,
   };
 }
 
 function javascriptResult(resp: WireRunResponse, record: RunRecord): JavaScriptResult {
-  const j = resp.javascript ?? {};
-  const out = bytes(j.stdout);
-  const err = bytes(j.stderr);
+  // The values the record check hashed (decodeOutput), never the raw JSON.
+  const j = decodeOutput(resp.javascript, "javascript");
+  const out = new Uint8Array(j.stdout);
+  const err = new Uint8Array(j.stderr);
   return {
     ...evidence(resp, record),
     stdout: text(out),
     stderr: text(err),
     stdoutBytes: out,
     stderrBytes: err,
-    exitCode: j.exitCode ?? 0,
-    timedOut: j.timedOut ?? false,
-    stdoutTruncated: j.stdoutTruncated ?? false,
-    stderrTruncated: j.stderrTruncated ?? false,
-    advice: adviceFromWire(j.advice),
+    exitCode: j.exitCode,
+    timedOut: j.timedOut,
+    stdoutTruncated: j.stdoutTruncated,
+    stderrTruncated: j.stderrTruncated,
+    advice: adviceFromWire(resp.javascript?.advice, "javascript.advice"),
   };
 }
 
@@ -627,24 +621,25 @@ function outcomeFromWire(v: string | number | undefined): ProjectOutcome {
 }
 
 function projectResult(resp: WireRunResponse, record: RunRecord): ProjectResult {
-  const p = resp.project ?? {};
+  // The values the record check hashed (decodeProject), never the raw JSON.
+  const p = decodeProject(resp.project);
   return {
     ...evidence(resp, record),
     outcome: outcomeFromWire(p.outcome),
-    detail: p.outcomeDetail ?? "",
-    steps: (p.steps ?? []).map((s) => ({
-      command: s.command ?? "",
-      stdout: text(bytes(s.stdout)),
-      stderr: text(bytes(s.stderr)),
-      exitCode: s.exitCode ?? 0,
-      timedOut: s.timedOut ?? false,
-      durationMs: num(s.durationMs),
-      stdoutTruncated: s.stdoutTruncated ?? false,
-      stderrTruncated: s.stderrTruncated ?? false,
+    detail: p.outcomeDetail,
+    steps: p.steps.map((s) => ({
+      command: s.command,
+      stdout: text(s.stdout),
+      stderr: text(s.stderr),
+      exitCode: s.exitCode,
+      timedOut: s.timedOut,
+      durationMs: s.durationMs,
+      stdoutTruncated: s.stdoutTruncated,
+      stderrTruncated: s.stderrTruncated,
     })),
-    artifacts: (p.artifacts ?? []).map((a) => ({ path: a.path ?? "", content: bytes(a.content) })),
-    artifactsTruncated: p.artifactsTruncated ?? false,
-    advice: adviceFromWire(p.advice),
+    artifacts: p.artifacts.map((a) => ({ path: a.path, content: new Uint8Array(a.content) })),
+    artifactsTruncated: p.artifactsTruncated,
+    advice: adviceFromWire(resp.project?.advice, "project.advice"),
   };
 }
 
@@ -653,22 +648,23 @@ function filesResult(resp: WireRunResponse, record: RunRecord): FilesResult {
 }
 
 function cellResult(resp: WireRunResponse, record: RunRecord): CellResult {
-  const c = resp.cell ?? {};
-  const out = bytes(c.stdout);
-  const err = bytes(c.stderr);
+  // The values the record check hashed (decodeOutput), never the raw JSON.
+  const c = decodeOutput(resp.cell, "cell");
+  const out = new Uint8Array(c.stdout);
+  const err = new Uint8Array(c.stderr);
   return {
     ...evidence(resp, record),
     stdout: text(out),
     stderr: text(err),
     stdoutBytes: out,
     stderrBytes: err,
-    exitCode: c.exitCode ?? 0,
-    timedOut: c.timedOut ?? false,
-    stdoutTruncated: c.stdoutTruncated ?? false,
-    stderrTruncated: c.stderrTruncated ?? false,
-    interpreterStarted: c.interpreterStarted ?? false,
-    interpreterEnded: c.interpreterEnded ?? false,
-    warm: resp.warm ?? false,
+    exitCode: c.exitCode,
+    timedOut: c.timedOut,
+    stdoutTruncated: c.stdoutTruncated,
+    stderrTruncated: c.stderrTruncated,
+    interpreterStarted: c.interpreterStarted,
+    interpreterEnded: c.interpreterEnded,
+    warm: decodeEvidence(resp).warm,
   };
 }
 
@@ -883,13 +879,14 @@ export class PlimsollClient {
       void res.body?.cancel().catch(() => undefined);
       throw new PlimsollError("unknown", `plimsoll: ${method} was answered with a redirect (HTTP ${res.status}), which this client never follows`);
     }
-    let raw: string;
+    let answerBytes: Buffer;
     try {
-      raw = await readCapped(res, both);
+      answerBytes = await readCapped(res, both);
     } catch (e) {
       if (e instanceof PlimsollError) throw e;
       throw cut(e) ?? new PlimsollError("unavailable", `plimsoll: reading the answer to ${method}: ${(e as Error).message}`, { cause: e });
     }
+    const raw = answerBytes.toString("utf8");
     let parsed: unknown;
     try {
       parsed = raw.length ? JSON.parse(raw) : {};
@@ -919,6 +916,18 @@ export class PlimsollClient {
       throw new PlimsollError("data_loss", `plimsoll: ${method} answered with content type ${JSON.stringify(ctype || "none")}, not application/json; the call may have run`);
     }
     if (parsed === undefined || typeof parsed !== "object") throw new PlimsollError("internal", "plimsoll: the daemon's answer is not a JSON message");
+    // Nor is one that is not UTF-8 (toString read each bad byte as U+FFFD, a value the
+    // daemon never sent), or one that gives a field twice (JSON.parse kept the last): the
+    // Go, Python and Rust clients refuse both, so a record sealed over what this reader
+    // alone believed is refused here too (the differential hunt of 2026-12-10).
+    if (!isUtf8(answerBytes)) throw new PlimsollError("internal", "plimsoll: the daemon's answer is not UTF-8, so not a JSON message");
+    const twice = repeatedKey(raw);
+    if (twice !== undefined) {
+      const said = twice.first === twice.again
+        ? `${JSON.stringify(twice.first)} twice in one object`
+        : `${JSON.stringify(twice.field)} under both ${JSON.stringify(twice.first)} and ${JSON.stringify(twice.again)}`;
+      throw new PlimsollError("internal", `plimsoll: the daemon's answer gives the field ${said}`);
+    }
     return parsed as T;
   }
 
@@ -1858,11 +1867,11 @@ function closeCount(v: unknown): bigint {
 
 // Reads the answer under the call's signal itself, since a fetch implementation
 // need not tie its body to the signal it was given.
-async function readCapped(res: Response, signal: AbortSignal): Promise<string> {
+async function readCapped(res: Response, signal: AbortSignal): Promise<Buffer> {
   const stated = statedLength(res.headers);
   if (!res.body) {
     if (stated !== undefined && stated !== 0) throw new Error(`the answer's body is 0 bytes, and its stated length is ${stated}`);
-    return "";
+    return Buffer.alloc(0);
   }
   const reader = res.body.getReader();
   let onAbort = () => {};
@@ -1892,7 +1901,7 @@ async function readCapped(res: Response, signal: AbortSignal): Promise<string> {
   // Node's fetch fails the read of a body cut short; a fetch given to the client may end
   // one without an error, so a stated length is held to the bytes read here too.
   if (stated !== undefined && n !== stated) throw new Error(`the answer's body is ${n} bytes, and its stated length is ${stated}`);
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
 // The body length an answer states, when the bytes read can be held to it: one

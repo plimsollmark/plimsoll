@@ -82,8 +82,9 @@ both. What was verified live on 2026-10-05, with the Connect API:
   denied").
 - **Evidence.** The sandbox reports the digest it booted, and every run is refused unless
   it equals the configured one, so the digest is required and no pinning flag is needed,
-  in the strict production check either. The REST API reports no booted digest, so a store
-  image needs `SANDBOX_DOCKERCLOUD_API=connect`.
+  in the strict production check either. `Describe` and every [run record](trainers/glossary.html#run-record) state it as the
+  environment, `dockercloud-image:sha256:<digest>`, as for a pinned registry image. The
+  REST API reports no booted digest, so a store image needs `SANDBOX_DOCKERCLOUD_API=connect`.
 
 Whoever holds the account's token can boot the image and read it, as with any image the
 account can boot. So can Docker: the service stores the image and runs it on its own
@@ -149,20 +150,32 @@ since the service has no control for them.
 
 Run time: a request's `timeout_ms` is held to `SANDBOX_MAX_RUN_TIMEOUT`, the longest one
 run may take. It defaults to 120 s, the ceiling before it could be set, and takes 1 s to
-59m50s (a Go duration such as `10m`); anything else, or the setting on any provider but
+59m20s (a Go duration such as `10m`); anything else, or the setting on any provider but
 this one and the other hosted microVM provider, <dfn>*E2B*</dfn>, fails startup. The bound
-is E2B's: it lets a sandbox live an hour on its base plan, and its run's sandbox lives 10 s
-past the run.
-On REST a ceiling above 270 s fails startup ([Choosing the API](#choosing-the-api)). The
-sandbox's TTL is the run's budget plus 30 s, and the wrapper's time limit is the run's
-remaining budget less 2 s, so its captured output comes back before the host gives up.
+is E2B's: it lets a sandbox live an hour on its base plan, and its run's sandbox lives the
+30 s start allowance and 10 s past the run.
+On REST a ceiling above 270 s fails startup ([Choosing the API](#choosing-the-api)).
+
+**A run's timeout starts when its sandbox is ready.** Creating the sandbox and proving its
+network (steps 1 and 2) have 30 seconds of their own, so an 8-second snippet gets its 8
+seconds of code however long the create took. A start that takes longer than 30 seconds
+fails the run before any of its code is sent, with the mark that says nothing ran (reason
+`capacity`, answered `ResourceExhausted`), so a caller may retry it; a start cut by the caller's own
+deadline is answered as that deadline. Staging the run's files is part of its timeout. The
+sandbox's TTL is the start allowance, the run's budget and 30 s, and the wrapper's time
+limit is the run's remaining budget less 2 s, so its captured output comes back before the
+host gives up.
+
 Above 5 minutes the daemon's own limit on a run, the RPC listener's write timeout and the
-shutdown drain rise with the setting. A run on a provider billed by the second reserves its
-whole timeout against the paid allowances before it starts, and one that leaves its
-timeout to the default (30 s) still reserves the ceiling, so a long ceiling needs
-allowances to match. A client's own deadline must be longer than the run: the Go client's
-HTTP client (6 minutes; replace it with `WithHTTPClient`), the Python client's
-`request_timeout` (360 s) and the TypeScript client's `requestTimeoutMs` (6 minutes); the
+shutdown drain rise with the setting; each also carries the 30 s start allowance. A run on
+a provider billed by the second reserves its whole timeout plus 68 s (the 30 s start, 5 s
+to read its artifacts, 33 s for its delete and two retries) against the paid allowances
+before it starts, and one that leaves its timeout to the default (30 s) still reserves the
+ceiling, so a long ceiling needs allowances to match. A sandbox whose every delete failed
+is charged until its TTL ends. A client's own deadline must be longer than the run: the Go client's
+HTTP client (7 minutes; replace it with `WithHTTPClient`), the Python client's
+`request_timeout` (420 s), the TypeScript client's `requestTimeoutMs` (7 minutes) and the
+Rust client's `with_timeout` (7 minutes); the
 <dfn>*MCP*</dfn> server's (the program that lets an assistant call plimsoll)
 `PLIMSOLL_TIMEOUT_MS` (50 s) and `PLIMSOLL_CALL_TIMEOUT_MS` (80 s).
 
@@ -264,7 +277,7 @@ kept as the backup until it covers those.
 | Pinned image | the API reports no booted digest, so each run checks only that the service recorded the pinned reference; no identity is stated, so a caller's software rule refuses the run | each run checks the digest the sandbox booted, and `Describe` states it as the image's identity |
 | The daemon's strict production check, `PLIMSOLL_HARDENED=1` | refused | allowed, and must be named: `SANDBOX_DOCKERCLOUD_API=connect` |
 | Host-API grants | refused; a configured `SANDBOX_DOCKERCLOUD_GUARD_URL` fails startup | refused, the same way ([Host-API grants](#host-api-grants)) |
-| Longest run | `SANDBOX_MAX_RUN_TIMEOUT` (default 120 s), at most 270 s | `SANDBOX_MAX_RUN_TIMEOUT` (default 120 s), at most 59m50s |
+| Longest run | `SANDBOX_MAX_RUN_TIMEOUT` (default 120 s), at most 270 s | `SANDBOX_MAX_RUN_TIMEOUT` (default 120 s), at most 59m20s |
 | One sandbox kept for many calls | not offered yet | not offered: no known call keeps a process's input open |
 
 On REST, commands and file transfers go to the sandbox's own endpoint, which refuses
@@ -273,13 +286,15 @@ sandbox, and uses it for the run's calls while it outlives each call's deadline;
 service limits how often one may be created (on 2026-10-04 one per call was answered
 "Too Many Requests"). A credential lives at most 300 seconds, and a command still
 running when its credential expires is cut off, which is why a REST run is capped at
-270 seconds: 30 seconds of margin for the run's setup. REST had a reason of its own to
+270 seconds: 30 seconds of margin for staging the run's files and the credential's own
+creation (the start, before the run's timeout, uses no credential). REST had a reason of its own to
 refuse grants before both APIs did: the call that sets a network rule (see
 [Host-API grants](#host-api-grants)) is accepted on a sandbox the REST API created, but the
 REST API then refuses to report that sandbox's policy ("installed network policy is
 unavailable", 2026-10-04), so a grant run could not prove its network before running
-anything. The live suite checks that refusal on every REST run, so a change on Docker's side
-shows up. Keep the account's deny-all default for either API: while it is in force the
+anything. On 2026-12-11 and 2026-12-15 the live suite found the REST API reporting the
+policy after a rule; the live test now logs what it reads, and grants stay refused on REST
+until that is measured as Connect's was. Keep the account's deny-all default for either API: while it is in force the
 REST API refuses a sandbox that carries its own network policy, and the Connect API
 cannot send one. On REST a delete's answer proves nothing (it reports success for a
 sandbox that does not exist), so the provider reads the sandbox until it is gone.

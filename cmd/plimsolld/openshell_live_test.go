@@ -27,9 +27,18 @@ var openshellVars = []string{
 	"SANDBOX_OPENSHELL_CERT_FILE", "SANDBOX_OPENSHELL_KEY_FILE", "SANDBOX_OPENSHELL_IMAGE",
 }
 
+// withRuntimeClass passes SANDBOX_OPENSHELL_RUNTIME_CLASS through when set: a gateway with
+// the kubernetes driver serves only a provider that names a Kata class (the vm tier).
+func withRuntimeClass(env []string) []string {
+	if class := os.Getenv("SANDBOX_OPENSHELL_RUNTIME_CLASS"); class != "" {
+		return append(env, "SANDBOX_OPENSHELL_RUNTIME_CLASS="+class)
+	}
+	return env
+}
+
 // TestOpenShellDaemonLive runs the real daemon against an OpenShell gateway: startup
-// (the driver check and the smoke test), Describe, a snippet under a container floor,
-// a floor the tier cannot meet, and a project with an artifact over the RPC client;
+// (the driver check and the smoke test), Describe, a snippet under a floor of the tier,
+// a floor the tier cannot meet (none at vm), and a project with an artifact over the RPC client;
 // then SIGTERM, after which the gateway must list no plimsoll sandbox the daemon
 // created, because shutdown waited for every delete. Same opt-in and configuration
 // as the provider's live suite (sandbox/openshell/live_test.go): it skips unless
@@ -52,6 +61,13 @@ func TestOpenShellDaemonLive(t *testing.T) {
 	if len(missing) > 0 {
 		t.Fatalf("OPENSHELL_LIVE=1 but %s not set", strings.Join(missing, ", "))
 	}
+	// Optional: a Kata runtime class on a gateway with the kubernetes driver, the vm tier;
+	// without one the gateway runs the docker driver, the container tier.
+	tier, above := sandbox.IsolationContainer, sandbox.IsolationKernel
+	if class := os.Getenv("SANDBOX_OPENSHELL_RUNTIME_CLASS"); class != "" {
+		env = append(env, "SANDBOX_OPENSHELL_RUNTIME_CLASS="+class)
+		tier, above = sandbox.IsolationVM, sandbox.IsolationUnknown
+	}
 	gw := liveGatewayClient(t)
 	before := runSandboxes(t, gw)
 
@@ -69,20 +85,24 @@ func TestOpenShellDaemonLive(t *testing.T) {
 	defer cancel()
 
 	info, err := remote.Describe(ctx)
-	if err != nil || info.Sandbox != "openshell" || info.Isolation != sandbox.IsolationContainer ||
+	if err != nil || info.Sandbox != "openshell" || info.Isolation != tier ||
 		!info.SupportsProject || info.SupportsModule || !info.SupportsJavaScriptGrants || !info.SupportsProjectGrants {
 		t.Fatalf("Describe = %+v, %v", info, err)
 	}
 
-	res, err := remote.RunJavaScript(ctx, sandbox.Request{Code: "console.log(6 * 7)", MinimumIsolation: sandbox.IsolationContainer})
-	if err != nil || res.ExitCode != 0 || res.Stdout != "42\n" || res.Isolation != sandbox.IsolationContainer {
+	res, err := remote.RunJavaScript(ctx, sandbox.Request{Code: "console.log(6 * 7)", MinimumIsolation: tier})
+	if err != nil || res.ExitCode != 0 || res.Stdout != "42\n" || res.Isolation != tier {
 		t.Fatalf("snippet: %+v, %v", res, err)
 	}
 	t.Logf("snippet over RPC: exit %d, stdout %q, %v", res.ExitCode, res.Stdout, res.Duration.Round(time.Millisecond))
 
-	_, err = remote.RunJavaScript(ctx, sandbox.Request{Code: "1", MinimumIsolation: sandbox.IsolationVM})
-	if reason, ok := sandbox.NotDispatchedReason(err); !ok || reason != sandbox.RefusalIsolation {
-		t.Fatalf("a vm floor on a container tier: err = %v, want an isolation refusal before dispatch", err)
+	// A floor above the tier is refused before dispatch; vm is the strongest, so there is
+	// none above it to ask for.
+	if above != sandbox.IsolationUnknown {
+		_, err = remote.RunJavaScript(ctx, sandbox.Request{Code: "1", MinimumIsolation: above})
+		if reason, ok := sandbox.NotDispatchedReason(err); !ok || reason != sandbox.RefusalIsolation {
+			t.Fatalf("a %v floor on a %v tier: err = %v, want an isolation refusal before dispatch", above, tier, err)
+		}
 	}
 
 	pres, err := remote.RunProject(ctx, sandbox.ProjectRequest{
@@ -134,6 +154,7 @@ func TestOpenShellDaemonSessionPoolLive(t *testing.T) {
 	if len(missing) > 0 {
 		t.Fatalf("OPENSHELL_LIVE=1 but %s not set", strings.Join(missing, ", "))
 	}
+	env = withRuntimeClass(env)
 	gw := liveGatewayClient(t)
 	before := runSandboxes(t, gw)
 

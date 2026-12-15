@@ -57,6 +57,7 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/runnerwire"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/runtimeclass"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
@@ -64,9 +65,9 @@ import (
 const Name = "openshell"
 
 const (
-	// The docker provider's timeout defaults and ceilings. A run's budget includes
-	// creating its sandbox (about 0.55 s on the docker driver with a local image), as a
-	// docker run's includes starting its container.
+	// The docker provider's timeout defaults and ceilings. A run's budget starts when its
+	// sandbox is ready: creating it (about 0.55 s on the docker driver with a local image,
+	// 5 to 6 s under Kata on kind) has its own clock, providerkit.StartAllowance.
 	snippetDefault = 5 * time.Second
 	snippetMax     = 30 * time.Second
 	projectDefault = 30 * time.Second
@@ -124,6 +125,14 @@ type Config struct {
 	Image string
 	// RequirePinnedImage refuses an Image that is not pinned by an @sha256: digest.
 	RequirePinnedImage bool
+	// RuntimeClass, when set, is the Kubernetes runtime class every sandbox is created
+	// with, on a gateway that runs OpenShell's kubernetes driver; it must be one the
+	// shared table (sandbox/internal/runtimeclass) maps to the vm tier, a Kata class. The
+	// gateway must then report the kubernetes driver, every sandbox must read the class
+	// back, and the smoke test must find from inside a Linux kernel that booted after its
+	// sandbox was asked for. Unset, the gateway must run the docker driver (the container
+	// tier) and every sandbox must read back no class.
+	RuntimeClass string
 	// MemoryMB and CPUs are each sandbox's limits. They are requested at create and
 	// read back after it; 0 takes 256 MiB and 1 CPU. OpenShell's own default is no
 	// limit at all, so a limit is always requested.
@@ -157,6 +166,16 @@ func (c Config) cpus() float64 {
 	return defaultCPUs
 }
 
+// bestTier is the strongest tier this configuration can report, which a floor is checked
+// against before any gateway call: vm with a runtime class (validate admits only a vm-tier
+// class), container on the docker driver.
+func (c Config) bestTier() sandbox.IsolationClass {
+	if c.RuntimeClass != "" {
+		return sandbox.IsolationVM
+	}
+	return sandbox.IsolationContainer
+}
+
 // validate is the structural check New runs. It reads no file and calls nothing.
 func (c Config) validate() error {
 	if _, err := parseGatewayURL(c.GatewayURL); err != nil {
@@ -177,6 +196,14 @@ func (c Config) validate() error {
 	}
 	if _, pinned := providerkit.PinnedDigest(image); c.RequirePinnedImage && !pinned {
 		return fmt.Errorf("openshell: image %q is not pinned to an immutable digest, %s, and a pinned image is required", image, providerkit.PinForm)
+	}
+	if c.RuntimeClass != "" {
+		if tier, ok := runtimeclass.Tier(c.RuntimeClass); !ok || tier != sandbox.IsolationVM {
+			return fmt.Errorf("openshell: runtime class %q is not one plimsoll has run at the vm tier (kata, kata-clh, kata-clh-runtime-rs); the openshell provider takes a runtime class only for a Kata VM per sandbox", runtimeclass.Truncate(c.RuntimeClass, 64))
+		}
+		if c.DiskMB != 0 {
+			return errors.New("openshell: SANDBOX_DISK_MB sizes /tmp through the docker driver's mount, and a runtime class needs the kubernetes driver; leave it unset with SANDBOX_OPENSHELL_RUNTIME_CLASS")
+		}
 	}
 	if c.MemoryMB < 0 || (c.MemoryMB > 0 && c.MemoryMB < minMemoryMB) {
 		return fmt.Errorf("openshell: memory limit %d MiB must be 0 (the 256 MiB default) or at least %d MiB", c.MemoryMB, minMemoryMB)
@@ -278,6 +305,9 @@ type Provider struct {
 	instance string
 	// killWait is how long SmokeTest waits for a cancelled command's processes to go.
 	killWait time.Duration
+	// attachWait bounds how long a session's attach test waits for its target to appear
+	// (proveNoAttach): 15 s, a field so a test can wait less.
+	attachWait time.Duration
 	// staleAfter is staleMargin, a field so the live suite can wait seconds, not minutes.
 	staleAfter time.Duration
 	// skew is the gateway's clock minus this process's, measured at each create
@@ -299,8 +329,11 @@ type Provider struct {
 	// quarantine holds each sandbox being deleted, with the capacity of the call that
 	// made it, until the gateway confirms it gone (providerkit.Quarantine).
 	quarantine providerkit.Quarantine
-	smoke      *smokeEvidence      // the last passing SmokeTest's measurements
-	sessions   sessionkit.Registry // open sessions and the sandbox creations in flight, which Drain ends and waits for
+	smoke      *smokeEvidence // the last passing SmokeTest's measurements
+	// boots are the guest boot IDs every sandbox checked from inside has reported at the vm
+	// tier (proveInside), so a kernel seen before is refused.
+	boots    runtimeclass.BootIDs
+	sessions sessionkit.Registry // open sessions and the sandbox creations in flight, which Drain ends and waits for
 	// sessionPool is the session pool, when StartSessionPool started one (pool.go).
 	sessionPool atomic.Pointer[openshellPool]
 }
@@ -356,6 +389,7 @@ func newProvider(cfg Config, client openshellv1connect.OpenShellClient) (*Provid
 		runDisk:    runDisk,
 		instance:   providerkit.RandHex(8),
 		killWait:   15 * time.Second,
+		attachWait: 15 * time.Second,
 		staleAfter: staleMargin,
 		pf:         providerkit.Check{TTL: preflightTTL, Err: errors.New("openshell: no gateway check has completed yet")},
 	}, nil
@@ -459,7 +493,7 @@ func (p *Provider) ready(ctx context.Context, grant *sandbox.HostAPIGrant, floor
 			return sandbox.IsolationUnknown, sandbox.NotDispatched(sandbox.RefusalRequest, fmt.Errorf("%w: %v", sandbox.ErrInvalidRequest, err))
 		}
 	}
-	if err := sandbox.CheckMinimumIsolation(sandbox.IsolationContainer, floor); err != nil {
+	if err := sandbox.CheckMinimumIsolation(p.cfg.bestTier(), floor); err != nil {
 		return sandbox.IsolationUnknown, err
 	}
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), driverCheckBudget)
@@ -474,7 +508,26 @@ func (p *Provider) ready(ctx context.Context, grant *sandbox.HostAPIGrant, floor
 	return tier, sandbox.CheckMinimumIsolation(tier, floor)
 }
 
-// RunJavaScript runs req.Code with `node -`, the code on stdin, in a fresh sandbox.
+// start is a run's start, on its own clock (providerkit.StartAllowance) before the run's
+// budget begins: the dispatch checks (ready), then the sandbox's create, read-back and, at the
+// vm tier, the check from inside. The sandbox declares the allowance and the budget as its
+// lifetime. On success the caller owns the sandbox and must deleteLater it.
+func (p *Provider) start(ctx context.Context, grant *sandbox.HostAPIGrant, floor sandbox.IsolationClass, budget time.Duration) (box, sandbox.IsolationClass, error) {
+	startCtx, cancel := context.WithTimeout(ctx, providerkit.StartAllowance)
+	defer cancel()
+	tier, err := p.ready(startCtx, grant, floor)
+	if err != nil {
+		return box{}, tier, err
+	}
+	b, err := p.createFor(startCtx, providerkit.StartAllowance+budget)
+	if err != nil {
+		return box{}, tier, providerkit.DeadlineAware(startCtx, err)
+	}
+	return b, tier, nil
+}
+
+// RunJavaScript runs req.Code with `node -`, the code on stdin, in a fresh sandbox. Its
+// timeout starts when the sandbox is ready (start).
 func (p *Provider) RunJavaScript(ctx context.Context, req sandbox.Request) (sandbox.Result, error) {
 	fail := sandbox.Result{Sandbox: Name, Isolation: p.IsolationClass()}
 	if err := sandbox.ValidateRequest(req); err != nil {
@@ -484,18 +537,14 @@ func (p *Provider) RunJavaScript(ctx context.Context, req sandbox.Request) (sand
 		return fail, err
 	}
 	timeout := providerkit.ClampTimeout(req.Timeout, snippetDefault, snippetMax)
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	tier, err := p.ready(runCtx, req.Grant, req.MinimumIsolation)
+	b, tier, err := p.start(ctx, req.Grant, req.MinimumIsolation, timeout)
 	fail.Isolation = tier
 	if err != nil {
 		return fail, err
 	}
-	b, err := p.create(runCtx)
-	if err != nil {
-		return fail, providerkit.DeadlineAware(runCtx, err)
-	}
 	defer p.deleteLater(ctx, b)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	code, env := req.Code, map[string]string(nil)
 	var g *grantRun
 	if req.Grant != nil {
@@ -576,18 +625,14 @@ func (p *Provider) RunProject(ctx context.Context, req sandbox.ProjectRequest) (
 	if err != nil {
 		return fail, err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout+runnerGrace)
-	defer cancel()
-	tier, err := p.ready(runCtx, req.Grant, req.MinimumIsolation)
+	b, tier, err := p.start(ctx, req.Grant, req.MinimumIsolation, timeout+runnerGrace)
 	fail.Isolation = tier
 	if err != nil {
 		return fail, err
 	}
-	b, err := p.create(runCtx)
-	if err != nil {
-		return fail, providerkit.DeadlineAware(runCtx, err)
-	}
 	defer p.deleteLater(ctx, b)
+	runCtx, cancel := context.WithTimeout(ctx, timeout+runnerGrace)
+	defer cancel()
 	var g *grantRun
 	if req.Grant != nil {
 		if g, err = p.startGrant(runCtx, b, req.Grant, timeout+runnerGrace, nil); err != nil {
@@ -645,7 +690,7 @@ func (p *Provider) RunModule(_ context.Context, req sandbox.ModuleRequest) (sand
 	if err := sandbox.ValidateModuleRequest(req); err != nil {
 		return fail, err
 	}
-	if err := sandbox.CheckMinimumIsolation(sandbox.IsolationContainer, req.MinimumIsolation); err != nil {
+	if err := sandbox.CheckMinimumIsolation(p.cfg.bestTier(), req.MinimumIsolation); err != nil {
 		return fail, err
 	}
 	return fail, sandbox.NotDispatched(sandbox.RefusalUnsupported,

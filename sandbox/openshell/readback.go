@@ -78,7 +78,7 @@ var readBackFields = map[protoreflect.FullName]readBackField{
 
 	// The template.
 	"openshell.v1.SandboxTemplate.image":              {readCompared, "the configured image"},
-	"openshell.v1.SandboxTemplate.runtime_class_name": {readRefused, "another runtime class would change the boundary the tier names"},
+	"openshell.v1.SandboxTemplate.runtime_class_name": {readCompared, "the configured class (SANDBOX_OPENSHELL_RUNTIME_CLASS), or none: another would change the boundary the tier names"},
 	"openshell.v1.SandboxTemplate.agent_socket":       {readRefused, "a socket exposed to the workload; plimsoll exposes none"},
 	"openshell.v1.SandboxTemplate.labels":             {readRefused, "labels on the compute platform's resources; plimsoll sets none"},
 	"openshell.v1.SandboxTemplate.annotations":        {readRefused, "annotations on the compute platform's resources; plimsoll sets none"},

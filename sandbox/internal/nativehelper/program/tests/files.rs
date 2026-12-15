@@ -737,6 +737,20 @@ fn spawn(w: &Work, args: &[&str], stdin: &[u8], envs: &[(&str, String)], mount_r
     child
 }
 
+/// The name a pause wrote to `marker`. The hook's `std::fs::write` creates the file before its
+/// bytes, so a test can see the marker exist and read it empty (a full gate read "" under load on
+/// 2026-12-12); for a pause whose note is a name, wait until the bytes are there.
+fn marker_note(marker: &std::path::Path) -> String {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let note = std::fs::read(marker).unwrap();
+        if !note.is_empty() || std::time::Instant::now() >= end {
+            return String::from_utf8(note).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// Waits until `marker` exists (the helper paused there) or the child has exited: true when
 /// it paused.
 fn paused(child: &mut std::process::Child, marker: &std::path::Path) -> bool {
@@ -820,7 +834,7 @@ fn a_swapped_staging_file_is_never_reported_as_written() {
         }
         let mut child = spawn(&w, &["write", "f", "replace", "0"], b"the helper's", &envs, false);
         assert!(paused(&mut child, &marker), "no_tmpfile {no_tmpfile}: the helper never staged");
-        let name = String::from_utf8(std::fs::read(&marker).unwrap()).unwrap();
+        let name = marker_note(&marker);
         assert!(name.starts_with(".plimsoll-write-"), "{name:?}");
         std::fs::remove_file(w.root().join(&name)).unwrap();
         std::fs::write(w.root().join(&name), b"the guest's").unwrap();
@@ -1779,7 +1793,7 @@ fn a_staging_name_swapped_during_a_join_changes_no_other_file_and_is_never_repor
         }
         let mut child = spawn(&w, &["join", "out", "replace", "0", &sha(b"one two")], b"p0\0p1\0", &envs, false);
         assert!(paused(&mut child, &marker), "{point} {no_tmpfile}: the helper never staged");
-        let name = String::from_utf8(std::fs::read(&marker).unwrap()).unwrap();
+        let name = marker_note(&marker);
         assert!(name.starts_with(".plimsoll-write-"), "{name:?}");
         std::fs::remove_file(w.root().join(&name)).unwrap();
         symlink("victim", w.root().join(&name)).unwrap();

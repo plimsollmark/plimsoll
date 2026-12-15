@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 import struct
+import tracemalloc
 import unittest
 
 from plimsoll_client import (
@@ -23,7 +25,7 @@ from plimsoll_client import (
     UnsupportedError,
 )
 from plimsoll_client._tables import CHECKPOINT_MISMATCH_TEXT
-from plimsoll_client._wire import INT32, INT64, Msg, b64decode, decode_enum_and_string, error_from_wire, loads
+from plimsoll_client._wire import INT32, INT64, Msg, b64decode, b64decode_field, decode_enum_and_string, error_from_wire, loads
 
 
 def bound_error(status: int, body: bytes, mark: "str | None" = None) -> PlimsollError:
@@ -83,6 +85,31 @@ class Details(unittest.TestCase):
         for s in ("a", "a$bc", "ab c"):
             with self.subTest(s), self.assertRaises(ValueError):
                 b64decode(s)
+
+    def test_a_large_bytes_field_is_read_in_memory_its_size(self) -> None:
+        # A bytes field is the guest's to fill: an 8 MiB artifact is about 11 million base64
+        # characters. The check before 2026-12-15 matched them with a repeated group of four,
+        # whose regex state peaked at about 370 MB; the reader now peaks near 34 MB (a few
+        # copies of the field). The ceiling of 80 MB leaves room and stays far under the old peak.
+        data = os.urandom(8 << 20)
+        for name, s in (
+            ("standard, padded", base64.b64encode(data).decode()),
+            ("URL-safe, unpadded", base64.urlsafe_b64encode(data).decode().rstrip("=")),
+        ):
+            with self.subTest(name):
+                tracemalloc.start()
+                try:
+                    got = b64decode_field(s)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(got, data)
+                self.assertLess(peak, 80 << 20, f"reading {len(s)} base64 characters peaked at {peak} bytes")
+        # Refused as before, at that size too: a pad inside, a character of the other alphabet.
+        s = base64.b64encode(data).decode()
+        for bad in (s[:1000] + "=" + s[1001:], s[:-8] + "-" + s[-7:]):
+            with self.assertRaises(ValueError):
+                b64decode_field(bad)
 
 
 class Errors(unittest.TestCase):

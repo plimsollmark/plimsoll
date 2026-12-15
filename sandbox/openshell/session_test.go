@@ -160,8 +160,6 @@ func TestOpenSessionCreatesAVerifiedSleepingSandbox(t *testing.T) {
 func TestOpenSessionRefusesAnUnprovableHost(t *testing.T) {
 	t.Parallel()
 	for name, listing := range map[string]string{
-		"ptrace scope 0":        strings.Replace(freshListing, `"ptrace":"1"`, `"ptrace":"0"`, 1),
-		"no Yama":               strings.Replace(freshListing, `"ptrace":"1"`, `"ptrace":""`, 1),
 		"an extra process":      strings.Replace(freshListing, `]}`, `,{"pid":9,"ppid":1,"state":"S","start":"102","cmd":"sh"}]}`, 1),
 		"the login shell":       strings.Replace(freshListing, "sleep 2147483647", "/bin/sh -l", 1),
 		"no main process":       `{"ptrace":"1","procs":[{"pid":1,"ppid":0,"state":"S","start":"100","cmd":"x"}]}`,
@@ -173,6 +171,81 @@ func TestOpenSessionRefusesAnUnprovableHost(t *testing.T) {
 			f.run = sc.run
 			if _, err := p.OpenSession(context.Background(), sandbox.SessionOptions{Lifetime: time.Minute}); err == nil {
 				t.Fatal("the session opened")
+			}
+			waitGone(t, f)
+		})
+	}
+}
+
+// TestOpenSessionProvesNoAttach: a session opens on a kernel whatever its Yama setting says,
+// when the attach test finds every route refused (Kata's guests have no Yama); it is refused
+// when any route reaches plimsoll's program, when an outcome says nothing about the wall, and
+// when the target never appears. A target the test does not see at once is looked for again.
+func TestOpenSessionProvesNoAttach(t *testing.T) {
+	t.Parallel()
+	noYama := strings.Replace(freshListing, `"ptrace":"1"`, `"ptrace":""`, 1)
+	scope0 := strings.Replace(freshListing, `"ptrace":"1"`, `"ptrace":"0"`, 1)
+	for _, tc := range []struct {
+		name    string
+		listing string
+		attach  func(n int) string
+		expect  string
+	}{
+		{"no Yama, every route refused", noYama, func(int) string { return refusedAttach }, ""},
+		{"ptrace scope 0, every route refused", scope0, func(int) string { return refusedAttach }, ""},
+		{"the target seen on the third try", noYama, func(n int) string {
+			if n < 3 {
+				return "target none\n"
+			}
+			return refusedAttach
+		}, ""},
+		{"ptrace open", noYama, func(int) string { return strings.Replace(refusedAttach, "ptrace EPERM", "ptrace open", 1) }, "attached to one of plimsoll's own programs by ptrace"},
+		{"the memory file open", freshListing, func(int) string { return strings.Replace(refusedAttach, "mem EACCES", "mem open", 1) }, "by mem"},
+		// A filter that refuses the native numbers alone, on a kernel with x32, at ptrace scope 0
+		// (a docker-driver host this release no longer refuses for its Yama setting).
+		{"the x32 entry open, ptrace scope 0", scope0, func(int) string {
+			return strings.NewReplacer("ptrace_x32 EPERM", "ptrace_x32 open", "pidfd_getfd pidfd_open=ENOSYS", "pidfd_getfd EPERM", "pidfd_getfd_x32 pidfd_open=ENOSYS", "pidfd_getfd_x32 open").Replace(refusedAttach)
+		}, "by ptrace_x32, pidfd_getfd_x32"},
+		// hunt-security-61: OpenShell's child filter kills the x32 entry; each attempt runs in
+		// a child of the helper's own, so the kill reads as the strongest refusal.
+		{"the x32 entry killed, ptrace scope 0", scope0, func(int) string { return killedAttach }, ""},
+		{"the x32 entry killed, no Yama", noYama, func(int) string { return killedAttach }, ""},
+		{"an attempt ended by another signal", noYama, func(int) string {
+			return strings.Replace(killedAttach, "ptrace_x32 killed", "ptrace_x32 signal=11", 1)
+		}, "does not show a wall for ptrace_x32 signal=11"},
+		// The helper before each attempt ran in a child of its own: killed by the x32 call, it
+		// printed nothing and exited 159.
+		{"a helper killed by the x32 entry", noYama, func(int) string { return "" }, "unreadable report"},
+		{"a helper that tries the native routes alone", scope0, func(int) string { return refusedAttach[:strings.Index(refusedAttach, "ptrace_x32")] }, "unreadable report"},
+		{"the target gone", noYama, func(int) string { return strings.Replace(refusedAttach, "mem EACCES", "mem ESRCH", 1) }, "does not show a wall"},
+		{"no target ever", noYama, func(int) string { return "target none\n" }, "did not appear"},
+		{"an old helper without the test", noYama, func(int) string { return "" }, "unreadable report"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, p := newFake(t)
+			// Only the case that must time out gets a short wait. The others
+			// would pass at any wait, and 300 ms was too short for three polls
+			// under the full gate's parallel race pass (it failed there on
+			// 2026-12-12 and passed 30 of 30 alone).
+			p.attachWait = 10 * time.Second
+			if tc.expect == "did not appear" {
+				p.attachWait = 300 * time.Millisecond
+			}
+			n := 0
+			f.attach = func() string { n++; return tc.attach(n) }
+			sc := &sessionScript{listing: func() string { return tc.listing }}
+			f.run = sc.run
+			s, err := p.OpenSession(context.Background(), sandbox.SessionOptions{Lifetime: time.Minute})
+			if tc.expect == "" {
+				if err != nil {
+					t.Fatalf("OpenSession: %v", err)
+				}
+				_ = s.Close(context.Background())
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.expect) {
+				t.Fatalf("OpenSession = %v, want a refusal mentioning %q", err, tc.expect)
 			}
 			waitGone(t, f)
 		})

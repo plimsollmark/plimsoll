@@ -75,6 +75,16 @@ func TestCloudProvidersStateOnlyContentAddressedIdentity(t *testing.T) {
 	if env := dc.Environments(); env.JavaScript.Identity != "" || env.Project.Identity != "" {
 		t.Fatalf("dockercloud upper-case digest: %+v, want no identity", env)
 	}
+	// A store image is named with its digest, which every Connect run checks against the
+	// booted one, so it is stated as a registry image's is.
+	store := &DockerCloud{API: dcAPIConnect, StoreImage: "tmpl_001example@sha256:" + strings.ToLower(digest)}
+	if env := store.Environments(); env.JavaScript.Identity != want || env.Project.Identity != want {
+		t.Fatalf("dockercloud store image: %+v, want %q", env, want)
+	}
+	store.StoreImage = "tmpl_001example@sha256:" + digest
+	if env := store.Environments(); env.Project.Identity != "" {
+		t.Fatalf("dockercloud store image, upper-case digest: %+v, want no identity", env)
+	}
 }
 
 func TestAdmissionForwardsEnvironments(t *testing.T) {

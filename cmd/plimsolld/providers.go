@@ -30,6 +30,10 @@ type providerDescriptor struct {
 	// hardenedEnvelopeAt adds, once the tier is proven (the pass after the smoke test),
 	// what the provider enforces only at that tier; nil adds nothing.
 	hardenedEnvelopeAt func(sandbox.IsolationClass) []settings.Size
+	// hardenedRefusedAt is, once the tier is proven, why hardened mode refuses the provider at
+	// that tier although the tier itself is accepted: a property hardened mode requires that
+	// the provider cannot hold there. "" or nil refuses nothing.
+	hardenedRefusedAt func(sandbox.IsolationClass) string
 	// pinnedImages makes hardened mode require SANDBOX_REQUIRE_PINNED_IMAGES=1.
 	pinnedImages bool
 	// guestGuard makes hardened mode require, once the smoke test has run, that the provider

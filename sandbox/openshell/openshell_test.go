@@ -62,6 +62,13 @@ func TestConfigValidate(t *testing.T) {
 	if err := good.validate(); err != nil {
 		t.Fatalf("good config: %v", err)
 	}
+	for _, class := range []string{"kata", "kata-clh", "kata-clh-runtime-rs"} {
+		kata := good
+		kata.RuntimeClass = class
+		if err := kata.validate(); err != nil {
+			t.Errorf("runtime class %s: %v", class, err)
+		}
+	}
 	pinned := good
 	pinned.RequirePinnedImage, pinned.Image = true, "plimsoll/sandbox@sha256:"+strings.Repeat("ab", 32)
 	if err := pinned.validate(); err != nil {
@@ -90,6 +97,12 @@ func TestConfigValidate(t *testing.T) {
 		{"pids", func(c *Config) { c.PidsLimit = 64 }, "SANDBOX_PIDS"},
 		{"negative disk", func(c *Config) { c.DiskMB = -1 }, "disk limit"},
 		{"huge disk", func(c *Config) { c.DiskMB = maxDiskMB + 1 }, "disk limit"},
+		// A runtime class is taken only for the vm tier: a Kata class plimsoll has run.
+		{"runc class", func(c *Config) { c.RuntimeClass = "runc" }, "vm tier"},
+		{"gVisor handler as a class", func(c *Config) { c.RuntimeClass = "runsc" }, "vm tier"},
+		{"Kata QEMU class", func(c *Config) { c.RuntimeClass = "kata-qemu-runtime-rs" }, "vm tier"},
+		{"unknown class", func(c *Config) { c.RuntimeClass = "kata-containers" }, "vm tier"},
+		{"disk limit with a class", func(c *Config) { c.RuntimeClass, c.DiskMB = "kata-clh", 64 }, "docker driver's mount"},
 	} {
 		c := good
 		tc.adjust(&c)
@@ -260,7 +273,8 @@ func TestRunJavaScript(t *testing.T) {
 }
 
 // TestCreateRequest checks what a run asks the gateway for: this instance's label, the
-// run label and the lifetime (the run's own budget, a snippet's default 5 s here), the
+// run label and the lifetime (the start allowance and the run's own budget, 30 s and a
+// snippet's default 5 s here), the
 // image, the limits and the run policy, in the default workspace.
 func TestCreateRequest(t *testing.T) {
 	t.Parallel()
@@ -276,7 +290,7 @@ func TestCreateRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	if l := spec.GetMetadata().GetLabels(); l[instanceLabel] != p.instance || len(p.instance) != 16 ||
-		l[runLabel] != "1" || l[lifetimeLabel] != "5" || len(l) != 3 {
+		l[runLabel] != "1" || l[lifetimeLabel] != "35" || len(l) != 3 {
 		t.Fatalf("labels %v, instance %q", l, p.instance)
 	}
 	tmpl := spec.GetSpec().GetTemplate()
@@ -710,7 +724,7 @@ func TestReadBackRefusals(t *testing.T) {
 		}, "environment"},
 		{"runtime class", func(f *fakeGateway) {
 			f.mutateSpec = func(sb *openshellv1.Sandbox) { sb.Spec.Template.RuntimeClassName = "runc-privileged" }
-		}, "runtime_class_name"},
+		}, `runtime class reads back "runc-privileged", requested ""`},
 		{"user namespaces", func(f *fakeGateway) {
 			f.mutateSpec = func(sb *openshellv1.Sandbox) { off := false; sb.Spec.Template.UserNamespaces = &off }
 		}, "user_namespaces"},
@@ -822,6 +836,94 @@ func TestDriverEvidence(t *testing.T) {
 		}
 		if n := f.called("CreateSandbox"); n != 0 {
 			t.Errorf("%s: %d sandboxes created without driver evidence", tc.name, n)
+		}
+	}
+}
+
+// TestRuntimeClassOnTheKubernetesDriver: with a Kata runtime class the gateway must run the
+// kubernetes driver and the tier is vm; every sandbox is created with the class and refused
+// when it reads back without it or with another; without a class the kubernetes driver is
+// refused, and with one the docker driver is.
+func TestRuntimeClassOnTheKubernetesDriver(t *testing.T) {
+	t.Parallel()
+	kata := func(c *Config) { c.RuntimeClass = "kata-clh-runtime-rs" }
+
+	f, p := newFakeWith(t, kata)
+	f.run = echoScript
+	if err := p.Preflight(context.Background()); err != nil {
+		t.Fatalf("kubernetes preflight: %v", err)
+	}
+	if p.IsolationClass() != sandbox.IsolationVM {
+		t.Fatalf("tier on the kubernetes driver with a Kata class = %v, want vm", p.IsolationClass())
+	}
+	// A vm floor is served: the floor checked before the gateway call is the configuration's
+	// best tier, vm here (live, 2026-12-10, a daemon refused it against container).
+	res, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "x", MinimumIsolation: sandbox.IsolationVM})
+	if err != nil {
+		t.Fatalf("run under a vm floor: %v", err)
+	}
+	tiercheck.Stated(t, "snippet", res.Isolation, sandbox.IsolationVM)
+	f.mu.Lock()
+	for name, b := range f.boxes {
+		if got := b.sb.GetSpec().GetTemplate().GetRuntimeClassName(); got != "kata-clh-runtime-rs" {
+			t.Errorf("sandbox %s was created with runtime class %q, want kata-clh-runtime-rs", name, got)
+		}
+	}
+	f.mu.Unlock()
+
+	for _, tc := range []struct {
+		name   string
+		adjust func(*Config)
+		bend   func(*fakeGateway)
+		expect string
+	}{
+		{"class dropped by the gateway", kata, func(f *fakeGateway) {
+			f.mutateSpec = func(sb *openshellv1.Sandbox) { sb.Spec.Template.RuntimeClassName = "" }
+		}, `runtime class reads back "", requested "kata-clh-runtime-rs"`},
+		{"class replaced by the gateway", kata, func(f *fakeGateway) {
+			f.mutateSpec = func(sb *openshellv1.Sandbox) { sb.Spec.Template.RuntimeClassName = "runc" }
+		}, `runtime class reads back "runc"`},
+		{"class on the docker driver", kata, func(f *fakeGateway) { f.info = dockerInfo }, "needs the kubernetes driver"},
+		{"kubernetes driver without a class", nil, func(f *fakeGateway) { f.info = kubernetesInfo }, "only the docker driver"},
+	} {
+		f, p := newFakeWith(t, tc.adjust)
+		f.run = echoScript
+		tc.bend(f)
+		if _, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "x"}); err == nil || !strings.Contains(err.Error(), tc.expect) {
+			t.Errorf("%s: err = %v, want a refusal mentioning %q", tc.name, err, tc.expect)
+		}
+		if n := f.called("ExecSandboxInteractive"); n != 0 {
+			t.Errorf("%s: %d execs ran on a refused sandbox", tc.name, n)
+		}
+	}
+}
+
+// TestCheckOwnBoot: at the vm tier the guest's kernel must have booted after its sandbox was
+// asked for, within the slack; a node's kernel, up for hours, is refused, and so is an
+// uptime that is not a number.
+func TestCheckOwnBoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		uptime     string
+		sinceAsked time.Duration
+		expect     string
+	}{
+		{"a VM booted for the sandbox (measured on kind under Kata: 3.44 s)", "3.44", 5 * time.Second, ""},
+		{"a guest clock a tenth fast", "5.49", 5 * time.Second, ""},
+		{"a node's kernel (measured on kind under runc)", "74669.12", 5427 * time.Millisecond, "already running"},
+		{"just past the slack", "13.01", 10 * time.Second, "already running"},
+		{"empty", "", time.Second, "not a number"},
+		{"negative", "-1", time.Second, "not a number"},
+		{"not finite", "NaN", time.Second, "not a number"},
+		{"text", "unreadable: EACCES", time.Second, "not a number"},
+	} {
+		err := checkOwnBoot(tc.uptime, tc.sinceAsked)
+		switch {
+		case tc.expect == "" && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case tc.expect != "" && (err == nil || !strings.Contains(err.Error(), tc.expect)):
+			t.Errorf("%s: err = %v, want one mentioning %q", tc.name, err, tc.expect)
 		}
 	}
 }

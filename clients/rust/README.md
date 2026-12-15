@@ -30,8 +30,8 @@ a session's file calls (`Session::run_files`) and checks their records and answe
    (a development provider of the `process` tier: no docker, nothing billed). For hostile
    code, use a `kernel` or `vm` provider
    ([isolation tiers](https://github.com/plimsollmark/plimsoll/blob/main/docs/isolation-tiers.md)).
-2. Add the crate: `plimsoll-client = "0.33"` in `[dependencies]`, or
-   `plimsoll-client = { version = "0.33", features = ["tls"] }` for `https://` daemons.
+2. Add the crate: `plimsoll-client = "0.34"` in `[dependencies]`, or
+   `plimsoll-client = { version = "0.34", features = ["tls"] }` for `https://` daemons.
 3. Run something, and read the tier the record states:
 
 ```rust
@@ -102,7 +102,7 @@ let summary = s.close()?;                     // the daemon's count equals the c
 
 Built as it is by default, this library speaks plain `http://` only and has no outside
 packages. Built with its `tls` feature
-(`plimsoll-client = { version = "0.33", features = ["tls"] }`), it also takes
+(`plimsoll-client = { version = "0.34", features = ["tls"] }`), it also takes
 `https://host:port` addresses:
 
 - **The server's certificate is always checked**: it must chain to a trusted root, carry the

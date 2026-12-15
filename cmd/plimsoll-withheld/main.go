@@ -19,9 +19,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/plimsollmark/plimsoll/internal/boundedfile"
 	"github.com/plimsollmark/plimsoll/internal/printable"
 	"github.com/plimsollmark/plimsoll/internal/withheld"
 )
@@ -55,11 +57,16 @@ const usage = `Usage:
       shortest value accepted (default 6, at least 4).
 
   plimsoll-withheld scan -set FILE [-format text|sarif] PATH ...
-      Scan files, or directories of them, against a set as the daemon would scan a
-      call carrying them, inside the archives they hold too (tar, gzip, bzip2, zip),
-      and list what was found and any file whose archives passed one of the scan's
-      bounds (the daemon refuses such a call when the set has a refuse entry). Exit
-      status 1 when anything was found or a bound was reached.
+      Scan files, or directories of them, against a set, each file as the daemon
+      would scan a call carrying that one file, inside the archives it holds too
+      (tar, gzip, bzip2, zip), and list what was found and any file not read whole:
+      one whose archives passed one of the scan's bounds (the daemon refuses such a
+      call when the set has a refuse entry), or larger than the 1 GiB read of one
+      file. Run it before an upload plimsoll does not drive (a dataset, a mount, a
+      Space). Symbolic links are followed, as uploaders send a linked file's bytes,
+      and each link's target text is scanned; a directory reached twice is walked
+      once. Exit status 1 when anything was found, 3 when nothing was found but a
+      file was not read whole, 0 when clean.
 
   plimsoll-withheld check -set FILE PATH ...
       Scan the files and values files a set was made from, and list each entry
@@ -111,6 +118,9 @@ The set holds SHA-256 digests and labels (a file's path, a values file's name an
 line), never a value. A short value is still recovered from its digest by trying
 every candidate, so a set of short seeds is as sensitive as the seeds.
 `
+
+// maxScanFileBytes is withheld.MaxFileBytes, a variable so a test can lower it.
+var maxScanFileBytes int64 = withheld.MaxFileBytes
 
 type listFlag []string
 
@@ -322,11 +332,13 @@ func checkFormat(format string) error {
 	return nil
 }
 
-// scannedFile is one file scan read, by its index in the parts (2i is its path, 2i+1
-// its content).
+// scannedFile is one file scan read, by its index i in the files: its parts are named
+// "fi", "fi (path)" and "fi (link target)" for SARIF, its path otherwise.
 type scannedFile struct {
-	path    string
-	content []byte
+	path string
+	// lines holds, for SARIF, the first line each entry found in the file's content is
+	// found on (firstLines); nil when nothing was found there or no SARIF is written.
+	lines map[string]int
 }
 
 func scan(args []string, stdout, stderr io.Writer) (int, error) {
@@ -346,21 +358,24 @@ func scan(args []string, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	parts, files, err := partsOf(fl.Args(), *format == "sarif", stderr)
-	if err != nil {
-		return 2, err
-	}
 	ctx := context.Background()
-	res, err := set.Scan(ctx, parts)
-	if err != nil {
-		return 2, err
+	sarif := *format == "sarif"
+	t := newTreeScan(ctx, set, sarif)
+	for _, root := range fl.Args() {
+		if err := eachUploadFile(root, stderr, t.link, t.file); err != nil {
+			return 2, err
+		}
 	}
+	res := t.m.result()
 	code := 0
-	if len(res.Found) > 0 || len(res.Incomplete) > 0 {
+	switch {
+	case len(res.Found) > 0:
 		code = 1
+	case len(res.Incomplete) > 0:
+		code = 3
 	}
-	if *format == "sarif" {
-		raw, err := scanSARIF(ctx, set, files, res)
+	if sarif {
+		raw, err := scanSARIF(ctx, set, t.files, res)
 		if err != nil {
 			return 2, err
 		}
@@ -370,41 +385,131 @@ func scan(args []string, stdout, stderr io.Writer) (int, error) {
 	for _, f := range res.Found {
 		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("%s (%s): %s", f.Label, f.Mode, strings.Join(f.Where, ", "))))
 	}
+	unread := map[string]bool{}
 	for _, in := range res.Incomplete {
 		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("incomplete: %s: %s", in.Where, in.Bound.Text())))
+		unread[in.Where] = true
 	}
-	if code != 0 {
-		return code, nil
+	// A find is its own evidence; the two outcomes without one name the set scanned for.
+	switch code {
+	case 3:
+		fmt.Fprintf(stdout, "nothing found, %d of %d files not read whole, against set %s\n", len(unread), t.read, printable.Text(set.Digest()))
+	case 0:
+		fmt.Fprintf(stdout, "clean: %d files against set %s\n", t.read, printable.Text(set.Digest()))
 	}
-	fmt.Fprintf(stdout, "clean: %d files against set %s\n", len(parts)/2, printable.Text(set.Digest()))
-	return 0, nil
+	return code, nil
 }
 
-// partsOf reads the files under roots as the parts of one call: each file's path, and its
-// content whole. For SARIF a part is named by its file's index, which no name can make
-// ambiguous; otherwise by its path.
-func partsOf(roots []string, byIndex bool, stderr io.Writer) ([]withheld.Part, []scannedFile, error) {
-	var (
-		parts []withheld.Part
-		files []scannedFile
-	)
-	for _, root := range roots {
-		err := eachFile(root, stderr, func(path, _ string, content []byte) error {
-			where := path
-			if byIndex {
-				where = "f" + strconv.Itoa(len(files))
+// treeScan scans a folder's files one by one, each as the daemon scans a call carrying
+// that one file (its path and its content), so the archive bounds are each file's and
+// memory holds one file at a time; and merges what each scan found.
+type treeScan struct {
+	ctx   context.Context
+	set   *withheld.Set
+	sarif bool
+	m     *merged
+	files []scannedFile
+	read  int // files whose content was read
+}
+
+func newTreeScan(ctx context.Context, set *withheld.Set, sarif bool) *treeScan {
+	return &treeScan{ctx: ctx, set: set, sarif: sarif, m: newMerged(set)}
+}
+
+// name is the part name of file i's part (suffix "", " (path)" or " (link target)").
+func (t *treeScan) name(i int, path, suffix string) string {
+	if t.sarif {
+		return "f" + strconv.Itoa(i) + suffix
+	}
+	return path + suffix
+}
+
+// link scans a symbolic link's target text, as the image scan scans a link's: a path
+// into the operator's tree can name a seed. withPath scans the link's own path too, for
+// a link not followed to a file (whose scan would scan that path).
+func (t *treeScan) link(path, target string, withPath bool) error {
+	i := len(t.files)
+	t.files = append(t.files, scannedFile{path: path})
+	parts := []withheld.Part{{Where: t.name(i, path, " (link target)"), Data: []byte(target)}}
+	if withPath {
+		parts = append(parts, withheld.Part{Where: t.name(i, path, " (path)"), Data: []byte(path)})
+	}
+	res, err := t.set.Scan(t.ctx, parts)
+	if err != nil {
+		return err
+	}
+	t.m.add(res)
+	return nil
+}
+
+// file scans one file: content is the file's first bytes, the whole file unless cut.
+func (t *treeScan) file(path string, content []byte, cut bool) error {
+	i := len(t.files)
+	t.files = append(t.files, scannedFile{path: path})
+	t.read++
+	where := t.name(i, path, "")
+	res, err := t.set.Scan(t.ctx, []withheld.Part{
+		{Where: t.name(i, path, " (path)"), Data: []byte(path)},
+		{Where: where, Data: content, Whole: !cut}})
+	if err != nil {
+		return err
+	}
+	if cut {
+		res.Incomplete = append(res.Incomplete, withheld.Incomplete{Where: where, Bound: withheld.BoundFileBytes})
+	}
+	if t.sarif {
+		for _, f := range res.Found {
+			if slices.Contains(f.Where, where) {
+				if t.files[i].lines, err = firstLines(t.ctx, t.set, content); err != nil {
+					return err
+				}
+				break
 			}
-			files = append(files, scannedFile{path: path, content: content})
-			parts = append(parts,
-				withheld.Part{Where: where + " (path)", Data: []byte(path)},
-				withheld.Part{Where: where, Data: content, Whole: true})
-			return nil
-		})
-		if err != nil {
-			return nil, nil, err
 		}
 	}
-	return parts, files, nil
+	t.m.add(res)
+	return nil
+}
+
+// merged gathers the results of many scans into one: each entry found once, in the
+// set's order, as one scan lists them, with every place it was found.
+type merged struct {
+	order      map[string]int // label and mode -> the entry's place in the set
+	at         map[string]int // label and mode -> its index in found
+	found      []withheld.Finding
+	incomplete []withheld.Incomplete
+}
+
+func newMerged(set *withheld.Set) *merged {
+	m := &merged{order: map[string]int{}, at: map[string]int{}}
+	for i, e := range set.Entries() {
+		if _, ok := m.order[e.Label+"\x00"+string(e.Mode)]; !ok {
+			m.order[e.Label+"\x00"+string(e.Mode)] = i
+		}
+	}
+	return m
+}
+
+func (m *merged) add(r withheld.Result) {
+	for _, f := range r.Found {
+		key := f.Label + "\x00" + string(f.Mode)
+		i, ok := m.at[key]
+		if !ok {
+			i = len(m.found)
+			m.at[key] = i
+			m.found = append(m.found, withheld.Finding{Label: f.Label, Mode: f.Mode})
+		}
+		m.found[i].Where = append(m.found[i].Where, f.Where...)
+	}
+	m.incomplete = append(m.incomplete, r.Incomplete...)
+}
+
+func (m *merged) result() withheld.Result {
+	found := slices.Clone(m.found)
+	slices.SortStableFunc(found, func(a, b withheld.Finding) int {
+		return m.order[a.Label+"\x00"+string(a.Mode)] - m.order[b.Label+"\x00"+string(b.Mode)]
+	})
+	return withheld.Result{Found: found, Incomplete: m.incomplete}
 }
 
 // check scans the material a set was made from and lists each entry it never finds. The
@@ -424,14 +529,25 @@ func check(args []string, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	parts, files, err := partsOf(fl.Args(), false, stderr)
-	if err != nil {
-		return 2, err
+	// Each file on its own, as scan reads them, over the walk build made the set with
+	// (symbolic links skipped), since what is checked is what build read.
+	t := newTreeScan(context.Background(), set, false)
+	var asWritten []string
+	for _, root := range fl.Args() {
+		err := eachFile(root, stderr, func(path, _ string, content []byte) error {
+			// A file entry hashed by hand finds its file, so the scan passes it, but only
+			// byte for byte: a copy with other line endings, trailing whitespace or no
+			// final newline passes it in a call. The daemon cannot see that; the file is here.
+			if e, ok := set.AsWrittenOnly(content); ok {
+				asWritten = append(asWritten, fmt.Sprintf("as written: %s (%s) is the digest of %s as written, so it finds only that copy byte for byte; a copy with other line endings, trailing whitespace or no final newline passes it", e.Label, e.Mode, path))
+			}
+			return t.file(path, content, false)
+		})
+		if err != nil {
+			return 2, err
+		}
 	}
-	res, err := set.Scan(context.Background(), parts)
-	if err != nil {
-		return 2, err
-	}
+	res := t.m.result()
 	found := map[withheld.Entry]bool{}
 	for _, f := range res.Found {
 		found[withheld.Entry{Label: f.Label, Mode: f.Mode}] = true
@@ -443,14 +559,9 @@ func check(args []string, stdout, stderr io.Writer) (int, error) {
 			fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("never found: %s (%s)", e.Label, e.Mode)))
 		}
 	}
-	// A file entry hashed by hand finds its file, so the scan above passes it, but only
-	// byte for byte: a copy with other line endings, trailing whitespace or no final
-	// newline passes it in a call. The daemon cannot see that; the file is here.
-	for _, f := range files {
-		if e, ok := set.AsWrittenOnly(f.content); ok {
-			code = 1
-			fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("as written: %s (%s) is the digest of %s as written, so it finds only that copy byte for byte; a copy with other line endings, trailing whitespace or no final newline passes it", e.Label, e.Mode, f.path)))
-		}
+	for _, line := range asWritten {
+		code = 1
+		fmt.Fprintln(stdout, printable.Text(line))
 	}
 	for _, in := range res.Incomplete {
 		code = 1
@@ -460,7 +571,7 @@ func check(args []string, stdout, stderr io.Writer) (int, error) {
 		fmt.Fprintln(stdout, "an entry these files do not hold is never found in a call either, and one taken as written misses every other copy: rebuild them with plimsoll-withheld build")
 		return code, nil
 	}
-	fmt.Fprintf(stdout, "every entry found: %d entries in %d files, set %s\n", len(set.Entries()), len(parts)/2, printable.Text(set.Digest()))
+	fmt.Fprintf(stdout, "every entry found: %d entries in %d files, set %s\n", len(set.Entries()), t.read, printable.Text(set.Digest()))
 	return 0, nil
 }
 
@@ -468,16 +579,18 @@ func check(args []string, stdout, stderr io.Writer) (int, error) {
 // ("f3", "f3 (path)").
 func scanSARIF(ctx context.Context, set *withheld.Set, files []scannedFile, res withheld.Result) ([]byte, error) {
 	place := func(where string) (sarifPlace, int, error) {
+		part := withheld.PartContent
 		name, isPath := strings.CutSuffix(where, " (path)")
+		if isPath {
+			part = withheld.PartPath
+		} else if n, isLink := strings.CutSuffix(where, " (link target)"); isLink {
+			name, part = n, withheld.PartLinkTarget
+		}
 		i, err := strconv.Atoi(strings.TrimPrefix(name, "f"))
 		if err != nil || !strings.HasPrefix(name, "f") || i < 0 || i >= len(files) {
 			return sarifPlace{}, 0, fmt.Errorf("internal: a part named %q", where)
 		}
-		pl := sarifPlace{path: files[i].path, part: withheld.PartContent}
-		if isPath {
-			pl.part = withheld.PartPath
-		}
-		return pl, i, nil
+		return sarifPlace{path: files[i].path, part: part}, i, nil
 	}
 	w := newSARIF(set)
 	for _, f := range res.Found {
@@ -493,7 +606,6 @@ func scanSARIF(ctx context.Context, set *withheld.Set, files []scannedFile, res 
 			}
 		}
 	}
-	lines := map[int]map[string]int{}
 	for _, f := range res.Found {
 		for _, at := range f.Where {
 			pl, i, err := place(at)
@@ -501,12 +613,7 @@ func scanSARIF(ctx context.Context, set *withheld.Set, files []scannedFile, res 
 				return nil, err
 			}
 			if pl.part == withheld.PartContent {
-				if lines[i] == nil {
-					if lines[i], err = firstLines(ctx, set, files[i].content); err != nil {
-						return nil, err
-					}
-				}
-				pl.line = lines[i][f.Label+"\x00"+string(f.Mode)]
+				pl.line = files[i].lines[f.Label+"\x00"+string(f.Mode)]
 			}
 			w.find(f, pl)
 		}
@@ -689,6 +796,106 @@ func eachFile(root string, stderr io.Writer, fn func(path, name string, content 
 		err = fmt.Errorf("%s holds no regular file", root)
 	}
 	return err
+}
+
+// eachUploadFile calls file on root, or on every regular file under it, in lexical
+// order, as an uploader reads a folder: a symbolic link is followed, to a file (its
+// target's bytes, under the link's path) or to a directory (walked), and link is called
+// with each link's target text first, and withPath when the link is not followed to a
+// file, whose call would carry the link's path. Hugging Face's upload_folder, the Kaggle CLI and
+// Modal's mounts all send a linked file's bytes (docs/ship-scan.md, "Before an upload").
+// A directory reached a second time, through a link or a loop, is not walked again; a
+// link to nothing, and anything but a file or a directory, is skipped; each is said on
+// stderr. A file is read up to maxScanFileBytes; cut says the bound was reached. A root
+// with no regular file is an error, as for eachFile.
+func eachUploadFile(root string, stderr io.Writer, link func(path, target string, withPath bool) error, file func(path string, content []byte, cut bool) error) error {
+	seen := map[string]bool{}
+	n := 0
+	skip := func(p, why string) {
+		fmt.Fprintf(stderr, "plimsoll-withheld: %s %s; skipped\n", withheld.CleanWhere(p), printable.Text(why))
+	}
+	var visit func(p string) error
+	visit = func(p string) error {
+		slash := filepath.ToSlash(p)
+		li, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		isLink := li.Mode()&fs.ModeSymlink != 0
+		fi, err := os.Stat(p)
+		if isLink {
+			target, rerr := os.Readlink(p)
+			if rerr != nil {
+				return rerr
+			}
+			if lerr := link(slash, target, err != nil || !fi.Mode().IsRegular()); lerr != nil {
+				return lerr
+			}
+		}
+		if err != nil && isLink {
+			if errors.Is(err, fs.ErrNotExist) {
+				skip(p, "points at nothing")
+			} else {
+				skip(p, "cannot be followed (a loop of links, or no permission)")
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case fi.IsDir():
+			real, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				return err
+			}
+			if seen[real] {
+				skip(p, "is a directory already scanned")
+				return nil
+			}
+			seen[real] = true
+			entries, err := os.ReadDir(p)
+			if err != nil {
+				return err
+			}
+			for _, e := range entries {
+				if err := visit(filepath.Join(p, e.Name())); err != nil {
+					return err
+				}
+			}
+			return nil
+		case fi.Mode().IsRegular():
+			content, cut, err := readBounded(p)
+			if err != nil {
+				return err
+			}
+			if content == nil {
+				skip(p, "is not a regular file")
+				return nil
+			}
+			n++
+			return file(slash, content, cut)
+		}
+		skip(p, "is not a regular file ("+fi.Mode().Type().String()+")")
+		return nil
+	}
+	err := visit(root)
+	if err == nil && n == 0 {
+		err = fmt.Errorf("%s holds no regular file", root)
+	}
+	return err
+}
+
+// readBounded reads the regular file at p up to maxScanFileBytes, cut when there is more,
+// and nil content when what was opened is not a regular file (it changed since its stat).
+// boundedfile opens without waiting, so a named pipe put in the file's place is refused,
+// not waited on, and holds no more than the bound plus one byte.
+func readBounded(p string) ([]byte, bool, error) {
+	content, cut, err := boundedfile.Read(p, maxScanFileBytes)
+	if errors.Is(err, boundedfile.ErrNotRegular) {
+		return nil, false, nil
+	}
+	return content, cut, err
 }
 
 // label is s as a label: every byte a label may not hold becomes _, and a long one

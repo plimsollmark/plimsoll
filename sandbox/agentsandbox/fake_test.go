@@ -30,6 +30,7 @@ import (
 	"github.com/plimsollmark/plimsoll/gen/go/agentsandbox/processv1"
 	"github.com/plimsollmark/plimsoll/gen/go/agentsandbox/processv1/processv1connect"
 	"github.com/plimsollmark/plimsoll/sandbox"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/guestguard"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/runnerwire"
 )
@@ -407,6 +408,13 @@ type fakeSandboxd struct {
 	// another.
 	rootHelper   *nativehelper.FileReport
 	helperChecks int
+	// guardRoot and guardCheck answer the guest guard's root check (guardRootScript) and its
+	// check from a guest-started program (guardCheckScript), both counted in guardChecks, not
+	// starts: the guard inside plimsolld and the check's line, exit 0, unless a test sets
+	// another.
+	guardRoot   func() (stdout string, exit int32)
+	guardCheck  func() (stdout string, exit int32)
+	guardChecks int
 	// cancelled is closed when a hanging Start sees its stream end.
 	cancelled chan struct{}
 	// reached counts requests that completed the TLS handshake and reached the handler.
@@ -523,7 +531,7 @@ func (f *fakeSandboxd) terminate(fr *fakeFront, raw net.Conn) {
 func newFakeSandboxdWith(t *testing.T, cert *tls.Certificate, protos ...string) *fakeSandboxd {
 	f := &fakeSandboxd{t: t, stdin: map[int32]chan []byte{}, bufs: map[int32][]byte{}, cancelled: make(chan struct{}),
 		mountAnswer: strings.Join(kataMounts, "\n") + "\n", fronts: map[string]*fakeFront{}, via: map[string]string{}, viaIdentity: map[string]string{},
-		tierAnswer: "kernel [   0.000000] Starting gVisor...\nboot " + fakeBoot + "\nSeccomp:\t2\n"}
+		tierAnswer: "kernel [   0.000000] Starting gVisor...\nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\n"}
 	f.certAt = func(string) (*tls.Certificate, error) {
 		if cert == nil {
 			return nil, errors.New("no certificate")
@@ -561,11 +569,15 @@ func (f *fakeSandboxd) Start(ctx context.Context, req *connect.Request[processv1
 	f.served = append(f.served, f.viaIdentity[req.Peer().Addr])
 	checking := slices.Equal(req.Msg.GetConfig().GetCommand(), tierCheck)
 	helperCheck := slices.Contains(req.Msg.GetConfig().GetCommand(), nativehelper.CheckJS)
+	guardRoot := slices.Contains(req.Msg.GetConfig().GetCommand(), guardRootScript)
+	guardCheck := slices.Contains(req.Msg.GetConfig().GetCommand(), guardCheckScript)
 	switch {
 	case checking:
 		f.tierChecks++
 	case helperCheck:
 		f.helperChecks++
+	case guardRoot, guardCheck:
+		f.guardChecks++
 	default:
 		f.starts = append(f.starts, req.Msg.GetConfig().GetCommand())
 	}
@@ -592,7 +604,22 @@ func (f *fakeSandboxd) Start(ctx context.Context, req *connect.Request[processv1
 	}
 	var out, errOut string
 	var exit int32
-	if helperCheck {
+	if guardRoot || guardCheck {
+		f.mu.Lock()
+		answer := f.guardRoot
+		if guardCheck {
+			answer = f.guardCheck
+		}
+		f.mu.Unlock()
+		switch {
+		case answer != nil:
+			out, exit = answer()
+		case guardRoot:
+			out = goodGuardFile()
+		default:
+			out = guestguard.CheckOK
+		}
+	} else if helperCheck {
 		f.mu.Lock()
 		h := goodRootHelper()
 		if f.rootHelper != nil {
@@ -621,7 +648,7 @@ func (f *fakeSandboxd) Start(ctx context.Context, req *connect.Request[processv1
 			return err
 		}
 	}
-	if !checking && !helperCheck && f.holdAfterExit.Load() {
+	if !checking && !helperCheck && !guardRoot && !guardCheck && f.holdAfterExit.Load() {
 		<-ctx.Done()
 	}
 	return nil
@@ -897,7 +924,7 @@ func fakeSmoke(t *testing.T, p *Provider, sd *fakeSandboxd, edit func(*boundaryR
 			sd.mu.Unlock()
 		}
 		ids := strings.Repeat("61000\t", 3) + "61000"
-		r := boundaryReport{Node: "v22.23.4", UID: ids, GID: ids, CapEff: "0000000000000000", CapPrm: "0000000000000000", NoNewPrivs: "1", Seccomp: "2",
+		r := boundaryReport{Node: "v22.23.4", UID: ids, GID: ids, CapEff: "0000000000000000", CapPrm: "0000000000000000", NoNewPrivs: "1", Seccomp: "2", SeccompFilters: "2",
 			Sandboxd: map[string]string{"none": "16", "wrong": "16", "front": "ERR_HTTP2_SESSION_ERROR"}, TLSKey: "EACCES", Helper: goodHelper(),
 			Env: []string{"HOME", "PATH"}, Resolv: "nameserver 127.0.0.1\n", Swept: 1000, Gateway: "10.0.0.1", Egress: map[string]string{"tcp 10.0.0.1:10250": "timeout"},
 			Dmesg: "[   0.000000] Starting gVisor...", Mounts: []string{"none / overlay ro 0 0", "shm /dev/shm tmpfs rw 0 0"},
@@ -1257,6 +1284,17 @@ func goodHelper() nativehelper.FileReport {
 }
 
 // goodRootHelper is the root check's reading of the same file: its bytes read, so its SHA-256.
+// goodGuardFile is guardRootScript's output for the guard inside plimsolld, installed as the
+// image installs it.
+func goodGuardFile() string {
+	prog, err := guardBytes()
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(prog)
+	return fmt.Sprintf("711 0 0 %d regular file\n%s  %s\n", len(prog), hex.EncodeToString(sum[:]), guardPath)
+}
+
 func goodRootHelper() nativehelper.FileReport {
 	h := goodHelper()
 	want, err := nativehelper.Pinned(nativehelper.BuiltMachine)

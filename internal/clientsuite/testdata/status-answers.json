@@ -113,6 +113,30 @@
       "contentType": "",
       "body": "{\"code\":\"unimplemented\",\"message\":\"nothing ran\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAM\"}]}",
       "expect": {"code": "unknown", "notDispatched": ""}
+    },
+    {
+      "name": "a description giving a field twice, 200 application/json",
+      "path": "status-200-key-twice",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"sandbox\":\"stub\",\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": {"code": "data_loss", "notDispatched": ""}
+    },
+    {
+      "name": "a description giving a field under both its names, 200 application/json",
+      "path": "status-200-both-names",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"sandbox\":\"stub\",\"isolation\":\"process\",\"protocol\":$PROTOCOL,\"supportsProject\":true,\"supports_project\":true}",
+      "expect": {"code": "data_loss", "notDispatched": ""}
+    },
+    {
+      "name": "a description holding a byte that is not UTF-8, 200 application/json",
+      "path": "status-200-not-utf8",
+      "status": 200,
+      "contentType": "application/json",
+      "body": "{\"sandbox\":\"stub$BYTE_FF\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+      "expect": {"code": "data_loss", "notDispatched": ""}
     }
   ]
 }

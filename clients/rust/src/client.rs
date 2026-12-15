@@ -594,7 +594,10 @@ impl Client {
             // An empty port is dropped from the Host header, as Go's client drops it.
             authority: authority.strip_suffix(':').unwrap_or(authority).to_owned(),
             token: None,
-            timeout: Duration::from_secs(120),
+            // Seven minutes, as the Go, Python and TypeScript clients: the daemon's five-minute ceiling
+            // on a run, plus 30 s to start a provider's sandbox and 38 s to read its artifacts and delete
+            // it (6 min 8 s), with margin.
+            timeout: Duration::from_secs(420),
             rate_retries: DEFAULT_RATE_LIMIT_RETRIES,
             rate_max_wait: DEFAULT_RATE_LIMIT_MAX_WAIT,
             daemon_name: None,

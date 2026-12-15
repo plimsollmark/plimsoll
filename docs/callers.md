@@ -177,15 +177,16 @@ the operator pays for by the second): seconds of that machine's wall time per UT
 run that crosses midnight counts in the new day for the part it ran after midnight),
 counted by each daemon on its own, so a caller on K daemons sharing this file can spend K
 times it. Before a run starts the daemon reserves its timeout (the provider's ceiling when
-the call sets none) plus the provider's teardown bound (38 seconds on E2B and Docker
-Cloud: five to read a project's artifacts past its deadline, then up to 33 of delete
-attempts), refusing the run when that does not fit; at the end it charges what the run took,
+the call sets none) plus the provider's teardown bound (68 seconds on E2B and Docker
+Cloud: up to 30 to start the virtual machine before the run's timeout begins, five to read
+a project's artifacts past its deadline, then up to 33 of delete attempts), refusing the
+run when that does not fit; at the end it charges what the run took,
 or the whole reservation when the provider could not delete the virtual machine (its
 delete gave up, or the create may have made one with nothing to delete it by: a create
 whose answer never came back or was neither a success nor a refusal, or on Docker Cloud
 one still running when the run gave up and not found by the cleanup delete; it then
-bills until the provider's own lifetime for it ends: the run's deadline plus 10 seconds on
-E2B, 30 on Docker Cloud). When the provider says that lifetime ends after the window the
+bills until the provider's own lifetime for it ends: the 30-second start allowance, the
+run's timeout and 10 seconds on E2B, 30 on Docker Cloud, from the create's answer). When the provider says that lifetime ends after the window the
 reservation covered, as it can when a create was slow, the run is charged the seconds
 past the window too, and owes them until that time, across a midnight if there is one.
 `0` removes the allowance; `create` and `import` take the same `-paid-seconds-per-day`.

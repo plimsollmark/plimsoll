@@ -131,6 +131,43 @@ def b64decode(s: str) -> bytes:
         raise ValueError(f"invalid base64: {e}") from None
 
 
+# One character class each, repeated: CPython's regex engine keeps no state per character
+# for a single-character repeat, where a repeated group of four (the form used before
+# 2026-12-15) kept about 33 bytes per base64 character until the match returned, about
+# 370 MB for one 8 MiB artifact.
+_B64_STD = re.compile(r"[A-Za-z0-9+/]*")
+_B64_URL = re.compile(r"[A-Za-z0-9_-]*")
+
+
+def b64decode_field(s: str) -> bytes:
+    """A message's bytes field, read by protojson's rule (google.golang.org/protobuf
+    v1.36, unmarshalBytes), which the Go and Rust clients follow: the URL-safe alphabet
+    when the text holds - or _, else the standard one, never both; padded when its length
+    is a multiple of four, else unpadded; a carriage return or line feed anywhere is
+    skipped, as Go's decoder skips them. So "Mgo==" (a pad too many), "Mg=" (one short) and
+    "+_" (both alphabets) are refused, as every client refuses them. Anything else raises
+    ValueError. Memory is a few copies of the field, whatever its length."""
+    if not isinstance(s, str):
+        raise ValueError("base64 value is not a string")
+    url = "-" in s or "_" in s
+    core = s.replace("\r", "").replace("\n", "")
+    body = core.rstrip("=")
+    pads = len(core) - len(body)
+    if len(s) % 4 == 0:
+        # Padded: whole groups of four, the last ending in at most two pads.
+        ok = len(core) % 4 == 0 and pads <= 2
+    else:
+        # Unpadded: no pad, and no group of one character, which encodes no byte.
+        ok = pads == 0 and len(core) % 4 != 1
+    # A pad anywhere but the end stays in body and fails the alphabet.
+    if not ok or not (_B64_URL if url else _B64_STD).fullmatch(body):
+        raise ValueError("invalid base64")
+    try:
+        return base64.b64decode(body + "=" * (-len(body) % 4), altchars=b"-_" if url else None, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise ValueError(f"invalid base64: {e}") from None
+
+
 # --- reading messages ----------------------------------------------------------
 
 
@@ -155,9 +192,15 @@ class Msg:
         return self._d
 
     def _get(self, name: str) -> Any:
+        # A field given under both its JSON name and its proto name is two values for one
+        # field, as a key given twice is: protojson refuses it ("duplicate field"), and so
+        # does the Rust client, so it is malformed here too, never the first name's value.
+        other = snake(name)
+        if other != name and name in self._d and other in self._d:
+            raise MalformedResponseError(f"{self._path}.{name} is given under both {name} and {other}")
         v = self._d.get(name)
         if v is None:
-            v = self._d.get(snake(name))
+            v = self._d.get(other)
         return v
 
     def _bad(self, name: str, what: str) -> MalformedResponseError:
@@ -198,7 +241,7 @@ class Msg:
         if v is None:
             return b""
         try:
-            return b64decode(v)
+            return b64decode_field(v)
         except ValueError:
             raise self._bad(name, "base64") from None
 
@@ -252,7 +295,7 @@ class Msg:
             if not isinstance(v, str):
                 raise self._bad(name, "a list of base64 strings")
             try:
-                out.append(b64decode(v))
+                out.append(b64decode_field(v))
             except ValueError:
                 raise self._bad(name, "a list of base64 strings") from None
         return out

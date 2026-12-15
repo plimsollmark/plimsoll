@@ -42,6 +42,28 @@
       "says": {"code": "unimplemented", "notDispatched": "protocol"},
       "basis": "design",
       "why": "Client.describe() raises ProtocolMismatchError (code unimplemented, marked not dispatched, reason protocol, the description attached as info) when the daemon states another protocol number, where the Go and TypeScript clients return the description for the caller to compare. Kept by the decision of 2026-12-03 on finding hunt-quality-96, point b: the Google ADK environment adapter calls describe(), and AGENTS.md (Invariants, the second exception to no backward compatibility) promises that adapter its calls stay as they are within 0.x"
+    },
+    {
+      "client": "python",
+      "cases": [
+        "status-answers/a description giving a field twice, 200 application/json",
+        "status-answers/a description giving a field under both its names, 200 application/json",
+        "status-answers/a description holding a byte that is not UTF-8, 200 application/json"
+      ],
+      "says": {"code": "internal", "notDispatched": ""},
+      "basis": "open",
+      "why": "a 200 of application/json whose body is not a well-formed message is data_loss in the Go client (hunt-quality-92) and the Rust client, and internal in the Python and TypeScript clients (their malformed-answer error); all four refuse it and none marks it not dispatched, so only the code differs. Open since the lead of 2026-12-03 (private/hunts/leads.md, the hunt-quality-96 work's point 1); the differential hunt of 2026-12-10 added these three answers"
+    },
+    {
+      "client": "typescript",
+      "cases": [
+        "status-answers/a description giving a field twice, 200 application/json",
+        "status-answers/a description giving a field under both its names, 200 application/json",
+        "status-answers/a description holding a byte that is not UTF-8, 200 application/json"
+      ],
+      "says": {"code": "internal", "notDispatched": ""},
+      "basis": "open",
+      "why": "a 200 of application/json whose body is not a well-formed message is data_loss in the Go client (hunt-quality-92) and the Rust client, and internal in the Python and TypeScript clients (their malformed-answer error); all four refuse it and none marks it not dispatched, so only the code differs. Open since the lead of 2026-12-03 (private/hunts/leads.md, the hunt-quality-96 work's point 1); the differential hunt of 2026-12-10 added these three answers"
     }
   ]
 }

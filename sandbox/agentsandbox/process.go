@@ -12,6 +12,7 @@ import (
 
 	"github.com/plimsollmark/plimsoll/gen/go/agentsandbox/processv1"
 	"github.com/plimsollmark/plimsoll/gen/go/agentsandbox/processv1/processv1connect"
+	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 )
 
@@ -84,6 +85,9 @@ type execOutput struct {
 // process's deadline, so the run read as a broken stream instead of a timeout. Only ctx's
 // end, seen here, ends the calls early.
 func (p *Provider) exec(ctx context.Context, ch *podChannel, argv []string, stdin []byte, stdoutCap, stderrCap int) (execOutput, error) {
+	if err := guarded(argv); err != nil {
+		return execOutput{}, sandbox.NotDispatched(sandbox.RefusalEnvironment, err)
+	}
 	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	defer context.AfterFunc(ctx, cancel)()

@@ -52,7 +52,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -519,18 +518,32 @@ func (p *Provider) claimFor(ctx context.Context, lifetime time.Duration, floor s
 }
 
 // guestArgv runs argv as the guest: setpriv drops to guestUID with no supplementary
-// groups and no_new_privs, and env -i starts it with PATH, HOME and env alone, not
-// sandboxd's environment (which holds the pod's).
+// groups and no_new_privs, the guest guard puts its filter on (guard.go), and env -i
+// starts argv with PATH, HOME and env alone, not sandboxd's environment (which holds the
+// pod's).
 func guestArgv(env []string, argv ...string) []string {
-	uid := strconv.Itoa(guestUID)
-	out := []string{setprivPath, "--reuid=" + uid, "--regid=" + uid, "--clear-groups", "--no-new-privs", "--",
-		"/usr/bin/env", "-i", "PATH=" + guestPath, "HOME=" + workDir}
+	out := append(setprivPrefix(), guardPath, "--", "/usr/bin/env", "-i", "PATH="+guestPath, "HOME="+workDir)
 	out = append(out, env...)
 	return append(out, argv...)
 }
 
+// start is a run's start, on its own clock (providerkit.StartAllowance) before the run's
+// budget begins: the dispatch checks (ready), the claim and the check of its pod from inside
+// (claimFor). The claim declares the allowance and the budget as its lifetime. With b.claim
+// set, the caller must deleteLater it, error or not; tier is fail's isolation.
+func (p *Provider) start(ctx context.Context, grant *sandbox.HostAPIGrant, floor sandbox.IsolationClass, budget time.Duration) (box, sandbox.IsolationClass, error) {
+	startCtx, cancel := context.WithTimeout(ctx, providerkit.StartAllowance)
+	defer cancel()
+	tier, err := p.ready(startCtx, grant, floor)
+	if err != nil {
+		return box{}, tier, err
+	}
+	b, err := p.claimFor(startCtx, providerkit.StartAllowance+budget, floor)
+	return b, tier, err
+}
+
 // RunJavaScript runs req.Code with `node -`, the code on stdin, in a freshly claimed
-// sandbox.
+// sandbox. Its timeout starts when the pod is claimed and checked (start).
 func (p *Provider) RunJavaScript(ctx context.Context, req sandbox.Request) (sandbox.Result, error) {
 	fail := sandbox.Result{Sandbox: Name, Isolation: p.IsolationClass()}
 	if err := sandbox.ValidateRequest(req); err != nil {
@@ -540,20 +553,16 @@ func (p *Provider) RunJavaScript(ctx context.Context, req sandbox.Request) (sand
 		return fail, err
 	}
 	timeout := providerkit.ClampTimeout(req.Timeout, snippetDefault, snippetMax)
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	tier, err := p.ready(runCtx, req.Grant, req.MinimumIsolation)
+	b, tier, err := p.start(ctx, req.Grant, req.MinimumIsolation, timeout)
 	fail.Isolation = tier
-	if err != nil {
-		return fail, err
-	}
-	b, err := p.claimFor(runCtx, timeout, req.MinimumIsolation)
 	if b.claim != "" {
 		defer p.deleteLater(ctx, b)
 	}
 	if err != nil {
 		return fail, err
 	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	start := time.Now()
 	out, err := p.exec(runCtx, b.ch, guestArgv(nil, sessionkit.GuestNodeArgv("-")...), []byte(req.Code), maxOutputBytes, maxOutputBytes)
 	res := sandbox.Result{
@@ -605,20 +614,16 @@ func (p *Provider) RunProject(ctx context.Context, req sandbox.ProjectRequest) (
 	if err != nil {
 		return fail, err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout+runnerGrace)
-	defer cancel()
-	tier, err := p.ready(runCtx, req.Grant, req.MinimumIsolation)
+	b, tier, err := p.start(ctx, req.Grant, req.MinimumIsolation, timeout+runnerGrace)
 	fail.Isolation = tier
-	if err != nil {
-		return fail, err
-	}
-	b, err := p.claimFor(runCtx, timeout+runnerGrace, req.MinimumIsolation)
 	if b.claim != "" {
 		defer p.deleteLater(ctx, b)
 	}
 	if err != nil {
 		return fail, err
 	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout+runnerGrace)
+	defer cancel()
 	return p.runPlan(runCtx, b, planJSON, key)
 }
 

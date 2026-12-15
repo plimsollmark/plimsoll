@@ -12,6 +12,8 @@
 //!                 process not kept, then measures the session's mounts; the exit status is the
 //!                 verdict, as sandbox/internal/sessionkit's SweepScript's
 //!   quiesce       the same kill loop before a project call, nothing measured (QuiesceScript)
+//!   attach-test   tries every route by which a process may attach to another of its user
+//!                 (src/attach.rs), the check a session open makes in place of reading Yama
 //!   identity      prints `inputs ` and the SHA-256 of this build's inputs (build.sh sets it
 //!                 at compile time from the lines of the pin that name them), which a startup
 //!                 check that cannot read the file's bytes compares with the pinned build's
@@ -23,6 +25,7 @@
 //! program non-dumpable from its exec. Nothing plimsoll starts in a daemon passes it; a test in
 //! sandbox/internal/nativehelper holds that.
 
+mod attach;
 mod child;
 mod errno;
 mod files;
@@ -66,9 +69,10 @@ fn main() {
         [mode, rest @ ..] if mode.as_bytes() == b"files" => files::main(rest),
         [mode, rest @ ..] if mode.as_bytes() == b"sweep" => sweep::sweep_main(rest),
         [mode, rest @ ..] if mode.as_bytes() == b"quiesce" => sweep::quiesce_main(rest),
+        [mode, rest @ ..] if mode.as_bytes() == b"attach-test" => attach::main(rest),
         _ => {
             let _ = std::io::stderr()
-                .write_all(b"usage: plimsoll-helper run-project | self-check | identity | files COMMAND ARG... | sweep ARG... | quiesce KEEP...\n");
+                .write_all(b"usage: plimsoll-helper run-project | self-check | identity | files COMMAND ARG... | sweep ARG... | quiesce KEEP... | attach-test MARKER\n");
             std::process::exit(2);
         }
     }

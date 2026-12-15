@@ -144,7 +144,7 @@ func pinnedProvider(t *testing.T, pki *testPKI, name, addr string) *Provider {
 func fakeChannel(p *Provider) *podChannel { return p.channelTo(fakePodIP, fakePodName, fakePodUID) }
 
 func startSomething(p *Provider) error {
-	_, err := p.exec(context.Background(), fakeChannel(p), []string{"true"}, nil, 1024, 1024)
+	_, err := p.exec(context.Background(), fakeChannel(p), guestArgv(nil, "true"), nil, 1024, 1024)
 	return err
 }
 
@@ -154,7 +154,7 @@ func TestChannelConnectsWithThePinnedCANameAndIdentity(t *testing.T) {
 	sd, reached := tlsSandboxd(t, pki.podCert(t, "sandboxd.example.test", fakeIdentity))
 	p := pinnedProvider(t, pki, "sandboxd.example.test", sd.addr(fakePodIP))
 	sd.run = func([]string, []byte) (string, string, int32) { return "ok", "", 0 }
-	out, err := p.exec(context.Background(), fakeChannel(p), []string{"true"}, nil, 1024, 1024)
+	out, err := p.exec(context.Background(), fakeChannel(p), guestArgv(nil, "true"), nil, 1024, 1024)
 	if err != nil || string(out.stdout) != "ok" || reached.Load() == 0 {
 		t.Fatalf("out %q, err %v, %d requests reached sandboxd", out.stdout, err, reached.Load())
 	}
