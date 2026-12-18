@@ -38,7 +38,7 @@ through which a daemon reports what it offers), then ranked, then sent:
 | `Requirement` field | Effect |
 |---|---|
 | `Backend` | Use this backend only. One that cannot take the request is an error, not a fallback: the caller asked for it by name. A name no backend in the pool has is refused with that name. |
-| `Provider` | Keep only backends reporting this provider id (`docker`, `e2b`, `openshell`, ...). For a single run the pool checks the returned record too, as for `Environment`: a daemon restarted with another provider since its last `Describe` answer runs the request, and the pool returns `ErrProviderMismatch` with the result, never a success and never a retry, since the code ran. For a sandbox kept open for many calls it only chooses the daemon ([below](#sessions)). |
+| `Provider` | Keep only backends reporting this provider id (`docker`, `e2b`, `openshell`, ...). For a single run the pool checks the returned record too, as for `Environment`: a daemon restarted with another provider since its last `Describe` answer runs the request, and the pool returns `ErrProviderMismatch` with the result, never a success and never a retry, since the code ran. For a sandbox kept open for many calls the pool checks the provider the open answer states, closes one opened on another provider and returns `ErrProviderMismatch`, never retried, since a sandbox was made ([below](#sessions)). |
 | `MinimumIsolation` | Keep only backends whose current isolation evidence meets this <dfn>*floor*</dfn>: the weakest <dfn>*isolation tier*</dfn> (sandbox strength: `process`, `container`, `kernel` or `vm`) the caller accepts. The pool merges it with the request's own `MinimumIsolation` (the stronger wins; an invalid one is refused) and writes the result onto the request. The daemon then checks it again immediately before <dfn>*dispatch*</dfn> (handing the code over to run), and the client checks the evidence that comes back, so a backend whose tier dropped since its last `Describe` refuses or fails that check instead of running below the floor. |
 | `Environment` | The older filter on the exact identity of the outer image or interpreter. That identity can change on a rebuild that changed nothing, when an OCI image index (explained below this table) includes fresh build metadata. For a single run the pool checks the returned record too, but an out-of-date description can let a run happen before that check. For a <dfn>*session*</dfn>, one sandbox kept open for many calls, it only chooses the daemon ([below](#sessions)). Use `Software` when you require one execution image. |
 | `Software` | Select one exact software identity (which image the code ran in, explained below this table) or an approved set of identities. The pool filters on `Describe` and sends the rule with the request. The daemon checks its current selection before dispatch, and the client verifies the selected identity and the rule in the <dfn>*run record*</dfn>, the daemon's statement of what it ran and where, which comes back with every result. An unknown identity fails a required rule. |
@@ -141,9 +141,13 @@ whose `Describe` states session support, and matches a required environment and 
 rule against the session environment `Describe` states (`session_environment`), not the
 snippet one: on docker every call of a session runs in the project image.
 
-For a session, the `Environment` and `Provider` requirements only decide which daemon opens it. Nothing
-checks it afterwards: the pool hands back the session as the daemon opened it, its calls
-go straight to that daemon, and their run records are not compared with the requirement.
+For a session, the `Provider` requirement is checked once more at the open: the open answer
+states the provider, so a daemon restarted on another provider since its last `Describe`
+answer has its session closed and the pool returns `ErrProviderMismatch`. The client holds
+every call's record to the provider the open stated. The `Environment` requirement only
+decides which daemon opens it. Nothing checks it afterwards: the pool hands back the session
+as the daemon opened it, its calls go straight to that daemon, and their run records are not
+compared with that requirement.
 So a daemon whose session image changed after its last `Describe` answer opens the session
 in the new image, and every call runs there with no error. When a session must run in an
 approved image, use `Software` instead. The open sends the rule to the daemon, which does

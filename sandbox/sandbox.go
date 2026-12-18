@@ -36,6 +36,12 @@ var ErrDisabled = errors.New("code execution sandbox is not configured")
 // uniform across providers.
 var ErrUnsupported = errors.New("operation not supported by this sandbox provider")
 
+// ErrAtCapacity is returned when a limit sheds a run rather than admitting it (the
+// daemon's own limits, a provider's quota, a draining provider). It is a load-shed
+// signal (retry later), NOT an infrastructure fault: callers should surface it as a
+// "busy/try again" condition.
+var ErrAtCapacity = errors.New("sandbox admission: at capacity, retry shortly")
+
 // ErrInsufficientIsolation is returned before dispatch when the selected
 // provider's current boundary is weaker than a request's MinimumIsolation. It is
 // a deterministic precondition failure: no hostile code ran.

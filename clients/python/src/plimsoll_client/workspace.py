@@ -104,7 +104,7 @@ from .errors import InvalidRequestError, PlimsollError
 from .types import ProjectResult, SessionSummary
 
 __all__ = ["ExecOutcome", "Workspace", "WorkspaceCallError", "WorkspaceChangedError", "WorkspacePathError", "WorkspaceTooLargeError",
-           "STATE_DIR", "MAX_READ_BYTES", "MAX_WHOLE_BYTES", "MAX_WRITE_BYTES", "STEP_KINDS", "close_quietly"]
+           "STATE_DIR", "MAX_READ_BYTES", "MAX_WHOLE_BYTES", "MAX_WRITE_BYTES", "STEP_KINDS", "check_timeout", "close_quietly"]
 
 #: The directory in the work directory that carries the shell's state. It and every name in
 #: the work directory that begins with it and a dot (each command's own files, an archive of
@@ -303,6 +303,16 @@ def close_quietly(closeable) -> None:
         pass
 
 
+def check_timeout(timeout) -> float:
+    """The rule a :class:`Workspace`'s ``timeout`` must meet (a positive number of seconds,
+    not a bool), as a ``ValueError``. An adapter that opens a session for a workspace checks
+    its timeout with this before the open, so a timeout the workspace would refuse never
+    opens a session that then holds a daemon slot."""
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+        raise ValueError("timeout must be a positive number of seconds")
+    return float(timeout)
+
+
 def _check_limit(limit: Optional[int]) -> Optional[int]:
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
         raise ValueError("limit must be a non-negative int of bytes, or None for none")
@@ -392,6 +402,26 @@ _TAR_EXCLUDES = (f"--exclude=./{STATE_DIR}", f"--exclude=./{STATE_DIR}/*", f"--e
 _HYDRATE = 'for p in "$@"; do [ -f "$p" ] && [ ! -L "$p" ] || { echo "plimsoll: a piece of the archive is gone: $p" >&2; exit 125; }; done; cat -- "$@" | tar -xf - -C .'
 
 
+# The characters tar reads as a pattern in an --exclude (GNU tar's wildcards: fnmatch). Each
+# is escaped with a backslash so a name to leave out is matched as written, never as a
+# pattern that could leave out another file too; a backslash itself is refused in any path
+# (_check_path), so nothing else needs escaping.
+_TAR_PATTERN_CHARS = re.compile(r"([*?\[\]])")
+
+
+def _tar_exclude(rel) -> str:
+    """The ``--exclude`` that leaves ``rel`` (a path relative to the work directory) and
+    everything under it out of ``persist``'s archive, anchored at the archive's root as
+    the Agents SDK's own tar providers anchor theirs (``./`` before it: a bare name would
+    also match the same name in any folder)."""
+    rel = _check_path(rel)
+    norm = posixpath.normpath(rel)
+    if posixpath.isabs(rel) or norm == "." or ".." in rel.split("/"):
+        raise WorkspacePathError(f"exclude must be a path under the work directory, got {rel!r}")
+    escaped = _TAR_PATTERN_CHARS.sub(r"\\\1", norm)
+    return "--exclude=./" + escaped
+
+
 def _tar_out_of_room(out: "ExecOutcome") -> bool:
     return out.exit_code != 0 and _TAR_NO_SPACE in out.stderr_text
 
@@ -437,8 +467,7 @@ class Workspace:
     """
 
     def __init__(self, session, *, timeout: float = 120.0, max_timeout: Optional[float] = None, confined: bool = True) -> None:
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
-            raise ValueError("timeout must be a positive number of seconds")
+        check_timeout(timeout)
         if max_timeout is not None and (not isinstance(max_timeout, (int, float)) or max_timeout <= 0):
             raise ValueError("max_timeout must be a positive number of seconds")
         self._session = session
@@ -1117,9 +1146,14 @@ class Workspace:
 
     # ---- the whole tree ----
 
-    def persist(self, *, limit: Optional[int] = MAX_WHOLE_BYTES, cancel: Optional[CancelHandle] = None) -> bytes:
+    def persist(
+        self, *, exclude: Sequence[str] = (), limit: Optional[int] = MAX_WHOLE_BYTES, cancel: Optional[CancelHandle] = None
+    ) -> bytes:
         """The work directory as a tar stream with relative member names, the
-        workspace's own state left out. ``tar`` writes it inside the sandbox (through
+        workspace's own state left out, and each path of ``exclude`` (relative to the work
+        directory, matched as written, never as a pattern) left out with everything under
+        it. A path in ``exclude`` that is absolute, empty, the work directory itself or
+        outside it is a :class:`WorkspacePathError`, before anything is sent. ``tar`` writes it inside the sandbox (through
         :meth:`run`, under a fresh name beside the state folder), then it is read back in
         pieces by file calls, as :meth:`read_pieces` reads, and the archive removed.
         ``limit`` (bytes, :data:`MAX_WHOLE_BYTES` by default, None for none) is the
@@ -1132,9 +1166,12 @@ class Workspace:
         directory's room cannot be saved this way (on docker, whose work directory is a
         128 MiB tmpfs by default, 51 MiB of files persisted and 64 MiB did not).
         :class:`WorkspaceTooLargeError` says so when ``tar`` runs out of room."""
+        if isinstance(exclude, (str, bytes)):
+            raise TypeError("exclude must be a sequence of paths, not one path")
+        excludes = sorted({_tar_exclude(rel) for rel in exclude})
         name = f"{STATE_DIR}.persist-{secrets.token_hex(8)}.tar"
         try:
-            out = self.run(["tar", "-cf", name, *_TAR_EXCLUDES, "-C", ".", "."], cancel=cancel)
+            out = self.run(["tar", "-cf", name, *_TAR_EXCLUDES, *excludes, "-C", ".", "."], cancel=cancel)
             if out.timed_out:
                 raise TimeoutError("plimsoll: persist's tar ran past its budget")
             if out.exit_code != 0:

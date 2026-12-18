@@ -294,6 +294,19 @@ class WorkspaceOnDocker(unittest.TestCase):
             with self.assertRaises(WorkspaceTooLargeError):
                 c.persist(limit=100)
 
+    def test_persist_leaves_out_each_excluded_path_and_only_it(self) -> None:
+        # The sandbox's own tar, with names that are tar patterns when
+        # unescaped (st*r would also leave out stXr, a[1] would leave out a1).
+        with self.workspace() as w:
+            for name in ["keep.txt", "secret.env", "sub/secret.env", "cfg/mount.conf", "cfgx.txt", "st*r", "stXr", "a[1]/x", "a1"]:
+                w.write(name, "x")
+            tar = w.persist(exclude=["secret.env", "cfg", "st*r", "a[1]"])
+        names = {m.name.lstrip("./") for m in tarfile.open(fileobj=io.BytesIO(tar)).getmembers()}
+        for kept in ["keep.txt", "sub/secret.env", "cfgx.txt", "stXr", "a1"]:
+            self.assertIn(kept, names)
+        for gone in ["secret.env", "cfg", "cfg/mount.conf", "st*r", "a[1]", "a[1]/x"]:
+            self.assertNotIn(gone, names)
+
     def test_a_persist_or_hydrate_cut_by_its_cancel_handle_leaves_no_archive(self) -> None:
         # release-128: the handle is cancelled once the first piece is answered, so the next
         # call is refused before it is sent and the session goes on; the archive must go.

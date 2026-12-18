@@ -62,11 +62,45 @@ type guardSample struct {
 	T       int64  `json:"t"` // when it was taken, in milliseconds
 }
 
-// showsNothing reports a sample taken as its process exited: its memory map gone (read
-// empty), or the process reaped entirely (every read ENOENT). Either way the kernel lists
-// it as root's whatever its dumpable state, so it says nothing about the guard.
+// showsNothing reports a sample taken as its process exited, from which nothing was read:
+// set aside, it counts neither for the guard nor against it.
+//
+// The reads run in order: the owner of /proc/<pid>/environ, then opening descriptors 0 and
+// 1, opening the memory, reading the map. The kernel lists a process's entries as the
+// guest's only while it is alive, holds its memory and is dumpable (Linux's task_dump_owner);
+// a process past exit_mm is listed as root's whatever its dumpable state. So a
+// sample is set aside only when all of these hold:
+//
+//   - The owner is not the guest. A guest-owned entry is a live dumpable process at that
+//     instant, which is the failure this test exists to catch, whatever the later reads give.
+//   - Nothing opened or read: each descriptor and the memory was refused for permission
+//     (EACCES, EPERM) or was gone (ENOENT). A descriptor or the memory that opened (or a
+//     socket's ENXIO, which means the open reached the descriptor) is access, not absence.
+//   - The last read shows the process exiting: its map read empty (its memory released,
+//     exit_mm) or was gone (ENOENT: /proc/<pid> was removed, the process reaped). A map
+//     that read, or was refused, is a process still alive at the end of the sample, and its
+//     sample is judged as such.
+//
+// The full gate's sample of 2026-12-16, {Owner:0 FD0:EACCES FD1:ENOENT
+// Mem:ENOENT Maps:ENOENT}, is one: listed as root's, its first descriptor refused, and gone
+// before the second. A dumpable sweep cannot give it while alive (alive and dumpable, its
+// entries are the guest's and its descriptors open), and caught already exiting it shows
+// nothing about its dumpable state, so the sample is evidence of a process that exited
+// between the reads, not of a dumpable sweep. The rule of 2026-12-10 (3f5a371a3) set aside
+// only a sample whose every read was ENOENT, and set aside a map read empty whatever the
+// owner and the descriptors gave; both now need a root-owned entry and nothing read. The
+// judge still fails a process none of whose samples was guarded once one of them is not
+// set aside, and the whole test fails when no sample of any process was guarded.
 func (s guardSample) showsNothing() bool {
-	return s.Maps == "empty" || (s.FD0 == "ENOENT" && s.FD1 == "ENOENT" && s.Maps == "ENOENT")
+	if s.Owner == s.UID {
+		return false
+	}
+	for _, r := range []string{s.FD0, s.FD1, s.Mem} {
+		if r != "EACCES" && r != "EPERM" && r != "ENOENT" {
+			return false
+		}
+	}
+	return s.Maps == "empty" || s.Maps == "ENOENT"
 }
 
 // jsString is s as a JavaScript string literal.
@@ -120,14 +154,11 @@ func judgeGuardSamples(t *testing.T, what string, byPID map[int][]guardSample) {
 			if s.Guarded {
 				guarded++
 			}
-			// Its memory map gone (the maps read, the last attempt, read nothing): the process
-			// was exiting, and a process past exit_mm is listed as root's whatever its dumpable
-			// state, so the sample shows nothing about the guard (the native sweep exits about a
-			// millisecond after its last kill).
-			// Gone entirely: every read found no such entry (ENOENT), so the process was reaped
-			// between the listing and the reads (CI, 2026-12-11: owner 0, fd0, fd1, mem and maps
-			// all ENOENT, the sweep about a millisecond past its last kill). Such a sample shows
-			// nothing about the guard either.
+			// Taken as the process exited, with nothing read (showsNothing says when): the
+			// native sweep exits about a millisecond after its last kill, so the watcher can
+			// list it alive and find it releasing its memory, or reaped, by the reads (CI,
+			// 2026-12-11: every read ENOENT; the full gate, 2026-12-16: the first descriptor
+			// refused, the rest ENOENT).
 			if s.showsNothing() {
 				exiting++
 			}

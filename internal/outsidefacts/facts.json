@@ -380,9 +380,9 @@
       "fact": "OpenShell's sandbox installs two kinds of seccomp filter. The workload filter (crates/openshell-sandbox/src/sandbox/linux/seccomp.rs) is default-allow and refuses ptrace (101), process_vm_writev (311) and pidfd_getfd (438) by their native x86-64 numbers, built with seccompiler, whose architecture check compares the architecture with AUDIT_ARCH_X86_64 and compares nothing of the x32 bit (0x40000000). A second, hand-written BPF filter for the workload's children (crates/openshell-sandbox/src/linux/child_seccomp.rs) returns SECCOMP_RET_KILL_PROCESS for any system call carrying the x32 bit, before it mediates ptrace, process_vm_readv, process_vm_writev, pidfd_getfd, pidfd_send_signal, kcmp, process_madvise, process_mrelease, unshare, setns, mount, umount2 and pivot_root. So in a v0.1.12 sandbox on a kernel built with x32, every x32-numbered call, getpid included, kills the process with SIGSYS; the x32 entry is closed, not missed. plimsoll's attach test, which since 2026-12-14 tries the x32 numbers of ptrace, process_vm_writev and pidfd_getfd, was therefore killed before it printed its report, and every OpenShell session open failed (hunt-security-61); since 2026-12-15 it makes each attempt in a child process of its own and reads a child ended by SIGSYS at the call as killed, a refusal.",
       "owner": "NVIDIA OpenShell (the sandbox's workload and child seccomp filters) and the seccompiler crate",
       "version": "OpenShell v0.1.12 (both filter sources read at the tag, 2026-12-14; its Cargo.lock pins seccompiler 0.5.0) and seccompiler 0.5.0 (the crates.io crate, sha256 a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884)",
-      "read": "Read and measured 2026-12-14, private/hunts/measure/hs57-live-2026-12-14/. Read: sandbox/linux/seccomp.rs builds SeccompFilter::new(rules, SeccompAction::Allow, blocked_action, arch) with the native numbers, and linux/child_seccomp.rs's build() emits an arch check, then jump(BPF_JMP_JSET_K, X32_SYSCALL_BIT, 0, 1) and SECCOMP_RET_KILL_PROCESS; seccompiler 0.5.0's own code (src/backend/bpf.rs build_arch_validation_sequence, src/backend/filter.rs TryFrom<SeccompFilter>) compares the architecture and each listed number and nothing of the x32 bit. Measured in a live v0.1.12 sandbox (kubernetes driver, no runtime class, so a runc pod on this laptop's 6.18.58.1-microsoft-standard-WSL2 kernel with CONFIG_X86_X32_ABI=y, Seccomp_filters 6): ptrace EPERM, process_vm_writev EPERM, pidfd_open ENOSYS, and ptrace_x32, process_vm_writev_x32, pidfd_getfd_x32 and plain getpid_x32, write_x32 and nanosleep_x32 all killed by SIGSYS. Controls on the same kernel: a plain runc pod and a runc pod under containerd's RuntimeDefault profile let every x32 number through (RuntimeDefault refuses pidfd_getfd by both entries and kills nothing). The Kata 4.2.0 guest kernel 6.18.35 answers every x32 number ENOSYS.",
+      "read": "Read and measured live on 2026-12-14. Read: sandbox/linux/seccomp.rs builds SeccompFilter::new(rules, SeccompAction::Allow, blocked_action, arch) with the native numbers, and linux/child_seccomp.rs's build() emits an arch check, then jump(BPF_JMP_JSET_K, X32_SYSCALL_BIT, 0, 1) and SECCOMP_RET_KILL_PROCESS; seccompiler 0.5.0's own code (src/backend/bpf.rs build_arch_validation_sequence, src/backend/filter.rs TryFrom<SeccompFilter>) compares the architecture and each listed number and nothing of the x32 bit. Measured in a live v0.1.12 sandbox (kubernetes driver, no runtime class, so a runc pod on a WSL2 kernel (6.x) with CONFIG_X86_X32_ABI=y, Seccomp_filters 6): ptrace EPERM, process_vm_writev EPERM, pidfd_open ENOSYS, and ptrace_x32, process_vm_writev_x32, pidfd_getfd_x32 and plain getpid_x32, write_x32 and nanosleep_x32 all killed by SIGSYS. Controls on the same kernel: a plain runc pod and a runc pod under containerd's RuntimeDefault profile let every x32 number through (RuntimeDefault refuses pidfd_getfd by both entries and kills nothing). The Kata 4.2.0 guest kernel 6.18.35 answers every x32 number ENOSYS.",
       "fails": "closed",
-      "refusal": "The attach test reports each x32 route as killed and each pidfd route as pidfd_open=killed, and nativehelper.AttachReport.Refused counts killed with EPERM, EACCES and ENOSYS as refusals, so the session opens (measured 2026-12-15, private/hunts/measure/hs61-live-2026-12-15/: the vm tier's suite 143 passed, and the same report by hand in a no-class runc pod on a kernel with x32). Before the fix the helper was killed and the open failed with \"openshell session: attach test: unreadable report \\\"\\\" (it exited 159)\". Any other end of an attempt (another signal, no answer) is no wall and the open is refused.",
+      "refusal": "The attach test reports each x32 route as killed and each pidfd route as pidfd_open=killed, and nativehelper.AttachReport.Refused counts killed with EPERM, EACCES and ENOSYS as refusals, so the session opens (measured 2026-12-15: the vm tier's suite 143 passed, and the same report by hand in a no-class runc pod on a kernel with x32). Before the fix the helper was killed and the open failed with \"openshell session: attach test: unreadable report \\\"\\\" (it exited 159)\". Any other end of an attempt (another signal, no answer) is no wall and the open is refused.",
       "real_test": "sandbox/openshell/session_live_test.go::TestOpenShellSessionAttachTestLive",
       "boundary": "none",
       "number": "copied",
@@ -1217,7 +1217,7 @@
       "boundary": "none",
       "number": "none",
       "hosted": true,
-      "note": "Whether grants on REST can now be verified like Connect's is queue 296; until it is measured, openGuard refuses them on REST either way, and TestDockerCloudGuardRuleLive logs what the read-back gives."
+      "note": "Whether grants on REST can now be verified like Connect's is not yet measured; until it is, openGuard refuses them on REST either way, and TestDockerCloudGuardRuleLive logs what the read-back gives."
     },
     {
       "id": "dockercloud-ttl-from-create",
@@ -3931,6 +3931,21 @@
       "fails": "closed",
       "refusal": "Nothing is refused: a pattern that matches nothing scans the whole history, more than is sent.",
       "real_test": "cmd/plimsoll-withheld/upload_test.go::TestPrePushHookOfTheDocs",
+      "boundary": "none",
+      "number": "none"
+    },
+    {
+      "id": "linux-proc-owner-root-past-exit-mm",
+      "file": "sandbox/docker_guard_test.go",
+      "symbol": "guardSample.showsNothing",
+      "kind": "behavior",
+      "fact": "The kernel lists a process's /proc/<pid> entries (environ, fd) as its user's only while it holds its memory and is dumpable; a process past exit_mm is listed as root's whatever its dumpable state, so a guest's open of its descriptors is refused, its map reads empty, and once reaped every entry is ENOENT. The guard tests set aside a root-owned sample from which nothing opened or read and whose map read empty or was gone.",
+      "owner": "Linux (fs/proc/base.c, task_dump_owner); gVisor's procfs under runsc",
+      "version": "a WSL2 kernel (6.x) and the CI runners' kernels; runsc release-20261116.0",
+      "read": "the kernel's rule recalled from fs/proc/base.c, not re-read on 2026-12-17; measured: CI's sample of 2026-12-11 (every read ENOENT, owner 0), the full gate's of 2026-12-16 (owner 0, fd0 EACCES, the rest ENOENT), and the guard tests run 20 times under runc on 2026-12-17",
+      "fails": "closed",
+      "refusal": "A kernel that listed an exiting process as its user's would make its samples guest-owned, which are never set aside, so the guard test fails on them (a flake to read, not a pass).",
+      "real_test": "sandbox/docker_guard_test.go::TestDockerGuardKeepsTheSweepUninspectable",
       "boundary": "none",
       "number": "none"
     }

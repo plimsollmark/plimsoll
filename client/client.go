@@ -94,7 +94,13 @@ type config struct {
 // (internal/wiretables writes it there).
 const MaxResponseBytes = 32 << 20
 
-// WithHTTPClient overrides the HTTP client (default: a 6-minute timeout client that
+// defaultHTTPTimeout is the timeout of the HTTP client New builds. Seven minutes: the
+// daemon's five-minute ceiling on a run, plus 30 s to start a provider's sandbox and 38 s
+// to read its artifacts and delete it (6 min 8 s), with margin. The Python (420 s) and
+// TypeScript (7 min) clients use the same.
+const defaultHTTPTimeout = 7 * time.Minute
+
+// WithHTTPClient overrides the HTTP client (default: a 7-minute timeout client that
 // never follows a redirect). An *http.Client is used as a copy that refuses
 // redirects whatever its CheckRedirect says, since a followed 307 or 308 re-sends the
 // code and the token to wherever it points; any other implementation must not follow
@@ -200,9 +206,7 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // HTTP is allowed for local development; cleartext transport to any other host
 // requires the explicit WithInsecureHTTP option.
 func New(baseURL string, opts ...Option) (*Remote, error) {
-	// Seven minutes: the daemon's five-minute ceiling on a run, plus 30 s to start a provider's
-	// sandbox and 38 s to read its artifacts and delete it (6 min 8 s), with margin.
-	cfg := &config{httpClient: &http.Client{Timeout: 7 * time.Minute, CheckRedirect: refuseRedirect},
+	cfg := &config{httpClient: &http.Client{Timeout: defaultHTTPTimeout, CheckRedirect: refuseRedirect},
 		rateRetries: DefaultRateLimitRetries, rateMaxWait: DefaultRateLimitMaxWait, sleep: sleepFor}
 	for _, o := range opts {
 		o(cfg)

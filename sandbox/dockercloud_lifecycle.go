@@ -433,9 +433,8 @@ func (d *DockerCloud) SmokeTest(ctx context.Context) error {
 			out.exitCode, d.imageName(), strings.TrimSpace(out.stderr))
 	}
 	var report struct {
-		Node       string   `json:"node"`
-		Cwd        string   `json:"cwd"`
-		EgressOpen []string `json:"egressOpen"`
+		Node string `json:"node"`
+		Cwd  string `json:"cwd"`
 	}
 	if err := json.Unmarshal([]byte(out.stdout), &report); err != nil {
 		return fmt.Errorf("dockercloud smoke: unparseable probe report %q: %w", out.stdout, err)
@@ -447,8 +446,8 @@ func (d *DockerCloud) SmokeTest(ctx context.Context) error {
 		return fmt.Errorf("dockercloud smoke: probe ran in %q, not the project dir %q; the step working directory is not honored", report.Cwd, dir)
 	}
 	proof.Proved(boundary.RunPath, "SmokeTest")
-	if len(report.EgressOpen) > 0 {
-		return fmt.Errorf("dockercloud smoke: egress is OPEN to %s; the deny-all network policy is not in force", strings.Join(report.EgressOpen, ", "))
+	if err := egressShownClosed("dockercloud", out.stdout); err != nil {
+		return fmt.Errorf("dockercloud smoke: %w", err)
 	}
 	proof.Proved(boundary.NoEgress, "SmokeTest")
 

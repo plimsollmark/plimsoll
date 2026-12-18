@@ -818,7 +818,8 @@ joined file exist together until the join is done. `glob` is matched by the help
 `**` as a whole part for any depth), and a leading dot is not special: `*` matches dot files.
 `grep` runs `grep -rnHE` in the sandbox as a program, so only matching lines come back.
 `persist` runs `tar` in the sandbox and reads the archive back by file calls (up to its `limit`,
-64 MiB unless you pass another); `hydrate` writes one back the same way and extracts it. Both
+64 MiB unless you pass another), leaving out each path of `exclude` (relative to the work
+directory, with everything under it, matched as written rather than as a pattern); `hydrate` writes one back the same way and extracts it. Both
 stage the archive in the work directory, beside the tree, so a tree past about half of the work
 directory's room cannot be saved or restored this way (on docker, whose work directory is a 128 MiB
 tmpfs by default, 51 MiB of files persisted and 64 MiB did not): that is a `WorkspaceTooLargeError`
@@ -946,7 +947,9 @@ result = await Runner.run(agent, "Count the lines in data.csv", run_config=RunCo
 What it gives: every command and file operation is a plimsoll call with a run record; the
 session is opened at the floor the options name (`kernel` by default); no credential and no
 network in the sandbox; the SDK's snapshots and `RunState` work as with any provider, since
-`persist_workspace` and `hydrate_workspace` are the workspace's tar. That tar is staged in the
+`persist_workspace` and `hydrate_workspace` are the workspace's tar. A snapshot leaves out what
+the SDK says to leave out, as the SDK's own providers do: manifest entries and mounts marked
+`ephemeral`, and paths registered at run time (a mount's config, an event sink's output). That tar is staged in the
 session's work directory, so a snapshot of a tree past about half of that directory's room fails
 with `WorkspaceTooLargeError` (on docker the work directory is a 128 MiB tmpfs by default).
 
@@ -1103,8 +1106,14 @@ python3 -m plimsoll_client.tripwire canary make truth reference-times plan-names
 python3 -m plimsoll_client.tripwire canary check --sealed canary.json --planted hidden/ --requests recorded-requests/
 ```
 
-Each exits 0 when it finds nothing, 1 on a finding and 2 when its input does not load.
-`find_sealed(request, sealed)` checks one request before it is sent. The file formats, a
+Each exits 0 when it finds nothing and read every entry, 1 on a finding, 2 when its input
+does not load or anything else goes wrong, and 3 when it finds nothing but some entry was not
+read, or no file with anything in it was (a FIFO, a link out of the folder, a zip, an
+empty folder). Exit 3 is new
+in the release after 0.34.0, which exited 0 over entries it skipped; a script that reads exit 0
+as clean needs no change. In Python, `verdict(report)` gives the same status: an empty
+`report.hits` is not an all-clear. `find_sealed(request, sealed)` checks one request before it
+is sent. The file formats, a
 worked example, the matching rules and what it cannot catch:
 [docs/answer-key-tripwire.md](https://github.com/plimsollmark/plimsoll/blob/main/docs/answer-key-tripwire.md).
 Tested offline by `tests/test_tripwire.py`.

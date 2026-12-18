@@ -82,10 +82,17 @@ type held struct {
 // today rolls the counters over at a new UTC day. A run reserved before midnight and
 // still running is counted in the new day as well, in full until it settles, then for
 // the part it ran after midnight: a run crossing midnight spends seconds of both days.
+//
+// The day never moves backward: a wall clock stepped back across 00:00 UTC (a time
+// correction, a virtual machine resumed with its clock ahead) leaves the current day
+// current. Resetting on any change of the day string gave every caller a second
+// allowance at the step and a third when midnight passed again, and charged an owed
+// hold from the earlier day's midnight, a whole day, locking callers out.
+// DateOnly strings order as the days do.
 // Call with mu held.
 func (c *SpendCap) today() string {
 	d := c.now().UTC().Format(time.DateOnly)
-	if d != c.day {
+	if d > c.day {
 		c.day, c.total, c.caller = d, 0, map[string]float64{}
 		midnight, _ := time.Parse(time.DateOnly, d)
 		for h := range c.open {
@@ -105,7 +112,7 @@ func (c *SpendCap) today() string {
 			c.total += h.want
 		}
 	}
-	return d
+	return c.day
 }
 
 // owe charges principal, and the daemon, for a sandbox nothing of plimsoll's uses any

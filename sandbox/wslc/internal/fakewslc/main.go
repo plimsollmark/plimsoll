@@ -706,7 +706,16 @@ func withState(f func(*State)) {
 	}
 	f(&st)
 	b, _ := json.Marshal(st)
-	_ = os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600)
+	// Written to a temporary name and renamed into place, so a test reading state.json
+	// without the lock sees the old file or the new one, never a truncated one (the
+	// public audit of 2026-12-15 read it empty mid-write: "unexpected end of JSON input").
+	tmp := filepath.Join(dir, "state.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		panic(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "state.json")); err != nil {
+		panic(err)
+	}
 }
 
 // record appends one call to calls.jsonl.

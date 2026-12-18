@@ -242,14 +242,6 @@ func sessionRefusals() sessionkit.Refusals {
 	return sessionkit.Refusals{Ended: RefuseEndedSession, GaveUp: RefuseGaveUp, Unreadable: RefuseUnreadable}
 }
 
-// nodeScriptArgv is node running script, one of plimsoll's own programs carried in argv,
-// with args: how a hosted provider's session starts its helpers in the sandbox. It lives
-// here, not beside a provider, because a "-e" written in a file named docker* reads as a
-// hand-built docker env flag to TestDockerCLIIsStartedOnlyThroughDockerCommand.
-func nodeScriptArgv(script string, args ...string) []string {
-	return append(sessionkit.NodeArgv("-e", script), args...)
-}
-
 // RefuseGaveUp is the error a session call returns when its context ends before any
 // of it ran: while it waited for the session's turn (held by a call in flight, or by
 // the sweep after the previous one), or while the sandbox was made ready for it. It

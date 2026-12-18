@@ -12,7 +12,7 @@ import (
 // delete off the result path (openshell, about 5 s), would otherwise free the slot
 // while the sandbox, and any process the run left in it, still lives (review F14).
 //
-// So an admitter (the RPC limiter, WithAdmission) wraps its release with WithCapacity
+// So an admitter (the RPC limiter, or an embedder's own) wraps its release with WithCapacity
 // and calls the function it returns when the call returns, and such a provider calls
 // HoldCapacity during the call and the function it returns once the sandbox is gone.
 // The release runs when the last of the two has happened.

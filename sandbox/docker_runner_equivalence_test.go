@@ -556,10 +556,16 @@ func eqStepEnvironment(t *testing.T, d *DockerSandbox, p eqProjects, inSession b
 	}
 }
 
+// Both steps below read the step shell's masks by exec'ing the reader, which inherits
+// them, rather than by reading /proc/$$/status from a child: busybox ash runs its SIGCHLD
+// handler with every signal blocked (sigfillset on its sa_mask), so a child reading the
+// shell's status while that handler ran saw fffffffffffbfeff, and the public audit of
+// 2026-12-15 failed on it once; an exec'd reader sees the shell's ordinary masks.
+//
 // eqSignalsStep reports, from inside a step, whether HUP, INT and QUIT are ignored there
 // (a shell that sends one to itself and survives), and the step's blocked and ignored
 // masks where the kernel lists them (gVisor's status file has neither line).
-const eqSignalsStep = `for s in HUP INT QUIT TERM; do sh -c "kill -$s \$\$; echo $s ignored"; echo "$s=$?"; done; grep -E '^Sig(Blk|Ign):' /proc/$$/status || echo nomask`
+const eqSignalsStep = `for s in HUP INT QUIT TERM; do sh -c "kill -$s \$\$; echo $s ignored"; echo "$s=$?"; done; exec awk '/^Sig(Blk|Ign):/{print;f=1} END{if(!f)print "nomask"}' /proc/self/status`
 
 func eqSignalReport(t *testing.T, p eqProjects) (string, string) {
 	t.Helper()
@@ -583,9 +589,11 @@ func eqStepSignals(t *testing.T, d *DockerSandbox, p eqProjects, inSession bool)
 	if behaved != eqStepSignalsWant {
 		t.Fatalf("a step's shell sending itself HUP, INT, QUIT and TERM: %q; want %q", behaved, eqStepSignalsWant)
 	}
-	// Nothing blocked, and only the shell's own QUIT ignored, where the kernel lists them.
-	if masks != "nomask\n" && masks != "SigBlk:\t0000000000000000\nSigIgn:\t0000000000000004\n" {
-		t.Fatalf("the step's signal masks: %q; want none blocked, only QUIT ignored", masks)
+	// Nothing blocked and nothing ignored, where the kernel lists them: read by a program the
+	// shell exec'd, which keeps what the shell inherited (a signal ignored on entry stays
+	// ignored) and not the QUIT that busybox ash ignores for itself and resets before exec.
+	if masks != "nomask\n" && masks != "SigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\n" {
+		t.Fatalf("the step's signal masks: %q; want none blocked or ignored", masks)
 	}
 	t.Logf("masks: %q", masks)
 }
@@ -613,7 +621,7 @@ os.execv(sys.argv[1], sys.argv[1:])`
 // eqMaskStep reports the runner's mask, then whether HUP, USR1 and TERM each still end a
 // shell the step starts (a blocked signal stays pending and the shell goes on), then the
 // step's own mask, where the kernel lists masks.
-const eqMaskStep = `grep -E '^SigBlk:' /proc/$PLIMSOLL_RUNNER_PID/status || echo 'runner nomask'; for s in HUP USR1 TERM; do sh -c "kill -$s \$\$; echo $s blocked"; echo "$s=$?"; done; grep -E '^SigBlk:' /proc/$$/status || echo nomask`
+const eqMaskStep = `grep -E '^SigBlk:' /proc/$PLIMSOLL_RUNNER_PID/status || echo 'runner nomask'; for s in HUP USR1 TERM; do sh -c "kill -$s \$\$; echo $s blocked"; echo "$s=$?"; done; exec awk '/^SigBlk:/{print;f=1} END{if(!f)print "nomask"}' /proc/self/status`
 
 // eqStepMaskInherited: the runner started with HUP, USR1 and TERM blocked (finding
 // rust-native-helper-25). A blocked signal is inherited through fork and exec, so a step

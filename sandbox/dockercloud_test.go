@@ -1385,8 +1385,11 @@ func TestDockerCloudSmokeTest(t *testing.T) {
 	eachDCAPI(t, func(t *testing.T, api string) {
 		report := func(cwd string, open []string) func() (int, string, string) {
 			return func() (int, string, string) {
-				b, _ := json.Marshal(map[string]any{"node": "v22.0.0", "cwd": cwd, "egressOpen": open})
-				return 0, string(b), ""
+				openTo := ""
+				if len(open) > 0 {
+					openTo = open[0]
+				}
+				return 0, testSmokeReport("v22.0.0", cwd, openTo), ""
 			}
 		}
 		setup := func(t *testing.T, tweak func(*dcFake, *dcSmokeGuest)) *dcFake {
@@ -1403,6 +1406,15 @@ func TestDockerCloudSmokeTest(t *testing.T) {
 		if err := f.provider().SmokeTest(context.Background()); err != nil {
 			t.Fatalf("SmokeTest: %v", err)
 		}
+		// Docker Cloud's row lists refused: its side answers every DNS question REFUSED.
+		refused := setup(t, func(_ *dcFake, g *dcSmokeGuest) {
+			g.probe = func() (int, string, string) {
+				return 0, testSmokeReportWith("v22.0.0", "/tmp/plimsoll-project", refusedEverywhere), ""
+			}
+		})
+		if err := refused.provider().SmokeTest(context.Background()); err != nil {
+			t.Fatalf("SmokeTest with every DNS question refused: %v", err)
+		}
 		if f.called(dcProcGetCapabilities) != 1 || len(f.deletedRefs()) != 1 {
 			t.Fatal("smoke did not check capabilities or did not delete its sandbox")
 		}
@@ -1415,6 +1427,13 @@ func TestDockerCloudSmokeTest(t *testing.T) {
 				g.probe = report("/tmp/plimsoll-project", []string{"https://1.1.1.1"})
 			},
 			"cwd ignored": func(_ *dcFake, g *dcSmokeGuest) { g.probe = report("/", nil) },
+			"dns reply outside the row": func(_ *dcFake, g *dcSmokeGuest) {
+				g.probe = func() (int, string, string) {
+					return 0, testSmokeReportWith("v22.0.0", "/tmp/plimsoll-project", func(r *testEgressReport) {
+						r.replyTo(1, testDNSReply(uint16(r.DNS[1].ID), "example.com", 3, 0))
+					}), ""
+				}
+			},
 			"missing toolchain": func(_ *dcFake, g *dcSmokeGuest) {
 				g.probe = func() (int, string, string) { return 127, "", "sh: node: not found" }
 			},

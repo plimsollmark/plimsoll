@@ -1023,6 +1023,26 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(s.ops[-1], fs.FilesRemove(name.encode(), scope="work"))
         self.assertIsNone(s.mem.get(name))
 
+    def test_persist_leaves_out_each_excluded_path_as_written(self) -> None:
+        # The OpenAI Agents SDK adapter needs its skip set left out. Each
+        # path is anchored at the archive's root, and tar's pattern characters are escaped,
+        # so a name with * or [ leaves out only itself.
+        s = self.tar_session()
+        Workspace(s).persist(exclude=["secret.env", "cfg/", "./st*r", "a[1]/x?", "secret.env"])
+        [argv] = s.ran  # type: ignore[attr-defined]
+        self.assertEqual(argv[3:9], ["--exclude=./.plimsoll-shell", "--exclude=./.plimsoll-shell/*", "--exclude=./.plimsoll-shell.*",
+                                     "--exclude=./a\\[1\\]/x\\?", "--exclude=./cfg", "--exclude=./secret.env"])
+        self.assertEqual(argv[9:], ["--exclude=./st\\*r", "-C", ".", "."])
+
+    def test_persist_refuses_an_exclude_outside_the_work_directory_before_anything_is_sent(self) -> None:
+        for bad in ["/etc/passwd", "..", "../x", "a/../../b", ".", "", "a\\b", "x\ny"]:
+            s = self.tar_session()
+            with self.assertRaises(WorkspacePathError, msg=bad):
+                Workspace(s).persist(exclude=[bad])
+            self.assertEqual(s.ran, [], bad)  # type: ignore[attr-defined]
+        with self.assertRaises(TypeError):
+            Workspace(self.tar_session()).persist(exclude="secret.env")  # type: ignore[arg-type]
+
     def test_persist_past_its_limit_or_a_failed_tar_is_an_error_and_the_archive_is_removed(self) -> None:
         s = self.tar_session(b"x" * 10)
         with self.assertRaises(WorkspaceTooLargeError):

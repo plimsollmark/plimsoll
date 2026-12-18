@@ -100,9 +100,10 @@ var ErrEnvironmentMismatch = errors.New("placement: the run's record states anot
 
 // ErrProviderMismatch is ErrEnvironmentMismatch's twin for Requirement.Provider: a backend
 // ran the request and its run record names another provider (a daemon restarted with
-// another SANDBOX_PROVIDER since it was described). Unmarked and never retried; the result
-// comes back with it.
-var ErrProviderMismatch = errors.New("placement: the run's record states another provider than the requirement")
+// another SANDBOX_PROVIDER since it was described), or opened a session whose open answer
+// does. Unmarked and never retried; a run's result comes back with it, and a session is
+// closed.
+var ErrProviderMismatch = errors.New("placement: the backend states another provider than the requirement")
 
 // New returns a pool over backends. descriptionTTL is how long a daemon's
 // Describe answer is reused; 0 means a minute. A backend whose description is
@@ -664,6 +665,22 @@ func (p *Pool) OpenSession(ctx context.Context, opts client.SessionOptions, req 
 		return nil, Choice{}, err
 	}
 	return send(ctx, backends, func(ctx context.Context, b Backend) (*client.Session, error) {
-		return b.Client.OpenSession(ctx, opts)
+		s, err := b.Client.OpenSession(ctx, opts)
+		if err != nil || req.Provider == "" || s.Provider() == req.Provider {
+			return s, err
+		}
+		// The open answer states the provider, and the client holds every call's record
+		// to it, so a daemon restarted on another provider since its Describe answer
+		// would run every call there. The session is closed, detached from a caller that
+		// may have given up but within a budget of its own, and the mismatch is unmarked
+		// and never retried: a sandbox was made.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mismatchCloseBudget)
+		defer cancel()
+		_, _ = s.Close(cctx)
+		return nil, fmt.Errorf("%w: the session's open states %q, the requirement %q", ErrProviderMismatch, s.Provider(), req.Provider)
 	})
 }
+
+// mismatchCloseBudget bounds closing a session opened on another provider than the
+// requirement's.
+const mismatchCloseBudget = 10 * time.Second

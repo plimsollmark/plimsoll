@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 	"testing"
 )
 
@@ -43,36 +42,4 @@ func TestCapacityComesBackWhenTheCallAndItsHoldsHaveEnded(t *testing.T) {
 		t.Fatalf("given back %d times; want 1", n)
 	}
 	HoldCapacity(context.Background())() // no admitter: a no-op
-}
-
-// outlivingSandbox's sandboxes outlive their calls: each run takes a HoldCapacity
-// and leaves ending it to the test.
-type outlivingSandbox struct {
-	blockingSandbox
-	gone []func()
-}
-
-func (o *outlivingSandbox) RunJavaScript(ctx context.Context, _ Request) (Result, error) {
-	o.gone = append(o.gone, HoldCapacity(ctx))
-	return Result{Sandbox: "fake"}, nil
-}
-
-// WithAdmission keeps a run's slot and memory while the provider holds the run's
-// capacity past its return, and gives both back when the hold ends.
-func TestAdmissionFollowsTheProvidersHold(t *testing.T) {
-	inner := &outlivingSandbox{}
-	sb, err := WithAdmission(inner, AdmissionConfig{MaxConcurrent: 2, TotalMemoryMB: 256, PerRunMemoryMB: 256})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sb.RunJavaScript(context.Background(), Request{Code: "1"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sb.RunJavaScript(context.Background(), Request{Code: "2"}); !errors.Is(err, ErrAtCapacity) {
-		t.Fatalf("a run while the first one's sandbox holds the memory budget: %v", err)
-	}
-	inner.gone[0]()
-	if _, err := sb.RunJavaScript(context.Background(), Request{Code: "3"}); err != nil {
-		t.Fatalf("a run once the sandbox is gone: %v", err)
-	}
 }

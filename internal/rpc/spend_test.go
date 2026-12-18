@@ -92,20 +92,12 @@ func TestSpendReservation(t *testing.T) {
 	}
 }
 
-// The providers that bill by the second say so, with their teardown bound, through
-// the admission wrapper too; the others do not. Dropping BillingTeardown would
-// silently lift every cap on E2B or Docker Cloud.
+// The providers that bill by the second say so, with their teardown bound; the others
+// do not. Dropping BillingTeardown would silently lift every cap on E2B or Docker Cloud.
 func TestWhichProvidersAreMetered(t *testing.T) {
 	for name, p := range map[string]sandbox.Sandbox{"e2b": &sandbox.E2B{}, "dockercloud": &sandbox.DockerCloud{}} {
 		if sandbox.MeteredTeardown(p) <= 0 {
 			t.Errorf("%s does not state that it bills by the second", name)
-		}
-		wrapped, err := sandbox.WithAdmission(p, sandbox.AdmissionConfig{MaxConcurrent: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sandbox.MeteredTeardown(wrapped) != sandbox.MeteredTeardown(p) {
-			t.Errorf("%s behind the admission wrapper loses its teardown bound", name)
 		}
 	}
 	for name, p := range map[string]sandbox.Sandbox{"docker": sandbox.DefaultDocker(""), "wasm": sandbox.DefaultWasm(), "disabled": sandbox.Disabled{}} {
@@ -475,5 +467,62 @@ func TestOweChargesALeakedSandboxAcrossMidnight(t *testing.T) {
 	}
 	if got := c.owe("alice", now.Add(-time.Minute)); got != 0 {
 		t.Fatalf("owed %v for an end already past", got)
+	}
+}
+
+// The paid day never moves backward. A wall clock stepped back across
+// 00:00 UTC (a time correction, a virtual machine resumed) used to make the earlier day
+// current again with nothing spent, and the next pass of midnight reset it once more: a
+// caller with 300 s a day was charged 870 s in about two minutes. A day earlier than the
+// current one now counts as the current one, so the allowance binds across the step and
+// across midnight passed a second time.
+func TestASteppedBackClockGivesNoSecondAllowance(t *testing.T) {
+	now := time.Date(2026, 10, 4, 0, 0, 1, 0, time.UTC)
+	c := NewSpendCap(0)
+	c.now = func() time.Time { return now }
+
+	settle, err := c.reserve("alice", 300, 290*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(290 * time.Second) // 00:04:51, the run took its whole reservation
+	settle(290*time.Second, time.Time{})
+
+	now = now.Add(-300 * time.Second) // 23:59:51 of the day before
+	if _, err := c.reserve("alice", 300, 290*time.Second); !refusedCapacity(err) {
+		t.Fatalf("after the clock stepped back across midnight: %v; want refused at the allowance", err)
+	}
+	if a, total := c.spent("alice"); a != 290 || total != 290 {
+		t.Fatalf("after the step back: alice %v, total %v; want 290 and 290 (the day kept)", a, total)
+	}
+
+	now = now.Add(60 * time.Second) // 00:00:51: midnight passed a second time
+	if _, err := c.reserve("alice", 300, 290*time.Second); !refusedCapacity(err) {
+		t.Fatalf("after midnight passed again: %v; want refused at the allowance", err)
+	}
+
+	now = time.Date(2026, 10, 5, 0, 0, 1, 0, time.UTC) // the next day really comes
+	if _, err := c.reserve("alice", 300, 290*time.Second); err != nil {
+		t.Fatalf("on the next day: %v; want admitted", err)
+	}
+}
+
+// The same step back used to lock every caller out: an owed hold (a sandbox whose delete gave up) was charged from the
+// earlier day's midnight, a whole day, at the step. With the day kept it is charged only
+// what it bills.
+func TestASteppedBackClockDoesNotChargeAnOwedHoldAWholeDay(t *testing.T) {
+	now := time.Date(2026, 10, 4, 0, 0, 20, 0, time.UTC)
+	c := NewSpendCap(3600)
+	c.now = func() time.Time { return now }
+	if got := c.owe("alice", now.Add(30*time.Second)); got != 30 {
+		t.Fatalf("owed %v, want 30", got)
+	}
+
+	now = now.Add(-30 * time.Second) // 23:59:50 of the day before
+	if caller, total := c.spent("alice"); caller != 30 || total != 30 {
+		t.Fatalf("after the step back: alice %v, total %v; want 30 and 30", caller, total)
+	}
+	if _, err := c.reserve("bob", 0, 600*time.Second); err != nil {
+		t.Fatalf("a run on an allowance the owed hold barely touched: %v; want admitted", err)
 	}
 }

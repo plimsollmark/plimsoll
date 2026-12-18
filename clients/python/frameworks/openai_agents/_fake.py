@@ -77,6 +77,7 @@ class FakeWorkspace:
         self.cancels: List[Any] = []
         self.calls = 0  # every call handed to the workspace, a refused one included
         self.hydrated: List[bytes] = []
+        self.excluded: List[List[str]] = []  # what each persist was told to leave out
         self.reads: List[Any] = []  # (path, offset) of every read, in order
         self.hold: Optional[threading.Event] = None
         self.hold_only: Optional[str] = None  # hold only this command, when set
@@ -177,9 +178,19 @@ class FakeWorkspace:
             raise TimeoutError("plimsoll: the call ran past its budget of 120.0 s")
         self.files[path] = content.encode() if isinstance(content, str) else bytes(content)
 
-    def persist(self, *, cancel: Any = None) -> bytes:
+    def persist(self, *, exclude: Sequence[str] = (), cancel: Any = None) -> bytes:
+        # As tar's anchored --exclude does: a path left out takes everything under it.
         self._enter(cancel)
-        return b"TAR:" + ",".join(sorted(self.files)).encode()
+        self.excluded.append(list(exclude))
+
+        def rel(path: str) -> str:
+            return path[len(self.root) + 1 :] if path.startswith(self.root + "/") else path
+
+        def kept(path: str) -> bool:
+            r = rel(path)
+            return not any(r == e or r.startswith(e + "/") for e in exclude)
+
+        return b"TAR:" + ",".join(sorted(p for p in self.files if kept(p))).encode()
 
     def hydrate(self, data: bytes, *, cancel: Any = None) -> None:
         self._enter(cancel)

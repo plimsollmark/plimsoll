@@ -157,7 +157,7 @@ release it ships in, without the `v`, as the other clients do: a release sets it
 new version (every cargo command of the suite passes `--locked`, which refuses a lock file
 that names another). `TestClientVersionsAgree` checks both, and fails on a `publish = false`
 line. `check-deps.sh` reads the version from `Cargo.toml`; the README's dependency line names
-the release line (`version = "0.34"`) and is updated with each new minor version. docs.rs builds the documentation with the `tls`
+the release line (`version = "0.35"`) and is updated with each new minor version. docs.rs builds the documentation with the `tls`
 feature (`[package.metadata.docs.rs]` in `Cargo.toml`). `make rust-suite` is the crate's whole suite (rustfmt, clippy with every
 warning an error, `cargo audit` and `cargo deny`, the tests with a live daemon over http and
 https, and the shared cases judged by `go test ./clients/rust`); it needs the

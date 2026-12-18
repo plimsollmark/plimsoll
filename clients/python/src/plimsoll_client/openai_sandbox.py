@@ -77,7 +77,7 @@ import logging
 import shlex
 import threading
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence
 
 try:
@@ -123,6 +123,7 @@ from .client import Client
 from .errors import InvalidRequestError, PlimsollError, retry_on
 from .types import ProjectResult, RunRecord
 from .workspace import ExecOutcome, Workspace, WorkspaceCallError, WorkspaceChangedError, WorkspaceTooLargeError
+from .workspace import check_timeout
 from .workspace import close_quietly as _close_quietly
 
 __all__ = [
@@ -529,7 +530,28 @@ class PlimsollSandboxSession(BaseSandboxSession):
         return getattr(s, "ended", None) is None and getattr(s, "stopped", None) is None
 
     async def persist_workspace(self) -> io.IOBase:
-        return io.BytesIO(await in_thread(self._workspace.persist))
+        """The work directory as a tar stream, less the SDK's skip set
+        (``_persist_workspace_skip_relpaths``: the manifest's entries and mounts marked
+        ephemeral, and the paths registered at run time, such as a mount's config or an
+        event sink's output), as the SDK's own tar providers leave it out (``tar
+        --exclude=./<path>`` per path, ``agents/sandbox/session/tar_workspace.py`` at
+        0.25.0). The skip set's paths are relative to the manifest's root; one outside the
+        work directory is not in the archive anyway."""
+        skip = self._persist_workspace_skip_relpaths()
+        exclude = await to_thread(self._skip_under_work, skip) if skip else []
+        return io.BytesIO(await in_thread(self._workspace.persist, exclude=exclude))
+
+    def _skip_under_work(self, skip: "set[Path]") -> List[str]:
+        manifest_root = PurePosixPath(str(self.state.manifest.root))
+        work = PurePosixPath(self._workspace.root)
+        out: List[str] = []
+        for rel in skip:
+            target = manifest_root / PurePosixPath(rel.as_posix())
+            try:
+                out.append(target.relative_to(work).as_posix())
+            except ValueError:
+                continue  # outside the work directory: persist does not capture it
+        return sorted(p for p in out if p not in ("", "."))
 
     async def hydrate_workspace(self, data: io.IOBase) -> None:
         payload = data.read()
@@ -567,11 +589,18 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
         return _InstrumentedSession(inner, instrumentation=instrumentation, dependencies=self._resolve_dependencies())
 
     def _open(self, options: PlimsollSandboxClientOptions) -> Workspace:
+        # The workspace's own rule, checked before the open: a timeout it would refuse must
+        # not open a session that holds a daemon slot until its lifetime.
+        check_timeout(options.timeout)
         if self._factory is not None:
             return self._factory(options)
         assert self._client is not None
         session = self._client.open_session(minimum_isolation=options.minimum_isolation, languages=list(options.languages))
-        return Workspace(session, timeout=options.timeout)
+        try:
+            return Workspace(session, timeout=options.timeout)
+        except BaseException:
+            _close_quietly(session)
+            raise
 
     async def _open_owned(self, options: PlimsollSandboxClientOptions) -> Workspace:
         """:meth:`_open` in a worker thread. Cancelling the await cannot stop an open in

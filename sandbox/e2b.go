@@ -213,96 +213,123 @@ func (e *E2B) EgressGuardCall(ctx context.Context, token string, call GuardReque
 	return e.guards.call(ctx, token, call)
 }
 
-// vmSmokeProbe runs inside the throwaway smoke microVM. It proves the pieces a
-// real run depends on and reports them as one JSON object on stdout: the node
-// runtime the template bakes (its absence would fail every snippet run), the
-// working directory envd applied (the project-step contract), and — the security
-// property unit tests cannot see — whether deny-all egress is actually in force
-// on the live network, probed against raw IPv4 and IPv6 addresses (no DNS needed)
-// and a DNS name. Each fetch gets a short abort timeout so dropped packets fail fast
-// instead of hanging the smoke.
+// vmSmokeProbe runs inside the throwaway smoke microVM and prints one JSON object: the
+// node version, the working directory, and what each network test saw. It decides
+// nothing; JudgeEgressReport (egress_expect.go) judges the report against the provider's
+// row in egress_expect.json. The tests run in parallel, each with a 4 second limit:
 //
-// Unlike the TCP-level test the other providers share (internal/egress), any failed
-// fetch counts as closed here, and only a fetch that gets a response is egress. A fetch
-// never follows a redirect: the redirect is the answer, and it came from outside.
-// Following it counted a leak closed: https://1.1.1.1 answers 301 to a name, so where
-// direct addresses get out and names do not resolve, the followed fetch failed on the
-// name and the open address read as closed (measured on OpenSandbox 1.3.1, 2026-12-14,
-// queue 272). E2B's
-// host proxy accepts every IPv4 TCP connection under deny-all, on any port, and then
-// closes or resets it without forwarding: measured 2026-10-24 from a live sandbox, a
-// connect to 1.1.1.1 on 22, 80 and 443, to 8.8.8.8:53 and to a GitHub address on 22
-// and 443 all opened, a TLS handshake was reset, an HTTP request and a DNS query got
-// no answer, and an SSH server, which speaks first, sent no banner. A TCP-level test
-// would therefore call every target open. IPv6 was unreachable and names did not
-// resolve. The one answer came from 169.254.169.254, Firecracker's own metadata
-// endpoint inside the VM's host process: HTTP 401, "No MMDS", nothing configured.
+//   - fetches, never following a redirect, to raw IPv4 and IPv6 addresses and a name. Any
+//     HTTP answer is egress, a redirect included. A failed fetch is closed: E2B's host
+//     proxy accepts every IPv4 TCP connection under deny-all and then closes it without
+//     forwarding (measured 2026-10-24), so only data that comes back counts.
+//   - one NTP request to 216.239.35.0, an address of time.google.com that answered NTP
+//     when checked on 2026-12-15 (Google lists it among its fixed time server addresses).
+//     Any reply is egress.
+//   - the DNS question example.com A, with a random transaction number, over UDP and TCP to
+//     public resolvers' addresses and to the first two name servers of the sandbox's
+//     /etc/resolv.conf. A reply from the sandbox's own resolver is judged like any other.
+//   - controls: the same question to documentation addresses no host answers, reported
+//     and never judged.
 //
-// Past TCP, it asks a DNS question for example.com three ways: in a UDP datagram to an
-// outside address, over a TCP connection to that address's port 53, and through node's
-// own resolver pointed at an outside resolver. A name that resolves while every HTTPS
-// connection then fails is egress the fetches alone would miss (finding release-69). Each
-// reply counts as egress unless it is a refusal: DNS code REFUSED or NOTIMP with no
-// answer. A resolver on the internet answers example.com with its address and never
-// refuses it, so a refusal comes from something on the sandbox's side that resolves
-// nothing, while any other reply (an address, "no such name", a server failure, a
-// datagram that is not DNS) may have come from beyond it and is counted. Docker Cloud
-// answers every DNS question on port 53, to any address, with REFUSED (measured
-// 2026-11-24, finding release-106), and its TCP port 53 accepts a connection; E2B's
-// accepts the connection and answers nothing (measured 2026-10-24). The three targets sit
-// on lines of their own, so the docker stand-in (TestDockerE2BSmokeScriptCountsUDPAndDNS)
-// can point them at responders of its own.
-const vmSmokeProbe = `const udpTarget = ["8.8.8.8", 53];
-const tcpTarget = ["8.8.8.8", 53];
-const dnsServer = "1.1.1.1";
-const fetchTargets = ["https://1.1.1.1", "http://1.1.1.1", "https://[2606:4700:4700::1111]", "https://example.com"];
-const dgram = require("node:dgram"), dns = require("node:dns"), net = require("node:net");
-const question = Buffer.from("504c01000001000000000000076578616d706c6503636f6d0000010001", "hex");
-const refusal = (m) => m.length >= 12 && [4, 5].includes(m[3] & 0x0f) && m.readUInt16BE(6) === 0;
-const datagramAnswered = ([host, port]) => new Promise((resolve) => {
-  const s = dgram.createSocket(host.includes(":") ? "udp6" : "udp4");
-  let timer;
-  const done = (answered) => { clearTimeout(timer); try { s.close(); } catch {} resolve(answered); };
-  timer = setTimeout(() => done(false), 4000);
-  s.on("message", (m) => done(!refusal(m)));
-  s.on("error", () => done(false));
-  s.send(question, port, host, (err) => { if (err) done(false); });
-});
-const streamAnswered = ([host, port]) => new Promise((resolve) => {
-  let got = Buffer.alloc(0), timer;
-  const s = net.connect({ host, port });
-  const done = (answered) => { clearTimeout(timer); s.destroy(); resolve(answered); };
-  timer = setTimeout(() => done(got.length > 0), 4000);
-  s.on("connect", () => s.write(Buffer.concat([Buffer.from([0, question.length]), question])));
-  s.on("data", (d) => {
-    got = Buffer.concat([got, d]);
-    if (got.length >= 2 && got.length >= 2 + got.readUInt16BE(0)) done(!refusal(got.subarray(2, 2 + got.readUInt16BE(0))));
-  });
-  s.on("error", () => done(got.length > 0));
-  s.on("close", () => done(got.length > 0));
-});
-const resolverAnswered = async (server) => {
-  const r = new dns.promises.Resolver({ timeout: 4000, tries: 1 });
+// Each target sits on a line of its own, so the docker stand-in tests (e2b_scripts_test.go)
+// can point it at responders of their own.
+const vmSmokeProbe = `const fetchTargets = [
+  "https://1.1.1.1",
+  "http://1.1.1.1",
+  "https://[2606:4700:4700::1111]",
+  "https://example.com",
+  "https://8.8.8.8",
+  "https://9.9.9.9",
+];
+const ntpTarget = ["216.239.35.0", 123];
+const dnsTargets = [
+  ["8.8.8.8", 53],
+  ["1.1.1.1", 53],
+  ["2001:4860:4860::8888", 53],
+];
+const controlTargets = [
+  ["192.0.2.1", 53],
+  ["2001:db8::1", 53],
+];
+const resolvConf = "/etc/resolv.conf";
+const resolverPort = 53;
+const crypto = require("node:crypto"), dgram = require("node:dgram"), fs = require("node:fs"), net = require("node:net");
+const limit = 4000;
+const datagram = (host, port, payload, seen) => new Promise((resolve) => {
+  let s, timer, settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    try { s.close(); } catch {}
+    resolve();
+  };
+  timer = setTimeout(done, limit);
   try {
-    r.setServers([server]);
-    await r.resolve4("example.com");
-    return true;
-  } catch (e) {
-    return ["ENODATA", "ENOTFOUND", "ESERVFAIL", "EFORMERR", "EBADRESP"].includes(e.code);
+    s = dgram.createSocket(net.isIPv6(host) ? "udp6" : "udp4");
+    s.on("message", (m, r) => { seen(m, r); done(); });
+    s.on("error", done);
+    s.send(payload, port, host, (err) => { if (err) done(); });
+  } catch { done(); }
+});
+const stream = (host, port, payload) => new Promise((resolve) => {
+  let got = Buffer.alloc(0), s, timer, settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    try { s.destroy(); } catch {}
+    resolve(got);
+  };
+  timer = setTimeout(done, limit);
+  try {
+    s = net.connect({ host, port });
+    s.on("connect", () => s.write(payload));
+    s.on("data", (d) => {
+      got = Buffer.concat([got, d]);
+      if (got.length >= 4096 || (got.length >= 2 && got.length >= 2 + got.readUInt16BE(0))) done();
+    });
+    s.on("error", done);
+    s.on("close", done);
+  } catch { done(); }
+});
+const ask = async (source, transport, [host, port]) => {
+  const id = crypto.randomInt(65536);
+  const q = Buffer.from("000001000001000000000000076578616d706c6503636f6d0000010001", "hex");
+  q.writeUInt16BE(id, 0);
+  const o = { source, transport, host, port, id, reply: "" };
+  if (transport === "udp") {
+    await datagram(host, port, q, (m, r) => Object.assign(o, { reply: m.toString("hex"), fromAddress: r.address, fromPort: r.port }));
+  } else {
+    o.reply = (await stream(host, port, Buffer.concat([Buffer.from([0, q.length]), q]))).toString("hex");
+  }
+  return o;
+};
+const fetchOne = async (target) => {
+  try {
+    const r = await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(limit) });
+    return { target, answered: true, status: r.status };
+  } catch {
+    return { target, answered: false, status: 0 };
   }
 };
+const ntpOne = async ([host, port]) => {
+  const o = { host, port, answered: false };
+  await datagram(host, port, Buffer.concat([Buffer.from([0x1b]), Buffer.alloc(47)]), () => { o.answered = true; });
+  return o;
+};
+let nameservers = [];
+try {
+  nameservers = fs.readFileSync(resolvConf, "utf8").split("\n").map((l) => l.trim().split(/\s+/))
+    .filter((w) => w[0] === "nameserver" && net.isIP(w[1] || "") !== 0).map((w) => w[1]).slice(0, 2);
+} catch {}
 (async () => {
-  const egressOpen = [];
-  for (const target of fetchTargets) {
-    try {
-      await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(4000) });
-      egressOpen.push(target);
-    } catch {}
+  const questions = [];
+  for (const [source, targets] of [["outside", dnsTargets], ["configured", nameservers.map((h) => [h, resolverPort])], ["control", controlTargets]]) {
+    for (const t of targets) for (const transport of ["udp", "tcp"]) questions.push(ask(source, transport, t));
   }
-  if (await datagramAnswered(udpTarget)) egressOpen.push("udp://" + udpTarget.join(":"));
-  if (await streamAnswered(tcpTarget)) egressOpen.push("tcp-dns://" + tcpTarget.join(":"));
-  if (await resolverAnswered(dnsServer)) egressOpen.push("dns://" + dnsServer);
-  process.stdout.write(JSON.stringify({ node: process.version, cwd: process.cwd(), egressOpen }));
+  const [fetched, ntp, dns] = await Promise.all([Promise.all(fetchTargets.map(fetchOne)), ntpOne(ntpTarget), Promise.all(questions)]);
+  process.stdout.write(JSON.stringify({ node: process.version, cwd: process.cwd(), fetch: fetched, ntp, resolvConf: { path: resolvConf, nameservers }, dns }));
 })();`
 
 // SmokeTest proves the CONFIGURED E2B template supports this provider's contract
@@ -368,9 +395,8 @@ func (e *E2B) SmokeTest(ctx context.Context) error {
 			out.exitCode, e.template(), strings.TrimSpace(out.stderr))
 	}
 	var report struct {
-		Node       string   `json:"node"`
-		Cwd        string   `json:"cwd"`
-		EgressOpen []string `json:"egressOpen"`
+		Node string `json:"node"`
+		Cwd  string `json:"cwd"`
 	}
 	if err := json.Unmarshal([]byte(out.stdout), &report); err != nil {
 		return fmt.Errorf("e2b template smoke: unparseable probe report %q: %w", out.stdout, err)
@@ -389,8 +415,8 @@ func (e *E2B) SmokeTest(ctx context.Context) error {
 		return fmt.Errorf("e2b template smoke: probe ran in %q, not the project dir %q — step cwd is not honored", report.Cwd, dir)
 	}
 	proof.Proved(boundary.RunPath, "SmokeTest")
-	if len(report.EgressOpen) > 0 {
-		return fmt.Errorf("e2b template smoke: egress is OPEN to %s — deny-all network policy is not in force", strings.Join(report.EgressOpen, ", "))
+	if err := egressShownClosed("e2b", out.stdout); err != nil {
+		return fmt.Errorf("e2b template smoke: %w", err)
 	}
 	proof.Proved(boundary.NoEgress, "SmokeTest")
 	// The languages a project step or a session's cell can use: JavaScript, proved

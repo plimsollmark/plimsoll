@@ -352,3 +352,15 @@ func TestKinds(t *testing.T) {
 		}
 	}
 }
+
+// The idle floor is declared once (SessionIdleFloor), and the help text states it; a
+// floor changed in the constant alone would leave -h promising the old one.
+func TestTheHelpStatesTheSessionIdleFloor(t *testing.T) {
+	doc := strings.Join(strings.Fields(SessionIdle.Doc), " ")
+	floor := SessionIdleFloor.String()
+	for _, want := range []string{"otherwise " + floor + " to", "not under " + floor} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("SANDBOX_SESSION_IDLE's help does not say %q: %q", want, doc)
+		}
+	}
+}

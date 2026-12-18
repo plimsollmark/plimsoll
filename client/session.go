@@ -364,6 +364,10 @@ func (s *Session) closeRejected(ctx context.Context) {
 // Fingerprint is the SHA-256 of the session ID, as the session's records carry it.
 func (s *Session) Fingerprint() string { return s.fingerprint }
 
+// Provider is the provider the daemon stated at open (docker, e2b, openshell, ...). Every
+// call's record states it too.
+func (s *Session) Provider() string { return s.provider }
+
 // Isolation is the tier the daemon measured when the session opened.
 func (s *Session) Isolation() sandbox.IsolationClass { return s.isolation }
 

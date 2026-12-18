@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 )
@@ -45,25 +44,6 @@ func TestPreDispatchRefusalsAreMarked(t *testing.T) {
 	d := &DockerSandbox{}
 	_, err = d.RunModule(ctx, ModuleRequest{Model: "m", Rows: [][]float64{{1}}, EndTime: 1, Step: 1})
 	wantRefusal(t, "docker without module image", err, RefusalUnsupported, ErrUnsupported)
-}
-
-func TestAdmissionRefusalsAreMarked(t *testing.T) {
-	inner := &blockingSandbox{enter: make(chan struct{}), block: make(chan struct{}), isolation: IsolationContainer}
-	sb, err := WithAdmission(inner, AdmissionConfig{MaxConcurrent: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = sb.RunJavaScript(context.Background(), Request{MinimumIsolation: IsolationVM})
-	wantRefusal(t, "admission floor", err, RefusalIsolation, ErrInsufficientIsolation)
-
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); _, _ = sb.RunJavaScript(context.Background(), Request{}) }()
-	<-inner.enter
-	_, err = sb.RunJavaScript(context.Background(), Request{})
-	wantRefusal(t, "admission shed", err, RefusalCapacity, ErrAtCapacity)
-	close(inner.block)
-	wg.Wait()
 }
 
 // The mark is opt-in: an error that may follow execution stays unmarked, and so

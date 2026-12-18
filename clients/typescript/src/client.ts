@@ -66,6 +66,7 @@ import type {
   WireEnvelope,
   WireError,
   WireFilesRun,
+  WireOpenSessionRequest,
   WireOpenSessionResponse,
   WirePayloadEnvironment,
   WireRunResponse,
@@ -1044,23 +1045,20 @@ export class PlimsollClient {
     if (opts.repeatHint !== undefined && typeof opts.repeatHint !== "boolean") {
       throw new PlimsollError("invalid_argument", "plimsoll: repeatHint must be a boolean", { notDispatched: "request" });
     }
-    const m = await this.call<WireOpenSessionResponse>(
-      "OpenSession",
-      {
-        protocol: PROTOCOL,
-        minimumIsolation: opts.minimumIsolation,
-        traceId: opts.traceId,
-        lifetimeMs: durationMs(opts.lifetimeMs) || undefined,
-        idleTimeoutMs: durationMs(opts.idleTimeoutMs) || undefined,
-        softwareRule: rule,
-        languages: opts.languages?.length ? [...new Set(opts.languages)] : undefined,
-        owner: opts.owner === undefined ? undefined : ownerDigest(this.token, opts.owner),
-        warmOnly: opts.warmOnly || undefined,
-        keepNoAnswer: opts.keepNoAnswer || undefined,
-        repeatHint: opts.repeatHint || undefined,
-      },
-      opts.signal,
-    );
+    const body: WireOpenSessionRequest = {
+      protocol: PROTOCOL,
+      minimumIsolation: opts.minimumIsolation,
+      traceId: opts.traceId,
+      lifetimeMs: durationMs(opts.lifetimeMs) || undefined,
+      idleTimeoutMs: durationMs(opts.idleTimeoutMs) || undefined,
+      softwareRule: rule,
+      languages: opts.languages?.length ? [...new Set(opts.languages)] : undefined,
+      owner: opts.owner === undefined ? undefined : ownerDigest(this.token, opts.owner),
+      warmOnly: opts.warmOnly || undefined,
+      keepNoAnswer: opts.keepNoAnswer || undefined,
+      repeatHint: opts.repeatHint || undefined,
+    };
+    const m = await this.call<WireOpenSessionResponse>("OpenSession", body, opts.signal);
     const s = decoded(() => new Session(this, m, rule, opts.minimumIsolation));
     if (opts.repeatHint) s.askedRepeatHint(m);
     if (m.generation !== "1" && m.generation !== 1) {
@@ -1762,12 +1760,11 @@ export class Session {
       throw e;
     }
     // A file call's answer must be of the operation the request asked (its record's rule).
-    return decoded(() => this.#chained(m, env, rule, digest, payloadKind(payload), "files" in payload ? filesOp(payload.files) : ""));
+    return decoded(() => this.#chained(m, rule, digest, payloadKind(payload), "files" in payload ? filesOp(payload.files) : ""));
   }
 
   #chained(
     m: WireSessionRunResponse,
-    env: ReturnType<PlimsollClient["envelope"]>,
     rule: WireSoftwareRule | undefined,
     digest: string,
     kind: SessionKind,

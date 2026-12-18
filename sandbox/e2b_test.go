@@ -556,7 +556,7 @@ func e2bSmokeFake(t *testing.T, report string, exitCode int) (*httptest.Server, 
 // and with a cap the microVM exceeds, which refuses as before.
 func TestE2BSmokeTestRecordsTheCapsItReadsBack(t *testing.T) {
 	t.Parallel()
-	srv, _ := e2bSmokeFake(t, `{"node":"v22.23.4","cwd":"/home/user/project","egressOpen":[]}`, 0)
+	srv, _ := e2bSmokeFake(t, testSmokeReport("v22.23.4", "/home/user/project", ""), 0)
 	e := &E2B{APIKey: "k", APIBase: srv.URL, EnvdHost: func(string) string { return srv.URL }, MaxMemoryMB: 512, MaxVCPU: 2, MaxDiskMB: 1024}
 	if err := e.SmokeTest(context.Background()); err != nil {
 		t.Fatalf("SmokeTest with every cap met: %v", err)
@@ -572,7 +572,7 @@ func TestE2BSmokeTestRecordsTheCapsItReadsBack(t *testing.T) {
 // launched via `sh <script>` with the project cwd, and teardown afterwards.
 func TestE2BSmokeTestVerifiesTemplateEndToEnd(t *testing.T) {
 	t.Parallel()
-	srv, calls := e2bSmokeFake(t, `{"node":"v22.23.4","cwd":"/home/user/project","egressOpen":[]}`, 0)
+	srv, calls := e2bSmokeFake(t, testSmokeReport("v22.23.4", "/home/user/project", ""), 0)
 	e := &E2B{APIKey: "k", APIBase: srv.URL, EnvdHost: func(string) string { return srv.URL }}
 	if err := e.SmokeTest(context.Background()); err != nil {
 		t.Fatalf("SmokeTest: %v", err)
@@ -613,11 +613,14 @@ func TestE2BSmokeTestFailsClosed(t *testing.T) {
 		exitCode int
 		wantErr  string
 	}{
-		{"egress open", `{"node":"v22.23.4","cwd":"/home/user/project","egressOpen":["https://1.1.1.1"]}`, 0, "egress is OPEN"},
+		{"egress open", testSmokeReport("v22.23.4", "/home/user/project", "https://1.1.1.1"), 0, "egress is OPEN"},
+		// E2B's row lists silent alone: a REFUSED reply, closed on Docker Cloud, refuses here.
+		{"dns refused", testSmokeReportWith("v22.23.4", "/home/user/project", refusedEverywhere), 0, "a refused reply, which e2b's row"},
+		{"earlier report", `{"node":"v22.23.4","cwd":"/home/user/project","egressOpen":[]}`, 0, "reached no verdict"},
 		{"missing toolchain", ``, 127, "exited 127"},
 		{"garbage report", `not json`, 0, "unparseable probe report"},
-		{"wrong cwd", `{"node":"v22.23.4","cwd":"/","egressOpen":[]}`, 0, "project dir"},
-		{"no node version", `{"node":"","cwd":"/home/user/project","egressOpen":[]}`, 0, "no node version"},
+		{"wrong cwd", testSmokeReport("v22.23.4", "/", ""), 0, "project dir"},
+		{"no node version", testSmokeReport("", "/home/user/project", ""), 0, "no node version"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -640,7 +643,7 @@ func TestE2BSmokeTestFailsClosed(t *testing.T) {
 // project; no command any of them sends carries the flag (finding rust-native-helper-35).
 func TestE2BSingleRunsServeANodeTooOldForSessions(t *testing.T) {
 	t.Parallel()
-	srv, calls := e2bSmokeFake(t, `{"node":"v20.9.0","cwd":"/home/user/project","egressOpen":[]}`, 0)
+	srv, calls := e2bSmokeFake(t, testSmokeReport("v20.9.0", "/home/user/project", ""), 0)
 	e := &E2B{APIKey: "k", APIBase: srv.URL, EnvdHost: func(string) string { return srv.URL }}
 	ctx := context.Background()
 	if err := e.SmokeTest(ctx); err != nil {
@@ -679,7 +682,7 @@ func TestE2BSingleRunsServeANodeTooOldForSessions(t *testing.T) {
 // made a billed machine for each open before refusing it (hunt-quality-53).
 func TestE2BStartupCheckReadsTheSessionsNode(t *testing.T) {
 	t.Parallel()
-	const stepOld, stepNew = `{"node":"v20.9.0","cwd":"/home/user/project","egressOpen":[]}`, `{"node":"v24.11.1","cwd":"/home/user/project","egressOpen":[]}`
+	stepOld, stepNew := testSmokeReport("v20.9.0", "/home/user/project", ""), testSmokeReport("v24.11.1", "/home/user/project", "")
 	smoke := func(t *testing.T, report string, set func(*e2bSmokeCalls)) (*E2B, *e2bSmokeCalls) {
 		t.Helper()
 		srv, calls := e2bSmokeFake(t, report, 0)
@@ -896,7 +899,7 @@ func TestE2BNeverFollowsARedirect(t *testing.T) {
 
 	// The whole startup path: envd redirects the file upload with a 307, which keeps
 	// the method, the body and the access token.
-	srv, _ := e2bSmokeFake(t, `{"node":"v22.23.4","cwd":"/home/user/project","egressOpen":[]}`, 0)
+	srv, _ := e2bSmokeFake(t, testSmokeReport("v22.23.4", "/home/user/project", ""), 0)
 	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/files" {
 			http.Redirect(w, r, target.URL+"/files", http.StatusTemporaryRedirect)

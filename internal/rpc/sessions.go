@@ -574,8 +574,10 @@ func (s *SandboxService) sessionProvider() (sandbox.SessionProvider, bool) {
 // session's turn is held is not armed again. It is kept and run once when the turn comes
 // back (giveTurn), or dropped when what held the turn stopped the timer, as a call and a
 // close do. (Until 2026-11-15 it was armed again for a whole idle timeout, which was the
-// one reason this comment gave.) One second is a judgment, not a measurement.
-const minSessionIdle = time.Second
+// one reason this comment gave.) One second is a judgment, not a measurement. The value is
+// declared once, in the settings registry, which plimsolld's check of the setting reads
+// too.
+const minSessionIdle = settings.SessionIdleFloor
 
 // shorter is the operator's duration, or the request's when it asks for less.
 func shorter(configured time.Duration, requestedMs uint32) time.Duration {

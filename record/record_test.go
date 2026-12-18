@@ -169,14 +169,6 @@ func moduleResponse() *plimsollv1.RunResponse {
 	return fixture("module result", &plimsollv1.RunResponse{})
 }
 
-func cellRequest() *plimsollv1.SessionRunRequest {
-	return fixture("cell request", &plimsollv1.SessionRunRequest{})
-}
-
-func cellResponse() *plimsollv1.RunResponse {
-	return fixture("cell result", &plimsollv1.RunResponse{})
-}
-
 func goldenRecord() sandbox.RunRecord {
 	return FromWire(fixture("record", &plimsollv1.RunRecord{}))
 }

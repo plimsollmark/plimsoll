@@ -42,6 +42,12 @@ type stub struct {
 	describeHook func() *plimsollv1.DescribeResponse
 	describes    atomic.Int32               // Describe calls that reached it
 	openRules    []*plimsollv1.SoftwareRule // the software rule of every OpenSession that reached it
+	closes       int                        // CloseSession calls that reached it
+}
+
+func (s *stub) CloseSession(context.Context, *connect.Request[plimsollv1.CloseSessionRequest]) (*connect.Response[plimsollv1.CloseSessionResponse], error) {
+	s.closes++
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("stub: close counted only"))
 }
 
 func (s *stub) Describe(context.Context, *connect.Request[plimsollv1.DescribeRequest]) (*connect.Response[plimsollv1.DescribeResponse], error) {
@@ -94,11 +100,15 @@ func (s *stub) OpenSession(_ context.Context, req *connect.Request[plimsollv1.Op
 		return nil, s.openErr
 	}
 	id := strings.Repeat("a", 32)
+	provider := s.ranOn // the provider the open states, when not what Describe says
+	if provider == "" {
+		provider = s.describe.GetSandbox()
+	}
 	// A daemon echoes the floor and software rule the open sent, which the client holds it
 	// to, and states the software its session environment selected.
 	return connect.NewResponse(&plimsollv1.OpenSessionResponse{Generation: 1,
 		SoftwareIdentity: s.describe.GetSessionEnvironment().GetSoftwareIdentity(),
-		SessionId:        id, Session: record.SessionFingerprint(id), Sandbox: s.describe.GetSandbox(),
+		SessionId:        id, Session: record.SessionFingerprint(id), Sandbox: provider,
 		Isolation: s.describe.GetIsolation(), ExpiresUnixMs: time.Now().Add(time.Minute).UnixMilli(),
 		MinimumIsolation: req.Msg.GetMinimumIsolation(), SoftwareRule: req.Msg.GetSoftwareRule(),
 	}), nil
@@ -994,5 +1004,39 @@ func TestOneCallersEndedContextDoesNotShutABackend(t *testing.T) {
 	}
 	if n := slow.describes.Load(); n != 1 {
 		t.Fatalf("the daemon was described %d times, want once: the first describe's answer kept", n)
+	}
+}
+
+// A session's open answer states its provider, so placement holds it to
+// Requirement.Provider: a daemon restarted on another provider since its last Describe
+// answer opens a session there, and the pool closes it and returns ErrProviderMismatch,
+// never the session. Nothing of the caller's
+// has run in it, but a sandbox was made, so it is not retried elsewhere either, as a run
+// on the wrong provider is not.
+func TestOpenSessionRefusesAnotherProvider(t *testing.T) {
+	sessions := func(d *plimsollv1.DescribeResponse) {
+		d.SupportsSessions = true
+		d.SessionLifetimeMs = 60000
+	}
+	moved := &stub{name: "moved", describe: describeAs("e2b", "vm", sessions), answer: ok(""), ranOn: "docker"}
+	spare := &stub{name: "spare", describe: describeAs("e2b", "vm", sessions), answer: ok("")}
+	p := pool(t, moved, spare)
+	ctx := context.Background()
+	sess, choice, err := p.OpenSession(ctx, client.SessionOptions{}, Requirement{Provider: "e2b"})
+	if !errors.Is(err, ErrProviderMismatch) || sess != nil || choice.Backend != "moved" {
+		t.Fatalf("an open answered from another provider: session %v, choice %+v, err %v; want ErrProviderMismatch from moved", sess, choice, err)
+	}
+	if moved.closes != 1 {
+		t.Fatalf("the session opened on the wrong provider was closed %d times, want 1", moved.closes)
+	}
+	if len(spare.openRules) != 0 {
+		t.Fatal("the mismatch was retried on another backend")
+	}
+	if _, marked := sandbox.NotDispatchedReason(err); marked {
+		t.Fatalf("a session the daemon made was marked not dispatched: %v", err)
+	}
+	// With no provider required, the same answer is the session.
+	if sess, _, err := p.OpenSession(ctx, client.SessionOptions{}, Requirement{}); err != nil || sess == nil {
+		t.Fatalf("an open with no provider required: %v", err)
 	}
 }

@@ -14,7 +14,7 @@ import (
 // Provider is a checked, constructed execution provider plus the effective
 // configuration an embedder needs for wiring that is not derivable from the
 // Sandbox itself: the per-run resource envelope (e.g. for sizing a local
-// admission budget with WithAdmission, or an RPC limiter's memory clamp).
+// admission budget, or an RPC limiter's memory clamp).
 type Provider struct {
 	Sandbox   Sandbox
 	Resources Resources

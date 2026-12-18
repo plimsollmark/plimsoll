@@ -229,26 +229,15 @@ present, the step's working directory is honored, and <dfn>*egress*</dfn> (netwo
 traffic leaving the sandbox) is denied from inside the guest.
 
 Under deny-all, Docker answers every DNS question the guest sends to port 53, at any
-address, with the code REFUSED and no answer, with the outside address as its sender
-(measured 2026-11-24). A resolver on the internet never refuses a real name such as
-example.com, so the answer comes from Docker's side and no name is resolved on the
-internet, which a lookup that carries data out would need. The startup test asks
-example.com over UDP, over TCP and through node's resolver, and counts any reply but a
-refusal as egress. What Docker's side does with the names it refuses cannot be seen from
-inside the sandbox.
-
-Under deny-all with no rule, Docker's side also completes the TCP handshake of every
-connection the guest opens, to any address and port, before deciding anything (measured
-2026-11-25 on three sandboxes): connections to GitHub, Cloudflare and Google addresses, to a
-port nothing listens on, and to 192.0.2.1, an address reserved for documentation that no
-host on the internet answers, all completed within 3 ms, where the first byte from a real
-server, once a rule allowed one, arrived 34 to 239 ms after the connection began. Then no
-data passed: a TLS greeting was answered with an
-`access_denied` alert and no certificate, a plain HTTP request was met by the connection
-closing with no byte sent, a DNS question got REFUSED, and an NTP time request (a UDP
-datagram) got no answer. So a completed connection there is not egress, and the startup test
-counts only data that comes back: a request that succeeds, or a DNS answer that is not a
-refusal.
+address, with the code REFUSED and no answer (measured 2026-11-24), and completes the TCP
+handshake of every connection, to any address and port, and then passes no data (measured
+2026-11-25 on three sandboxes). So the startup test counts only data that comes back: an
+HTTP answer to a fetch, a reply to an NTP request, or a DNS reply that the egress table
+(`sandbox/egress_expect.json`) does not list for Docker Cloud. Its row lists silence and
+REFUSED with no answer; an answer record, or a reply that does not match the question
+asked, is egress on every provider. The DNS question goes to public resolvers' addresses
+and to the sandbox's own configured resolver, over UDP and over TCP. What Docker's side
+does with the names it refuses cannot be seen from inside the sandbox.
 
 plimsoll's startup check shows that code under the deny-all policy, with no rule, gets no
 data through an ordinary network connection, which is every run's policy, since granted runs

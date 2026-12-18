@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
+import threading
+import time
 import unittest
 from typing import Any, Dict, List, Optional
 
@@ -23,7 +25,7 @@ from anthropic.types.beta import (
     BetaManagedAgentsAgentToolset20260401WriteInput,
 )
 
-from plimsoll_client import Client, SessionEndedError
+from plimsoll_client import Client, PlimsollError, SessionEndedError
 from plimsoll_client.anthropic_worker import TOOL_NAMES, PlimsollTools, session_key
 from plimsoll_client.workspace import ExecOutcome, WorkspacePathError
 from tests._env import setting
@@ -268,6 +270,204 @@ class BashTests(unittest.TestCase):
         self.assertEqual(len(h.made), 2)
         h.tools.close_all()
         self.assertTrue(h.made[1].closed)
+
+
+class ConcurrentOpenTests(unittest.TestCase):
+    """Every tool call once took one threading.Lock on the event loop, and open
+    held it across the session's open (a network call): one slow open stopped every other
+    session's calls and the loop itself (measured: a 3 s open, another session's call waited
+    2.80 s, a 50 ms ticker's longest gap 2.85 s)."""
+
+    def setUp(self) -> None:
+        self.made: Dict[str, List[FakeWorkspace]] = {}
+        self.slow = threading.Event()  # set: the next open of "sess_slow" takes 3 s
+
+        def factory(key: str) -> FakeWorkspace:
+            if key == "sess_slow" and self.slow.is_set():
+                time.sleep(3.0)
+            ws = FakeWorkspace()
+            self.made.setdefault(key, []).append(ws)
+            return ws
+
+        self.tools = PlimsollTools(None, workspace_factory=factory)
+        self.loop = asyncio.new_event_loop()
+        _LOOPS.append(self.loop)
+
+    def by_name(self, session_id: str) -> Dict[str, Any]:
+        return tool_registry(self.tools.tools(AgentToolContext(workdir=tempfile.mkdtemp(), session_id=session_id)))
+
+    def test_a_slow_open_stalls_neither_another_session_nor_the_loop(self) -> None:
+        fast, slow = self.by_name("sess_fast"), self.by_name("sess_slow")
+        self.loop.run_until_complete(fast["write"].call({"file_path": "a.txt", "content": "x"}))  # its workspace is open
+        self.slow.set()
+
+        async def main() -> Any:
+            gaps: List[float] = []
+            stop = asyncio.Event()
+
+            async def ticker() -> None:
+                last = time.monotonic()
+                while not stop.is_set():
+                    await asyncio.sleep(0.05)
+                    now = time.monotonic()
+                    gaps.append(now - last)
+                    last = now
+
+            tick = asyncio.ensure_future(ticker())
+            opening = asyncio.ensure_future(slow["bash"].call({"command": "echo slow"}))
+            await asyncio.sleep(0.2)
+            t0 = time.monotonic()
+            out = await fast["read"].call({"file_path": "a.txt"})
+            waited = time.monotonic() - t0
+            slow_out = await opening
+            stop.set()
+            await tick
+            return out, waited, slow_out, gaps
+
+        out, waited, slow_out, gaps = self.loop.run_until_complete(main())
+        self.assertEqual(out, "x")
+        self.assertEqual(slow_out, "slow\n")
+        self.assertLess(waited, 0.5, "another session's call waited for the slow open")
+        self.assertGreater(sum(gaps), 2.5, "the ticker ran across the slow open")
+        self.assertLess(max(gaps), 0.1, f"the event loop stalled: longest ticker gap {max(gaps):.3f} s")
+
+    def test_concurrent_calls_of_one_session_open_it_once(self) -> None:
+        slow = self.by_name("sess_slow")
+        self.slow.set()
+
+        async def main() -> Any:
+            return await asyncio.gather(*(slow["bash"].call({"command": f"echo {i}"}) for i in range(4)), self.loop.run_in_executor(None, self.tools.open, AgentToolContext(workdir=tempfile.mkdtemp(), session_id="sess_slow")))
+
+        outs = self.loop.run_until_complete(main())
+        self.assertEqual(outs[:4], [f"{i}\n" for i in range(4)])
+        self.assertEqual(len(self.made["sess_slow"]), 1, "one session opened for the four calls and the worker's open")
+        self.assertIs(outs[4], self.made["sess_slow"][0])
+        self.assertEqual(self.tools.open_sessions, ["sess_slow"])
+
+    def test_cancelling_a_call_while_its_session_opens_cancels_no_other_call(self) -> None:
+        slow = self.by_name("sess_slow")
+        self.slow.set()
+
+        async def main() -> Any:
+            first = asyncio.ensure_future(slow["bash"].call({"command": "echo first"}))  # it runs the open
+            await asyncio.sleep(0.2)
+            second = asyncio.ensure_future(slow["bash"].call({"command": "echo second"}))  # it waits on that open
+            third = asyncio.ensure_future(slow["bash"].call({"command": "echo third"}))
+            await asyncio.sleep(0.2)
+            first.cancel()
+            second.cancel()
+            return await third
+
+        self.assertEqual(self.loop.run_until_complete(main()), "third\n")
+        self.assertEqual(len(self.made["sess_slow"]), 1)
+        self.assertEqual(self.tools.open_sessions, ["sess_slow"])
+
+    def test_a_close_during_an_open_in_flight_closes_what_the_open_made(self) -> None:
+        # The v0.34.1 review's L2: with no lock held across the open, a close(key) or close_all() (the worker shutting
+        # down) that ran while a session's open was in flight found nothing open; the open then finished and kept its
+        # workspace, which held a daemon slot until its idle timeout (measured before the fix: closed: [] still open
+        # after close_all: ['s1']).
+        for how in ("close_all", "close"):
+            with self.subTest(how=how):
+                entered, release = threading.Event(), threading.Event()
+                made: List[FakeWorkspace] = []
+
+                def factory(key: str) -> FakeWorkspace:
+                    entered.set()
+                    release.wait(5)
+                    ws = FakeWorkspace()
+                    made.append(ws)
+                    return ws
+
+                tools = PlimsollTools(None, workspace_factory=factory)
+                got: Dict[str, Any] = {}
+
+                def opener() -> None:
+                    try:
+                        got["ws"] = tools.open(AgentToolContext(workdir=tempfile.mkdtemp(), session_id="s1"))
+                    except BaseException as e:  # noqa: BLE001 - what the open's caller hears is the point
+                        got["error"] = e
+
+                th = threading.Thread(target=opener)
+                th.start()
+                self.assertTrue(entered.wait(5))
+                t0 = time.monotonic()
+                if how == "close_all":
+                    tools.close_all()
+                else:
+                    tools.close("s1")
+                self.assertLess(time.monotonic() - t0, 0.5, "the close waited for the open")
+                release.set()
+                th.join(5)
+                self.assertEqual(len(made), 1)
+                self.assertTrue(made[0].closed, "the workspace the open made after the close was left open")
+                self.assertEqual(tools.open_sessions, [])
+                self.assertIsInstance(got.get("error"), SessionEndedError, got)
+                self.assertEqual(got["error"].reason, "closed")
+                # The next call opens a new session, as after any close.
+                self.assertIsNot(tools.open(AgentToolContext(workdir=tempfile.mkdtemp(), session_id="s1")), made[0])
+                self.assertEqual(len(made), 2)
+                self.assertFalse(made[1].closed)
+
+    def test_an_open_closed_in_flight_leaves_the_next_open_of_its_key_alone(self) -> None:
+        # A close in the middle of one open, then a new open of the same key while the first is still in flight: the
+        # first, finishing, must neither publish its workspace nor take the second's place among the opens in flight.
+        first_in, first_go = threading.Event(), threading.Event()
+        made: List[FakeWorkspace] = []
+
+        def factory(key: str) -> FakeWorkspace:
+            if not made and not first_go.is_set():
+                first_in.set()
+                first_go.wait(5)
+            ws = FakeWorkspace()
+            made.append(ws)
+            return ws
+
+        tools = PlimsollTools(None, workspace_factory=factory)
+        ctx = AgentToolContext(workdir=tempfile.mkdtemp(), session_id="s1")
+        got: Dict[str, Any] = {}
+
+        def first() -> None:
+            try:
+                got["first"] = tools.open(ctx)
+            except BaseException as e:  # noqa: BLE001
+                got["first"] = e
+
+        th = threading.Thread(target=first)
+        th.start()
+        self.assertTrue(first_in.wait(5))
+        tools.close("s1")
+        first_go.set()  # the second open below runs at once; the first finishes after or beside it
+        second = tools.open(ctx)
+        th.join(5)
+        self.assertIsInstance(got["first"], SessionEndedError)
+        self.assertEqual(tools.open_sessions, ["s1"])
+        self.assertIs(tools.open(ctx), second, "the session open is the second open's")
+        self.assertFalse(second.closed)
+        self.assertEqual([ws.closed for ws in made if ws is not second], [True])
+
+    def test_a_failed_open_is_raised_to_every_waiter_and_the_next_call_opens_again(self) -> None:
+        calls: List[str] = []
+
+        def factory(key: str) -> FakeWorkspace:
+            calls.append(key)
+            if len(calls) == 1:
+                time.sleep(0.3)
+                raise PlimsollError("plimsoll: at capacity", not_dispatched="capacity")
+            return FakeWorkspace()
+
+        tools = PlimsollTools(None, workspace_factory=factory)
+        t = tool_registry(tools.tools(AgentToolContext(workdir=tempfile.mkdtemp(), session_id="s")))
+
+        async def main() -> Any:
+            return await asyncio.gather(*(t["bash"].call({"command": "echo a"}) for _ in range(3)), return_exceptions=True)
+
+        outs = self.loop.run_until_complete(main())
+        self.assertEqual(len(calls), 1, "the waiters shared the one open")
+        self.assertTrue(all(isinstance(o, PlimsollError) for o in outs), outs)
+        self.assertEqual(tools.open_sessions, [])
+        self.assertEqual(self.loop.run_until_complete(t["bash"].call({"command": "echo b"})), "b\n")
+        self.assertEqual(len(calls), 2)
 
 
 class FileToolTests(unittest.TestCase):

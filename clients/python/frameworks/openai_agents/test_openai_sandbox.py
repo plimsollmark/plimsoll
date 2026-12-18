@@ -12,17 +12,21 @@ import json
 import threading
 import time
 import unittest
+import uuid
 from pathlib import Path
+from unittest import mock
 from typing import Any, List
 
 from agents.sandbox import LocalSnapshotSpec
 from agents.sandbox.errors import ExecTimeoutError, ExecTransportError, WorkspaceArchiveReadError, WorkspaceArchiveWriteError
+from agents.sandbox.entries import File
 from agents.sandbox.manifest import Manifest
 from agents.sandbox.session import SandboxSession, SandboxSessionState
+from agents.sandbox.snapshot import NoopSnapshot
 from agents.sandbox.types import ExecResult
 from agents.tracing import custom_span, trace
 
-from frameworks.openai_agents._fake import CANARY, FakeWorkspace
+from frameworks.openai_agents._fake import CANARY, FakeSession, FakeWorkspace
 from frameworks.openai_agents._kit import SHA256, SPANS, Events, check_labels, plimsoll_labels
 from plimsoll_client import Client, SessionEndedError
 from plimsoll_client.openai_sandbox import (
@@ -403,6 +407,35 @@ class FileTests(unittest.TestCase):
         self.assertEqual(ws.hydrated, [tar])
         self.assertFalse(inner.supports_pty())
 
+    def test_persist_leaves_out_the_sdks_skip_set(self) -> None:
+        # A manifest entry marked ephemeral and a path registered at run time (a mount's
+        # config, an event sink's output) used to be written into every snapshot;
+        # the SDK's own providers leave its skip set out.
+        h = Harness()
+        manifest = Manifest(entries={"keep.txt": File(content=b"kept"), "secret.env": File(content=b"TOKEN=1", ephemeral=True)})
+        session = h.create(manifest=manifest)
+        h.run(session.start())
+        session.register_persist_workspace_skip_path("cfg")
+        h.run(session.write(Path("cfg/mount.conf"), io.BytesIO(b"creds")))
+        h.run(session.write(Path("cfgx.txt"), io.BytesIO(b"not under cfg")))
+        self.assertEqual(session._inner._persist_workspace_skip_relpaths(), {Path("secret.env"), Path("cfg")})
+        tar = h.run(session._inner.persist_workspace()).read().decode()
+        self.assertIn("/work/keep.txt", tar)
+        self.assertIn("cfgx.txt", tar)
+        self.assertNotIn("secret.env", tar)
+        self.assertNotIn("mount.conf", tar)
+        self.assertEqual(h.ws.excluded[-1], ["cfg", "secret.env"])
+
+    def test_persist_rebases_the_skip_set_from_a_manifest_root_under_the_work_directory(self) -> None:
+        h = Harness()
+        session = h.create(manifest=Manifest(root="/work/app", entries={"tok": File(content=b"x", ephemeral=True)}))
+        h.run(session._inner.persist_workspace())
+        self.assertEqual(h.ws.excluded[-1], ["app/tok"])
+        h = Harness()
+        session = h.create(manifest=Manifest(root="/elsewhere", entries={"tok": File(content=b"x", ephemeral=True)}))
+        h.run(session._inner.persist_workspace())
+        self.assertEqual(h.ws.excluded[-1], [], "a path outside the work directory is not in the archive anyway")
+
     def test_a_file_past_one_calls_budget_is_read_whole_in_pieces(self) -> None:
         h = Harness()
         session = h.create()
@@ -466,6 +499,48 @@ class FileTests(unittest.TestCase):
         self.addCleanup(lambda: [p.unlink() for p in tars])
         self.assertTrue(tars, "the workspace was persisted")
         self.assertFalse([c for c in h.ws.commands if "INSTALL_RUNTIME_HELPER" in c or "workspace-fingerprint" in c], h.ws.commands)
+
+
+class _OpeningClient:
+    """A stand-in plimsoll Client: counts the sessions it opens and which were closed."""
+
+    base_url = "http://standin"
+
+    def __init__(self) -> None:
+        self.opened: List[FakeSession] = []
+
+    def open_session(self, **kw: Any) -> FakeSession:
+        s = FakeSession()
+        self.opened.append(s)
+        return s
+
+
+class OpenRefusalTests(unittest.TestCase):
+    def test_a_timeout_the_workspace_refuses_opens_no_session(self) -> None:
+        # Create used to open the session, the Workspace then refused the
+        # timeout, and nothing closed the session: it held a daemon slot for its lifetime.
+        for bad in (0, -1):
+            standin = _OpeningClient()
+            provider = PlimsollSandboxClient(standin)  # type: ignore[arg-type]
+            loop = asyncio.new_event_loop()
+            self.addCleanup(loop.close)
+            for call in (lambda: provider.create(options=PlimsollSandboxClientOptions(timeout=bad)),
+                         lambda: provider.resume(PlimsollSandboxSessionState(session_id=uuid.uuid4(), manifest=Manifest(), snapshot=NoopSnapshot(id="x"), timeout=bad))):
+                with self.assertRaises(ValueError, msg=bad):
+                    loop.run_until_complete(call())
+            self.assertEqual([s for s in standin.opened if not s.closed], [], f"timeout {bad}: a session left open")
+            self.assertEqual(standin.opened, [], f"timeout {bad}: refused before any open")
+
+    def test_a_workspace_that_fails_after_the_open_closes_the_session(self) -> None:
+        standin = _OpeningClient()
+        provider = PlimsollSandboxClient(standin)  # type: ignore[arg-type]
+        loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
+        with mock.patch("plimsoll_client.openai_sandbox.Workspace", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                loop.run_until_complete(provider.create(options=PlimsollSandboxClientOptions(timeout=5)))
+        self.assertEqual(len(standin.opened), 1)
+        self.assertTrue(standin.opened[0].closed)
 
 
 class LifecycleTests(unittest.TestCase):

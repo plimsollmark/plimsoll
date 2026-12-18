@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import tarfile
 import tempfile
 import time
 import unittest
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import Any, List
 
 from agents.sandbox import LocalSnapshotSpec
+from agents.sandbox.entries import File
+from agents.sandbox.manifest import Manifest
 
 from frameworks.openai_agents._kit import SPANS, Events, call, check_labels, patch, plimsoll_labels, run_agent, script, tool_outputs
 from plimsoll_client import Client
@@ -181,6 +184,22 @@ class SessionOnDocker(unittest.TestCase):
             self.run_(session.exec("echo next"))
         self.assertEqual(caught.exception.not_dispatched, "request")
         self.assertIs(caught.exception.retryable, False)
+
+    def test_persist_leaves_out_the_sdks_skip_set(self) -> None:
+        # A manifest entry marked ephemeral and a path registered at run time used to be in
+        # every snapshot; the SDK's own providers leave them out.
+        manifest = Manifest(entries={"keep.txt": File(content=b"kept"), "secret.env": File(content=b"TOKEN=1", ephemeral=True)})
+        session = self.run_(self.client.create(manifest=manifest, options=options()))
+        self.run_(session.start())
+        self.addCleanup(lambda: self.run_(session.aclose()))
+        session.register_persist_workspace_skip_path("cfg")
+        self.run_(session.exec("mkdir -p cfg && echo creds > cfg/mount.conf && echo other > cfgx.txt"))
+        self.assertEqual(self.run_(session.exec("cat secret.env")).stdout, b"TOKEN=1")
+        tar = self.run_(session._inner.persist_workspace()).read()
+        names = {m.name.lstrip("./") for m in tarfile.open(fileobj=io.BytesIO(tar)).getmembers()}
+        self.assertIn("keep.txt", names)
+        self.assertIn("cfgx.txt", names)
+        self.assertFalse({"secret.env", "cfg", "cfg/mount.conf"} & names, names)
 
     def test_stop_and_resume_restore_the_files(self) -> None:
         snapshots = tempfile.TemporaryDirectory(dir=SCRATCH)

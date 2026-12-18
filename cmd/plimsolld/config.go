@@ -599,8 +599,8 @@ func loadSessionConfig(getenv func(string) string) (rpc.SessionConfig, error) {
 		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_SESSION_LIFETIME=%v must be between 1s and %v", lifetime, maxSessionLifetime)
 	case diskMB > maxSessionDiskMB:
 		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_SESSION_DISK_MB=%d must be at most %d (1 TiB)", diskMB, maxSessionDiskMB)
-	case idle < 0 || (idle > 0 && idle < time.Second) || idle > maxSessionLifetime:
-		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_SESSION_IDLE=%v must be 0 (never suspend) or between 1s and %v", idle, maxSessionLifetime)
+	case idle < 0 || (idle > 0 && idle < settings.SessionIdleFloor) || idle > maxSessionLifetime:
+		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_SESSION_IDLE=%v must be 0 (never suspend) or between %v and %v", idle, settings.SessionIdleFloor, maxSessionLifetime)
 	case kept < 0 || kept > maxKeptAnswerBytes:
 		return rpc.SessionConfig{}, fmt.Errorf("SANDBOX_SESSION_KEPT_ANSWER_BYTES=%d must be between 0 (keep none) and %d (16 MiB, under the clients' 32 MiB answer limit)", kept, maxKeptAnswerBytes)
 	case keptTotal < 0 || keptTotal > maxKeptAnswersTotalBytes:

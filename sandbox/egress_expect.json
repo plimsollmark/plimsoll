@@ -1,0 +1,17 @@
+{
+  "schema": "plimsoll.egress-expect/1",
+  "providers": {
+    "e2b": {
+      "dns": {
+        "udp": ["silent"],
+        "tcp": ["silent"]
+      }
+    },
+    "dockercloud": {
+      "dns": {
+        "udp": ["silent", "refused"],
+        "tcp": ["silent", "refused"]
+      }
+    }
+  }
+}

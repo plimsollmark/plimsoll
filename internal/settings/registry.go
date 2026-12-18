@@ -1,5 +1,7 @@
 package settings
 
+import "time"
+
 // The table: every variable plimsolld reads, in its -h order. Written once from the -h
 // text that was hand-kept in cmd/plimsolld until 2026-11-18 (P5 of
 // private/reviews/refactor-and-assumptions-public-2026-11-18.md); edit it here.
@@ -608,3 +610,10 @@ memory, freed with the session; never code or output`})
 (default 3, from what comparable tools use, not a measured best;
 2 to 1000)`})
 )
+
+// SessionIdleFloor is the shortest idle timeout a session that suspends gets, declared
+// once: plimsolld refuses a SANDBOX_SESSION_IDLE under it
+// where it loads the setting (cmd/plimsolld), and the daemon gives a request that asks for
+// less this much (internal/rpc, minSessionIdle, which says why one second). The help text
+// above states it as "1s"; a test holds the two together.
+const SessionIdleFloor = time.Second

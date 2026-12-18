@@ -86,21 +86,3 @@ func TestCloudProvidersStateOnlyContentAddressedIdentity(t *testing.T) {
 		t.Fatalf("dockercloud store image, upper-case digest: %+v, want no identity", env)
 	}
 }
-
-func TestAdmissionForwardsEnvironments(t *testing.T) {
-	sb, err := WithAdmission(DefaultWasm(), AdmissionConfig{MaxConcurrent: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, ok := sb.(Describer)
-	if !ok || !reflect.DeepEqual(d.Environments(), DefaultWasm().Environments()) {
-		t.Fatal("admission hid the wrapped provider's statement")
-	}
-	disabled, err := WithAdmission(Disabled{}, AdmissionConfig{MaxConcurrent: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if env := disabled.(Describer).Environments(); !reflect.DeepEqual(env, Environments{}) {
-		t.Fatalf("a provider that states nothing gained a statement: %+v", env)
-	}
-}
