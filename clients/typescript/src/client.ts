@@ -44,6 +44,7 @@ import {
   TIERS,
 } from "./tables.gen.ts";
 import { checkpointProblem, validDaemonName, type SessionCheckpoint } from "./checkpoint.ts";
+import { code as validCode, files as validFiles, floor as validFloor, project as validProject, traceId as validTraceId } from "./validate.ts";
 import { filesOutcome, filesPayload, statedScopes, type FilesOperation, type FilesOutcome, type FilesPath, type FilesScope } from "./files.ts";
 import {
   errorFromWire,
@@ -979,7 +980,7 @@ export class PlimsollClient {
   /** Runs a JavaScript snippet in a fresh sandbox. */
   async runJavaScript(code: string, opts: GrantRunOptions = {}): Promise<JavaScriptResult> {
     const profile = grantFor(opts, this.jsGrant);
-    const resp = await this.exchange("Run", this.envelope(opts, validateRule(opts.software)), { javascript: { code, grantProfile: profile || undefined } }, opts);
+    const resp = await this.exchange("Run", this.envelope(opts, validateRule(opts.software)), { javascript: { code: validCode(code), grantProfile: profile || undefined } }, opts);
     return decoded(() => finish(resp.run, resp.record, javascriptResult, "javascript", opts.minimumIsolation));
   }
 
@@ -1013,9 +1014,8 @@ export class PlimsollClient {
     if (opts.preferWarm !== undefined && typeof opts.preferWarm !== "boolean") {
       throw new PlimsollError("invalid_argument", "plimsoll: preferWarm must be a boolean", { notDispatched: "request" });
     }
-    const files = (req.files ?? []).map((f) => ({ path: f.path, content: f.content }));
     const env: WireEnvelope = { ...this.envelope(opts, validateRule(opts.software)), preferWarm: opts.preferWarm || undefined };
-    const resp = await this.exchange("Run", env, { cell: { language: req.language, code: req.code, files } }, opts);
+    const resp = await this.exchange("Run", env, { cell: { language: req.language, code: validCode(req.code), files: validFiles(req.files ?? []) } }, opts);
     return decoded(() => finish(resp.run, resp.record, cellResult, "cell", opts.minimumIsolation));
   }
 
@@ -1047,8 +1047,8 @@ export class PlimsollClient {
     }
     const body: WireOpenSessionRequest = {
       protocol: PROTOCOL,
-      minimumIsolation: opts.minimumIsolation,
-      traceId: opts.traceId,
+      minimumIsolation: validFloor(opts.minimumIsolation),
+      traceId: validTraceId(opts.traceId),
       lifetimeMs: durationMs(opts.lifetimeMs) || undefined,
       idleTimeoutMs: durationMs(opts.idleTimeoutMs) || undefined,
       softwareRule: rule,
@@ -1141,7 +1141,7 @@ export class PlimsollClient {
       protocol: PROTOCOL,
       session: cp.session,
       checkpoint: { generation: cp.generation.toString(), calls: cp.calls.toString(), lastRecordSha256: cp.lastRecordSha256 },
-      traceId: opts.traceId,
+      traceId: validTraceId(opts.traceId),
       lostRequestSha256: lost || undefined,
     };
     const m = await this.call<WireAttachSessionResponse>("AttachSession", body, opts.signal);
@@ -1214,8 +1214,8 @@ export class PlimsollClient {
   envelope(opts: RunOptions, rule: WireSoftwareRule | undefined): WireEnvelope {
     return {
       protocol: PROTOCOL,
-      minimumIsolation: opts.minimumIsolation,
-      traceId: opts.traceId,
+      minimumIsolation: validFloor(opts.minimumIsolation),
+      traceId: validTraceId(opts.traceId),
       timeoutMs: timeoutMs(opts.timeoutMs) || undefined,
       softwareRule: rule,
     };
@@ -1298,14 +1298,7 @@ function grantFor(opts: GrantRunOptions, client: string): string {
 
 /** @internal */
 export function projectPayload(req: ProjectRequest, grantProfile: string): Payload {
-  return {
-    project: {
-      files: req.files.map((f) => ({ path: f.path, content: f.content })),
-      steps: [...req.steps],
-      artifacts: [...(req.artifacts ?? [])],
-      grantProfile: grantProfile || undefined,
-    },
-  };
+  return { project: { ...validProject(req), grantProfile: grantProfile || undefined } };
 }
 
 // Maps a checked response and applies the two checks that follow the record:
@@ -1551,7 +1544,7 @@ export class Session {
 
   async runJavaScript(code: string, opts: RunOptions = {}): Promise<JavaScriptResult> {
     opts = this.#withFloor(opts);
-    const run = await this.#call({ javascript: { code, grantProfile: this.#client.jsGrant || undefined } }, opts);
+    const run = await this.#call({ javascript: { code: validCode(code), grantProfile: this.#client.jsGrant || undefined } }, opts);
     return decoded(() => finish(run.run, run.record, javascriptResult, "javascript", opts.minimumIsolation));
   }
 
@@ -1573,8 +1566,7 @@ export class Session {
       throw new PlimsollError("invalid_argument", `plimsoll: unknown cell language ${JSON.stringify(req.language)}`, { notDispatched: "request" });
     }
     opts = this.#withFloor(opts);
-    const files = (req.files ?? []).map((f) => ({ path: f.path, content: f.content }));
-    const run = await this.#call({ cell: { language: req.language, code: req.code, files } }, opts);
+    const run = await this.#call({ cell: { language: req.language, code: validCode(req.code), files: validFiles(req.files ?? []) } }, opts);
     return decoded(() => finish(run.run, run.record, cellResult, "cell", opts.minimumIsolation));
   }
 
@@ -1658,7 +1650,9 @@ export class Session {
   // The call's options with the session's floor, unless the call asks for more.
   #withFloor(opts: RunOptions): RunOptions {
     const a = this.#floor;
-    const b = opts.minimumIsolation;
+    // Checked first: a floor this client does not know would otherwise rank below the
+    // session's and be replaced by it without a word.
+    const b = validFloor(opts.minimumIsolation);
     if (!a || (b && TIERS.indexOf(b) >= TIERS.indexOf(a))) return opts;
     return { ...opts, minimumIsolation: a };
   }

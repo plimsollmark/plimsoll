@@ -36,9 +36,11 @@ with reads it.
 
 ## Use
 
-The session part of this example needs a daemon started with sessions on (`SANDBOX_MAX_SESSIONS`, for example
-`SANDBOX_MAX_SESSIONS=4`; they are off by default), and its Python cells need `python3` in the project image (on
-docker, `SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`).
+This first part runs on the daemon that
+[docs/getting-started.md](https://github.com/plimsollmark/plimsoll/blob/main/docs/getting-started.md) starts
+(`SANDBOX_PROVIDER=wasm`, JavaScript snippets at the `process` tier). For `token`, put the one
+`go run ./cmd/plimsoll-clients create -file clients.json -id tutorial -token-stdout` printed in its step 2: a caller
+created that way gets the `code:run` scope, which is all these calls need.
 
 ```python
 from plimsoll_client import Client
@@ -49,7 +51,17 @@ print(info.provider, info.isolation)
 
 r = c.run_javascript("console.log(6*7)", timeout=10.0, minimum_isolation="process")
 print(r.exit_code, r.stdout_text, r.record.sha256)
+```
 
+### Projects and sessions: a docker daemon
+
+The WASM daemon runs snippets only, at the `process` tier, so it refuses these calls before anything runs
+with an error marked not dispatched (`InsufficientIsolationError` or `UnsupportedError`). Start the daemon with `SANDBOX_PROVIDER=docker` (getting started, step 5, "Change the tier,
+not the program"), with sessions on (`SANDBOX_MAX_SESSIONS=4`; they are
+off by default), and for the Python cells with `python3` in the project image
+(`SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`).
+
+```python
 p = c.run_project(
     files={"main.js": "console.log(require('./lib.js'))", "lib.js": "module.exports = 42"},
     steps=["node main.js"],

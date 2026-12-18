@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -74,5 +75,52 @@ func TestRustValues(t *testing.T) {
 	defer delete(rustIntTypes, "NO_SUCH_CONSTANT")
 	if _, err := renderRust(); err == nil || !strings.Contains(err.Error(), "NO_SUCH_CONSTANT") {
 		t.Errorf("a type for no constant was not refused: %v", err)
+	}
+}
+
+// TestEveryLimitIsRead holds each generated table's header to its word: every request
+// limit and grammar (a constant named MAX_* or *_PATTERN) written into the Python or the
+// TypeScript client's table is read by that client's own source, outside the table. The
+// TypeScript table once listed every payload limit under "the wire rules every client
+// checks" while no TypeScript source read one, so an oversize request went out unchecked
+// (finding hunt-quality-188).
+func TestEveryLimitIsRead(t *testing.T) {
+	for _, reader := range []struct {
+		dir, table, ext string
+		skip            map[string]bool
+	}{
+		{"clients/python/src/plimsoll_client", pythonOut, ".py", nil},
+		{"clients/typescript/src", typescriptOut, ".ts", moduleOnly},
+	} {
+		var source strings.Builder
+		err := filepath.WalkDir(filepath.Join(root, reader.dir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(path) != reader.ext || path == filepath.Join(root, reader.table) {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			source.Write(b)
+			source.WriteByte('\n')
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		table, err := os.ReadFile(filepath.Join(root, reader.table))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range constants() {
+			if !strings.HasPrefix(c.name, "MAX_") && !strings.HasSuffix(c.name, "_PATTERN") {
+				continue
+			}
+			written := regexp.MustCompile(`(?m)^(export const )?` + c.name + `\b`).Match(table)
+			if written == reader.skip[c.name] {
+				t.Errorf("%s: %s written %v, where the generator writes it %v", reader.table, c.name, written, !reader.skip[c.name])
+				continue
+			}
+			if written && !regexp.MustCompile(`\b`+c.name+`\b`).MatchString(source.String()) {
+				t.Errorf("%s states %s, which nothing in %s reads: check it before sending, or leave it out of that table", reader.table, c.name, reader.dir)
+			}
+		}
 	}
 }

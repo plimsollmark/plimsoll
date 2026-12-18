@@ -474,10 +474,18 @@ py-frameworks:
 # supports builds it. TestPython and the client's two checks on real docker sessions
 # (TestPythonWorkspaceDocker, TestPythonReattachDocker) run in it and fail, under clients-suite
 # and docker-py-suite, when it is missing or stale; a test never installs anything itself.
+# Two makes in one tree build it one at a time: the check and the build hold a flock on
+# tmp/py-client.lock, and the second waits, then finds the stamp. The stamp is written last, so a
+# build that did not finish is built again. It is built in place, not under another name and
+# renamed: a venv names its own path in bin/pip and bin/activate, so a renamed one has a pip that
+# does not start (internal/maketest TestPyClientBuildsOneAtATime).
 ## py-client: build tmp/py-client from clients/python/gate-requirements.txt, every package pinned with hashes (needs the network the first time)
 py-client:
 	@mkdir -p tmp
 	@req=clients/python/gate-requirements.txt; venv=tmp/py-client; stamp=$$(sha256sum $$req | cut -c1-64); \
+	 command -v flock >/dev/null || { echo "py-client: needs flock (util-linux) to build one at a time" >&2; exit 1; }; \
+	 exec 9>$$venv.lock || exit 1; \
+	 flock -n 9 || { echo "py-client: waiting for another build of $$venv"; flock 9 || exit 1; }; \
 	 if [ "$$(cat $$venv/.requirements 2>/dev/null)" != "$$stamp" ]; then \
 	   echo "py-client: building $$venv"; \
 	   rm -rf $$venv && python3 -m venv $$venv && \

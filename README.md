@@ -73,6 +73,17 @@ or a `vm` provider with its own virtual machine.
 
 The example explicitly selects a provider. The library and `plimsolld`, the
 Plimsoll server, default to **Disabled**, which runs nothing.
+
+To call it from another program, start the server instead, with a caller and its token (getting started explains each
+line):
+
+```sh
+TOKEN="$(go run ./cmd/plimsoll-clients create -file clients.json -id me -token-stdout)"
+SANDBOX_PROVIDER=wasm PLIMSOLL_ADDR=127.0.0.1:8746 PLIMSOLL_CLIENTS_FILE=clients.json \
+  go run ./cmd/plimsolld &
+```
+
+Then, in the same terminal, call `http://127.0.0.1:8746` with `$TOKEN` from the Go, Python or TypeScript client.
 [INTERNAL · getting started →](docs/getting-started.md) covers a running server,
 caller credentials, isolation requirements and switching to gVisor without changing the client.
 

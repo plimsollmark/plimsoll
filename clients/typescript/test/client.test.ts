@@ -512,6 +512,25 @@ test("cells run in the session's interpreter and chain with its other calls", { 
   assert.equal((await s.close()).calls, 3n);
 });
 
+// The wire limits themselves are the shared payload cases (agreement.test.ts); these are
+// the session's own paths to the same checks. A floor this client does not know once ranked
+// below the session's and was replaced by it without a word.
+test("a session call is checked before it is sent, its floor included", { skip }, async () => {
+  const s = await sessions.openSession({ minimumIsolation: "container" });
+  const refused = { code: "invalid_argument", notDispatched: "request" };
+  await assert.rejects(s.runJavaScript("1", { minimumIsolation: "strong" as never }), refused);
+  await assert.rejects(s.runJavaScript("1", { traceId: "a/b" }), refused);
+  await assert.rejects(s.runJavaScript(""), refused);
+  await assert.rejects(s.runCell({ language: "python", code: "1", files: [{ path: "../x", content: "" }] }), refused);
+  await assert.rejects(s.runProject({ files: [{ path: "a", content: "" }, { path: "a", content: "" }], steps: ["true"] }), refused);
+  await assert.rejects(s.runProject({ files: [], steps: ["true"], artifacts: ["a", "a"] }), refused);
+  // Nothing was sent: the next call is the session's first.
+  assert.equal((await s.runJavaScript("1")).record.sequence, 1n);
+  await s.close();
+  await assert.rejects(sessions.openSession({ traceId: "x".repeat(65) }), refused);
+  await assert.rejects(sessions.openSession({ minimumIsolation: "none" as never }), refused);
+});
+
 test("a language hint is sent and checked", { skip }, async () => {
   // The daemon parses the field (an unknown one would fail the open); the fake states
   // no languages, so only the client's check refuses.

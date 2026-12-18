@@ -68,6 +68,7 @@ const (
 	PathSessionDuration   = "session-duration"     // a session lifetime or idle timeout as the open sends it
 	PathRunTimeout        = "run-timeout"          // a run's timeout as the run sends it
 	PathRejectedClose     = "rejected-close"       // a session refused at its open, whose close the daemon never answers: how long the refusal waits
+	PathPayload           = "payload"              // a run's request at or past a wire limit: sent through the client's HTTP stack, or refused before it
 )
 
 // Client is one client's paths, each with the test file that runs it.
@@ -108,6 +109,7 @@ var Clients = map[string]Client{
 		PathSessionDuration:   "client/shared_cases_test.go",
 		PathRunTimeout:        "client/shared_cases_test.go",
 		PathRejectedClose:     "client/shared_cases_test.go",
+		PathPayload:           "client/shared_cases_test.go",
 	}},
 	"python": {Name: "python", Checks: true, Paths: map[string]string{
 		PathDigest:            "clients/python/tests/test_record.py",
@@ -132,6 +134,7 @@ var Clients = map[string]Client{
 		PathSessionDuration:   "clients/python/tests/test_agreement.py",
 		PathRunTimeout:        "clients/python/tests/test_agreement.py",
 		PathRejectedClose:     "clients/python/tests/test_agreement.py",
+		PathPayload:           "clients/python/tests/test_agreement.py",
 	}},
 	// The TypeScript client's errors carry no kind of rule yet (PlimsollError has a code
 	// and flags; the rule is only in the message), so its verdicts state the outcome alone.
@@ -140,7 +143,7 @@ var Clients = map[string]Client{
 	// the Go test suite; files-call, whose files daemon client_test.go serves; and cut-answer and
 	// answer-status, whose answers client_test.go serves from one cut daemon per answer (the
 	// Rust client takes no path in its base URL). It does not run attach-live, base-url,
-	// unreachable, session-duration, run-timeout, rejected-close, session-head or
+	// unreachable, session-duration, run-timeout, rejected-close, payload, session-head or
 	// attach-recovering: no verdict is judged for them, and its own tests (tests/sessions.rs,
 	// tests/fake_daemon.rs, tests/limits.rs) cover some of the same behavior against daemons of
 	// its own, without the judge.
@@ -184,6 +187,7 @@ var Clients = map[string]Client{
 		PathSessionDuration:   "clients/typescript/test/agreement.test.ts",
 		PathRunTimeout:        "clients/typescript/test/agreement.test.ts",
 		PathRejectedClose:     "clients/typescript/test/agreement.test.ts",
+		PathPayload:           "clients/typescript/test/agreement.test.ts",
 	}},
 }
 
@@ -554,15 +558,123 @@ func (a *Account) loadStatusAnswers(root string) error {
 }
 
 // InputsFile is the shared cases of a caller's own inputs: base URLs, unreachable loopback
-// ports, and lengths of time as each client sends them.
+// ports, lengths of time as each client sends them, and run requests at and past the wire
+// limits.
 const InputsFile = "internal/clientcases/testdata/inputs.json"
 
-// The id prefixes of InputsFile's three lists.
+// The id prefixes of InputsFile's four lists.
 const (
 	BaseURLPrefix     = "base-urls/"
 	UnreachablePrefix = "unreachable/"
 	DurationPrefix    = "durations/"
+	PayloadPrefix     = "payloads/"
 )
+
+// Payload is one of InputsFile's payload cases: the smallest valid request of its kind
+// with one thing (Vary) sized at or past a wire limit, and whether a client sends it
+// ("accepted") or refuses it before sending ("not_dispatched:request"). InputsFile's
+// about lines say what each vary sizes.
+type Payload struct {
+	Name, Kind, Vary string
+	// Limit names a constant of the generated wire tables (PayloadLimits), and Plus is
+	// added to it; or N is the size itself; or Text is the value itself.
+	Limit  string
+	Plus   int
+	N      *int
+	Text   *string
+	Char   string // what a string of Size bytes is made of; "a" when empty
+	Expect string
+}
+
+// PayloadLimits are the wire tables' request limits a payload case may name, by their
+// generated name (internal/wiretables), each the Go constant the daemon enforces.
+var PayloadLimits = map[string]int{
+	"MAX_CODE_BYTES":              sandbox.MaxCodeBytes,
+	"MAX_PROJECT_BYTES":           sandbox.MaxProjectBytes,
+	"MAX_PROJECT_FILES":           sandbox.MaxProjectFiles,
+	"MAX_PROJECT_STEPS":           sandbox.MaxProjectSteps,
+	"MAX_PROJECT_ARTIFACTS":       sandbox.MaxProjectArtifacts,
+	"MAX_PROJECT_PATH_BYTES":      sandbox.MaxProjectPathBytes,
+	"MAX_PROJECT_STEP_BYTES":      sandbox.MaxProjectStepBytes,
+	"MAX_SOFTWARE_IDENTITIES":     sandbox.MaxSoftwareIdentities,
+	"MAX_SOFTWARE_IDENTITY_BYTES": sandbox.MaxSoftwareIdentityBytes,
+	"MAX_MODULE_ROWS":             sandbox.MaxModuleRows,
+	"MAX_MODULE_ROW_WIDTH":        sandbox.MaxModuleRowWidth,
+	"MAX_MODULE_STEPS":            sandbox.MaxModuleSteps,
+}
+
+// payloadVaries is each vary and the kinds of request it may size.
+var payloadVaries = map[string][]string{
+	"code":             {"javascript", "cell"},
+	"fileBytes":        {"project", "cell"},
+	"files":            {"project", "cell"},
+	"filePath":         {"project", "cell"},
+	"steps":            {"project"},
+	"stepBytes":        {"project"},
+	"artifacts":        {"project"},
+	"artifactPath":     {"project"},
+	"traceId":          {"javascript"},
+	"identities":       {"javascript"},
+	"identityBytes":    {"javascript"},
+	"moduleRows":       {"module"},
+	"moduleRowWidth":   {"module"},
+	"moduleSteps":      {"module"},
+	"moduleResultRows": {"module"},
+	"model":            {"module"},
+}
+
+// Size is the case's n: its named limit plus Plus, or N.
+func (p Payload) Size() int {
+	if p.N != nil {
+		return *p.N
+	}
+	return PayloadLimits[p.Limit] + p.Plus
+}
+
+// String is the case's text: Text, or Size bytes of Char repeated while it fits, then "a".
+func (p Payload) String() string {
+	if p.Text != nil {
+		return *p.Text
+	}
+	char := p.Char
+	if char == "" {
+		char = "a"
+	}
+	n := p.Size()
+	s := strings.Repeat(char, n/len(char))
+	return s + strings.Repeat("a", n-len(s))
+}
+
+// LoadPayloads reads InputsFile's payload cases, refusing one that does not say exactly
+// how it is built.
+func LoadPayloads(root string) ([]Payload, error) {
+	var v struct {
+		Payloads []Payload `json:"payloads"`
+	}
+	if err := readJSON(root, InputsFile, &v); err != nil {
+		return nil, err
+	}
+	for _, p := range v.Payloads {
+		kinds, ok := payloadVaries[p.Vary]
+		if !ok || !slices.Contains(kinds, p.Kind) {
+			return nil, fmt.Errorf("%s: payload %q varies %q on a %s request, which no runner builds", InputsFile, p.Name, p.Vary, p.Kind)
+		}
+		_, named := PayloadLimits[p.Limit]
+		ways := 0
+		for _, given := range []bool{p.Limit != "", p.N != nil, p.Text != nil} {
+			if given {
+				ways++
+			}
+		}
+		if ways != 1 || (p.Limit != "" && !named) || (p.Limit == "" && p.Plus != 0) || (p.Text != nil && p.Char != "") {
+			return nil, fmt.Errorf("%s: payload %q needs exactly one of a named limit (with plus), n or text", InputsFile, p.Name)
+		}
+		if p.Expect != "accepted" && p.Expect != "not_dispatched:request" {
+			return nil, fmt.Errorf("%s: payload %q expects %q, not accepted or not_dispatched:request", InputsFile, p.Name, p.Expect)
+		}
+	}
+	return v.Payloads, nil
+}
 
 func (a *Account) loadInputs(root string) error {
 	var v struct {
@@ -592,6 +704,13 @@ func (a *Account) loadInputs(root string) error {
 	}
 	for _, x := range v.Durations {
 		cs = append(cs, &Case{ID: DurationPrefix + x.Name, Family: "durations", File: InputsFile, Paths: []string{PathSessionDuration, PathRunTimeout}, Expect: x.Expect})
+	}
+	payloads, err := LoadPayloads(root)
+	if err != nil {
+		return err
+	}
+	for _, p := range payloads {
+		cs = append(cs, one(PayloadPrefix+p.Name, "payloads", InputsFile, p.Expect, false, PathPayload))
 	}
 	for _, c := range cs {
 		if err := a.add(c); err != nil {

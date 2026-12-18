@@ -1,6 +1,6 @@
 [package]
 name = "plimsoll-client"
-version = "0.35.0"
+version = "0.35.1"
 edition = "2024"
 rust-version = "1.99"
 description = "A Rust client for plimsoll that checks every run record against the request sent and the answer received"

@@ -328,6 +328,8 @@ func agreementVerdicts(t *testing.T, cutURL string) []clientcases.Verdict {
 		say(clientcases.DurationPrefix+d.Name, clientcases.PathRunTimeout, timeoutMs(dur))
 	}
 
+	vs = append(vs, payloadVerdicts(t)...)
+
 	// The close of a session refused at its open waits its own budget, here 300 ms, and
 	// not the request's 20 s.
 	old := rejectedCloseBudget
@@ -343,4 +345,128 @@ func agreementVerdicts(t *testing.T, cutURL string) []clientcases.Verdict {
 	}
 	say(clientcases.RejectedOpenStalledClose, clientcases.PathRejectedClose, map[string]string{"code": connect.CodeOf(err).String(), "waited": waited})
 	return vs
+}
+
+// sendCounter is an HTTP client that counts the requests it is handed and sends none.
+type sendCounter struct{ sent int }
+
+func (c *sendCounter) Do(*http.Request) (*http.Response, error) {
+	c.sent++
+	return nil, errors.New("the payload runner sends nothing")
+}
+
+// payloadVerdicts runs each payload case of internal/clientcases/testdata/inputs.json: the
+// smallest valid request of its kind with one thing at or past a wire limit, through the
+// run method a caller uses, over an HTTP client that sends nothing. "accepted" when the
+// request reached that client, else the refusal's outcome.
+func payloadVerdicts(t *testing.T) []clientcases.Verdict {
+	t.Helper()
+	payloads, err := clientcases.LoadPayloads("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vs []clientcases.Verdict
+	for _, p := range payloads {
+		counter := &sendCounter{}
+		r := newRemote(t, "http://127.0.0.1:9", WithHTTPClient(counter))
+		ctx := context.Background()
+		n, s := p.Size(), p.String()
+		var err error
+		switch p.Kind {
+		case "javascript":
+			in := sandbox.Request{Code: "1"}
+			switch p.Vary {
+			case "code":
+				in.Code = s
+			case "traceId":
+				ctx = NewTraceContext(ctx, s)
+			case "identities":
+				in.Software = sandbox.SoftwareRule{Mode: sandbox.SoftwareApproved}
+				for i := range n {
+					in.Software.Identities = append(in.Software.Identities, fmt.Sprintf("i%d", i))
+				}
+			case "identityBytes":
+				in.Software = sandbox.SoftwareRule{Mode: sandbox.SoftwareExact, Identities: []string{s}}
+			}
+			_, err = r.RunJavaScript(ctx, in)
+		case "cell":
+			in := sandbox.CellRequest{Language: "python", Code: "1"}
+			if p.Vary == "code" {
+				in.Code = s
+			} else {
+				in.Files = payloadFiles(p)
+			}
+			_, err = r.RunCell(ctx, in, CellOptions{})
+		case "project":
+			in := sandbox.ProjectRequest{Steps: []string{"true"}}
+			switch p.Vary {
+			case "steps":
+				in.Steps = nil
+				for range n {
+					in.Steps = append(in.Steps, "true")
+				}
+			case "stepBytes":
+				in.Steps = []string{s}
+			case "artifacts":
+				for i := range n {
+					in.Artifacts = append(in.Artifacts, fmt.Sprintf("a%d", i))
+				}
+			case "artifactPath":
+				in.Artifacts = []string{s}
+			default:
+				in.Files = payloadFiles(p)
+			}
+			_, err = r.RunProject(ctx, in)
+		case "module":
+			in := sandbox.ModuleRequest{Model: "m", Rows: [][]float64{{1}}, EndTime: 1, Step: 1}
+			switch p.Vary {
+			case "moduleRows":
+				in.Rows = make([][]float64, n)
+				for i := range in.Rows {
+					in.Rows[i] = []float64{1}
+				}
+			case "moduleRowWidth":
+				in.Rows = [][]float64{make([]float64, n)}
+				for i := range in.Rows[0] {
+					in.Rows[0][i] = 1
+				}
+			case "moduleSteps":
+				in.EndTime = float64(n)
+			case "moduleResultRows":
+				in.EndTime = 1022
+				in.Rows = make([][]float64, n)
+				for i := range in.Rows {
+					in.Rows[i] = []float64{1}
+				}
+			case "model":
+				in.Model = s
+			}
+			_, err = r.RunModule(ctx, in)
+		}
+		got := "accepted"
+		if counter.sent == 0 {
+			got = "may_have_run"
+			if reason, marked := sandbox.NotDispatchedReason(err); marked {
+				got = "not_dispatched:" + reason.String()
+			}
+		}
+		vs = append(vs, clientcases.Say(clientcases.PayloadPrefix+p.Name, clientcases.PathPayload, got))
+	}
+	return vs
+}
+
+// payloadFiles is the files a payload case's request writes: one file of its size, its
+// number of empty files, or one empty file at its path.
+func payloadFiles(p clientcases.Payload) []sandbox.File {
+	switch p.Vary {
+	case "fileBytes":
+		return []sandbox.File{{Path: "a.txt", Content: p.String()}}
+	case "files":
+		var fs []sandbox.File
+		for i := range p.Size() {
+			fs = append(fs, sandbox.File{Path: fmt.Sprintf("f%d", i)})
+		}
+		return fs
+	}
+	return []sandbox.File{{Path: p.String()}}
 }

@@ -64,6 +64,44 @@
       "says": {"code": "internal", "notDispatched": ""},
       "basis": "open",
       "why": "a 200 of application/json whose body is not a well-formed message is data_loss in the Go client (hunt-quality-92) and the Rust client, and internal in the Python and TypeScript clients (their malformed-answer error); all four refuse it and none marks it not dispatched, so only the code differs. Open since the lead of 2026-12-03 (private/hunts/leads.md, the hunt-quality-96 work's point 1); the differential hunt of 2026-12-10 added these three answers"
+    },
+    {
+      "client": "go",
+      "cases": [
+        "payloads/a trace ID of 65 characters",
+        "payloads/a trace ID holding a slash"
+      ],
+      "says": "accepted",
+      "basis": "design",
+      "why": "the Go client sends the trace ID its caller put in the context as given (client.NewTraceContext: \"or the server drops it\"), and client/client_test.go's TestRemoteHostileTraceIDIsDroppedByTheServer depends on that to prove the daemon drops a non-conforming id whole: a client-side refusal would leave the daemon's guard unproven end to end. The Python, TypeScript and Rust clients and the MCP server refuse it before sending"
+    },
+    {
+      "client": "go",
+      "cases": [
+        "payloads/an approved rule of one identity too many",
+        "payloads/an identity one byte over"
+      ],
+      "says": "accepted",
+      "basis": "open",
+      "why": "the Go client sends a run's software rule without sandbox.SoftwareRule.Validate, so a rule over the limits reaches the daemon, which refuses it marked not dispatched (reason request): nothing runs either way, but the Go client sends a request it could refuse, where the Python and TypeScript clients refuse it unsent. Open since the work on hunt-quality-188 (2026-12-17; private/hunts/leads.md)"
+    },
+    {
+      "client": "typescript",
+      "cases": [
+        "payloads/a module run of the most rows",
+        "payloads/a module run of one row too many",
+        "payloads/a module row of the most values",
+        "payloads/a module row of one value too many",
+        "payloads/a module run of the most steps",
+        "payloads/a module run of one step too many",
+        "payloads/a module run whose worst result fits the budget",
+        "payloads/a module run whose worst result passes the budget",
+        "payloads/a model id of 64 characters",
+        "payloads/a model id of 65 characters"
+      ],
+      "says": "not_checked",
+      "basis": "design",
+      "why": "the TypeScript client sends no module runs (a module run is the docker provider's compiled simulator, which only the Go and Python clients call), so it has no module request to check; its generated tables leave the module limits out for that reason (internal/wiretables)"
     }
   ]
 }

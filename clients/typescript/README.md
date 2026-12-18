@@ -21,6 +21,10 @@ const plimsoll = new PlimsollClient({ baseUrl, token, fetch: fetch as unknown as
 It speaks Connect's JSON protocol over `fetch` and keeps the promises the Go client keeps:
 
 - it states the protocol number on every request;
+- it checks every request against the daemon's limits before sending it, as the Go and
+  Python clients do: code, files and their paths, steps, artifacts, the trace ID and the
+  floor. One past a limit is refused with `invalid_argument`, `notDispatched: "request"`,
+  and nothing leaves the process;
 - it checks every answer's **run record**: it recomputes the request and result digests
   from what it sent and received ([run-records.md](https://github.com/plimsollmark/plimsoll/blob/main/docs/run-records.md)), refuses a
   result of another kind than the request's and a record that ends before it starts, and an

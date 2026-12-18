@@ -27,7 +27,9 @@ import (
 // joins to nothing).
 
 // traceIDForm is the whole grammar of an accepted correlation id,
-// protocol.TraceIDPattern, which the clients check against too. Its bound of 64
+// protocol.TraceIDPattern, which the Python, TypeScript and Rust clients and the MCP server
+// check before sending (the Go client sends what its caller gives, so that its tests can
+// prove this drop end to end). Its bound of 64
 // characters (bytes, since every allowed character is ASCII) comfortably fits short
 // gateway ids, a 36-char UUID, and a 32-char OTel trace id while keeping a
 // cardinality-safe, greppable audit field.
