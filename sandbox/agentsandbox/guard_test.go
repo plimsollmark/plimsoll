@@ -27,7 +27,7 @@ func TestEveryCommandStartsBehindTheGuard(t *testing.T) {
 	for name, argv := range map[string][]string{
 		"a snippet":       guestArgv(nil, sessionkit.GuestNodeArgv("-")...),
 		"a project":       guestArgv([]string{"PLIMSOLL_WORK=" + workDir + "/project"}, runnerCommand...),
-		"the tier check":  tierCheck,
+		"the tier check":  tierCheck([]string{"192.0.2.1:6443"}),
 		"the guard check": guestArgv(nil, "sh", "-c", guardCheckScript, "sh", workDir),
 	} {
 		if !slices.Equal(argv[:len(pre)], pre) || argv[len(pre)] != guardPath || argv[len(pre)+1] != "--" || argv[len(pre)+2] != "/usr/bin/env" || argv[len(pre)+3] != "-i" {
@@ -177,18 +177,21 @@ func TestTierCheckReadsTheFilterCount(t *testing.T) {
 		mode    string
 		filters string
 	}{
-		"Linux":  {"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\nmounts\nnone / overlay ro 0 0\n", "2", "2"},
-		"gVisor": {"kernel [   0.000000] Starting gVisor...\nboot " + fakeBoot + "\nSeccomp:\t2\nmounts\nnone / overlay ro 0 0\n", "2", ""},
+		"Linux":  {"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\n" + closedEgress + "mounts\nnone / overlay ro 0 0\n", "2", "2"},
+		"gVisor": {"kernel [   0.000000] Starting gVisor...\nboot " + fakeBoot + "\nSeccomp:\t2\n" + closedEgress + "mounts\nnone / overlay ro 0 0\n", "2", ""},
 	} {
 		tc, ok := parseTierCheck([]byte(c.out))
-		if !ok || tc.seccomp != c.mode || tc.seccompFilters != c.filters || len(tc.mounts) != 1 {
+		if !ok || tc.seccomp != c.mode || tc.seccompFilters != c.filters || len(tc.mounts) != 1 || len(tc.egress) != len(podEgressTargets(fakeNodeIP)) {
 			t.Errorf("%s: %+v %t", name, tc, ok)
 		}
 	}
 	for _, bad := range []string{
-		"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\nmounts\n",
-		"kernel \nboot " + fakeBoot + "\nSeccomp_filters:\t2\nmounts\nnone / overlay ro 0 0\n",
-		"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\nnone / overlay ro 0 0\n",
+		"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\n" + closedEgress + "mounts\n",
+		"kernel \nboot " + fakeBoot + "\nSeccomp_filters:\t2\n" + closedEgress + "mounts\nnone / overlay ro 0 0\n",
+		"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\n" + closedEgress + "none / overlay ro 0 0\n",
+		// No egress line (node never printed one), or one that is not JSON.
+		"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\nmounts\nnone / overlay ro 0 0\n",
+		"kernel \nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\negress {\nmounts\nnone / overlay ro 0 0\n",
 	} {
 		if _, ok := parseTierCheck([]byte(bad)); ok {
 			t.Errorf("%q parsed", bad)

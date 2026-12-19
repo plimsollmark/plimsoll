@@ -800,8 +800,8 @@ export class PlimsollClient {
     this.fetchImpl = opts.fetch ?? fetch;
     this.ownFetch = opts.fetch === undefined;
     const rt = opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    if (typeof rt !== "number" || !(rt > 0) || rt > 2 ** 31 - 1) {
-      throw new PlimsollError("invalid_argument", "plimsoll: requestTimeoutMs must be a positive number of milliseconds");
+    if (typeof rt !== "number" || !Number.isInteger(rt) || rt <= 0 || rt > 2 ** 31 - 1) {
+      throw new PlimsollError("invalid_argument", "plimsoll: requestTimeoutMs must be a whole number of milliseconds, 1 to 2147483647");
     }
     this.requestTimeoutMs = rt;
     const retries = opts.rateLimitRetries ?? DEFAULT_RATE_LIMIT_RETRIES;

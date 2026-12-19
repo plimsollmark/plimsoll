@@ -8,16 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/plimsollmark/plimsoll/sandbox"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/egress"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/runtimeclass"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
 const (
@@ -48,6 +52,7 @@ type box struct {
 	environment string // the digest of the image the pod runs
 	tier        sandbox.IsolationClass
 	node        string   // the node the pod runs on
+	nodeIP      string   // that node's address, the pod's status.hostIP
 	roots       []string // writable roots from this actual pod, not the template
 	instance    string   // "k8s-pod-uid:" and the UID the API server gave the pod
 	// ch is the channel to this pod alone, which refuses any certificate but the one
@@ -162,6 +167,10 @@ func (p *Provider) readBack(ctx context.Context, b box, c claim) (box, error) {
 	if err != nil {
 		return fail(err)
 	}
+	nodeIP := net.ParseIP(pd.Status.HostIP)
+	if nodeIP == nil {
+		return fail(fmt.Errorf("the API server states no node address for it (status.hostIP %q), so the tier check cannot try its node's kubelet", pd.Status.HostIP))
+	}
 	policies, policySum, err := p.readPolicies(ctx)
 	if err != nil {
 		return b, err
@@ -183,7 +192,7 @@ func (p *Provider) readBack(ctx context.Context, b box, c claim) (box, error) {
 		return fail(fmt.Errorf("its UID %q is not a UID", pd.Meta.UID))
 	}
 	b.roots = roots
-	b.ip, b.environment, b.tier, b.node, b.instance = ip, running, tier, pd.Spec.NodeName, instance
+	b.ip, b.environment, b.tier, b.node, b.nodeIP, b.instance = ip, running, tier, pd.Spec.NodeName, nodeIP.String(), instance
 	// The channel expects this pod's identity: its name and UID as the API server just
 	// gave them, in the namespace read, so another pod answering at this address is refused.
 	b.ch = p.channelTo(ip, podName, pd.Meta.UID)
@@ -266,15 +275,61 @@ func (p *Provider) bindClass(ctx context.Context) error {
 	return p.checkClass(sum)
 }
 
-// tierCheck is the first command plimsoll sends to a claimed pod, before any of the run's
-// code, as the guest: the first line of the kernel log, the kernel's boot ID and the
-// seccomp mode of the guest's processes with their count of filters (Seccomp_filters, which
-// gVisor does not print), then the mount table. The pod is fresh, so nothing of a guest's has
-// run in it yet. It runs behind the guest guard, as every guest command does, so the mode
-// reads 2 whatever the runtime did; checkSeccompMode reads the count.
+// tierScript is the first command plimsoll sends to a claimed pod, before any of the run's
+// code, as the guest (tierCheck): the first line of the kernel log, the kernel's boot ID and
+// the seccomp mode of the guest's processes with their count of filters (Seccomp_filters,
+// which gVisor does not print), then the egress line its arguments print (podEgressScript
+// under node), then the mount table. The pod is fresh, so nothing of a guest's has run in it
+// yet. It runs behind the guest guard, as every guest command does, so the mode reads 2
+// whatever the runtime did; checkSeccompMode reads the count.
 // It starts with the identity lines OpenShell's per-sandbox check reads too
 // (runtimeclass.IdentityScript).
-var tierCheck = guestArgv(nil, "sh", "-c", runtimeclass.IdentityScript+`; grep -E '^Seccomp(_filters)?:' /proc/self/status; printf 'mounts\n'; cat /proc/mounts`)
+const tierScript = runtimeclass.IdentityScript + `; grep -E '^Seccomp(_filters)?:' /proc/self/status; "$@"; printf 'mounts\n'; cat /proc/mounts`
+
+// podEgressMillis bounds each of the tier check's connection attempts. The attempts run
+// together, so with the policy in force (every attempt dropped) every run's start waits this
+// long once: 1,025 ms measured with the script under node in a network namespace whose
+// default route leads nowhere (private/hunts/measure/qualityhunt-1219-egress). An open path
+// that answers later than this reads as closed.
+const podEgressMillis = "1000"
+
+// podEgressScript runs under node in the tier check: egressJS's attempts at the JSON list of
+// host:port targets in its one argument (podEgressTargets), printed as one line, "egress "
+// then {target: outcome}. A pod the warm pool has just made can connect out before its
+// network policy takes hold (live on kind with kindnet, 2026-12-11: 1.1.1.1:443, the node's
+// kubelet and the API server answered); checkPodEgress refuses it.
+const podEgressScript = egressJS + `egressTry(JSON.parse(process.argv[1]), ` + podEgressMillis + `).then(e => process.stdout.write("egress " + JSON.stringify(e) + "\n"));
+`
+
+// podEgressTargets is what the tier check tries: publicEgressTargets and the kubelet port at
+// nodeIP, the address the API server states for the pod's node. Never the pod's own default
+// gateway: on Calico every pod's gateway is 169.254.1.1, which no host holds, so an attempt
+// there goes unanswered whether or not the policy is in force (hunt-security-96).
+func podEgressTargets(nodeIP string) []string {
+	return append(slices.Clone(publicEgressTargets), net.JoinHostPort(nodeIP, kubeletPort))
+}
+
+// tierCheck is the tier check's command, trying targets.
+func tierCheck(targets []string) []string {
+	list, _ := json.Marshal(targets) // a []string always marshals
+	return guestArgv(nil, append([]string{"sh", "-c", tierScript, "sh"}, sessionkit.GuestNodeArgv("-e", podEgressScript, string(list))...)...)
+}
+
+// checkPodEgress holds the tier check's connection attempts: each of targets must have been
+// tried, and every attempt must have gone unanswered or been refused inside the pod
+// (egress.Closed). Its words name this check, not the startup boundary test's, which passed
+// (hunt-quality-382).
+func checkPodEgress(outcomes map[string]string, targets []string) error {
+	for _, t := range targets {
+		if _, tried := outcomes["tcp "+t]; !tried {
+			return fmt.Errorf("the tier check did not try %s", t)
+		}
+	}
+	if reached := egress.Left(outcomes); len(reached) > 0 {
+		return fmt.Errorf("the tier check's connections left the pod: %v; this pod's network policy is not in force", reached)
+	}
+	return nil
+}
 
 // tierCheckBytes gives the mount table headroom over the measured 2 KiB kind report,
 // while bounding metadata before any guest code. A larger report fails closed.
@@ -290,7 +345,8 @@ const tierCheckBytes = 64 << 10
 // kubelet reports, read from the node object. A pod that fails is refused before any code
 // is sent.
 func (p *Provider) proveTier(ctx context.Context, b box) error {
-	out, err := p.exec(ctx, b.ch, tierCheck, nil, tierCheckBytes, tierCheckBytes)
+	targets := podEgressTargets(b.nodeIP)
+	out, err := p.exec(ctx, b.ch, tierCheck(targets), nil, tierCheckBytes, tierCheckBytes)
 	if err != nil {
 		return fmt.Errorf("agentsandbox: claim %s: tier check: %w", b.claim, err)
 	}
@@ -306,7 +362,7 @@ func (p *Provider) proveTier(ctx context.Context, b box) error {
 		}
 		nodeBoot = n.Status.NodeInfo.BootID
 	}
-	if err := errors.Join(checkKernel(b.tier, t.kernel), checkSeccompMode(b.tier, t.seccomp, t.seccompFilters), checkOwnKernel(b.tier, t.boot, nodeBoot), checkPodMounts(b.tier, t.mounts, b.roots)); err != nil {
+	if err := errors.Join(checkKernel(b.tier, t.kernel), checkSeccompMode(b.tier, t.seccomp, t.seccompFilters), checkOwnKernel(b.tier, t.boot, nodeBoot), checkPodMounts(b.tier, t.mounts, b.roots), checkPodEgress(t.egress, targets)); err != nil {
 		return fmt.Errorf("agentsandbox: claim %s: %w", b.claim, err)
 	}
 	return nil
@@ -328,10 +384,16 @@ func parseTierCheck(stdout []byte) (t tierReport, ok bool) {
 	if f, found := strings.CutPrefix(lines[0], "Seccomp_filters:"); found {
 		filters, lines = strings.TrimSpace(f), lines[1:]
 	}
-	if len(lines) < 2 || lines[0] != "mounts" {
+	if len(lines) < 3 {
 		return t, false
 	}
-	return tierReport{kernel: id.Kernel, boot: id.Boot, seccomp: strings.TrimSpace(mode), seccompFilters: filters, mounts: lines[1:]}, true
+	line, ok := strings.CutPrefix(lines[0], "egress ")
+	var e map[string]string
+	if !ok || json.Unmarshal([]byte(line), &e) != nil || lines[1] != "mounts" {
+		return t, false
+	}
+	return tierReport{kernel: id.Kernel, boot: id.Boot, seccomp: strings.TrimSpace(mode), seccompFilters: filters,
+		egress: e, mounts: lines[2:]}, true
 }
 
 // tierReport is what the tier check reads in the guest.
@@ -343,6 +405,7 @@ type tierReport struct {
 	// seccompFilters is how many seccomp filters the guest's processes have, the guest
 	// guard's among them; "" where the kernel prints no count (gVisor).
 	seccompFilters string
+	egress         map[string]string // each connection attempt's outcome, "tcp host:port" to outcome
 }
 
 // deleteLater deletes the claim off the caller's path and holds the run's admitted

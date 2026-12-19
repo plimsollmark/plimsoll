@@ -226,6 +226,10 @@ func (c Config) workMB() int {
 // FromEnv's for any value of the variable there, validate's for AcceptVMTier.
 const acceptVMTierPerRunOnly = "SANDBOX_WSLC_ACCEPT_VM_TIER applies to SANDBOX_WSLC_MODE=per-run only: the shared mode has no VM of its own to accept"
 
+// gvisorPerRunOnly is the refusal of the gVisor settings in the shared mode: FromEnv's for
+// SANDBOX_WSLC_GVISOR set to any value there, validate's for the Config fields.
+const gvisorPerRunOnly = "SANDBOX_WSLC_GVISOR and SANDBOX_WSLC_RUNSC_* apply to SANDBOX_WSLC_MODE=per-run only: the shared mode runs in the caller's own default session, whose docker settings this provider never rewrites"
+
 func (c Config) validate() error {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
@@ -238,7 +242,7 @@ func (c Config) validate() error {
 			add("SANDBOX_WSLC_MAX_SESSIONS and SANDBOX_WSLC_RUN_ROOT apply to SANDBOX_WSLC_MODE=per-run only")
 		}
 		if c.GVisor || c.RunscPath != "" || c.RunscSHA512 != "" || len(c.RunscHelpers) > 0 {
-			add("SANDBOX_WSLC_GVISOR and SANDBOX_WSLC_RUNSC_* apply to SANDBOX_WSLC_MODE=per-run only: the shared mode runs in the caller's own default session, whose docker settings this provider never rewrites")
+			add("%s", gvisorPerRunOnly)
 		}
 		if c.AcceptVMTier {
 			add("%s", acceptVMTierPerRunOnly)

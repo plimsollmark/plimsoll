@@ -227,3 +227,27 @@ console.log(JSON.stringify({
 		t.Fatalf("the code made a namespace of its own, or failed elsewhere than at unshare: exit %d %q", got.OwnMount.Exit, got.OwnMount.Out)
 	}
 }
+
+// TestFreshPodEgressLive runs a snippet on a freshly claimed pod. A pod the warm pool has
+// just made can connect out before its network policy takes hold (live on kind with kindnet,
+// 2026-12-11), and the policy objects read back then as they do once it holds. With
+// AGENTSANDBOX_EGRESS_OPEN=1 the operator has stopped the cluster's enforcement of network
+// policies and left the objects as they were, which is that state: the run must be refused,
+// not dispatched, by the pod's tier check, naming the connections that left the pod. Without
+// it the pod's attempts go unanswered and the snippet runs.
+func TestFreshPodEgressLive(t *testing.T) {
+	p := liveProvider(t)
+	defer drained(t, p)
+	res, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: `console.log("ran")`, MinimumIsolation: p.IsolationClass(), Timeout: 20 * time.Second})
+	if os.Getenv("AGENTSANDBOX_EGRESS_OPEN") != "1" {
+		if err != nil || strings.TrimSpace(res.Stdout) != "ran" {
+			t.Fatalf("a pod whose policy holds: %+v, %v", res, err)
+		}
+		return
+	}
+	reason, marked := sandbox.NotDispatchedReason(err)
+	if !marked || reason != sandbox.RefusalEnvironment || !strings.Contains(err.Error(), "connections left the pod") || res.Stdout != "" {
+		t.Fatalf("a pod with egress open: stdout %q, %v (marked %t, %s); want it refused, not dispatched, by its egress attempts", res.Stdout, err, marked, reason)
+	}
+	t.Logf("refused: %v", err)
+}

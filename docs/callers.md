@@ -244,7 +244,11 @@ caller's token with one created elsewhere.
 
 The format is [clients.example.json](clients.example.json): a `clients` array of
 `{id, token_sha256, scopes}`, an optional `paid_seconds_per_day` (not negative), and
-nothing else. Both the command and the daemon
+nothing else. On a provider billed by the second, the daemon also refuses to start when any
+caller's `paid_seconds_per_day` is set and no larger than the time each run reserves past
+its timeout (68 s on e2b and dockercloud, 48 s on lambdamicrovm), naming those callers:
+such a caller could never run anything. The refusal stops the daemon for every caller, and
+the command, which knows no provider, still writes such a value. Both the command and the daemon
 reject unknown fields, a key given twice in one object, a key in another letter case
 (`"Scopes"` is not `scopes`), trailing data, a missing or duplicate id, a `token_sha256`
 that is not 64 hex characters, two callers sharing a fingerprint, and a scope that

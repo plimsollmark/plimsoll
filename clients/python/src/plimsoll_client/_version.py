@@ -1,3 +1,3 @@
 """The client's version, kept apart so every module can import it without a cycle."""
 
-__version__ = "0.35.1"
+__version__ = "0.36.0"

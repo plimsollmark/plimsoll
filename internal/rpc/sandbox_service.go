@@ -582,6 +582,7 @@ func isInfraErr(err error) bool {
 		!errors.Is(err, sandbox.ErrInvalidRequest) &&
 		!errors.Is(err, sandbox.ErrInsufficientIsolation) &&
 		!errors.Is(err, sandbox.ErrSoftwareMismatch) &&
+		!errors.Is(err, sandbox.ErrGrantNotForSessions) &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded)
 }

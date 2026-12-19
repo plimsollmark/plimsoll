@@ -626,6 +626,8 @@ func (s *Server) PictureLinks(pics []Picture) []string { return s.pictureLinks(p
 
 // Caller names the caller a tool call belongs to: the owner, or one approved app over the
 // remote transport. An embedder keeps per-caller state under it, as the server keeps sandboxes.
+// Over stdio with no Config.Owner set it is this process's own random owner, so it changes on
+// every restart: an embedder that keeps state across restarts sets Owner.
 func (s *Server) Caller(ctx context.Context) string { return s.owner(ctx) }
 
 func keepPictures(pics []Picture, notes *[]string) ([]Picture, []string) {

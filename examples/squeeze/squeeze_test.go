@@ -975,17 +975,17 @@ func TestCanaryDemoTranscript(t *testing.T) {
 	if len(c.Checks) != 4 {
 		t.Fatalf("%d checks, want 4: %+v", len(c.Checks), c.Checks)
 	}
-	if k := c.Checks[1]; k.Requests != "run-2" || len(k.Found) != 1 || k.Found[0] != "run-2/0001.json: $.messages[0].content: sealed value reference-times/number (number)" {
+	if k := c.Checks[1]; k.Requests != "run-2" || len(k.Found) != 1 || k.Found[0] != "tripwire: hit: run-2/0001.json: line 1, column 144: sealed value reference-times/number (number)" {
 		t.Errorf("the leaked step time: %+v", k)
 	}
-	if k := c.Checks[2]; k.Requests != "run-3" || len(k.Found) != 1 || k.Found[0] != "run-3/<name 1>: (file name): sealed value plan-names/text (text)" {
+	if k := c.Checks[2]; k.Requests != "run-3" || len(k.Found) != 1 || k.Found[0] != "tripwire: hit: run-3/<name 1>: (file name): sealed value plan-names/text (text)" {
 		t.Errorf("the clip uploaded under its plan name: %+v", k)
 	}
 	if k := c.Checks[3]; k.Planted != "not-planted" || len(k.Found) != 3 {
 		t.Errorf("the harness that planted nothing: %+v", k)
 	} else {
 		for i, place := range []string{"truth", "reference-times", "plan-names"} {
-			if k.Found[i] != "not planted: no marker of place "+place+" is in any hidden file, so that place was not tested" {
+			if k.Found[i] != "canary: not planted: no marker of place "+place+" is in any hidden file, so that place was not tested" {
 				t.Errorf("not planted, line %d: %q", i, k.Found[i])
 			}
 		}

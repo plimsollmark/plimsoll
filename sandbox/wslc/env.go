@@ -39,12 +39,15 @@ func FromEnv(getenv func(string) string) (sandbox.Provider, error) {
 	if err != nil {
 		return sandbox.Provider{}, err
 	}
-	// The setting means nothing in the shared mode, so any value fails there, 0 and false
-	// included: an operator who set it expected it to change something (finding wslc-32).
-	// Config.validate refuses AcceptVMTier there for a caller of New.
+	// These settings mean nothing in the shared mode, so any value fails there, 0 and false
+	// included: an operator who set one expected it to change something (findings wslc-32
+	// and wslc-33). Config.validate refuses the fields there for a caller of New.
 	mode := Mode(settings.WSLCMode.Get(getenv))
 	if mode == ModeShared && settings.WSLCAcceptVMTier.Set(getenv) {
 		return sandbox.Provider{}, errors.New("wslc: " + acceptVMTierPerRunOnly)
+	}
+	if mode == ModeShared && settings.WSLCGvisor.Set(getenv) {
+		return sandbox.Provider{}, errors.New("wslc: " + gvisorPerRunOnly)
 	}
 	acceptVM, err := settings.WSLCAcceptVMTier.Get(getenv)
 	if err != nil {

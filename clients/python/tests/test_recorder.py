@@ -78,7 +78,8 @@ class TestRecordingIsFoundAndClean(Base):
         self.assertEqual(t.verdict(report), t.EXIT_FOUND)
         check_exact(self, report, self.path)
         hit = [h for h in report.hits if h.sealed_id == "label"]
-        self.assertEqual([h.location for h in hit], ["request 1 body: $.messages[0].content"])
+        self.assertEqual(len(hit), 1)  # one hit for the value, in the line that recorded the request
+        self.assertRegex(hit[0].location, r"\Aline 2, column \d+\Z")
         self.assertEqual(hit[0].how, "text")
 
     def test_a_clean_run_is_clean_with_nothing_unread(self) -> None:
@@ -122,25 +123,30 @@ class TestRecordingKeepsTheBodyExact(Base):
         report = self.scan()
         check_exact(self, report, self.path)
         self.assertEqual({"label", "reference"} & self.ids(report), {"label", "reference"})
-        self.assertIn("request 1 body: $.temperature", {h.location for h in report.hits if h.sealed_id == "reference"})
+        self.assertTrue(all(h.location.startswith("line 2, column ") for h in report.hits), report.hits)
 
-    def test_a_body_that_is_not_utf8_is_base64_and_read_as_declared(self) -> None:
+    def test_a_body_that_is_not_utf8_is_base64_and_unread(self) -> None:
+        # Kept exactly as base64; the tripwire reads UTF-8 only, so a body declared in another charset is unread.
         body = ("Préférence: " + LABEL).encode("latin-1")
         with R.Recorder(self.path) as rec:
             rec.record("POST", URL, [("content-type", "text/plain; charset=latin-1")], body)
         rec_body = json.loads(self.lines()[1])["body"]
         self.assertEqual(base64.b64decode(rec_body["base64"]), body)
         report = self.scan()
-        self.assertIn("label", self.ids(report))
+        # Unread once: the recorded body is bytes that are not text (no base64 in the line is decoded otherwise).
+        self.assertEqual(sorted(u.reason for u in report.unread), ["not_text"])
+        self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
 
-    def test_a_compressed_body_is_base64_and_unpacked(self) -> None:
+    def test_a_compressed_body_is_base64_and_unread(self) -> None:
+        # Gzip is never opened since the narrowed rebuild (his D1 A of 2026-12-19): the body is kept exactly, and unread.
         body = gzip.compress(chat(LABEL))
         with R.Recorder(self.path) as rec:
             rec.record("POST", URL, JSON + [("content-encoding", "gzip")], body)
-        self.assertIn("base64", json.loads(self.lines()[1])["body"])
+        self.assertEqual(base64.b64decode(json.loads(self.lines()[1])["body"]["base64"]), body)
         report = self.scan()
-        self.assertEqual(report.unread, [])
-        self.assertIn("label", self.ids(report))
+        # Its base64 string in the line starts as gzip, so it is also an inline file not read (hunt-quality-387's fix).
+        self.assertEqual([u.reason for u in report.unread], ["not_listed", "container_not_opened"])
+        self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
 
     def test_a_request_with_no_body_records_null(self) -> None:
         with R.Recorder(self.path) as rec:
@@ -148,7 +154,7 @@ class TestRecordingKeepsTheBodyExact(Base):
         self.assertIsNone(json.loads(self.lines()[1])["body"])
         report = self.scan()
         check_exact(self, report, self.path)
-        self.assertEqual({h.location for h in report.hits if h.sealed_id == "label"}, {"request 1 url"})
+        self.assertEqual([h.location.split(",")[0] for h in report.hits if h.sealed_id == "label"], ["line 2"])
 
 
 class TestCredentialsNeverReachTheFile(Base):
@@ -213,9 +219,9 @@ class TestUploads(Base):
         report = self.scan(self.path)  # the recording alone: its uploads are read through it
         check_exact(self, report, self.path)
         where = {(h.sealed_id, h.location) for h in report.hits}
-        self.assertIn(("upload-name", "request 1 part 2 head"), where)
-        self.assertIn(("upload-name", "request 1 part 2 file"), where)
-        self.assertIn("upload-text", {h.sealed_id for h in report.hits if h.location.startswith("request 1 part 2")})
+        # The name is in the part's head and its file field, both on the request's line; the content in the upload.
+        self.assertEqual(len([w for w in where if w[0] == "upload-name" and w[1].startswith("line 2, column ")]), 2)
+        self.assertIn(("upload-text", "request 1 part 2 upload: line 1, column 25"), where)
 
     def test_a_clean_upload_is_clean(self) -> None:
         with R.Recorder(self.path) as rec:
@@ -238,7 +244,21 @@ class TestUploads(Base):
             rec.record("POST", URL, [("content-type", "multipart/form-data; boundary=" + self.B.decode())], body)
         self.assertIn("base64", json.loads(self.lines()[1])["body"])
         self.assertEqual(os.listdir(os.path.join(self.dir, "requests.uploads")), [])
-        self.assertIn("upload-name", self.ids(self.scan()))
+        # A multipart body the recorder could not split is kept as base64, which is decoded and read: here it is text,
+        # so the upload's name in it is found and nothing is unread.
+        report = self.scan()
+        self.assertEqual(report.unread, [])
+        self.assertIn("upload-name", self.ids(report))
+        self.assertEqual(t.verdict(report), t.EXIT_FOUND)
+
+    def test_a_body_that_does_not_rebuild_with_bytes_that_are_not_text_is_unread(self) -> None:
+        body = b"preamble\r\n" + multipart(self.B, [(upload_head("file", UPLOAD_NAME), bytes(range(256)))])
+        with R.Recorder(self.path) as rec:
+            rec.record("POST", URL, [("content-type", "multipart/form-data; boundary=" + self.B.decode())], body)
+        self.assertIn("base64", json.loads(self.lines()[1])["body"])
+        report = self.scan()
+        self.assertIn("not_text", [u.reason for u in report.unread])
+        self.assertIn(t.verdict(report), (t.EXIT_FOUND, t.EXIT_UNREAD))
 
     def test_a_missing_changed_moved_or_linked_upload_is_unread(self) -> None:
         cases = {
@@ -267,7 +287,32 @@ class TestUploads(Base):
         self.rewrite(2, edit)
         report = self.scan(self.path)
         self.assertEqual([r for r, _ in self.unread(report)], ["not_as_declared"])
-        self.assertIn("is not requests.uploads/1.2/", report.unread[0].detail)
+        self.assertIn("the upload's name is not <the recording's name>.uploads/1.2/<its name>", report.unread[0].detail)
+
+
+class TestUploadNamesAreOneFileNameOnWindowsToo(unittest.TestCase):
+    """An upload's name is joined under the uploads folder; on Windows a drive (``C:x``), a stream (``a:b``), a
+    character it refuses in a name, a reserved device name or a trailing dot or space would put it elsewhere or fail
+    (hunt-quality-277)."""
+
+    def test_names(self) -> None:
+        import ntpath
+        for name, want in [("C:x", "C_x"), ("a:b.txt", "a_b.txt"), ('w<h>a"t|?*.txt', "w_h_a_t___.txt"), ("CON", "_CON"),
+                           ("nul.txt", "_nul.txt"), ("com1.tar.gz", "_com1.tar.gz"), ("Lpt9", "_Lpt9"), ("report. .", "report"),
+                           ("console.txt", "console.txt"), ("a/b\\c", "a_b_c"), ("...", "upload"), ("plain.csv", "plain.csv")]:
+            got = R._safe_name(name)
+            self.assertEqual(got, want, name)
+            self.assertEqual(ntpath.dirname(ntpath.join("uploads", got)), "uploads", name)
+
+
+class TestUploadNamesAreDeviceSafeAfterTheStrip(unittest.TestCase):
+    """hunt-security-99. The reserved-name check must hold for the name as written:
+    trailing dots and spaces are stripped after it, so ``aux .`` came out as ``aux``, a Windows device."""
+
+    def test_names(self) -> None:
+        for name in ["aux .", "nul .", "con . ", "lpt1 . .", "aux" + " " * 197 + "x", "COM¹", "lpt³.txt"]:
+            got = R._safe_name(name)
+            self.assertIsNone(R._RESERVED_NAME.match(got), f"{name!r} -> {got!r}")
 
 
 class TestNotAsDeclaredIsUnreadNeverClean(Base):
@@ -298,19 +343,20 @@ class TestNotAsDeclaredIsUnreadNeverClean(Base):
         with open(self.path, "wb") as f:
             f.write(b"\n".join(lines[:2] + lines[3:]))
         report = self.scan()
-        self.assertEqual(self.unread(report), [("not_as_declared", "line 3: request number 3 where 2 comes next")])
+        self.assertEqual(self.unread(report), [("not_as_declared", "line 3: a request number out of order where 2 comes next")])
 
     def test_a_field_not_in_the_format(self) -> None:
         self.recorded("hello")
-        self.check(2, lambda d: {**d, "note": LABEL}, "fields not in the format ['note']", found=True)
+        self.check(2, lambda d: {**d, "note": LABEL}, "0 fields missing, 1 not in the format", found=True)
 
     def test_a_field_missing(self) -> None:
         self.recorded("hello")
-        self.check(2, lambda d: {k: v for k, v in d.items() if k != "dropped_query"}, "missing ['dropped_query']")
+        self.check(2, lambda d: {k: v for k, v in d.items() if k != "dropped_query"}, "1 fields missing, 0 not in")
 
     def test_another_version(self) -> None:
         self.recorded(LABEL)
-        report = self.check(1, lambda d: {**d, "version": 2}, "version 2; this tripwire reads version 1", found=True)
+        report = self.check(1, lambda d: {**d, "version": 2}, "a version this tripwire does not read (it reads version 1)",
+                            found=True)
         self.assertEqual(len(report.unread), 1)  # one entry stands for the file
         self.assertFalse(any("read as a request recording" in n for n in report.notes))
 
@@ -334,7 +380,9 @@ class TestNotAsDeclaredIsUnreadNeverClean(Base):
         def edit(doc):
             doc["body"]["base64"] = base64.b64encode(chat(LABEL)).decode()
             return doc
-        self.check(2, edit, "not exactly one of text, multipart and base64", found=True)
+        # The line is not as the format declares, so its base64 is not decoded (nothing outside a body the recording
+        # declares is, since the narrowed rebuild of 2026-12-19): unread.
+        self.check(2, edit, "not exactly one of text, multipart and base64", found=False)
 
     def test_a_line_over_the_text_limit_is_unread_over_limit(self) -> None:
         self.recorded("short", "x" * 1200 + LABEL)
@@ -385,7 +433,7 @@ class TestRecorderRefusesAndFailsClosed(Base):
         self.assertEqual(rec.count, 2)
         rec.close()
         report = self.scan()  # the gap is named: the tripwire cannot tell a refused request from a lost line
-        self.assertEqual(self.unread(report), [("not_as_declared", "line 3: request number 3 where 2 comes next")])
+        self.assertEqual(self.unread(report), [("not_as_declared", "line 3: a request number out of order where 2 comes next")])
 
     def test_a_client_of_another_library_is_refused_plainly(self) -> None:
         with R.Recorder(self.path) as rec, self.assertRaises(TypeError) as caught:
@@ -463,7 +511,7 @@ class TestPatchReview0351(Base):
             with R.Recorder(self.path) as rec:
                 rec.record("POST", URL, [("content-type", f"image/{secret}")], bytes(range(256)) * 4)
             text = self.report_texts(sp)
-            self.assertIn("<recorded text>", text)
+            self.assertIn("tripwire: hit: ", text)
             self.assertNotIn(secret, text)
         edits = {"request number": lambda d: {**d, "request": secret},
                  "field name": lambda d: {**d, secret: 1},
@@ -503,7 +551,7 @@ class TestPatchReview0351(Base):
         lines = self.lines()
         self.assertEqual(len(lines), 4, lines)  # the header, one, three and the end
         self.assertNotIn(b"xxxx", b"".join(lines))
-        self.assertEqual(self.unread(self.scan()), [("not_as_declared", "line 3: request number 3 where 2 comes next")])
+        self.assertEqual(self.unread(self.scan()), [("not_as_declared", "line 3: a request number out of order where 2 comes next")])
 
     def test_the_uploads_folder_is_made_at_once_private_and_never_followed(self) -> None:
         # 276 and 279: the recording 0o600, the uploads folder 0o700, made when the recorder is; a link put in its place
@@ -540,6 +588,22 @@ class TestPatchReview0351(Base):
         report = t.scan([self.dir], self.sealed(self.STRONG))
         self.assertEqual(t.verdict(report), t.EXIT_FOUND)
         self.assertTrue(any(f"the values of {len(dropped)} query parameters" in n for n in report.notes), report.notes)
+
+
+
+class HuntSecurityV0360UploadNames(unittest.TestCase):
+    """hunt-security-102 (the batch security hunt of v0.36.0, 2026-12-19): every name CPython's ntpath.isreserved calls
+    a device (Lib/ntpath.py, read 2026-12-19: the part before the first dot, trailing spaces dropped, against CON, PRN,
+    AUX, NUL, CONIN$, CONOUT$, COM and LPT with 1-9 and superscripts) must not be written as an upload's name.
+    Expected to fail until the fix."""
+
+    @unittest.expectedFailure
+    def test_names_cpython_calls_reserved(self) -> None:
+        reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"{d}{c}" for d in ("COM", "LPT")
+                                                                          for c in "123456789\xb9\xb2\xb3"}
+        for name in ("con .txt", "nul  .tar.gz", "com1 .log", "CONIN$", "conout$.txt", "Lpt\xb2 .x"):
+            got = R._safe_name(name)
+            self.assertNotIn(got.partition(".")[0].rstrip(" ").upper(), reserved, (name, got))
 
 
 if __name__ == "__main__":

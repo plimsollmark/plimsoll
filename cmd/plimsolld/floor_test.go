@@ -135,6 +135,52 @@ func registerFloorTestProviders() {
 		return &startupRecorder{staleTierSandbox: staleTierSandbox{stated: sandbox.IsolationContainer},
 			name: floorTestChecksProvider, record: getenv("PLIMSOLLD_STARTUP_RECORD"), proves: sandbox.IsolationKernel}
 	}, floorTestChecksProvider, func(sandbox.Sandbox) bool { return true })
+	register(func(func(string) string) sandbox.Sandbox {
+		return &meteredSandbox{staleTierSandbox: staleTierSandbox{stated: sandbox.IsolationContainer}}
+	}, floorTestMeteredProvider, nil)
+}
+
+// floorTestMeteredProvider bills by the second, as e2b does, with e2b's teardown, so the
+// startup checks of a metered provider's allowances run against it with nothing billed.
+const floorTestMeteredProvider = "floor-test-metered"
+
+type meteredSandbox struct{ staleTierSandbox }
+
+func (*meteredSandbox) Name() string                   { return floorTestMeteredProvider }
+func (*meteredSandbox) BillingTeardown() time.Duration { return 68 * time.Second }
+
+// The real main(), on a provider billed by the second whose teardown is 68 s: a clients file
+// naming one caller whose paid_seconds_per_day is no larger than that ends startup, exit 1,
+// naming that caller and not the others, since every run of theirs would be refused (each
+// run reserves its timeout plus the teardown). With one second more it starts
+// (hunt-quality-377: the per-caller half of hunt-quality-153's check had no test).
+func TestAClientsFileAllowanceAtTheTeardownEndsStartup(t *testing.T) {
+	clients := func(small int) string {
+		var list []map[string]any
+		for id, paid := range map[string]int{"small": small, "large": 3600} {
+			sum := sha256.Sum256([]byte("token-of-" + id + "-0123456789abcdef0123456789"))
+			list = append(list, map[string]any{"id": id, "token_sha256": hex.EncodeToString(sum[:]), "scopes": []string{"code:run"}, "paid_seconds_per_day": paid})
+		}
+		b, err := json.Marshal(map[string]any{"clients": list})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "clients.json")
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	env := func(path string) []string {
+		return []string{"PLIMSOLLD_FLOOR_TEST_PROVIDER=1", "SANDBOX_PROVIDER=" + floorTestMeteredProvider, "SANDBOX_MEMORY_MB=256",
+			"PLIMSOLL_ADDR=127.0.0.1:0", "PLIMSOLL_METRICS_ADDR=off", "PLIMSOLL_CLIENTS_FILE=" + path}
+	}
+	code, log := exitDaemon(t, env(clients(68)), 30*time.Second)
+	if code != 1 || !strings.Contains(log, "would refuse every run") || !strings.Contains(log, `"callers":"small"`) || strings.Contains(log, "large") {
+		t.Fatalf("a caller allowed 68 s on a 68 s teardown: exit %d; log:\n%s", code, log)
+	}
+	d := startDaemon(t, env(clients(69)), 30*time.Second)
+	d.stop(t, 30*time.Second)
 }
 
 // The real main(): SANDBOX_MIN_ISOLATION above a tier the configuration fixes ends startup

@@ -417,20 +417,24 @@ func TestHardenedPolicyRequiresAPerCallerSessionCap(t *testing.T) {
 // provider are allowed: they draw on the allowance (review, 2026-10-23).
 func TestLoadPaidConfig(t *testing.T) {
 	for name, tc := range map[string]struct {
-		env     map[string]string
-		metered bool
-		want    int64
-		bad     bool
+		env      map[string]string
+		teardown time.Duration // 0: not metered
+		want     int64
+		bad      bool
 	}{
-		"unset, metered":            {nil, true, 0, false},
-		"set, metered":              {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "3600"}, true, 3600, false},
-		"set, not metered":          {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "3600"}, false, 0, true},
-		"negative":                  {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "-1"}, true, 0, true},
-		"sessions on a metered one": {map[string]string{"SANDBOX_MAX_SESSIONS": "2", "SANDBOX_PAID_SECONDS_PER_DAY": "600"}, true, 600, false},
-		"sessions that never idle on a metered one": {map[string]string{"SANDBOX_MAX_SESSIONS": "2", "SANDBOX_SESSION_IDLE": "0"}, true, 0, true},
-		"sessions, not metered":                     {map[string]string{"SANDBOX_MAX_SESSIONS": "2"}, false, 0, false},
+		"unset, metered":            {nil, 68 * time.Second, 0, false},
+		"set, metered":              {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "3600"}, 68 * time.Second, 3600, false},
+		"set, not metered":          {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "3600"}, 0, 0, true},
+		"negative":                  {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "-1"}, 68 * time.Second, 0, true},
+		"sessions on a metered one": {map[string]string{"SANDBOX_MAX_SESSIONS": "2", "SANDBOX_PAID_SECONDS_PER_DAY": "600"}, 68 * time.Second, 600, false},
+		"sessions that never idle on a metered one": {map[string]string{"SANDBOX_MAX_SESSIONS": "2", "SANDBOX_SESSION_IDLE": "0"}, 68 * time.Second, 0, true},
+		"sessions, not metered":                     {map[string]string{"SANDBOX_MAX_SESSIONS": "2"}, 0, 0, false},
+		// Every run reserves its timeout plus the teardown, so an allowance no larger
+		// than the teardown would refuse every run (hunt-quality-153).
+		"no larger than the teardown":  {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "68"}, 68 * time.Second, 0, true},
+		"one second over the teardown": {map[string]string{"SANDBOX_PAID_SECONDS_PER_DAY": "69"}, 68 * time.Second, 69, false},
 	} {
-		got, err := loadPaidConfig(getenvFrom(tc.env), tc.metered)
+		got, err := loadPaidConfig(getenvFrom(tc.env), tc.teardown)
 		if (err != nil) != tc.bad || got != tc.want {
 			t.Errorf("%s: %d, %v", name, got, err)
 		}

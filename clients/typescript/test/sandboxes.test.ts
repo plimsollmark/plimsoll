@@ -44,6 +44,16 @@ function counting(url: string): { client: PlimsollClient; calls: string[]; runs:
   return { client, calls, runs };
 }
 
+test("idleCloseMs is a whole number of milliseconds a timer can hold", () => {
+  // setTimeout reads a delay past 2**31 - 1 ms (Infinity, 30 days) as 1 ms, which closed every sandbox
+  // just after each call (hunt-quality-149).
+  const client = new PlimsollClient({ baseUrl: "http://127.0.0.1:1" });
+  for (const bad of [Number.POSITIVE_INFINITY, 30 * 24 * 3_600_000, 2 ** 31, -1, 1.5, Number.NaN]) {
+    assert.throws(() => new CodeSandboxes({ minimumIsolation: "container", client, idleCloseMs: bad }), /idleCloseMs/, String(bad));
+  }
+  for (const good of [0, 1, 2 ** 31 - 1]) new CodeSandboxes({ minimumIsolation: "container", client, idleCloseMs: good });
+});
+
 test("on a daemon with sessions, a key keeps one interpreter", { skip }, async () => {
   const { client, calls } = counting(sessionsUrl!);
   const s = new CodeSandboxes({ minimumIsolation: "container", client });

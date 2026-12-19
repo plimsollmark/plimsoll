@@ -3,6 +3,7 @@ package rpc
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -97,5 +98,17 @@ func TestOnlyASandboxThatFailedUnderItsSessionCountsAsAFailure(t *testing.T) {
 		if got := isInfraErr(&sandbox.SessionEndedError{Reason: end}); got != infra {
 			t.Errorf("%v: counted as a failure %v, want %v", end, got, infra)
 		}
+	}
+}
+
+// A granted call refused because the grant does not allow sessions is the caller's
+// configuration, answered permission_denied, not an infrastructure failure; a failed
+// mint, also marked permission, still counts (hunt-quality-6).
+func TestAGrantNotForSessionsIsNotAFailure(t *testing.T) {
+	if isInfraErr(sandbox.CheckSessionGrant(&sandbox.HostAPIGrant{})) {
+		t.Error("a grant not for sessions counted as a failure")
+	}
+	if !isInfraErr(sandbox.NotDispatched(sandbox.RefusalPermission, errors.New("mint failed"))) {
+		t.Error("a failed mint no longer counts as a failure")
 	}
 }

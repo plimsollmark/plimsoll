@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -256,7 +257,10 @@ func (r Resources) applyWasm(w *WasmSandbox) {
 	if r.MemoryMB > 0 {
 		pages := uint64(r.MemoryMB) * 16
 		if pages > uint64(wasmMaxPages) {
-			pages = uint64(wasmMaxPages)
+			// Pinning would leave Describe stating a cap no run gets (hunt-quality-208).
+			// Joined, so a CPU, PID or disk cap's error is not lost (hunt-quality-385).
+			w.configErr = errors.Join(w.configErr, fmt.Errorf("SANDBOX_MEMORY_MB=%d is over wasm's ceiling of %d MB", r.MemoryMB, wasmMaxPages/16))
+			return
 		}
 		w.MemoryPages = uint32(pages)
 	}

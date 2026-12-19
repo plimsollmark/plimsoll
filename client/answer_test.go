@@ -377,3 +377,30 @@ func TestARetriedDeliveryIsNotMarkedUnsent(t *testing.T) {
 		t.Fatalf("a call no attempt delivered is not marked environment: %v", err)
 	}
 }
+
+// A call whose context has already ended sends nothing, and says so: it is marked not
+// dispatched, reason request, as the Python and TypeScript clients mark it, so a session
+// is not stopped for good by a call that never left this process (hunt-quality-98).
+func TestACallWhoseContextEndedFirstIsMarkedRequest(t *testing.T) {
+	sent := 0
+	r := newRemote(t, "http://127.0.0.1:1", WithHTTPClient(answerHTTPFunc(func(req *http.Request) (*http.Response, error) {
+		sent++
+		return nil, req.Context().Err()
+	})))
+	for name, ctx := range map[string]func() (context.Context, context.CancelFunc){
+		"canceled": func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
+		"deadline expired": func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), -time.Second)
+		},
+	} {
+		c, cancel := ctx()
+		cancel()
+		_, err := r.RunJavaScript(c, sandbox.Request{Code: "1"})
+		if reason, ok := sandbox.NotDispatchedReason(err); !ok || reason != sandbox.RefusalRequest || !errors.Is(err, c.Err()) {
+			t.Errorf("%s: err = %v, marked %v (%v); want marked request, keeping %v", name, err, ok, reason, c.Err())
+		}
+	}
+	if sent != 0 {
+		t.Errorf("%d requests reached the HTTP client", sent)
+	}
+}

@@ -153,7 +153,8 @@ export type CodeSandboxesOptions = {
   /**
    * Close a key's session after this long without a call, so a conversation
    * that never reaches its dispose hook does not hold a daemon slot until the
-   * session's lifetime ends. Default 10 minutes; 0 never.
+   * session's lifetime ends. Default 10 minutes; 0 never; at most 2147483647 (about 24.8
+   * days, the longest delay a timer holds).
    */
   idleCloseMs?: number;
   /**
@@ -407,6 +408,13 @@ export class CodeSandboxes {
           { notDispatched: "request" },
         );
       }
+    }
+    const idle = opts.idleCloseMs;
+    if (idle !== undefined && (typeof idle !== "number" || !Number.isInteger(idle) || idle < 0 || idle > 2 ** 31 - 1)) {
+      // A timer reads a longer delay as 1 ms, which would close every sandbox just after its call.
+      throw new PlimsollError("invalid_argument", "plimsoll: idleCloseMs must be a whole number of milliseconds, 0 (never) to 2147483647", {
+        notDispatched: "request",
+      });
     }
     this.#opts = opts;
   }

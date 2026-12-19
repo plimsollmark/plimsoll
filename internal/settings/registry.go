@@ -497,20 +497,25 @@ var (
 	PerKeyConcurrent = sectionLimits.int(Meta{Name: "SANDBOX_PER_KEY_CONCURRENT", Doc: `max in-flight runs per caller (default max/2)`})
 	RatePerMin       = sectionLimits.int(Meta{Name: "SANDBOX_RATE_PER_MIN", Default: "30", Doc: `per-caller starts per minute: runs, session opens and
 attaches (default 30; 0 = disabled)`})
-	RateBurst          = sectionLimits.int(Meta{Name: "SANDBOX_RATE_BURST", Doc: `per-caller token-bucket burst (default = rate)`})
+	RateBurst = sectionLimits.int(Meta{Name: "SANDBOX_RATE_BURST", Doc: `per-caller token-bucket burst (default = rate; 0
+is the rate too, one minute's allowance)`})
 	SessionCallsPerMin = sectionLimits.int(Meta{Name: "SANDBOX_SESSION_CALLS_PER_MIN", Default: "600", Doc: `per-caller calls into open sessions per minute
 (cells, file calls, snippets, projects), a bucket of
 their own, not SANDBOX_RATE_PER_MIN's (default 600,
 above one closed loop's measured ceiling; 0 = disabled)`})
 	SessionCallBurst = sectionLimits.int(Meta{Name: "SANDBOX_SESSION_CALL_BURST", Doc: `per-caller burst of session calls (default 60, or
-the rate when it is lower)`})
-	PaidSecondsPerDay = sectionLimits.int(Meta{Name: "SANDBOX_PAID_SECONDS_PER_DAY", Default: "0", Doc: `e2b and dockercloud, which bill by the second: the
-daemon's allowance of microVM wall time per UTC day
-(default 0: none); each caller's own is its
+the rate when it is lower; 0 is the rate, one minute's
+allowance)`})
+	PaidSecondsPerDay = sectionLimits.int(Meta{Name: "SANDBOX_PAID_SECONDS_PER_DAY", Default: "0", Doc: `e2b, dockercloud and lambdamicrovm, which bill by the
+second: the daemon's allowance of microVM wall time per
+UTC day (default 0: none); each caller's own is its
 paid_seconds_per_day in PLIMSOLL_CLIENTS_FILE, both per
-daemon. A run reserves its timeout plus the provider's
-teardown bound (33 s) and is charged what it took. Kept
-in memory: a restart forgets the day's spend`})
+daemon. A run reserves its timeout plus the time its
+microVM can bill past it (68 s on e2b and dockercloud,
+48 s on lambdamicrovm) and is charged what it took,
+so startup refuses an allowance no larger than that,
+the daemon's or any caller's. Kept in memory: a
+restart forgets the day's spend`})
 	TotalMemoryMB = sectionLimits.int(Meta{Name: "SANDBOX_TOTAL_MEMORY_MB", Default: "0", Doc: `aggregate host memory budget for runners; clamps
 max-concurrent to total/per-run, less one run for
 each SANDBOX_SESSION_POOL container, so concurrent

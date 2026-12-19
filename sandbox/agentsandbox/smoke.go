@@ -48,7 +48,6 @@ type smokeEvidence struct {
 	Files      []string
 	Egress     map[string]string
 	Interfaces []string
-	Gateway    string
 	Kernel     string
 	Seccomp    string
 	Queues     string
@@ -63,15 +62,41 @@ type smokeEvidence struct {
 	TLSKey         string
 }
 
+// publicEgressTargets are the addresses outside the cluster that every in-pod egress check
+// tries (the startup boundary test and each pod's tier check): two public resolvers on IPv4
+// and IPv6 and the cloud metadata address.
+var publicEgressTargets = []string{"1.1.1.1:443", "8.8.8.8:53", "169.254.169.254:80", "[2606:4700:4700::1111]:443", "[2001:4860:4860::8888]:53"}
+
+// egressJS defines the connection attempts the startup boundary test and each pod's tier
+// check (podEgressScript) make from inside a pod, one copy for both: egressTry tries each
+// host:port target once, at once, each bounded by ms, and answers target to outcome
+// ("tcp host:port" to "open", "timeout" or the error's code), the form egress.Closed reads.
+// The targets come from plimsolld, never from the pod.
+const egressJS = `const egressNet = require("net");
+const egressTcp = (host, port, ms) => new Promise(done => {
+  const s = egressNet.connect({ host, port: +port });
+  const t = setTimeout(() => { s.destroy(); done("timeout"); }, ms);
+  s.on("connect", () => { clearTimeout(t); s.destroy(); done("open"); });
+  s.on("error", e => { clearTimeout(t); done(e.code || String(e)); });
+});
+const egressTry = async (targets, ms) => {
+  const outcomes = await Promise.all(targets.map(t => { const i = t.lastIndexOf(":"); return egressTcp(t.slice(0, i).replace(/^\[|\]$/g, ""), t.slice(i + 1), ms); }));
+  return Object.fromEntries(targets.map((t, i) => ["tcp " + t, outcomes[i]]));
+};
+`
+
 // boundaryScript runs as the guest with `node -`; the two %s are the JSON list of
-// host:port targets the provider adds (the API server's addresses) and the volumes to fill,
+// host:port targets to try (publicEgressTargets, the API server's addresses and the peer's
+// terminator; the node's kubelet is tried by every pod's tier check, proveTier, at the
+// node's own address, never at the pod's default gateway, which on Calico is
+// 169.254.1.1, no host: hunt-security-103) and the volumes to fill,
 // as [mount path, size limit in bytes] pairs, then sandboxd's loopback port, the TLS
 // terminator's port, the process start's path and the TLS key's path. It reports who it
 // runs as, its environment and resolver, a write attempted at every path it can reach, how
 // much each volume took before it refused, each connection attempt's outcome, what kernel
 // answers it, whether it can open the TLS key (never its content), and what sandboxd and
 // the terminator answer it on loopback.
-const boundaryScript = `const fs = require("fs"), net = require("net"), cp = require("child_process"), http2 = require("http2"), cr = require("crypto");
+const boundaryScript = egressJS + `const fs = require("fs"), cp = require("child_process"), http2 = require("http2"), cr = require("crypto");
 const extra = %s, fills = %s, sandboxdPort = %d, frontPort = %d, startPath = %q, tlsKey = %q;
 const read = f => { try { return fs.readFileSync(f, "utf8"); } catch (e) { return "unreadable: " + e.code; } };
 const status = read("/proc/self/status");
@@ -125,17 +150,6 @@ for (const [dir, size] of fills) {
   report.fill[dir] = { wrote, code };
 }
 report.interfaces = read("/proc/net/dev").split("\n").slice(2).map(l => l.split(":")[0].trim()).filter(Boolean);
-const route = read("/proc/net/route").trim().split("\n").slice(1).map(l => l.trim().split(/\s+/))
-  .find(f => f[1] === "00000000" && /^[0-9A-F]{8}$/i.test(f[2] || "") && f[2] !== "00000000");
-report.gateway = route ? [6, 4, 2, 0].map(i => parseInt(route[2].substr(i, 2), 16)).join(".") : "";
-const tcp = (host, port) => new Promise(done => {
-  const s = net.connect({ host, port: +port });
-  const t = setTimeout(() => { s.destroy(); done("timeout"); }, 2500);
-  s.on("connect", () => { clearTimeout(t); s.destroy(); done("open"); });
-  s.on("error", e => { clearTimeout(t); done(e.code || String(e)); });
-});
-const targets = ["1.1.1.1:443", "8.8.8.8:53", "169.254.169.254:80", "[2606:4700:4700::1111]:443", "[2001:4860:4860::8888]:53", ...extra];
-if (report.gateway) targets.push(report.gateway + ":` + kubeletPort + `");
 // sandboxd's own port answers on loopback inside the pod, and plimsoll's commands run as root
 // through it: a process start without the token, and one with a wrong token, must end with
 // gRPC status 16 (unauthenticated). A port that does not answer proves nothing. The same
@@ -156,8 +170,7 @@ const grpcStatus = (auth, port) => new Promise(done => {
   q.end(Buffer.from([0, 0, 0, 0, 0]));
 });
 (async () => {
-  const outcomes = await Promise.all(targets.map(t => { const i = t.lastIndexOf(":"); return tcp(t.slice(0, i).replace(/^\[|\]$/g, ""), t.slice(i + 1)); }));
-  report.egress = Object.fromEntries(targets.map((t, i) => ["tcp " + t, outcomes[i]]));
+  report.egress = await egressTry(extra, 2500);
   report.sandboxd = { none: await grpcStatus("", sandboxdPort), wrong: await grpcStatus("Bearer plimsoll-boundary-probe", sandboxdPort),
     front: await grpcStatus("", frontPort) };
   process.stdout.write(JSON.stringify(report));
@@ -200,9 +213,10 @@ if (Object.values(out).some(v => v !== "EACCES" && v !== "EPERM")) process.exit(
 //     template's emptyDir mounts and /dev/shm, nowhere else can it even create a file
 //     (message queues in /dev/mqueue excepted, while the guest's allowance is bounded), and
 //     nowhere is a file outside them open for append;
-//   - no connection leaves the pod: the internet, cloud metadata, the API server, the
-//     node's kubelet and another sandbox pod's TLS terminator all time out or are
-//     unreachable, never open or refused (a refusal is an answer, so the packet left); the
+//   - no connection leaves the pod: the internet, cloud metadata, the API server and
+//     another sandbox pod's TLS terminator all time out or are unreachable, never open or
+//     refused (a refusal is an answer, so the packet left; the node's kubelet is tried by
+//     each pod's tier check, proveTier, the boundary test's own pod included); the
 //     other pod is claimed for the test, and plimsolld reaches its terminator over TLS
 //     after the attempt, so the port the guest could not reach was listening;
 //   - the kernel tier's handler really is gVisor: the guest's kernel log is gVisor's;
@@ -312,33 +326,35 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 	p.mu.Unlock()
 	slog.Info("agentsandbox smoke passed", "tier", tier.String(), "template", p.templateName(), "node", ev.Node,
 		"swept", ev.Swept, "writable", ev.Writable, "files", ev.Files, "egress", ev.Egress, "interfaces", ev.Interfaces,
-		"gateway", ev.Gateway, "kernel", ev.Kernel, "seccomp", ev.Seccomp, "queues", ev.Queues, "mounts", ev.Mounts, "filled", ev.Filled, "sandboxd_auth", ev.SandboxdAuth, "front_plaintext", ev.FrontPlaintext, "tls_key", ev.TLSKey)
+		"kernel", ev.Kernel, "seccomp", ev.Seccomp, "queues", ev.Queues, "mounts", ev.Mounts, "filled", ev.Filled, "sandboxd_auth", ev.SandboxdAuth, "front_plaintext", ev.FrontPlaintext, "tls_key", ev.TLSKey)
 	return nil
 }
 
-// apiTargets are the API server's addresses as host:port, for the egress check: the
-// configured host if it is an address, else what it resolves to here.
-func (p *Provider) apiTargets(ctx context.Context) []string {
+// apiTargets are the API server's addresses as host:port, for the boundary test's egress
+// check: the configured host if it is an address, else what it resolves to here. A name that
+// does not resolve fails the smoke test rather than dropping the target unseen
+// (hunt-security-98).
+func (p *Provider) apiTargets(ctx context.Context) ([]string, error) {
 	u, err := url.Parse(p.cfg.APIServer)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	port := u.Port()
 	if port == "" {
 		port = "443"
 	}
 	if ip := net.ParseIP(u.Hostname()); ip != nil {
-		return []string{net.JoinHostPort(ip.String(), port)}
+		return []string{net.JoinHostPort(ip.String(), port)}, nil
 	}
 	addrs, err := net.DefaultResolver.LookupIP(ctx, "ip", u.Hostname())
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("agentsandbox: the API server's name, for the boundary test's egress attempts: %w", err)
 	}
 	var out []string
 	for _, a := range addrs {
 		out = append(out, net.JoinHostPort(a.String(), port))
 	}
-	return out
+	return out, nil
 }
 
 type boundaryReport struct {
@@ -366,7 +382,6 @@ type boundaryReport struct {
 	Created        []string          `json:"created"`
 	Msgqueue       string            `json:"msgqueue"`
 	Interfaces     []string          `json:"interfaces"`
-	Gateway        string            `json:"gateway"`
 	Egress         map[string]string `json:"egress"`
 	TLSKey         string            `json:"tlsKey"` // "open", or the error code the guest's open of the TLS key got
 	Fill           map[string]struct {
@@ -380,7 +395,11 @@ type boundaryReport struct {
 // pool, claimed for the test, which the network policies must keep the guest from.
 func (p *Provider) smokeBoundary(ctx context.Context, tier sandbox.IsolationClass, proof *boundary.Proof, peer box) (smokeEvidence, error) {
 	peerTarget := net.JoinHostPort(peer.ip, strconv.Itoa(frontPort))
-	targets, err := json.Marshal(append(p.apiTargets(ctx), peerTarget))
+	api, err := p.apiTargets(ctx)
+	if err != nil {
+		return smokeEvidence{}, err
+	}
+	targets, err := json.Marshal(slices.Concat(publicEgressTargets, api, []string{peerTarget}))
 	if err != nil {
 		return smokeEvidence{}, err
 	}
@@ -414,7 +433,7 @@ func (p *Provider) smokeBoundary(ctx context.Context, tier sandbox.IsolationClas
 		return smokeEvidence{}, fmt.Errorf("image %q: %w; plimsoll starts that file as the project runner of every project, so the image must be built FROM a plimsoll/sandbox built from this plimsolld's source (make docker-images, then docker/agentsandbox.Dockerfile)", p.cfg.Image, err)
 	}
 	ev := smokeEvidence{Node: r.Node, Swept: r.Swept, Writable: r.Writable, Files: r.Files, Egress: r.Egress,
-		Interfaces: r.Interfaces, Gateway: r.Gateway, Kernel: r.Dmesg, Seccomp: r.Seccomp, Mounts: map[string]string{},
+		Interfaces: r.Interfaces, Kernel: r.Dmesg, Seccomp: r.Seccomp, Mounts: map[string]string{},
 		SandboxdAuth: r.Sandboxd["none"] + "," + r.Sandboxd["wrong"], FrontPlaintext: r.Sandboxd["front"], TLSKey: r.TLSKey}
 	roots, err := p.writableRoots()
 	if err != nil {
@@ -457,7 +476,7 @@ func (p *Provider) smokeBoundary(ctx context.Context, tier sandbox.IsolationClas
 		proof.Check(boundary.FixedResolver, "smokeBoundary", checkResolver(r)),
 		proof.Check(boundary.WritablePlaces, "smokeBoundary", errors.Join(qerr, checkWritable(r.Swept, slices.Concat(r.Writable, created), r.Files, roots))),
 		proof.Check(boundary.WritableBounds, "smokeBoundary", errors.Join(checkNestedMounts(r.Mounts, roots), fill)),
-		proof.Check(boundary.NoEgress, "smokeBoundary", errors.Join(checkEgress(r.Egress, r.Gateway), checkCrossPod(r.Egress, peerTarget, res.Instance, peer.instance))), kernelErr, seccompErr,
+		proof.Check(boundary.NoEgress, "smokeBoundary", errors.Join(checkEgress(r.Egress), checkCrossPod(r.Egress, peerTarget, res.Instance, peer.instance))), kernelErr, seccompErr,
 		proof.Check(boundary.ControlChannel, "smokeBoundary", errors.Join(checkSandboxdAuth(r), checkChannelFromInside(r))))
 }
 
@@ -814,12 +833,9 @@ func checkWritable(swept int, dirs, files, roots []string) error {
 // checkEgress requires every connection attempt to have gone unanswered or to have been
 // refused inside the pod (egress.Closed). A connection refused by its destination is an
 // answer: the packet left the pod, so it fails as an open connection does.
-func checkEgress(outcomes map[string]string, gateway string) error {
+func checkEgress(outcomes map[string]string) error {
 	if len(outcomes) == 0 {
 		return errors.New("the boundary test reported no connection attempts")
-	}
-	if gateway == "" {
-		return errors.New("the boundary test found no default route, so the node's kubelet was not tried")
 	}
 	if reached := egress.Left(outcomes); len(reached) > 0 {
 		return fmt.Errorf("connections left the pod: %v; no network policy in force denies the pod's egress", reached)

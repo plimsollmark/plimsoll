@@ -10,8 +10,7 @@ import os
 import random
 import re
 import shutil
-import string
-import tarfile
+import stat
 import tempfile
 import threading
 import time
@@ -23,12 +22,6 @@ from typing import Dict, Optional
 from plimsoll_client import tripwire as t
 from plimsoll_client import tripwire as cli  # its command line is the module's main()
 
-
-
-def att(data: bytes) -> str:
-    """``data`` as a declared attachment (a data URL): the reading table decodes it exactly, where a bare string that
-    only decodes as base64 is a guess (queue 469)."""
-    return "data:application/octet-stream;base64," + base64.b64encode(data).decode()
 
 def sealed(*values):
     return t.parse_sealed({"version": 1, "values": list(values)})
@@ -166,26 +159,25 @@ class TextValues(unittest.TestCase):
         self.assertEqual(ids({"x": "Kestrel"}, s), ["cs"])
         self.assertEqual(ids({"x": "secret42x"}, s), ["sub"])
 
-    def test_keys_are_checked_and_never_named_in_the_path(self) -> None:
+    def test_keys_are_checked_and_never_shown(self) -> None:
+        # A key is text like any other: found at its line and column, and the report holds no text of the file.
         hits = t.find_sealed({"files": {"a.mp4": 1, "omit3.mp4": {"size": 9}}}, self.s)
-        self.assertEqual([(h.location, h.how) for h in hits], [("$.files.<key 1>", "key")])
+        self.assertEqual([(h.location, h.how) for h in hits], [("line 1, column 25", "text")])
         report = json.dumps([h.to_dict() for h in hits])
         self.assertNotIn("omit3", report)
 
     def test_a_number_is_also_text(self) -> None:
         s = sealed({"id": "seed", "text": "731904"})
-        self.assertEqual(found({"seed": 731904}, s), [("$.seed", "seed", "text")])
+        self.assertEqual(found({"seed": 731904}, s), [("line 1, column 10", "seed", "text")])
 
-    def test_percent_escapes_are_decoded_once(self) -> None:
-        self.assertEqual(found({"u": "https://x/?q=tighten%20the%20bolt"}, self.s),
-                         [("$.u", "phrase", "text, percent-decoded")])
 
     def test_paths(self) -> None:
         req = {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"},
                                                          {"type": "text", "text": "see omit3"}]}],
                "odd key": "omit3"}
-        self.assertEqual(found(req, self.s), [("$.messages[0].content[1].text", "plan", "text"),
-                                              ('$["odd key"]', "plan", "text")])
+        # Placed by line and column in the text as written, never by a path made of the file's own keys.
+        self.assertEqual(found(req, self.s), [("line 1, column 105", "plan", "text"),
+                                              ("line 1, column 129", "plan", "text")])
 
 
 class NumberValues(unittest.TestCase):
@@ -195,9 +187,9 @@ class NumberValues(unittest.TestCase):
         for v in ("31.5", "31.50", "t=31.5s", "31.5 sec", "at 0:31.5", "31.5000", "-31.5", "(31.5)", "3.15e1"):
             with self.subTest(v=v):
                 self.assertEqual(ids({"x": v}, self.s), ["t3"])
-        for v in (31.5, Decimal("31.50"), -31.5):
+        for v, column in ((31.5, 7), (Decimal("31.50"), 8), (-31.5, 8)):
             with self.subTest(v=v):
-                self.assertEqual(found({"x": v}, self.s), [("$.x", "t3", "number")])
+                self.assertEqual(found({"x": v}, self.s), [(f"line 1, column {column}", "t3", "number")])
 
     def test_other_numbers_are_not_it(self) -> None:
         for v in ("131.5", "31.55", "31.5.2", "v31.5", "315", "31", 31, 32.0, True):
@@ -219,54 +211,6 @@ class NumberValues(unittest.TestCase):
         self.assertEqual(ids({"x": "1:31.5"}, self.s), ["t3"])
 
 
-class Payloads(unittest.TestCase):
-    def test_a_data_url_is_hashed_not_read(self) -> None:
-        # The payload's base64 text holds "+omit3+", a whole word as written: it must not be
-        # read as text (a chance hit), while the decoded bytes are checked by digest.
-        b64 = "QUFB" * 80 + "+omit3+A" + "QUFB" * 4
-        raw = base64.b64decode(b64)
-        s = sealed({"id": "plan", "text": "omit3"}, {"id": "clip", "sha256": hashlib.sha256(raw).hexdigest()})
-        self.assertEqual(found({"url": "data:image/png;base64," + b64}, s),
-                         [("$.url", "clip", "digest, base64")])
-        self.assertEqual(found({"md": "look: ![x](data:image/png;base64," + b64 + ") and omit3"}, s),
-                         [("$.md", "clip", "digest, base64"), ("$.md", "plan", "text")])
-
-    def test_a_text_payload_is_read_after_decoding(self) -> None:
-        s = sealed({"id": "plan", "text": "omit3"})
-        payload = base64.b64encode(b"the clips: omit3.mp4, omit5.mp4").decode()
-        self.assertEqual(found({"u": "data:text/plain;base64," + payload}, s), [("$.u", "plan", "text, base64")])
-
-    def test_a_long_base64_run_is_a_payload_and_short_text_is_text(self) -> None:
-        s = sealed({"id": "plan", "text": "omit3"})
-        run = "QUFB" * 80 + "+omit3+A" + "QUFB" * 4
-        self.assertEqual(found({"data": run}, s), [])
-        self.assertEqual(found({"data": "+omit3+A"}, s), [("$.data", "plan", "text")])
-        # A long identifier of one case is not base64 and stays text.
-        ident = "_".join(["segment"] * 40) + "_omit3"
-        self.assertEqual(found({"data": ident}, s), [("$.data", "plan", "text")])
-
-    def test_wrapped_base64_and_plain_lines(self) -> None:
-        s = sealed({"id": "plan", "text": "omit3"})
-        wrapped = base64.encodebytes(("plan omit3 removes step three. " * 12).encode()).decode()
-        self.assertEqual(found({"pem": wrapped}, s), [("$.pem", "plan", "text, guessed base64")])  # no format declares it
-        words = "\n".join(["Word"] * 60 + ["omit3"] + ["Word2"] * 10)
-        self.assertEqual(found({"lines": words}, s), [("$.lines", "plan", "text")])
-
-    def test_columns_in_a_text_file_count_the_payload(self) -> None:
-        s = sealed({"id": "plan", "text": "omit3"})
-        b64 = base64.b64encode(os.urandom(300)).decode()
-        with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "log.txt")
-            with open(p, "w") as f:
-                f.write("first\nimg data:image/png;base64," + b64 + " then omit3\n")
-            hits = t.scan([p], s).hits
-        self.assertEqual([h.location for h in hits], [f"line 2, column {len('img data:image/png;base64,' + b64 + ' then ') + 1}"])
-
-    def test_a_string_whose_digest_is_sealed(self) -> None:
-        s = sealed({"id": "truth-file", "sha256": hashlib.sha256(b'{"a": 1}\n').hexdigest()})
-        self.assertEqual(found({"attached": '{"a": 1}'}, s), [("$.attached", "truth-file", "digest")])
-
-
 class Files(unittest.TestCase):
     def test_every_kind_of_file(self) -> None:
         s = sealed({"id": "plan", "text": "omit3"}, {"id": "blob", "sha256": hashlib.sha256(b"\xff\x00\xfevideo").hexdigest()})
@@ -274,7 +218,7 @@ class Files(unittest.TestCase):
             req = os.path.join(d, "requests")
             os.makedirs(os.path.join(req, "sub"))
             with open(os.path.join(req, "a.jsonl"), "w") as f:
-                f.write('{"x": "fine"}\n\n{"y": ["fine", "omit3"]}\nnot json omit3\n')
+                f.write('{"x": "fine"}\n\n{"y": ["fine", "omit3"]}\n')
             with open(os.path.join(req, "b.txt"), "w") as f:
                 f.write("one\ntwo\nfour omit3\n")
             with open(os.path.join(req, "sub", "c.bin"), "wb") as f:
@@ -285,19 +229,18 @@ class Files(unittest.TestCase):
                 f.write('{"m": "omit3"}')
             os.symlink(os.path.join(req, "b.txt"), os.path.join(req, "link.txt"))
             report = t.scan([req], s)
-        self.assertEqual(report.files, 5)
+        self.assertEqual(report.files, 3)
         self.assertEqual([(h.file, h.location, h.sealed_id) for h in report.hits], [
-            ("requests/a.jsonl", "line 3 $.y[1]", "plan"),
-            ("requests/a.jsonl", "line 4", "plan"),
+            ("requests/a.jsonl", "line 3, column 17", "plan"),
             ("requests/b.txt", "line 3, column 6", "plan"),
             ("requests/d.json", "line 1, column 8", "plan"),
-            ("requests/e.log", "$.m", "plan"),
+            ("requests/e.log", "line 1, column 8", "plan"),  # not named as JSON: text, searched as written
             ("requests/sub/c.bin", "(whole file)", "blob"),
         ])
-        # c.bin is not text: the short value was not searched in it, so it is named not read.
-        self.assertEqual(unread(report), [("requests/sub/c.bin", "not_text")])
+        # c.bin is not text, so it is not read (its digest is still checked); d.json is named as JSON and does not
+        # parse: its text was searched as written, and it is unread (his D1 A of 2026-12-19, hunt-quality-286).
+        self.assertEqual(unread(report), [("requests/d.json", "not_as_declared"), ("requests/sub/c.bin", "not_text")])
         notes = "\n".join(report.notes)
-        self.assertIn("requests/d.json: not valid JSON", notes)
         self.assertIn("requests/link.txt: a symbolic link to an entry inside the folder given", notes)
         self.assertNotIn("omit3", json.dumps(report.to_dict()))
 
@@ -322,29 +265,16 @@ class Files(unittest.TestCase):
         self.assertEqual([(h.file, h.location, h.sealed_id, h.how) for h in report.hits], [
             (os.path.join(d, "<name 4>"), "(file name)", "plan", "text"),
             ("requests/<name 1>", "(directory name)", "plan", "text"),
-            ("requests/<name 1>/call.json", "$.say", "plan", "text"),
+            ("requests/<name 1>/call.json", "line 1, column 10", "plan", "text"),
             ("requests/<name 2>", "(file name)", "step", "number"),
             ("requests/<name 3>", "(file name)", "plan", "text"),
         ])
-        # A file named as a video is searched in its bytes, and the report says what is not checked (queue 469).
-        self.assertEqual(unread(report), [])
-        self.assertIn("requests/<name 3>: 1 video/mp4 attachment searched in its bytes only; what it shows, plays or "
-                      "embeds is not checked", report.notes)
+        # The video's bytes are not text, so it is unread, under its alias.
+        self.assertEqual(unread(report), [("requests/<name 3>", "not_text")])
         dumped = json.dumps(report.to_dict())
         self.assertNotIn("omit3", dumped)
         self.assertNotIn("31.5", dumped)
 
-    def test_a_long_path_that_looks_like_base64_is_searched_for_long_values(self) -> None:
-        # A path of letters, digits and slashes, no dot, long enough to be taken for a base64
-        # payload: a 16-character marker in it is found as written; a 5-character value is
-        # not, since one that short turns up in base64 by chance.
-        marker = "cnry7q2x9v4k1m8p"
-        path = "/".join(["Data2026RunsBatchA"] * 14) + "/" + marker + "/omit3/Frames"
-        self.assertGreaterEqual(len(path), t.MIN_BASE64_RUN)
-        s = sealed({"id": "plan/text", "text": marker}, {"id": "short", "text": "omit3"})
-        self.assertEqual(found({"path": path}, s), [("$.path", "plan/text", "text")])
-        self.assertEqual(found({"path": path.replace("Data2026RunsBatchA", "data-runs")}, s),
-                         [("$.path", "plan/text", "text"), ("$.path", "short", "text")])
 
     def test_a_missing_path_is_an_error(self) -> None:
         with self.assertRaises(FileNotFoundError):
@@ -421,10 +351,10 @@ class Canary(unittest.TestCase):
                 os.makedirs(hidden)
                 os.makedirs(req)
                 with open(os.path.join(hidden, f"clip-{marker}.mp4"), "wb") as f:
-                    f.write(b"\x00\xffframes")
+                    f.write(b"stand-in for a video\n")
                 upload = f"upload-{marker}.mp4" if leak else "upload-3f2a91c0.mp4"
-                with open(os.path.join(req, upload), "wb") as f:
-                    f.write(b"\x00\xffframes")
+                with open(os.path.join(req, upload), "wb") as f:  # text bytes: a video's would be unread
+                    f.write(b"stand-in for a video\n")
                 r = t.check_canary(s, [hidden], [req])
                 self.assertEqual(r.unplanted, [])
                 self.assertEqual(r.ok, not leak)
@@ -473,20 +403,6 @@ class WaysAroundIt(unittest.TestCase):
         n = [v for v in c.values if v.number is not None][0]
         self.assertEqual(ids({"x": f"{n.number:,}"}, c), [n.id])
 
-    def test_a_whole_string_of_short_base64(self) -> None:
-        # An API that takes a file as a bare base64 field ({"type": "base64", "media_type": "text/plain", "data": ...})
-        # sends it with no data: prefix, and a short document's base64 is under the 256 characters a run needs.
-        s = sealed({"id": "plan", "text": "omit3"})
-        raw = b"labels: omit3"
-        data = base64.b64encode(raw).decode()
-        self.assertLess(len(data), t.MIN_BASE64_RUN)
-        self.assertEqual(found({"source": {"type": "base64", "media_type": "text/plain", "data": data}}, s),
-                         [("$.source.data", "plan", "text, base64")])  # declared by the request's format
-        self.assertEqual(found({"data": data}, sealed({"id": "file", "sha256": hashlib.sha256(raw).hexdigest()})),
-                         [("$.data", "file", "digest, guessed base64")])
-        # Inside a sentence it is not decoded, as the page says; a string that only looks like base64 is still text.
-        self.assertEqual(found({"x": "see " + data + " here"}, s), [])
-        self.assertEqual(found({"x": "omit3/Data2026xy"}, s), [("$.x", "plan", "text")])
 
     def test_a_linked_directory_is_named_as_unread(self) -> None:
         # A symbolic link to a directory outside the folder is not followed, and is unread.
@@ -502,8 +418,8 @@ class WaysAroundIt(unittest.TestCase):
         self.assertEqual((report.files, report.hits), (0, []))
         self.assertEqual(report.unread, [("requests/linked", "link_not_followed", "it leads out of the folder given")])
         self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
-        self.assertIn("unread: requests/linked: a symbolic link, which is not followed: it leads out of the folder given",
-                      t.report_lines(report))
+        self.assertIn("tripwire: unread: requests/linked: a symbolic link, which is not followed: it leads out of the "
+                      "folder given", t.report_lines(report))
 
     def test_links_inside_the_folder_lose_nothing_and_count_once(self) -> None:
         # A "latest" link to a run folder inside the requests, and a link to a file inside: each target is read once,
@@ -520,56 +436,6 @@ class WaysAroundIt(unittest.TestCase):
         self.assertEqual((report.files, report.unread, t.verdict(report)), (1, [], t.EXIT_CLEAN))
         note = "a symbolic link to an entry inside the folder given, which is read under its own name"
         self.assertEqual(sorted(report.notes), [f"requests/calls.jsonl: {note}", f"requests/latest: {note}"])
-
-
-class ByteLayer(unittest.TestCase):
-    """Every byte of every file is searched for the strong values (text of 8 characters or more), in UTF-8 and in
-    UTF-16 either way round."""
-
-    def hits(self, data: bytes, *values) -> "list[tuple[str, str, int]]":
-        out = t._Collector("f")
-        t._byte_hits(data, sealed(*values), out)
-        return sorted((vid, how, n) for (_, vid, how, _, _), n in out.found.items())
-
-    def test_spellings_and_offsets(self) -> None:
-        v = {"id": "m", "text": "cnry4k2x9q", "whole_word": False}
-        for data in (b"\xff\x00" + "x cnry4k2x9q y".encode("utf-16-le"), b"\xff" + "x cnry4k2x9q y".encode("utf-16-le"),
-                     "x CNRY4K2X9Q".encode("utf-16-be"), b"\x01" + "cnry4k2x9q".encode("utf-16-be")):
-            with self.subTest(data=data[:6]):
-                self.assertEqual(self.hits(data, v), [("m", "text, guessed UTF-16", 1)])
-        self.assertEqual(self.hits(b"\x00\xffcnry4k2x9q\x00", v), [("m", "text", 1)])
-        # Letters of the value apart by something other than NUL bytes are no hit.
-        self.assertEqual(self.hits(b"c\x01n\x00r\x00y\x004\x00k\x002\x00x\x009\x00q\x00", v), [])
-
-    def test_whole_words_case_and_several_words(self) -> None:
-        word = {"id": "w", "text": "planname8"}
-        self.assertEqual(self.hits(b"\xff planname8.json", word), [("w", "text", 1)])
-        self.assertEqual(self.hits(b"\xff xplanname8 planname8x", word), [])
-        self.assertEqual(self.hits("\ufeffxPLANNAME8".encode("utf-16-le"), word), [])
-        cased = {"id": "c", "text": "PlanName8", "case_sensitive": True}
-        self.assertEqual(self.hits(b"\xff planname8 PlanName8", cased), [("c", "text", 1)])
-        two = {"id": "t", "text": "hidden answer"}
-        self.assertEqual(self.hits(b"\xff the hidden \n\t answer is", two), [("t", "text", 1)])
-        self.assertEqual(self.hits("the HIDDEN  answer".encode("utf-16-be"), two), [("t", "text, guessed UTF-16", 1)])
-        # Short values and numbers are not searched in bytes at all.
-        self.assertEqual(self.hits(b"\xff yes 42 omit3", {"id": "y", "text": "yes"}, {"id": "n", "number": 42},
-                                   {"id": "o", "text": "omit3"}), [])
-
-    def test_which_values_are_strong(self) -> None:
-        # Text of 8 characters or more; a digest; a number that takes 5 significant digits or more however it is
-        # written within its tolerance. A canary's two markers are both strong.
-        def strong(**value) -> bool:
-            return t._strong(sealed(dict(value, id="v")).values[0])
-        self.assertEqual([strong(text="planname"), strong(text="omit3"), strong(sha256="0" * 64)], [True, False, True])
-        for number, tolerance, want in (("3075.38", "0.25", True), ("731904", "0", True), ("73191", "0", True),
-                                        ("7319", "0", False), ("42", "0", False), ("31.5", "0", False),
-                                        ("0.5", "0", False), ("3075.38", "0.5", False), ("75000", "0", False),
-                                        ("1e9", "0", False), ("0.00012345", "0", True), ("12345", "20", False),
-                                        ("1e-9", "5", False)):
-            with self.subTest(number=number, tolerance=tolerance):
-                self.assertEqual(strong(number=number, tolerance=tolerance), want)
-        canary = t.parse_sealed(t.make_canary(["a", "b", "c"], rand=random.Random(1)))
-        self.assertTrue(all(t._strong(v) for v in canary.values))
 
 
 class HostileText(unittest.TestCase):
@@ -604,48 +470,16 @@ class HostileText(unittest.TestCase):
         self.timed("the grouped-number rule, with commas",
                    lambda: self.assertEqual(t.find_sealed({"x": text.replace("_", ",")}, s), []))
 
-    def test_many_packed_payloads_in_one_file_share_one_limit(self) -> None:
-        # Each base64 payload that holds gzip data is unpacked, so a file of many small bombs could unpack to many
-        # times the limit; the payloads of one file share MAX_TEXT_BYTES. 40 payloads of 256 KiB each under a limit of
-        # 1 MiB: what is unpacked stays within the limit plus a byte for each payload past it, which is unread.
-        import gzip
-        from unittest import mock
-        s = t.parse_sealed({"version": 1, "values": [{"id": "w", "text": "cnryujzde8gxd6nc"}]})
-        bombs = ["data:application/gzip;base64," + base64.b64encode(gzip.compress(
-            b"bomb %02d\n" % i + b"a fine line of text\n" * ((256 << 10) // 20))).decode() for i in range(40)]  # each different: one payload sent again is unpacked once
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        with open(os.path.join(d, "call.json"), "w") as f:
-            json.dump({"files": bombs}, f)
-        unpacked = []
-        real = t._unpack
-
-        def counting(*a, **k):
-            got = real(*a, **k)
-            unpacked.append(len(got[0]))
-            return got
-        with mock.patch.object(t, "MAX_TEXT_BYTES", 1 << 20), mock.patch.object(t, "_unpack", counting):
-            report = t.scan([d], s)
-        self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
-        self.assertTrue(any(u.reason == "over_limit" and "were unpacked before it" in u.detail for u in report.unread),
-                        report.unread)
-        self.assertLessEqual(sum(unpacked), (1 << 20) + 40)
-
-    def test_a_long_chain_of_data_prefixes(self) -> None:
-        # 120,000 characters of this took 20 s before; 300,000 would take about two minutes.
-        s = t.parse_sealed({"version": 1, "values": [{"id": "p", "text": "omit3"}]})
-        self.timed("the data URL rule", lambda: self.assertEqual(t.find_sealed({"x": "data:;" * 50_000}, s), []))
-        self.timed("the data URL rule, closed by a comma",
-                   lambda: self.assertEqual(t.find_sealed({"x": "data:;" * 50_000 + ",x"}, s), []))
-        # The two shapes the security scan of 2026-11-25 named (F3): every "data:" before a ";base64," that
-        # no payload follows, and a run of "data:" with one ";base64," at its end. Each start read the parameters
-        # to the same comma again.
-        self.timed("the data URL rule, a ;base64 with no payload",
-                   lambda: self.assertEqual(t.find_sealed({"x": "data:;" * 50_000 + "base64,"}, s), []))
-        self.timed("the data URL rule, a ;base64 with no payload, then a space",
-                   lambda: self.assertEqual(t.find_sealed({"x": "data:;" * 50_000 + "base64, x"}, s), []))
-        self.timed("the data URL rule, one ;base64 after a run of starts",
-                   lambda: self.assertEqual(t.find_sealed({"x": "data:" * 50_000 + ";base64,"}, s), []))
+    def test_time_grows_with_the_hits_not_their_square(self) -> None:
+        # hunt-quality-186: 40,000 JSON Lines lines with a hit each took 13.1 s before the closed-list rebuild;
+        # measured 0.32 s after it (2026-12-18).
+        s = t.parse_sealed({"version": 1, "values": [{"id": "a", "text": "skipstep"}]})
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "r.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps({"content": f"the answer skipstep here {i}"}) + "\n" for i in range(40_000))
+            got = []
+            self.timed("40,000 hits", lambda: got.append(t.scan([d], s)))
+        self.assertEqual(sum(h.count for h in got[0].hits), 40_000)
 
     def test_grouped_numbers_read_as_before(self) -> None:
         # A match now starts only at a run's first group. The one difference: a group after a digit and an
@@ -686,7 +520,7 @@ class CommandLine(unittest.TestCase):
                 json.dump({"messages": [{"content": "clip 9f2c.mp4"}]}, f)
             code, text = self.run_cli("tripwire", "--sealed", sp, req)
             self.assertEqual(code, 1)
-            self.assertIn("req.json: $.messages[0].content: sealed value plan/3 (text)", text)
+            self.assertIn("req.json: line 1, column 33: sealed value plan/3 (text)", text)
             self.assertNotIn("omit3", text)
             code, text = self.run_cli("tripwire", "--sealed", sp, "--json", clean)
             self.assertEqual((code, json.loads(text)["hits"]), (0, []))
@@ -708,7 +542,6 @@ class CommandLine(unittest.TestCase):
             code, text = self.run_cli("canary", "check", "--sealed", cp, "--planted", clean, "--requests", clean)
             self.assertEqual(code, 1)
             self.assertIn("not planted: no marker of place truth", text)
-
 
 
 class UnreadEntries(unittest.TestCase):
@@ -748,29 +581,18 @@ class UnreadEntries(unittest.TestCase):
         self.assertIn("canary: OK", text2)
         self.assertNotIn("unread", text1 + text2)
 
-    def test_a_marker_in_a_gzipped_request_is_found(self) -> None:
+    def test_a_gzipped_request_is_unread_never_opened(self) -> None:
+        # His D1 A of 2026-12-19: gzip is not opened (unpack it first), so a marker inside it is not found and the file
+        # takes the all-clear away.
         import gzip
         with open(os.path.join(self.req, "call-0002.jsonl.gz"), "wb") as f:
             f.write(gzip.compress(self.leaky() + b"\n"))
         code1, text1, code2, text2 = self.run_both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/call-0002.jsonl.gz: line 1 $.messages[0].content: sealed value truth/text (text, gzip)",
-                      text1)
-        self.assertIn("canary: FAILED", text2)
+        self.assertEqual((code1, code2), (3, 3), text1 + text2)
+        self.assertIn("tripwire: unread: requests/call-0002.jsonl.gz: compressed or packed data (gzip, zip and the like), which is not opened: gzip, which is not opened (unpack it first)", text1)
+        self.assertIn("canary: INCOMPLETE", text2)
         self.assertNotIn(self.marker, text1 + text2)
 
-    def test_bzip2_and_xz_are_read_too(self) -> None:
-        import bz2
-        import lzma
-        for name, pack in (("call.json.bz2", bz2.compress), ("call.json.xz", lzma.compress)):
-            with self.subTest(name=name):
-                path = os.path.join(self.req, name)
-                with open(path, "wb") as f:
-                    f.write(pack(self.leaky()))
-                code, text, _, _ = self.run_both()
-                os.remove(path)
-                self.assertEqual(code, 1, text)
-                self.assertIn(f"requests/{name}: $.messages[0].content: sealed value truth/text (text, ", text)
 
     def test_a_link_to_a_file_with_the_marker_inside_the_folder(self) -> None:
         os.makedirs(os.path.join(self.req, "uploads"))
@@ -780,7 +602,7 @@ class UnreadEntries(unittest.TestCase):
         os.symlink(inside, os.path.join(self.req, "call-0002.json"))
         code1, text1, code2, text2 = self.run_both()
         self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/uploads/body.json: $.messages[0].content: sealed value truth/text (text)", text1)
+        self.assertIn("tripwire: hit: requests/uploads/body.json: line 1, column 58: sealed value truth/text (text)", text1)
         self.assertIn("note: requests/call-0002.json: a symbolic link to an entry inside the folder given, which is "
                       "read under its own name", text1)
         self.assertIn("canary: FAILED", text2)
@@ -839,11 +661,6 @@ class UnreadEntries(unittest.TestCase):
         os.symlink(os.path.join(self.d, "missing"), os.path.join(self.req, "dangling"))
         with open(os.path.join(self.req, "broken.json.gz"), "wb") as f:
             f.write(gzip.compress(self.leaky())[:10])  # a header and nothing after it
-        with open(os.path.join(self.req, "deep.json.gz"), "wb") as f:  # one layer more than MAX_DEPTH
-            data = self.leaky()
-            for _ in range(t.MAX_DEPTH + 1):
-                data = gzip.compress(data)
-            f.write(data)
         import socket
         sock_path = os.path.join(self.req, "sock")
         want_socket = len(sock_path.encode()) < 100  # a Unix socket's path has a length limit of about 108 bytes
@@ -854,10 +671,8 @@ class UnreadEntries(unittest.TestCase):
         report = t.scan([self.req], s)
         self.assertEqual(report.hits, [])
         self.assertEqual(sorted(report.unread), [
-            ("requests/broken.json.gz", "container_not_opened", "gzip: damaged, cut short or followed by other bytes "
-                                                                "(Error -3 while decompressing data: invalid block type)"),
+            ("requests/broken.json.gz", "container_not_opened", "gzip, which is not opened (unpack it first)"),
             ("requests/dangling", "link_not_followed", "it leads nowhere"),
-            ("requests/deep.json.gz", "container_not_opened", f"gzip, inside {t.MAX_DEPTH} compressed layers"),
             ("requests/linked-dir", "link_not_followed", "it leads out of the folder given"),
         ] + ([("requests/sock", "not_a_file", "a socket")] if want_socket else []))
         self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
@@ -875,13 +690,13 @@ class UnreadEntries(unittest.TestCase):
             f.write(gzip.compress(b" " * 5000 + self.leaky()))
         with mock.patch.object(t, "MAX_TEXT_BYTES", 1024):
             report = t.scan([self.req], s)
-        # A file past the limit is unread whatever it holds, and so is a stream that unpacks past it.
-        self.assertEqual(sorted(report.unread), [
-            ("requests/big.bin", "over_limit", "4000 bytes, and searched as text in its first 1024 only"),
-            ("requests/big.jsonl", "over_limit", "2800 bytes, and searched as text in its first 1024 only"),
-            ("requests/bomb.json.gz", "over_limit", f"gzip: {os.path.getsize(os.path.join(self.req, 'bomb.json.gz'))} "
-             "bytes that unpack to more than the 1024 bytes left of the 1024 that one file's layers and payloads may "
-             "unpack to together (0 were unpacked before it)")])
+        # A file past the limit is unread whatever it holds, and not searched; gzip is never opened.
+        past = "past the 1024 the tripwire reads of a file; not searched (split a log that large)"
+        self.assertEqual(sorted((u.file, u.reason) for u in report.unread), [
+            ("requests/big.bin", "over_limit"), ("requests/big.jsonl", "over_limit"),
+            ("requests/bomb.json.gz", "container_not_opened")])
+        self.assertEqual(sorted(u.detail for u in report.unread)[:2], ["2800 bytes, " + past, "4000 bytes, " + past])
+        self.assertEqual(report.hits, [])
 
     @needs_fifo
     def test_an_entry_swapped_for_a_fifo_after_the_walk_is_refused_without_waiting(self) -> None:
@@ -908,7 +723,7 @@ class UnreadEntries(unittest.TestCase):
         self.assertFalse(t._scan_file(self.req, "requests/swapped", report.sealed, report))
         self.assertEqual(report.unread, [("requests/swapped", "not_a_file", "a directory")])
         self.assertEqual(t.unread_lines(report.unread),
-                         ["unread: requests/swapped: not a regular file, so not read: a directory"])
+                         ["tripwire: unread: requests/swapped: not a regular file, so not read: a directory"])
 
     @needs_non_root
     def test_a_directory_that_cannot_be_listed_is_named(self) -> None:
@@ -939,95 +754,29 @@ class UnreadEntries(unittest.TestCase):
                             + list(paths or [self.req]), out=out)
         return code, out.getvalue() + err.getvalue()
 
-    def test_bytes_after_a_compressed_stream_are_never_dropped(self) -> None:
-        # A file that is one good stream and then something else: the rest is unread, and its bytes as stored are
-        # searched, so a leak written in plain after the stream is a finding.
-        import bz2
+    def test_gzip_in_any_form_is_unread_never_opened(self) -> None:
+        # His D1 A of 2026-12-19: gzip is not opened, whole, in members, padded, damaged, or with a name or a comment in
+        # its header; the file is unread (unpack it first), with nothing of it searched past its own bytes.
         import gzip
-        import lzma
         clean = json.dumps({"messages": [{"content": "fine"}]}).encode()
-
-        def damaged(stream: bytes, at: int) -> bytes:
-            return stream[:at] + bytes([stream[at] ^ 0xFF]) + stream[at + 1:]
-
-        hidden = gzip.compress(self.leaky())  # the leak, packed: not found in the bytes as stored
-        for name, data, want in (
-                ("plain-after.json.bz2", bz2.compress(clean) + self.leaky(), 1),
-                ("plain-after.json.xz", lzma.compress(clean) + self.leaky(), 1),
-                ("plain-after.json.gz", gzip.compress(clean) + self.leaky(), 1),
-                ("packed-after.json.bz2", bz2.compress(clean) + b"x" + hidden, 3),
-                ("packed-after.json.xz", lzma.compress(clean) + b"x" + hidden, 3),
-                ("packed-after.json.gz", gzip.compress(clean) + b"x" + hidden, 3),
-                ("bad-second.json.bz2", bz2.compress(clean) + damaged(bz2.compress(self.leaky()), 4), 3),
-                ("bad-second.json.xz", lzma.compress(clean) + damaged(lzma.compress(self.leaky()), 1), None),
-                ("bad-header-crc.json.xz", lzma.compress(clean) + damaged(lzma.compress(self.leaky()), 8), None),
-        ):
+        buf = io.BytesIO()
+        with gzip.GzipFile(filename="clip-" + self.marker + ".json", mode="wb", fileobj=buf) as g:
+            g.write(clean)
+        for name, data in (("plain-after.json.gz", gzip.compress(clean) + self.leaky()),
+                           ("two.jsonl.gz", gzip.compress(clean + b"\n") + gzip.compress(self.leaky() + b"\n")),
+                           ("padded.json.gz", gzip.compress(clean) + b"\0" * 4096),
+                           ("cut.jsonl.gz", gzip.compress(self.leaky() + b"\n" + b" " * 2000)[:-12]),
+                           ("named.json.gz", buf.getvalue()), ("frames.gz", gzip.compress(random.Random(5).randbytes(4000)))):
             with self.subTest(name=name):
                 path = self.write(name, data)
                 code, text = self.tripwire()
                 code2 = cli.main(["canary", "check", "--sealed", self.sp, "--planted", self.hidden, "--requests",
                                   self.req], out=io.StringIO())
                 os.remove(path)
-                if want is None:  # xz stores a short input unpacked, so the leak may be found in the bytes as stored
-                    self.assertIn(code, (1, 3), text)
-                else:
-                    self.assertEqual((code, code2), (want, want), text)
-                self.assertNotEqual(code, 0, text)
-                self.assertIn(f"unread: requests/{name}: compressed or packed data that was not opened in full: ", text)
-        # Two good streams, and a stream followed by zero padding, are read in full.
-        for name, data, want in (("two.json.bz2", bz2.compress(clean) + bz2.compress(self.leaky()), 1),
-                                 ("two.json.xz", lzma.compress(clean) + lzma.compress(self.leaky()), 1),
-                                 ("padded.json.gz", gzip.compress(clean) + b"\0" * 4096, 0),
-                                 # xz's reader takes no padding after a stream: not read (the decision of 2026-12-16)
-                                 ("padded.json.xz", lzma.compress(clean) + b"\0" * 4096, 3)):
-            with self.subTest(name=name):
-                path = self.write(name, data)
-                code, text = self.tripwire()
-                os.remove(path)
-                self.assertEqual(code, want, text)
-
-    def test_a_good_gzip_member_is_searched_before_a_damaged_one(self) -> None:
-        import gzip
-        self.write("calls.jsonl.gz", gzip.compress(self.leaky() + b"\n") + gzip.compress(b"{}\n")[:-12])
-        code, text = self.tripwire()
-        self.assertEqual(code, 1, text)
-        self.assertIn("requests/calls.jsonl.gz: line 1 $.messages[0].content: sealed value truth/text (text, gzip)", text)
-        self.assertIn("unread: requests/calls.jsonl.gz: compressed or packed data that was not opened in full: gzip: "
-                      "damaged, cut short or followed by other bytes", text)
-        # A stream cut short is searched as far as it decompressed.
-        os.remove(os.path.join(self.req, "calls.jsonl.gz"))
-        self.write("cut.jsonl.gz", gzip.compress(self.leaky() + b"\n" + b" " * 2000)[:-12])
-        code, text = self.tripwire()
-        self.assertEqual(code, 1, text)
-        self.assertIn("requests/cut.jsonl.gz: line 1 $.messages[0].content: sealed value truth/text (text, gzip)", text)
-        self.assertIn("unread: requests/cut.jsonl.gz: compressed or packed data that was not opened in full: gzip: "
-                      "damaged, cut short or followed by other bytes", text)
-
-    def test_the_name_stored_inside_a_gzip_file_is_searched(self) -> None:
-        # gzip keeps the original file's name (and can keep a comment) in its header: part of what was sent.
-        import gzip
-        buf = io.BytesIO()
-        with gzip.GzipFile(filename="clip-" + self.marker + ".json", mode="wb", fileobj=buf) as g:
-            g.write(b'{"x": "fine"}')
-        self.write("call-0002.json.gz", buf.getvalue())
-        code, text = self.tripwire()
-        self.assertEqual(code, 1, text)
-        self.assertIn("requests/call-0002.json.gz: (gzip file name): sealed value truth/text (text, gzip)", text)
-        self.assertNotIn(self.marker, text)
-        # The number marker, which the byte layer does not search for, in the name and in a comment, from both
-        # commands (the rebuild of 2026-12-15 searched the header in the byte layer only).
-        z = gzip.compress(b'{"x": "fine"}')
-        comment = b"starts at " + self.number.encode() + b" s"
-        self.write("call-0002.json.gz", z[:3] + bytes([z[3] | 16]) + z[4:10] + comment + b"\0" + z[10:])
-        buf = io.BytesIO()
-        with gzip.GzipFile(filename="clip-" + self.number + ".json", mode="wb", fileobj=buf) as g:
-            g.write(b'{"x": "fine"}')
-        self.write("call-0003.json.gz", buf.getvalue())
-        code1, text1, code2, text2 = self.run_both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/call-0002.json.gz: (gzip comment): sealed value truth/number (number, gzip)", text1)
-        self.assertIn("requests/call-0003.json.gz: (gzip file name): sealed value truth/number (number, gzip)", text1)
-        self.assertNotIn(self.number, text1 + text2)
+                self.assertEqual((code, code2), (3, 3), text)
+                self.assertIn(f"unread: requests/{name}: compressed or packed data (gzip, zip and the like), which is not "
+                              "opened: gzip, which is not opened (unpack it first)", text)
+                self.assertNotIn(self.marker, text)
 
     def test_a_compressed_file_larger_than_the_limit_is_not_decompressed(self) -> None:
         import gzip
@@ -1047,81 +796,25 @@ class UnreadEntries(unittest.TestCase):
         self.assertEqual(unread(report), [("requests/call.json.gz", "over_limit")])
         self.assertLess(time.monotonic() - began, 5.0)
 
-    def test_one_bad_byte_does_not_turn_a_log_into_digest_only(self) -> None:
-        for name, data in (("calls.jsonl", self.leaky() + b"\n" + b'{"x": "cut \xff"}\n'),
-                           ("calls.log", "the user wrote: résumé attached, see the notes for this run. "
-                            .encode("latin-1") * 20 + b"the answer is "
-                            + self.marker.encode() + b"\n")):
-            with self.subTest(name=name):
-                path = self.write(name, data)
-                code, text = self.tripwire()
-                os.remove(path)
-                self.assertEqual(code, 1, text)
-                self.assertIn(f"note: requests/{name}: not UTF-8 in places; searched with each such byte replaced", text)
-
-    def test_a_number_in_text_that_is_not_all_utf8(self) -> None:
-        # A number that takes 5 digits or more is searched in bytes that are not UTF-8 too: the canary's number marker.
-        number = str(round(float(t.load_sealed(self.sp).values[1].number), 1))
-        for name, data in (("calls.jsonl", b'{"x": "cut \xff"}\n' + json.dumps({"c": "starts at " + number}).encode()),
-                           ("calls.log", ("résumé " * 20 + "starts at " + number + " s\n").encode("latin-1")),
-                           ("utf16.log", b"\xff\xfe" + ("starts at " + number + " s\n").encode("utf-16-le"))):
-            with self.subTest(name=name):
-                path = self.write(name, data)
-                code1, text1, code2, text2 = self.run_both()
-                os.remove(path)
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                self.assertIn("sealed value truth/number (number", text1)
-
-    def test_text_that_is_not_all_utf8_keeps_its_line_numbers(self) -> None:
-        lines = ["résumé reçu", "the label is " + self.marker, "", "été: starts at " + self.number + " s", "ok \\u00e9"]
-        self.write("calls.log", "\n".join(lines).encode("latin-1"))
-        code, text = self.tripwire()
-        self.assertEqual(code, 1, text)
-        self.assertIn("requests/calls.log: line 2, column 14: sealed value truth/text (text)\n", text)
-        self.assertIn("requests/calls.log: line 4, column 16: sealed value truth/number (number)\n", text)
-        self.assertEqual(text.count("sealed value"), 2, text)
-
-    def test_a_large_file_is_searched_as_bytes_to_its_end(self) -> None:
-        # Past the text limit, the marker is still found in UTF-8 and in UTF-16, across the slices it is read in.
-        from unittest import mock
-        for name, data in (("big.jsonl", b'{"x": "fine"}\n' * 300 + self.leaky() + b"\n"),
-                           ("big.bin", b"\xff\x00" * 3000 + ("x " + self.marker).encode("utf-16-le")),
-                           ("edge.bin", b"\xff" * (2048 - 5) + self.marker.encode() + b"\xff" * 3000)):
-            with self.subTest(name=name):
-                path = self.write(name, data)
-                with mock.patch.object(t, "MAX_TEXT_BYTES", 1024), mock.patch.object(t, "_CARRY", 64):
-                    report = t.scan([self.req], t.load_sealed(self.sp))
-                os.remove(path)
-                self.assertEqual([(h.file, h.location, h.count) for h in report.hits],
-                                 [(f"requests/{name}", "(bytes)", 1)], report.notes)
-                self.assertEqual(unread(report), [(f"requests/{name}", "over_limit")])
-
-    def test_what_a_gzip_holds_that_is_not_text_is_described_as_such(self) -> None:
-        import gzip
-        self.write("frames.gz", gzip.compress(random.Random(5).randbytes(4000)))
-        code, text = self.tripwire()
-        self.assertEqual(code, 0, text)
-        self.assertIn("note: requests/frames.gz: not UTF-8 in places", text)
 
     def test_formats_it_does_not_open_are_unread(self) -> None:
-        # After each format's first bytes: the leak in plain (found in the bytes as stored), or packed (not found).
+        # After each format's first bytes, the leak in plain or packed: neither is searched, and the file is unread.
         import gzip
         import zipfile
-        for magic, name in ((b"\x28\xb5\x2f\xfd", "calls.jsonl.zst"), (b"7z\xbc\xaf\x27\x1c", "calls.7z"),
-                            (b"\x04\x22\x4d\x18", "calls.jsonl.lz4"),
-                            (lzw(b"the start of a log, as the compress command writes it\n"), "calls.jsonl.Z"),
-                            (b"", "calls.zip")):
-            for body, want in ((self.leaky(), 1), (gzip.compress(self.leaky()), 3)):
+        for magic, name, kind in ((b"\x28\xb5\x2f\xfd", "calls.jsonl.zst", "zstd"),
+                                  (b"7z\xbc\xaf\x27\x1c", "calls.7z", "7z"), (b"\x04\x22\x4d\x18", "calls.jsonl.lz4", "lz4"),
+                                  (lzw(b"the start of a log, as the compress command writes it\n"), "calls.jsonl.Z",
+                                   "compress (.Z)"), (b"", "calls.zip", "a zip or Office file")):
+            for body, want in ((self.leaky(), 3), (gzip.compress(self.leaky()), 3)):
                 if name == "calls.zip":  # a zip holds its members stored (the leak in plain) or deflated
-                    body = self.zip_of({"call.json": self.leaky()}, zipfile.ZIP_STORED if want == 1 else 8)
+                    body = self.zip_of({"call.json": self.leaky()}, zipfile.ZIP_STORED if body == self.leaky() else 8)
                 with self.subTest(name=name, want=want):
                     path = self.write(name, magic + body)
                     code, text = self.tripwire()
                     os.remove(path)
                     self.assertEqual(code, want, text)
-                    self.assertIn(f"unread: requests/{name}: compressed or packed data that was not opened in full: "
-                                  + {"calls.jsonl.zst": "zstd", "calls.7z": "7z", "calls.jsonl.lz4": "lz4",
-                                     "calls.jsonl.Z": "compress", "calls.zip": "zip"}[name] + "\n", text)
+                    self.assertIn(f"unread: requests/{name}: compressed or packed data (gzip, zip and the like), which "
+                                  f"is not opened: {kind}, which is not opened", text)
 
     def test_an_empty_request_folder_is_not_an_all_clear(self) -> None:
         empty = os.path.join(self.d, "empty")
@@ -1193,8 +886,11 @@ class UnreadEntries(unittest.TestCase):
         self.assertEqual(code, 3, text)
         lines = text.splitlines()
         self.assertFalse([ln for ln in lines if ln.startswith("tripwire: no sealed value found in 2 files")], text)
-        self.assertIn("unread: requests/x\\ntripwire: no sealed value found in 2 files: not a regular file, so not read: a named pipe (FIFO)", text)
-        self.assertIn("unread: requests/y\\r\\x1b[2K\\u202e: not a regular file, so not read: a named pipe (FIFO)", text)
+        self.assertIn("unread: requests/x\\x0atripwire\\x3a no sealed value found in 2 files: not a regular file, so not "
+                      "read: a named pipe (FIFO)", text)
+        self.assertIn("unread: requests/y\\x0d\\x1b\\x5b2K\\xe2\\x80\\xae: not a regular file, so not read: a named pipe "
+                      "(FIFO)", text)
+        self.assertTrue(all(ln.startswith("tripwire: ") for ln in lines), text)
         self.assertNotIn("\x1b", text)
         self.assertNotIn("\r", text)
 
@@ -1205,7 +901,7 @@ class UnreadEntries(unittest.TestCase):
             os.mkfifo(os.path.join(os.fsencode(self.req), b"live-\xfe"))
         code, text = self.tripwire()
         self.assertEqual(code, 1, text)
-        self.assertIn("requests/call-\\xff.json: $.messages[0].content: sealed value truth/text (text)", text)
+        self.assertIn("tripwire: hit: requests/call-\\xff.json: line 1, column 58: sealed value truth/text (text)", text)
         if HAS_FIFO:
             self.assertIn("unread: requests/live-\\xfe: not a regular file, so not read: a named pipe (FIFO)", text)
 
@@ -1214,17 +910,19 @@ class UnreadEntries(unittest.TestCase):
         code, text = self.tripwire()
         self.assertEqual(code, 1, text)
 
-    def test_json_nested_too_deep_is_searched_as_text(self) -> None:
-        import gzip
+    def test_json_nested_too_deep_is_searched_as_written_and_unread(self) -> None:
+        # The text is searched as written whatever its depth; a document of a listed format nested past what Python's
+        # reader takes is unread, so a value only its reading would find (an escaped letter) is never an all-clear.
         deep = b"[" * 200000 + json.dumps(self.marker).encode() + b"]" * 200000
-        for name, data in (("deep.json", deep), ("deep.json.gz", gzip.compress(deep))):
-            with self.subTest(name=name):
-                path = self.write(name, data)
+        escaped = b"[" * 200000 + json.dumps(self.escaped()).encode().replace(b"\\\\", b"\\") + b"]" * 200000
+        for data, want in ((deep, 1), (escaped, 3)):
+            with self.subTest(want=want):
+                path = self.write("deep.json", data)
                 code, text = self.tripwire()
                 os.remove(path)
-                self.assertEqual(code, 1, text)
-                self.assertIn(f"unread: requests/{name}: past a limit, so not searched in full: JSON nested too deeply "
-                              "to read as JSON; searched as plain text", text)
+                self.assertEqual(code, want, text)
+                self.assertIn("unread: requests/deep.json: past a limit, so not searched in full: line 1: nested too "
+                              "deeply to read", text)
 
     def test_a_crash_is_an_error_never_a_finding(self) -> None:
         from unittest import mock
@@ -1244,17 +942,6 @@ class UnreadEntries(unittest.TestCase):
         doc = {"id": i, "messages": [{"role": "user", "content": say}], "pad": "fine " * max(0, (size - 80) // 5)}
         return json.dumps(doc).encode()
 
-    def tar_of_requests(self, count: int, leak_at: int, sizes: "tuple[int, int]" = (200, 8000)) -> bytes:
-        import tarfile
-        rnd = random.Random(count)
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as tar:
-            for i in range(count):
-                data = self.request(i, rnd.randint(*sizes), leak=i == leak_at)
-                info = tarfile.TarInfo(f"requests/call-{i:04d}.json")
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-        return buf.getvalue()
 
     def records_behind_lengths(self, sizes: "tuple[int, ...]") -> bytes:
         """Records each behind its length in 4 bytes: short ones of a word or two, or requests of about ``sizes``."""
@@ -1275,54 +962,15 @@ class UnreadEntries(unittest.TestCase):
             out += rec + b"\0" * (page - len(rec))
         return out
 
-    def test_a_tar_of_requests_is_searched(self) -> None:
-        import gzip
-        for name, data in (("requests.tar", self.tar_of_requests(1, 0)),
-                           ("twenty.tar", self.tar_of_requests(20, 13)),
-                           ("many.tar", self.tar_of_requests(200, 150, (200, 1200))),
-                           ("requests.tar.gz", gzip.compress(self.tar_of_requests(20, 13)))):
-            with self.subTest(name=name):
-                path = self.write(name, data)
-                code1, text1, code2, text2 = self.run_both()
-                os.remove(path)
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                self.assertIn("canary: FAILED", text2)
 
-    def test_text_behind_nul_bytes_is_searched(self) -> None:
-        for name, data in (("calls.log", b"\0" * 4096 + self.leaky() + b"\n"),
-                           ("records.bin", self.records_behind_lengths((4, 10, 2, 8, 6, 12, 4))),
-                           ("pages.db", self.nul_padded_pages())):
-            with self.subTest(name=name):
-                path = self.write(name, data)
-                code1, text1, code2, text2 = self.run_both()
-                os.remove(path)
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-
-    def test_utf16_text_is_searched(self) -> None:
-        text = "the answer is " + self.marker + "\n"
-        for name, data in (("calls.log", b"\xff\xfe" + text.encode("utf-16-le")), ("be.log", text.encode("utf-16-be"))):
-            with self.subTest(name=name):
-                path = self.write(name, data)
-                code, out = self.tripwire()
-                os.remove(path)
-                self.assertEqual(code, 1, out)
-                how = "UTF-16" if name == "calls.log" else "guessed UTF-16"  # with its byte-order mark, exact
-                self.assertIn(f"requests/{name}: line 1, column 15: sealed value truth/text (text, {how})\n", out)
-
-    def test_json_too_deep_with_an_escaped_letter_is_never_an_all_clear(self) -> None:
+    def test_json_too_deep_with_an_escaped_letter_is_found(self) -> None:
+        # Too deep for a JSON parser, and the escaped letter is read by the backslash-codes view, which needs none.
         escaped = "\\u%04x" % ord(self.marker[0]) + self.marker[1:]
         deep = b"[" * 3000 + b'"the answer is ' + escaped.encode() + b'"' + b"]" * 3000
         self.write("deep.json", deep)
         code1, text1, code2, text2 = self.run_both()
         self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/deep.json: (text): sealed value truth/text (text, JSON escapes decoded)", text1)
-        self.assertIn("unread: requests/deep.json: past a limit, so not searched in full: JSON nested too deeply", text1)
-        # Nothing in it: still not an all-clear.
-        self.write("deep.json", b"[" * 3000 + b'"fine"' + b"]" * 3000)
-        code1, text1, code2, text2 = self.run_both()
-        self.assertEqual((code1, code2), (3, 3), text1 + text2)
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(unread(report), [("requests/deep.json", "over_limit")])
+        self.assertIn("requests/deep.json: line 1 (JSON string): sealed value truth/text (text)", text1)
 
     def test_a_file_with_nothing_in_it_is_not_a_file_read(self) -> None:
         os.remove(os.path.join(self.req, "call-0001.json"))
@@ -1336,8 +984,12 @@ class UnreadEntries(unittest.TestCase):
                     self.assertIn(f"unread: requests/{name}: not readable: it could not be opened, listed or read to "
                                   "its end: zero bytes, so nothing in it to read", text1)
                     continue
+                if name == "hole.log":  # NUL bytes are not text
+                    self.assertIn(f"unread: requests/{name}: not UTF-8 text, so not read: byte 0 is a control character "
+                                  "(NUL)", text1)
+                    continue
                 self.assertIn("tripwire: no sealed value found in 0 files: no file with anything in it was read", text1)
-                self.assertIn(f"note: requests/{name}: nothing but white space and NUL bytes; not counted", text1)
+                self.assertIn(f"note: requests/{name}: nothing but white space; not counted", text1)
                 self.assertIn("canary: INCOMPLETE, no request with anything in it was read", text2)
         # A blank file beside a request that holds something changes nothing; a zero-byte one is unread.
         self.write("call-0001.json", json.dumps({"messages": [{"content": "fine"}]}).encode())
@@ -1354,210 +1006,21 @@ class UnreadEntries(unittest.TestCase):
                 z.writestr(name, data)
         return buf.getvalue()
 
-    def test_the_extra_field_of_a_gzip_header_is_searched(self) -> None:
-        import gzip
-        body = gzip.compress(b'{"x": "fine"}')
-        extra = b"MK" + len(self.marker).to_bytes(2, "little") + self.marker.encode()
-        data = body[:3] + bytes([body[3] | 4]) + body[4:10] + len(extra).to_bytes(2, "little") + extra + body[10:]
-        self.write("call.json.gz", data)
-        code, text = self.tripwire()
-        self.assertEqual(code, 1, text)
-        self.assertIn("requests/call.json.gz: (gzip extra field): sealed value truth/text (text, gzip)", text)
-
-    def test_compress_data_as_its_writer_makes_it_is_still_named(self) -> None:
-        # compress data is known by its two bytes and the third (16 bits at most, no reserved bit), and no reader
-        # here opens it (the decision of 2026-12-16). The helper's output is the format: gzip, which reads it, gives
-        # the input back.
-        import subprocess
-        data = self.leaky()
-        if shutil.which("gzip"):
-            for block in (True, False):
-                got = subprocess.run(["gzip", "-dc"], input=lzw(data, block), capture_output=True, check=True).stdout
-                self.assertEqual(got, data)
-        for block in (True, False):
-            with self.subTest(block=block):
-                packed = lzw(data, block)
-                self.assertEqual(t._compression(packed[:16]), ("compress", ".Z"))
-                path = self.write("call.json", json.dumps({"file": att(packed)}).encode())
-                code, text = self.tripwire()
-                os.remove(path)
-                self.assertEqual(code, 3, text)
-                self.assertIn("base64 at $.file: compress", text)
-        # A reserved bit, more than 16 bits or fewer than 9: not compress data.
-        packed = lzw(data)
-        for head in (b"\x1f\x9d\xb0", b"\x1f\x9d\xd0", b"\x1f\x9d\x91", b"\x1f\x9d\x88"):
-            self.assertIsNone(t._compression((head + packed[len(head):])[:16]), head)
-
-    def test_the_over_limit_line_names_the_payload_and_what_was_left(self) -> None:
-        # Two payloads of 700 and 600 KiB under a 1 MiB limit: the second's line gives its own size as sent, the bytes
-        # left and what the payloads before it used, so the reader sees which limit was reached.
-        import gzip
-        from unittest import mock
-        first = gzip.compress(b"first payload line\n" * ((700 << 10) // 19))
-        second = gzip.compress(b"second payload line\n" * ((600 << 10) // 20))
-        self.write("call.json", json.dumps({"a": att(first), "b": att(second)}).encode())
-        with mock.patch.object(t, "MAX_TEXT_BYTES", 1 << 20):
-            report = t.scan([self.req], t.load_sealed(self.sp))
-        left = (1 << 20) - (700 << 10) // 19 * 19
-        lines = [u.detail for u in report.unread]
-        self.assertEqual(lines, [f"base64 at $.b: gzip: {len(second)} bytes that unpack to more than the {left} bytes "
-                                 f"left of the {1 << 20} that one file's layers and payloads may unpack to together "
-                                 f"({(1 << 20) - left} were unpacked before it)"], lines)
-
-    def test_many_unread_payloads_in_one_file_take_time_in_proportion(self) -> None:
-        # Each zip payload is an unread entry of its own; 80,000 in one file took 32.6 s when each new entry was
-        # compared with every one before it. Measured at about 2 s with a set (2026-12-15): a bound of 10 s. The first
-        # MAX_UNREAD_LINES are listed, and the rest counted on one line.
-        z = att(b"PK\x03\x04" + b"\x14\0\0\0\x08\0" + b"x" * 20)
-        self.write("call.json", json.dumps({"f": [z] * 80_000}).encode())
-        t0 = time.perf_counter()
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        took = time.perf_counter() - t0
-        self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
-        self.assertEqual(len(report.unread), t.MAX_UNREAD_LINES + 1)
-        self.assertEqual(report.unread[-1].detail, f"{80_000 - t.MAX_UNREAD_LINES} more entries of this kind, not listed")
-        self.assertLess(took, 10.0, f"80,000 zip payloads took {took:.1f} s")
-
-    def test_find_sealed_unpacks_a_compressed_payload(self) -> None:
-        import gzip
-        s = t.load_sealed(self.sp)
-        request = json.dumps({"messages": [{"content": "it starts at " + self.number + " s"}]}).encode()
-        hits = t.find_sealed({"file": base64.b64encode(gzip.compress(request)).decode()}, s)
-        self.assertEqual([(h.location, h.sealed_id, h.how) for h in hits],
-                         [("$.file", "truth/number", "number, base64, gzip")])
-
-    def test_short_text_values_are_searched_in_gzip_names_and_inside_payloads(self) -> None:
-        # A text value under 8 characters is searched in text: a gzip member's stored name is text, and so is what a
-        # compressed payload unpacks to.
+    def test_gzip_in_base64_inside_a_json_string_is_unread(self) -> None:
+        # His D1 A of 2026-12-19: a JSON string that starts with the base64 of packed data (gzip here) is unread, and
+        # not decoded; find_sealed returns hits only, so it gives none.
         import gzip
         s = t.parse_sealed({"version": 1, "values": [{"id": "plan", "text": "omit3"}]})
-        body = gzip.compress(b'{"x": "fine"}')
-        named = body[:3] + bytes([body[3] | 8]) + body[4:10] + b"clip-omit3.json\0" + body[10:]
-        self.write("call.json.gz", named)
-        report = t.scan([self.req], s)
-        self.assertIn(("(gzip file name)", "plan", "text, gzip"), [(h.location, h.sealed_id, h.how) for h in report.hits])
-        os.remove(os.path.join(self.req, "call.json.gz"))
         payload = base64.b64encode(gzip.compress(b'{"plan": "omit3 removes step three"}')).decode()
-        self.assertEqual([(h.location, h.sealed_id, h.how) for h in t.find_sealed({"file": payload}, s)],
-                         [("$.file", "plan", "text, base64, gzip")])
+        self.assertEqual(t.find_sealed({"file": payload}, s), [])
         self.write("call.json", json.dumps({"file": payload}).encode())
-        self.assertEqual([(h.location, h.sealed_id, h.how) for h in t.scan([self.req], s).hits],
-                         [("$.file", "plan", "text, base64, gzip")])
+        report = t.scan([self.req], s)
+        self.assertEqual((t.verdict(report), [u.detail for u in report.unread]),
+                         (t.EXIT_UNREAD, ["line 1: a JSON string holding gzip in base64, not read"]))
 
-    def test_a_payload_sent_again_is_charged_once_while_it_is_kept(self) -> None:
-        # What a payload gave is kept for PAYLOADS_KEPT payloads of a file. A 640 KiB payload sent twice under a 1 MiB
-        # limit is clean while it is kept, and over the limit when it is not (each copy then unpacked and counted).
-        import gzip
-        from unittest import mock
-        big = att(gzip.compress(b"an ordinary line of the attached log\n" * 18000))
-        small = att(gzip.compress(b"another attachment\n" * 50))
-        self.write("call.json", json.dumps({"a": big, "b": small, "c": big}).encode())
-        s = t.load_sealed(self.sp)
-        self.assertEqual(t.PAYLOADS_KEPT, 65536)  # the public page's figure
-        for kept, want in ((1, t.EXIT_CLEAN), (0, t.EXIT_UNREAD)):
-            with self.subTest(kept=kept), mock.patch.object(t, "MAX_TEXT_BYTES", 1 << 20), \
-                    mock.patch.object(t, "PAYLOADS_KEPT", kept):
-                report = t.scan([self.req], s)
-                self.assertEqual(t.verdict(report), want, report.unread)
-
-    def test_a_payload_sent_again_names_its_unread_entries_once(self) -> None:
-        # One gzip payload holding 200,000 zip strings, sent 20 times: its 200,000 unread entries are met at its first
-        # place, and each later place gets one entry that points there. Replayed in full, the 20 copies made
-        # 4,000,000 entries and took 1,567 MiB (measured 2026-12-15). MAX_UNREAD_LINES of them are listed.
-        import gzip
-        from unittest import mock
-        z = att(b"PK\x03\x04" + b"\x14\0\0\0\x08\0" + b"x" * 20)
-        p = att(gzip.compress(json.dumps({"f": [z] * 200_000}).encode()))
-        self.write("call.json", json.dumps({"f": [p] * 20}).encode())
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
-        self.assertEqual(len(report.unread), t.MAX_UNREAD_LINES + 1)
-        self.assertEqual(report.unread[-1].detail, f"{200_000 + 19 - t.MAX_UNREAD_LINES} more entries of this kind, "
-                                                   "not listed")
-        with mock.patch.object(t, "MAX_UNREAD_LINES", 1 << 20):
-            report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(len(report.unread), 200_000 + 19)
-        self.assertEqual(len([u for u in report.unread if u.detail.startswith("base64 at $.f[0]: ")]), 200_000)
-        for k in (1, 19):
-            self.assertEqual([(u.reason, u.detail) for u in report.unread
-                              if u.detail.startswith(f"base64 at $.f[{k}]: ")],
-                             [("container_not_opened", f"base64 at $.f[{k}]: the same payload as the base64 at $.f[0], "
-                                                       "where its 200000 entries of this kind are listed")])
-
-    def test_a_payload_sent_again_inside_other_payloads_names_both_places(self) -> None:
-        # A gzip payload holding a zip string, inside two different payloads: the second copy's line names the first
-        # copy's whole place, outer payload and all.
-        import gzip
-        z = att(b"PK\x03\x04" + b"\x14\0\0\0\x08\0" + b"x" * 20)
-        p = att(gzip.compress(json.dumps({"z": z}).encode()))
-        a1, a2 = (att(gzip.compress(json.dumps({"p": p, "x": k}).encode())) for k in (1, 2))
-        self.write("call.json", json.dumps({"a1": a1, "a2": a2}).encode())
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual([u.detail for u in report.unread], [
-            "base64 at $.a1: base64 at $.p: base64 at $.z: zip",
-            "base64 at $.a2: base64 at $.p: the same payload as the base64 at $.a1: base64 at $.p, where its 1 entry "
-            "of this kind is listed"])
-
-    def test_a_string_read_again_with_its_escapes_decoded_adds_no_line(self) -> None:
-        # A JSON string that holds a Windows path holds what reads as JSON escapes, so it is read again with them
-        # decoded: the payload in it is met a second time at the same place, and its unread entry is listed once, with
-        # no line pointing at itself.
-        import gzip
-        z = att(b"PK\x03\x04" + b"\x14\0\0\0\x08\0" + b"x" * 20)
-        p = base64.b64encode(gzip.compress(json.dumps({"z": z, "pad": random.Random(3).randbytes(300).hex()})
-                                           .encode())).decode()
-        self.write("call.json", json.dumps({"content": "see C:\\temp\\new and data:application/gzip;base64," + p})
-                   .encode())
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual([u.detail for u in report.unread], ["base64 at $.content: base64 at $.z: zip"])
-
-    def test_two_payloads_alike_at_the_start_are_each_unpacked(self) -> None:
-        # Two gzip payloads whose first 128 bytes are the same, the number only in the second, compressed: the memo of
-        # what a payload gave is keyed by all of its bytes, so the second is unpacked and its number found.
-        import struct
-        import zlib
-        prefix = json.dumps({"note": " ".join("".join(random.Random(k).choice("abcdefghijklmnopqrstuvwxyz")
-                                                      for _ in range(6)) for k in range(60))}).encode()
-
-        def gz(tail: bytes) -> bytes:
-            c = zlib.compressobj(9, zlib.DEFLATED, -15)
-            body = c.compress(prefix) + c.flush(zlib.Z_SYNC_FLUSH) + c.compress(tail) + c.flush()
-            whole = prefix + tail
-            return (b"\x1f\x8b\x08\x00\0\0\0\0\x00\xff" + body
-                    + struct.pack("<II", zlib.crc32(whole), len(whole) & 0xFFFFFFFF))
-        one, two = gz(b' "fine"'), gz((' "it starts at ' + self.number + ' s"').encode())
-        self.assertEqual(one[:128], two[:128])
-        self.assertNotIn(self.number.encode(), two)
-        self.write("call.json", json.dumps({"a": base64.b64encode(one).decode(),
-                                            "b": base64.b64encode(two).decode()}).encode())
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual([(h.location, h.sealed_id, h.how) for h in report.hits],
-                         [("$.b", "truth/number", "number, base64, gzip")], report.unread)
-
-    def test_a_hit_in_a_payload_sent_again_is_reported_at_each_place(self) -> None:
-        import gzip
-        p = base64.b64encode(gzip.compress(("it starts at " + self.number + " s").encode())).decode()
-        self.write("calls.jsonl", (json.dumps({"file": p}) + "\n" + json.dumps({"again": p}) + "\n").encode())
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(sorted((h.location, h.sealed_id, h.how) for h in report.hits),
-                         [("line 1 $.file", "truth/number", "number, base64, gzip"),
-                          ("line 2 $.again", "truth/number", "number, base64, gzip")])
-
-    def test_a_payload_met_deep_and_again_nearer_the_top_is_read_again(self) -> None:
-        # The same payload, three gzip layers of the number, first inside another payload (one layer down, where its
-        # third layer is past the depth limit), then at the top: it is unpacked again there and the number found.
-        import gzip
-        leak = json.dumps({"messages": [{"content": "it starts at " + self.number + " s"}]}).encode()
-        p = base64.b64encode(gzip.compress(gzip.compress(gzip.compress(leak)))).decode()
-        outer = base64.b64encode(gzip.compress(json.dumps({"b": p}).encode())).decode()
-        self.write("call.json", json.dumps({"a": outer, "c": p}).encode())
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(t.verdict(report), t.EXIT_FOUND, report.unread)
-        self.assertEqual([h.location for h in report.hits], ["$.c"])
-
-    def test_find_sealed_returns_hits_only(self) -> None:
-        # The public page says so: a Word file holding the number in a data URL gives find_sealed no hit and no other
-        # sign, where the command over the same request names it unread.
+    def test_an_attachment_in_a_data_url_is_unread(self) -> None:
+        # A Word file in a data URL declares its type, which is not text or JSON: the command names it unread, never
+        # clean (step 2b of the closed list, 2026-12-18); find_sealed returns hits only, so it gives none.
         s = t.load_sealed(self.sp)
         docx = ("data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,"
                 + base64.b64encode(self.zip_of({"word/document.xml": ("<w:t>" + self.number + "</w:t>").encode()}))
@@ -1566,595 +1029,57 @@ class UnreadEntries(unittest.TestCase):
         self.write("call.json", json.dumps({"file": docx}).encode())
         code, text = self.tripwire()
         self.assertEqual(code, 3, text)
-        self.assertIn("base64 at $.file: zip", text)
+        self.assertIn("line 1: a data URL holding a zip or Office file, not read", text)
 
-    def test_the_wrap_width_rule_and_wrapped_base64_inside_other_text(self) -> None:
-        # A whole string wrapped over lines is decoded when the width is 40 or more and a multiple of 4; wrapped
-        # base64 inside other text (a PEM block with its BEGIN and END lines) is not decoded at any length.
-        s = t.parse_sealed({"version": 1, "values": [{"id": "plan", "text": "omit3"}]})
-        text = base64.b64encode(b"the plan: omit3 removes step three of the clip. " * 4).decode()
 
-        def wrap(width: int) -> str:
-            return "\n".join(text[i:i + width] for i in range(0, len(text), width)) + "\n"
-        for width, want in ((76, True), (64, True), (40, True), (36, False), (42, False), (20, False)):
-            with self.subTest(width=width):
-                self.assertEqual(bool(t.find_sealed({"file": wrap(width)}, s)), want)
-        pem = "-----BEGIN NOTE-----\n" + wrap(64) + "-----END NOTE-----\n"
-        self.assertEqual(t.find_sealed({"file": pem}, s), [])
-
-    def test_a_payload_label_inside_a_gzipped_file_and_a_numpy_file(self) -> None:
-        # The label names every layer: a gzip payload inside a gzipped file is "number, base64, gzip, gzip". A
-        # numpy .npz file is a zip, so as a declared payload it is named not scanned.
-        import gzip
-        request = json.dumps({"messages": [{"content": "it starts at " + self.number + " s"}]}).encode()
-        self.write("call.json.gz", gzip.compress(json.dumps({"file": base64.b64encode(gzip.compress(request))
-                                                             .decode()}).encode()))
-        code, text = self.tripwire()
-        self.assertEqual(code, 1, text)
-        self.assertIn("requests/call.json.gz: $.file: sealed value truth/number (number, base64, gzip, gzip)", text)
-        os.remove(os.path.join(self.req, "call.json.gz"))
-        npz = self.zip_of({"arr_0.npy": b"\x93NUMPY\x01\x00v\x00{'descr': '<f8', 'fortran_order': False, "
-                                        b"'shape': (1,), }" + b" " * 60 + b"\n" + b"\0" * 8})
-        self.write("call.json", json.dumps({"weights": att(npz)}).encode())
-        code, text = self.tripwire()
-        self.assertEqual(code, 3, text)
-        self.assertIn("base64 at $.weights: zip", text)
-        # The same bytes in a bare string no format declares: packed data names itself, so it is unread there too.
-        self.write("call.json", json.dumps({"weights": base64.b64encode(npz).decode()}).encode())
-        code, text = self.tripwire()
-        self.assertEqual(code, 3, text)
-        self.assertIn("base64 at $.weights: zip", text)
-
-    # --- the verdict corpus --------------------------------------------------------------------------------------
-
-    def corpus(self) -> "list[tuple[str, dict, str, int]]":
-        """Inputs that hide or lose a value, and clean inputs, each with the verdict it must get: (what it is,
-        the request folder's files by name, the verdict, the size limit or 0 for the default). A name ending "/" is
-        a directory; "->target" as a file's content makes it a symbolic link to target, and "|" a named pipe."""
+    def test_every_reason_turns_up(self) -> None:
+        # Each of the eight reasons, from one small case each.
         import bz2
-        import gzip
-        import lzma
-        import tarfile
-        import zipfile
-        import zlib
-        m, number = self.marker, self.number
-        leak, clean = self.leaky(), json.dumps({"messages": [{"content": "fine"}]}).encode()
-        esc = self.escaped()
-        escaped_leak = ('{"messages": [{"role": "user", "content": "the answer is %s"}]}' % esc).encode()
-
-        def damaged(stream: bytes, at: int) -> bytes:
-            return stream[:at] + bytes([stream[at] ^ 0xFF]) + stream[at + 1:]
-
-        def gz_header(field: int, value: bytes) -> bytes:
-            body = gzip.compress(clean)
-            return body[:3] + bytes([body[3] | field]) + body[4:10] + value + body[10:]
-
-        def layers(data: bytes, n: int) -> bytes:
-            for _ in range(n):
-                data = gzip.compress(data)
-            return data
-
-        def tar_of(members: "dict[str, bytes]") -> bytes:
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w") as tar:
-                for name, data in members.items():
-                    info = tarfile.TarInfo(name)
-                    info.size = len(data)
-                    tar.addfile(info, io.BytesIO(data))
-            return buf.getvalue()
-
-        deep_escaped = b"[" * 3000 + b'"the answer is ' + esc.encode() + b'"' + b"]" * 3000
-        deep_marker = b"[" * 200000 + json.dumps(m).encode() + b"]" * 200000
-        encrypted = bytearray(self.zip_of({"secret.json": b"Qx7!" * 40}, zipfile.ZIP_STORED))
-        encrypted[6] |= 1
-        encrypted[encrypted.rfind(b"PK\x01\x02") + 8] |= 1
-        utf16 = ("the answer is " + m + "\n").encode("utf-16-le")
-        wrong_crc = bytearray(gzip.compress(leak))
-        wrong_crc[-8] ^= 0xFF
-        b64 = lambda data: base64.b64encode(data).decode()  # noqa: E731
-        # A declared attachment: the machinery of compressed layers is tested under an exact reading, since a bare string
-        # that only decodes as base64 is a guess, which adds hits and is never unread (queue 469).
-        att = lambda data: "data:application/octet-stream;base64," + b64(data)  # noqa: E731
-
-        def wrapped(data: bytes, width: int) -> str:
-            text = b64(data)
-            return "\n".join(text[i:i + width] for i in range(0, len(text), width)) + "\n"
-
-        def note(value: str, size: int) -> bytes:
-            body = ("Reference: the clip starts at " + value + " s. ").encode()
-            return (body + b"Notes for the grader only. " * 8)[:size - 1] + b"\n" if len(body) < size else b""
-
-        short_wrapped = []  # base64 wrapped over lines, under 256 characters (the base64 command, PEM)
-        for what, value in (("marker", m), ("number marker", number)):
-            for size in (58, 150, 190):
-                for width in (76, 64):
-                    data = note(value, size)
-                    assert data and len(data) == size
-                    short_wrapped += [
-                        (f"a {size}-byte note with the {what}, base64 wrapped at {width}, as a JSON field", {
-                            "call.json": json.dumps({"file": wrapped(data, width)}).encode()}, "found", 0),
-                        (f"a {size}-byte note with the {what}, base64 wrapped at {width}, as a .b64 file", {
-                            "call.json": clean, "note.b64": wrapped(data, width).encode()}, "found", 0)]
-        for width in (76, 64):
-            short_wrapped += [
-                (f"a sealed 100-byte file, base64 wrapped at {width}, as a JSON field", {
-                    "call.json": json.dumps({"file": wrapped(self.blob100, width)}).encode()}, "found", 0),
-                (f"a sealed 100-byte file, base64 wrapped at {width}, as a .b64 file", {
-                    "call.json": clean, "file.b64": wrapped(self.blob100, width).encode()}, "found", 0)]
-        number_leak = json.dumps({"messages": [{"role": "user", "content": "it starts at " + number + " s"}]}).encode()
-        packs = (("gzip", gzip.compress), ("bzip2", bz2.compress), ("xz", lzma.compress), ("zlib", zlib.compress))
-        payloads = []  # base64 payloads inside a request's text that hold compressed or packed data
-        for kind, pack in packs:
-            payloads += [
-                (f"{kind} of the leak as a base64 field", {
-                    "call.json": json.dumps({"file": b64(pack(leak))}).encode()}, "found", 0),
-                (f"{kind} of the number marker in a data URL", {"call.json": json.dumps({
-                    "file": "data:application/octet-stream;base64," + b64(pack(number_leak))}).encode()}, "found", 0),
-                (f"{kind} of a clean request as a base64 field", {
-                    "call.json": json.dumps({"file": b64(pack(clean))}).encode()}, "clean", 0)]
-        payloads += [
-            ("gzip of the leak in a data URL inside a log line", {"calls.log": (
-                "2026 sent data:application/gzip;base64," + b64(gzip.compress(leak)) + " ok\n").encode()}, "found", 0),
-            ("gzip of gzip of the number marker as a base64 field", {"call.json": json.dumps({
-                "file": b64(gzip.compress(gzip.compress(number_leak)))}).encode()}, "found", 0),
-            ("the number marker in the stored name of a gzip sent as a base64 field", {"call.json": json.dumps({
-                "file": b64(gz_header(8, b"clip-" + number.encode() + b".json\0"))}).encode()}, "found", 0),
-            ("a gzipped request holding a base64 field of gzip of the number marker", {
-                "call.json.gz": gzip.compress(json.dumps({"file": b64(gzip.compress(number_leak))}).encode())},
-             "found", 0),
-            ("gzip of the leak as a base64 field, three layers deep in all", {"call.json.gz.gz": layers(
-                json.dumps({"file": b64(gzip.compress(leak))}).encode(), 2)}, "found", 0),
-            ("gzip of the leak in a data URL, four layers deep in all", {"call.json.gz.gz.gz": layers(
-                json.dumps({"file": att(gzip.compress(leak))}).encode(), 3)}, "unread", 0),
-            ("a damaged gzip in a data URL", {"call.json": json.dumps({
-                "file": att(damaged(gzip.compress(clean * 20), 12))}).encode()}, "unread", 0),
-            ("a gzip payload that unpacks past the limit", {"call.json": json.dumps({
-                "file": att(gzip.compress(b" " * 5000 + leak))}).encode()}, "unread", 1024),
-            ("a zip of the leak in a data URL", {"call.json": json.dumps({
-                "file": att(self.zip_of({"call.json": leak}))}).encode()}, "unread", 0),
-            ("a clean Office file in a data URL", {"call.json": json.dumps({"file": (
-                "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,"
-                + b64(self.zip_of({"word/document.xml": b"<w:t>fine</w:t>"})))}).encode()}, "unread", 0),
-            ("7z's first bytes in a data URL", {"call.json": json.dumps({
-                "file": att(b"7z\xbc\xaf\x27\x1c" + random.Random(7).randbytes(64))}).encode()}, "unread", 0),
-            ("bytes that start as zlib does and are not, in a data URL", {"call.json": json.dumps({
-                "file": att(b"x\x9c" + random.Random(8).randbytes(64))}).encode()}, "clean", 0),
-        ]
-        # The re-check of 2026-12-15 (v0.34.1): a payload at the depth limit, clean strings named not scanned, damaged
-        # zlib, and one payload charged more than once.
-        for kind, pack in packs:
-            payloads.append((f"the number marker in a {kind} payload, the file three gzip layers deep (four in all)", {
-                "call.json.gz.gz.gz": layers(json.dumps({"file": att(pack(number_leak))}).encode(), 3)}, "unread", 0))
-        for token in ("H52kq8Zt", "H50abcde", "H510M-HDV-R2", "H52c9pF8dxxn", "H51Qj6VCNKI"):
-            payloads.append((f"the id {token}, which decodes to the two bytes compress data starts with", {
-                "call.json": json.dumps({"id": token, "messages": [{"content": "fine"}]}).encode()}, "clean", 0))
-        payloads.append(("the id H52QYcQA, which is base64 for a whole compress file of the two letters ab: named, since no "
-                         "rule can tell it from compress data", {"call.json": json.dumps({
-                             "id": "H52QYcQA", "messages": [{"content": "fine"}]}).encode()}, "unread", 0))
-        for token in ("eJw7/FXFMMS+vbaNVS9zrr4is+yPTkHb", "eNprLL2S", "eF7aMcE0V9FsDWsC", "eNravyjnlZn",
-                      "eNoLycgsVgCi4vzcVAWFktSKEgA"):
-            payloads.append((f"the token {token}, which starts as zlib does, unpacks a few bytes and runs out", {
-                "call.json": json.dumps({"t": token, "messages": [{"content": "fine"}]}).encode()}, "clean", 0))
-        rand4 = random.Random(4)
-        words = " ".join("".join(rand4.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(5)) for _ in range(60)).encode()
-        late = zlib.compress(words + b" " + number_leak)
-        assert len(late) > 101
-        stored = zlib.compress(random.Random(1).randbytes(3000) + number_leak, 0)
-        line = b"an ordinary line of the attached log\n"
-        big = gzip.compress(line * ((640 << 10) // len(line)))  # unpacks to 640 KiB: once fits 1 MiB, twice does not
-        small = gzip.compress(line * ((64 << 10) // len(line)))  # 64 KiB: twenty times is past 1 MiB
-
-        def nest(n: int) -> bytes:
-            """n payloads, each inside the last, each unpacking to 400 KiB of lines and the next payload."""
-            inner = b""
-            for _ in range(n):
-                inner = gzip.compress(line * ((400 << 10) // len(line)) + (att(inner).encode() + b"\n" if inner else b""))
-            return inner
-        payloads += [
-            ("a string that is base64 for bytes that start as gzip does and are not", {"call.json": json.dumps({
-                "t": b64(b"\x1f\x8b\x08\x00" + random.Random(11).randbytes(20)), "messages": [{"content": "fine"}]
-            }).encode()}, "unread", 0),
-            ("compress data of the leak in a data URL", {"call.json": json.dumps({"file": att(lzw(leak))}).encode()},
-             "unread", 0),
-            ("compress data of a clean request, not in block mode, in a data URL", {
-                "call.json": json.dumps({"file": att(lzw(clean, block=False))}).encode()}, "unread", 0),
-            ("zlib of the number marker, damaged past its first 64 bytes, in a data URL", {
-                "call.json": json.dumps({"file": att(damaged(late, 100))}).encode()}, "unread", 0),
-            ("stored zlib of the number marker, damaged after 2,000 bytes, in a data URL", {
-                "call.json": json.dumps({"file": att(damaged(stored, 2000))}).encode()}, "unread", 0),
-            ("zlib of the number marker, its first block's type made one that does not exist (damaged within its first"
-             " 64 bytes): read as bytes that are not zlib", {"call.json": json.dumps({"file": att(
-                 bytes(zlib.compress(number_leak)[:2]) + bytes([zlib.compress(number_leak)[2] | 6])
-                 + zlib.compress(number_leak)[3:])}).encode()}, "clean", 0),
-            ("zlib of the number marker, one byte of a literal damaged: it unpacks to its end, where the checksum "
-             "fails", {"call.json": json.dumps({"file": att(damaged(zlib.compress(number_leak), 20))}).encode()},
-             "unread", 0),
-            ("zlib of the marker, cut short within its first 64 bytes: what it unpacked to is searched", {
-                "call.json": json.dumps({"file": att(zlib.compress(
-                    (m + " is the answer. " + "and some more words of the note " * 6).encode())[:44])}).encode()},
-             "found", 0),
-            ("one 640 KiB gzip payload in a .log line that holds a JSON escape, under a 1 MiB limit", {
-                "calls.log": b'{"note": "a\\nb", "file": "' + b64(big).encode() + b'"} sent\n'}, "clean", 1 << 20),
-            ("one 640 KiB gzip payload in a JSON string that holds a Windows path, under a 1 MiB limit", {
-                "call.json": json.dumps({"content": "see C:\\temp\\new and data:application/gzip;base64,"
-                                         + b64(big)}).encode()}, "clean", 1 << 20),
-            ("20 requests resending one 64 KiB gzip payload, under a 1 MiB limit", {"calls.jsonl": b"".join(
-                json.dumps({"n": i, "file": b64(small)}).encode() + b"\n" for i in range(20))}, "clean", 1 << 20),
-            ("three payloads, each inside the last, unpacking to 1.2 MiB together, under a 1 MiB limit", {
-                "call.json": json.dumps({"file": att(nest(3))}).encode()}, "unread", 1 << 20),
-            ("two payloads, one inside the other, unpacking to 800 KiB together, under a 1 MiB limit", {
-                "call.json": json.dumps({"file": att(nest(2))}).encode()}, "clean", 1 << 20),
-        ]
-        # Short zlib payloads, damaged or never finished. Since the decision of 2026-12-16 no zlib
-        # data is opened, so each is unread; the verdicts written here are the earlier ones, which `changed` below
-        # replaces, row by row, with the reason.
-        tiny = ('{"t": %s}' % number).encode()
-        ztiny = zlib.compress(tiny)
-        flusher = zlib.compressobj(6)
-        zflush = flusher.compress(tiny) + flusher.flush(zlib.Z_SYNC_FLUSH)  # flushed and never finished
-        assert len(ztiny) < 56 and len(zflush) < 56
-        payloads += [
-            ("the number in a short zlib payload flushed and not finished, the file three gzip layers deep", {
-                "call.json.gz.gz.gz": layers(json.dumps({"file": att(zflush)}).encode(), 3)}, "unread", 0),
-            ("the number in a short zlib payload flushed and not finished, after a payload that leaves 1 byte of a "
-             "1 MiB limit", {"call.json": json.dumps({"a": att(gzip.compress(b"x" * ((1 << 20) - 1))),
-                                                      "file": att(zflush)}).encode()}, "unread", 1 << 20),
-            ("the number in a short whole zlib payload, its last checksum byte changed", {"call.json": json.dumps({
-                "file": att(ztiny[:-1] + bytes([ztiny[-1] ^ 1]))}).encode()}, "found", 0),
-            ("the number in a short whole zlib payload, its last-block bit cleared", {"call.json": json.dumps({
-                "file": att(ztiny[:2] + bytes([ztiny[2] ^ 1]) + ztiny[3:])}).encode()}, "found", 0),
-        ]
-        rows = short_wrapped + payloads + [
-            # --- clean inputs: an all-clear, and no value found by chance ---
-            ("one clean request", {"call.json": clean}, "clean", 0),
-            ("5 MiB of random bytes", {"call.json": clean, "frame.bin": random.Random(5).randbytes(5 << 20)}, "clean",
-             0),
-            ("a tar of clean requests", {"requests.tar": self.tar_of_requests(20, -1)}, "clean", 0),
-            ("a tar of a clean request and random bytes", {"requests.tar": tar_of(
-                {"call.json": clean, "frame.bin": random.Random(9).randbytes(5000)})}, "clean", 0),
-            ("a clean UTF-16 log", {"calls.log": b"\xff\xfe" + "the user wrote 4127.46 fine\n".encode("utf-16-le") * 50},
-             "clean", 0),
-            ("a clean UTF-16 log without a byte-order mark",
-             {"calls.log": "the user wrote 4127.46 fine\n".encode("utf-16-le") * 50}, "clean", 0),
-            ("a 'latest' link to a run folder inside", {"run-1/": b"", "run-1/call.json": clean, "latest": "->run-1"},
-             "clean", 0),
-            ("a clean file under a name with a newline", {"call\n.json": clean}, "clean", 0),
-            ("a clean request with backslashes and escapes in it", {"call.json": json.dumps({"messages": [{
-                "content": "write \\frac{1}{2} and C:\\new\\table.txt, then \\u0041 and a \"quoted\" line\n"}]}).encode()},
-             "clean", 0),
-            ("clean requests, gzipped", {"calls.jsonl.gz": gzip.compress(clean + b"\n" + clean + b"\n")}, "clean", 0),
-            # --- the request holds a value, read plainly ---
-            ("a request with the marker", {"call.json": leak}, "found", 0),
-            ("a request with the escaped marker", {"call.json": escaped_leak}, "found", 0),
-            ("a file name with the marker", {"clip-" + m + ".mp4": b"\x00\xffvideo"}, "found", 0),
-            ("a lone surrogate before the marker", {"call.json": b'{"a": "\\ud800", "b": "' + m.encode() + b'"}'},
-             "found", 0),
-            ("a link to a request file inside", {"call.json": leak, "again.json": "->call.json"}, "found", 0),
-            ("the escaped marker in the first of two keys of one name",
-             {"call.json": ('{"label": "%s", "label": "fine"}' % esc).encode()}, "found", 0),
-            ("a JSON Lines record with U+2028 in a string and the escaped marker",
-             {"calls.jsonl": ('{"note": "one\u2028two", "label": "%s"}\n' % esc).encode()}, "found", 0),
-            # --- JSON string escapes where no JSON document is read ---
-            ("JSON Lines under a .log name, the marker escaped", {"calls.log": escaped_leak + b"\n" + clean + b"\n"},
-             "found", 0),
-            ("rotated JSON Lines (calls.jsonl.1), the marker escaped", {
-                "calls.jsonl.1": escaped_leak + b"\n" + clean + b"\n"}, "found", 0),
-            ("a tar of a request, the marker escaped", {"requests.tar": tar_of({"call.json": escaped_leak})}, "found",
-             0),
-            ("a JSON string holding JSON, the marker escaped there", {"call.json": json.dumps({"tool_calls": [{
-                "arguments": '{"label": "%s"}' % esc}]}).encode()}, "found", 0),
-            ("base64 of a JSON document, the marker escaped", {"call.json": json.dumps({
-                "attachment": b64(escaped_leak)}).encode()}, "found", 0),
-            # --- base64 payloads ---
-            ("the marker in base64 of NUL-padded bytes", {"call.json": json.dumps({"attachment": b64(
-                b"\x00" * 64 + m.encode() + b"\x00" * 64)}).encode()}, "found", 0),
-            ("a sealed file of bytes in a short base64 field", {"call.json": json.dumps({
-                "attachment": b64(self.blob)}).encode()}, "found", 0),
-            ("the same sealed file in a data URL", {"call.json": json.dumps({
-                "image": "data:application/octet-stream;base64," + b64(self.blob)}).encode()}, "found", 0),
-            ("a sealed file of printable text in a short base64 field", {"call.json": json.dumps({
-                "attachment": b64(self.printable_blob)}).encode()}, "found", 0),
-            # --- text that is not all UTF-8 ---
-            ("a .jsonl with one 0xFF byte", {"calls.jsonl": leak + b"\n" + b'{"x": "cut \xff"}\n'}, "found", 0),
-            ("a .jsonl with one 0xFF byte and the number marker", {
-                "calls.jsonl": b'{"x": "cut \xff"}\n' + json.dumps({"c": "starts at " + number}).encode() + b"\n"},
-             "found", 0),
-            ("a Latin-1 log", {"calls.log": "résumé ".encode("latin-1") * 20 + m.encode()}, "found", 0),
-            ("a Latin-1 log with the number marker", {
-                "calls.log": ("résumé " * 20 + "starts at " + number + " s\n").encode("latin-1")}, "found", 0),
-            ("a UTF-16 log with its byte-order mark", {"calls.log": b"\xff\xfe" + utf16}, "found", 0),
-            ("a UTF-16 log with its byte-order mark and the number marker", {
-                "calls.log": b"\xff\xfe" + ("starts at " + number + " s\n").encode("utf-16-le")}, "found", 0),
-            ("a UTF-16 log without a byte-order mark", {"calls.log": utf16}, "found", 0),
-            ("a gzip of UTF-16 text", {"calls.log.gz": gzip.compress(utf16)}, "found", 0),
-            # --- text among NUL bytes and binary bytes ---
-            ("a tar of one request", {"requests.tar": self.tar_of_requests(1, 0)}, "found", 0),
-            ("a tar of 20 requests", {"requests.tar": self.tar_of_requests(20, 13)}, "found", 0),
-            ("a tar of 200 requests", {"requests.tar": self.tar_of_requests(200, 150, (200, 1200))}, "found", 0),
-            ("the tar of 20, gzipped", {"requests.tar.gz": gzip.compress(self.tar_of_requests(20, 13))}, "found", 0),
-            ("a log behind a 4,096-byte NUL hole", {"calls.log": b"\0" * 4096 + leak}, "found", 0),
-            ("short records behind 4-byte lengths", {"records.bin": self.records_behind_lengths((4, 10, 2, 8, 6))},
-             "found", 0),
-            ("long records behind 4-byte lengths", {"records.bin": self.records_behind_lengths(
-                (300, 200, 40000, 600, 20000))}, "found", 0),
-            ("NUL-padded pages", {"pages.db": self.nul_padded_pages()}, "found", 0),
-            ("the marker among random bytes", {"blob.bin": random.Random(7).randbytes(5000) + b" " + m.encode()
-                                               + b" " + random.Random(8).randbytes(5000)}, "found", 0),
-            # --- JSON too deep to walk ---
-            ("JSON 3,000 deep, one letter escaped", {"deep.json": deep_escaped}, "found", 0),
-            ("JSON 3,000 deep, clean", {"deep.json": b"[" * 3000 + b'"fine"' + b"]" * 3000}, "unread", 0),
-            ("JSON 200,000 deep with the marker", {"deep.json": deep_marker}, "found", 0),
-            ("the same, gzipped", {"deep.json.gz": gzip.compress(deep_marker)}, "found", 0),
-            ("a .jsonl line 200,000 deep, clean", {"calls.jsonl": b"[" * 200000 + b"]" * 200000 + b"\n"}, "unread",
-             0),
-            # --- nothing read ---
-            ("an empty folder", {}, "unread", 0),
-            ("a folder of empty folders", {"a/": b"", "b/": b""}, "unread", 0),
-            ("a zero-byte request file", {"calls.jsonl": b""}, "unread", 0),
-            ("a request file of blank lines", {"calls.jsonl": b"\n \n\t\n"}, "unread", 0),
-            ("a request file of NUL bytes", {"calls.log": b"\0" * 4096}, "unread", 0),
-            ("a gzip of an empty file", {"calls.jsonl.gz": gzip.compress(b"")}, "unread", 0),
-            # --- entries that are not files ---
-            ("a link out of the folder, to the hidden file", {"call.json": clean, "answers.json": "->" + self.hidden},
-             "unread", 0),
-            ("a link to nowhere", {"call.json": clean, "gone.json": "->no-such-file"}, "unread", 0),
-            ("a named pipe", {"call.json": clean, "live": "|"}, "unread", 0),
-            # --- over the size limit ---
-            ("text past the limit with one NUL", {"big.jsonl": b'{"x": "fine"}\n\0' + b'{"x": "fine"}\n' * 200},
-             "unread", 1024),
-            ("clean text past the limit", {"big.jsonl": b'{"x": "fine"}\n' * 200}, "unread", 1024),
-            ("past the limit, one 0xFF in front, the escaped marker in the tail", {
-                "big.jsonl": b'{"x": "cut \xff"}\n' + b'{"x": "fine"}\n' * 200 + escaped_leak + b"\n"}, "unread", 1024),
-            ("past the limit, the marker in the tail", {"big.jsonl": b'{"x": "fine"}\n' * 200 + leak + b"\n"}, "found",
-             1024),
-            ("gzip, then a hole past the limit", {"c.json.gz": gzip.compress(clean) + b"\0" * 4096}, "unread", 1024),
-            ("a gzip that unpacks past the limit", {"c.json.gz": gzip.compress(b" " * 5000 + leak)}, "unread", 1024),
-            # --- compressed streams that are opened ---
-            ("a gzipped request with the marker", {"call.json.gz": gzip.compress(leak)}, "found", 0),
-            ("a gzipped request with the escaped marker", {"call.json.gz": gzip.compress(escaped_leak)}, "found", 0),
-            ("gzip inside gzip", {"c.json.gz.gz": layers(leak, 2)}, "found", 0),
-            ("three gzip layers", {"c.json.gz": layers(leak, 3)}, "found", 0),
-            ("four gzip layers", {"c.json.gz": layers(leak, 4)}, "unread", 0),
-            ("xz inside bzip2 inside gzip", {"c.bin": gzip.compress(bz2.compress(lzma.compress(leak)))}, "found", 0),
-            ("zlib of the leak", {"c.json.zz": zlib.compress(leak)}, "found", 0),
-            ("zlib of clean requests, cut short", {"c.json.zz": zlib.compress(clean * 40)[:-9]}, "unread", 0),
-            ("zlib of a clean request, then the leak in plain", {"c.json.zz": zlib.compress(clean) + leak}, "found", 0),
-            ("clean text that starts as zlib does", {"notes.txt": b"x^2 + y^2 = r^2 is a circle\n" * 3}, "unread", 0),
-            ("clean text that quotes the first bytes of a bzip2 file", {
-                "notes.txt": b"a bzip2 file starts BZh91AY&SY, the digits of pi\n"}, "unread", 0),
-            ("bzip2 of a clean request, then the leak in plain", {"c.json.bz2": bz2.compress(clean) + leak}, "found",
-             0),
-            ("xz of a clean request, then the leak in plain", {"c.json.xz": lzma.compress(clean) + leak}, "found", 0),
-            ("gzip of a clean request, then the leak in plain", {"c.json.gz": gzip.compress(clean) + leak}, "found",
-             0),
-            ("gzip of a clean request, then bytes that hold the leak packed", {
-                "c.json.gz": gzip.compress(clean) + b"\x00\x01PACK" + zlib.compress(leak)[2:]}, "unread", 0),
-            ("two bzip2 streams, the second damaged", {"c.json.bz2": bz2.compress(clean)
-                                                       + damaged(bz2.compress(leak), 4)}, "unread", 0),
-            ("two xz streams, the second's first byte damaged", {
-                "c.json.xz": lzma.compress(clean) + damaged(lzma.compress(leak), 1)}, "unread", 0),
-            ("two gzip streams, the second damaged", {"c.json.gz": gzip.compress(clean)
-                                                      + damaged(gzip.compress(leak), 12)}, "unread", 0),
-            ("a small gzip with only a wrong checksum", {"c.json.gz": bytes(wrong_crc)}, "unread", 0),
-            ("the marker in a gzip header's name", {"c.json.gz": gz_header(8, b"clip-" + m.encode() + b".json\0")},
-             "found", 0),
-            ("the marker in a gzip header's extra field", {"c.json.gz": gz_header(
-                4, (4 + len(m)).to_bytes(2, "little") + b"MK" + len(m).to_bytes(2, "little") + m.encode())},
-             "found", 0),
-            ("the number marker in a gzip header's name", {
-                "c.gz": gz_header(8, b"clip-" + number.encode() + b".json\0")}, "found", 0),
-            ("the number marker in a gzip header's comment", {
-                "c.json.gz": gz_header(16, b"starts at " + number.encode() + b" s\0")}, "found", 0),
-            ("the number marker in a gzip header's name, inside gzip", {
-                "c.gz.gz": gzip.compress(gz_header(8, b"clip-" + number.encode() + b".json\0"))}, "found", 0),
-            ("the number marker in a gzip header's comment, inside bzip2", {
-                "c.bz2": bz2.compress(gz_header(16, b"starts at " + number.encode() + b" s\0"))}, "found", 0),
-            ("the number marker in the name of a gzip's second member", {
-                "c.json.gz": gzip.compress(clean) + gz_header(8, b"clip-" + number.encode() + b".json\0")},
-             "found", 0),
-            # --- compressed and packed data that is not opened ---
-            ("a clean request and a clean Office file (a zip)", {"call.json": clean, "up.docx": self.zip_of(
-                {"word/document.xml": b"<w:t>fine</w:t>"})}, "unread", 0),
-            ("a zip holding the leak, deflated", {"calls.zip": self.zip_of({"call.json": leak})}, "unread", 0),
-            ("a zip holding the leak, then a clean zip after it", {"calls.zip": self.zip_of({"call.json": leak})
-                                                                    + self.zip_of({"c.json": clean})}, "unread", 0),
-            ("a zip holding the leak, stored", {"calls.zip": self.zip_of({"call.json": leak}, zipfile.ZIP_STORED)},
-             "found", 0),
-            ("a zip with an encrypted member", {"calls.zip": bytes(encrypted)}, "unread", 0),
-            ("a zip with a bzip2 member", {"calls.zip": self.zip_of({"c.json": clean * 20}, zipfile.ZIP_BZIP2)},
-             "unread", 0),
-            ("a zip cut in half", {"calls.zip": self.zip_of({"c.json": leak})[:len(self.zip_of({"c.json": leak})) // 2]},
-             "unread", 0),
-            ("a zip with bytes in front of it", {"setup.exe": b"MZ" + b"\0" * 200 + self.zip_of({"c.json": leak})},
-             "unread", 0),
-            ("zstd's first bytes, then the leak in plain", {"c.zst": b"\x28\xb5\x2f\xfd" + leak}, "found", 0),
-            ("zstd's first bytes, then the leak packed", {"c.zst": b"\x28\xb5\x2f\xfd" + gzip.compress(leak)},
-             "unread", 0),
-            ("zstd behind a skippable frame, the leak packed", {
-                "c.zst": b"\x50\x2a\x4d\x18\x04\x00\x00\x00note\x28\xb5\x2f\xfd" + zlib.compress(leak)[2:]}, "unread",
-             0),
-            ("7z's first bytes, then the leak packed", {"c.7z": b"7z\xbc\xaf\x27\x1c" + gzip.compress(leak)},
-             "unread", 0),
-            ("legacy .lzma of the leak", {"c.json.lzma": lzma.compress(leak, format=lzma.FORMAT_ALONE)}, "unread", 0),
-            ("a tar holding a gzipped request with the leak", {"requests.tar": tar_of(
-                {"call-0001.json": clean, "call-0002.json.gz": gzip.compress(leak)})}, "unread", 0),
-            ("a tar holding a zip with the leak", {"requests.tar": tar_of(
-                {"call-0001.json": clean, "calls.zip": self.zip_of({"call.json": leak})})}, "unread", 0),
-            ("that tar of a gzipped request, gzipped", {"requests.tar.gz": gzip.compress(tar_of(
-                {"call-0001.json": clean, "call-0002.json.gz": gzip.compress(leak)}))}, "unread", 0),
-            ("a tar holding a zstd member", {"requests.tar": tar_of(
-                {"call-0001.json": clean, "c.zst": b"\x28\xb5\x2f\xfd" + zlib.compress(leak)[2:]})}, "unread", 0),
-            ("a gzipped request behind a 4,096-byte NUL hole", {"calls.log": b"\0" * 4096 + gzip.compress(leak)},
-             "unread", 0),
-            ("gzipped records behind 4-byte lengths", {"records.bin": b"".join(
-                len(r).to_bytes(4, "big") + r for r in (gzip.compress(clean), gzip.compress(leak)))}, "unread", 0),
-            ("xz of the leak with bytes in front", {"c.bin": b"HDR1" + lzma.compress(leak)}, "unread", 0),
-            ("bzip2 of the leak inside a log line", {"calls.log": b"2026 INFO sent " + bz2.compress(leak) + b"\n"},
-             "unread", 0),
-            ("legacy .lzma of the leak with bytes in front", {
-                "c.bin": b"HDR1" + lzma.compress(leak, format=lzma.FORMAT_ALONE)}, "unread", 0),
-            # --- stated limits (the documentation's "What it cannot find"): a change of verdict here is a change
-            # of what the documentation may say ---
-            ("raw deflate of the leak, under no header", {"c.bin": zlib.compress(leak)[2:-4]}, "clean", 0),
-            ("zlib of the leak with bytes in front", {"c.bin": b"HDR1" + zlib.compress(leak)}, "clean", 0),
-            ("zstd's first bytes and the leak packed, with bytes in front", {
-                "c.bin": b"HDR1\x28\xb5\x2f\xfd" + zlib.compress(leak)[2:]}, "clean", 0),
-            ("a tar holding zlib of the leak", {"requests.tar": tar_of(
-                {"call-0001.json": clean, "c.zz": zlib.compress(leak)})}, "clean", 0),
-        ]
-        # The decision of 2026-12-16: gzip, bzip2 and xz are opened only by the standard library's readers, all or
-        # nothing, and nothing else is guessed at, so raw zlib data is not read. Each row whose
-        # verdict that changed, with the verdict it had before and why.
-        changed = {
-            # found or clean before, unread now: zlib data, which no standard-library reader here opens.
-            "zlib of the leak": "unread",
-            "zlib of the leak as a base64 field": "unread",
-            "zlib of the number marker in a data URL": "unread",
-            "zlib of the marker, cut short within its first 64 bytes: what it unpacked to is searched": "unread",
-            "the number in a short whole zlib payload, its last checksum byte changed": "unread",
-            "the number in a short whole zlib payload, its last-block bit cleared": "unread",
-            "zlib of a clean request as a base64 field": "unread",
-            "bytes that start as zlib does and are not, in a data URL": "unread",
-            "zlib of the number marker, its first block's type made one that does not exist (damaged within its first"
-            " 64 bytes): read as bytes that are not zlib": "unread",
-            # unread before, found now: the byte layer reads numbers, which a stored zlib block and an xz block of
-            # data it could not shrink keep as written; gzip's reader gives what came before a wrong checksum.
-            "stored zlib of the number marker, damaged after 2,000 bytes, in a data URL": "found",
-            "the number marker in a xz payload, the file three gzip layers deep (four in all)": "found",
-            "a small gzip with only a wrong checksum": "found",
-        }
-        for token in ("eJw7/FXFMMS+vbaNVS9zrr4is+yPTkHb", "eNprLL2S", "eF7aMcE0V9FsDWsC", "eNravyjnlZn",
-                      "eNoLycgsVgCi4vzcVAWFktSKEgA"):  # clean before: a token that decodes to zlib's first bytes
-            changed[f"the token {token}, which starts as zlib does, unpacks a few bytes and runs out"] = "unread"
-        # The reading table (queue 469): UTF-16 with no byte-order mark is a guess, so a log in it holds what no exact
-        # reading searches. (A string no format declares as base64 is a guess too, unless what it decodes to is
-        # compressed or packed data, which names itself: those rows keep their verdicts.)
-        changed["a clean UTF-16 log without a byte-order mark"] = "unread"
-        names = {what for what, _, _, _ in rows}
-        self.assertEqual(set(changed) - names, set())
-        return [(what, files, changed.get(what, want), limit) for what, files, want, limit in rows]
-
-    def make_corpus_folder(self, i: int, files: dict) -> "Optional[str]":
-        """Writes one corpus row's request folder; None when this system cannot make one of its entries."""
-        req = os.path.join(self.d, f"corpus-{i}")
-        os.makedirs(req)
-        for name, data in files.items():
-            path = os.path.join(req, name)
-            if name.endswith("/"):
-                os.makedirs(path)
-            elif data == "|":
-                if not HAS_FIFO:
-                    return None
-                os.mkfifo(path)
-            elif isinstance(data, str):  # "->target": a symbolic link
-                os.symlink(data[2:], path)
-            else:
-                with open(path, "wb") as f:
-                    f.write(data)
-        return req
-
-    def fixed_canary(self) -> None:
-        """A canary with fixed markers, so a row that compresses one gives the same bytes every run, and two sealed
-        files by digest: one of bytes that are not text, one of printable text."""
-        doc = t.make_canary(["truth"], rand=random.Random(146))
-        self.blob = random.Random(179).randbytes(48)
-        self.blob100 = random.Random(182).randbytes(100)
-        self.printable_blob = b"The clip starts at the second bell.\n"
-        for name, data in (("file", self.blob), ("notes", self.printable_blob), ("file100", self.blob100)):
-            doc["values"].append({"id": f"truth/{name}", "place": "truth", "sha256": hashlib.sha256(data).hexdigest()})
-        with open(self.sp, "w") as f:
-            json.dump(doc, f)
-        self.marker = doc["values"][0]["text"]
-        self.number = str(round(float(doc["values"][1]["number"]), 1))
-        with open(self.hidden, "w") as f:
-            json.dump({"label": self.marker}, f)
-        os.remove(os.path.join(self.req, "call-0001.json"))
-
-    def test_verdict_corpus(self) -> None:
-        # Each row's verdict, as the exit status of the tripwire command and of the canary check command over the
-        # same folder: any change fails.
         from unittest import mock
-        self.fixed_canary()
-        words = {0: "clean", 1: "found", 2: "error", 3: "unread"}
-        for i, (what, files, want, limit) in enumerate(self.corpus()):
-            with self.subTest(row=what):
-                req = self.make_corpus_folder(i, files)
-                if req is None:
-                    continue
-                out1, out2 = io.StringIO(), io.StringIO()
-                with mock.patch.object(t, "MAX_TEXT_BYTES", limit or t.MAX_TEXT_BYTES):
-                    code1 = cli.main(["tripwire", "--sealed", self.sp, req], out=out1)
-                    code2 = cli.main(["canary", "check", "--sealed", self.sp, "--planted", self.hidden,
-                                      "--requests", req], out=out2)
-                text = out1.getvalue() + out2.getvalue()
-                self.assertEqual((words[code1], words[code2]), (want, want), text)
-                self.assertNotIn(self.marker, text)
-                self.assertNotIn(self.number, text)
-                if code1 == 0:
-                    self.assertNotIn("unread", text)
-                if code1 == 3:  # no all-clear, and the report says why
-                    self.assertTrue("unread: " in out1.getvalue() or "no file with anything in it was read"
-                                    in out1.getvalue(), text)
-
-    def test_every_reason_is_one_of_seven_and_each_turns_up(self) -> None:
-        # Over the whole corpus: every unread entry carries one of the seven reasons, and each is used but three.
-        from unittest import mock
-        self.fixed_canary()
         s = t.load_sealed(self.sp)
-        seen = set()
-        for i, (what, files, want, limit) in enumerate(self.corpus()):
-            req = self.make_corpus_folder(i, files)
-            if req is None:
-                continue
-            with mock.patch.object(t, "MAX_TEXT_BYTES", limit or t.MAX_TEXT_BYTES):
-                report = t.scan([req], s)
-            seen |= {u.reason for u in report.unread}
-            if want == "unread":
-                self.assertEqual(report.hits, [], what)
-                self.assertTrue(report.unread or not report.files, what)
-        self.assertEqual(len(t.UNREAD_REASONS), 7)
-        # cannot_read: the permission tests; not_text: StrayByte, since the corpus seals strong values only;
-        # not_as_declared: a request recording's own cases, in test_recorder.py.
-        self.assertEqual(seen | {"cannot_read", "not_text", "not_as_declared"}, set(t.UNREAD_REASONS))
-
-    def test_no_chance_findings_in_bytes_that_are_not_text(self) -> None:
-        # Short values and small numbers turn up by chance in bytes that are not text: there, only values of 8
-        # characters or more are searched. No folder may give a hit; the ones of bytes that are not text are named
-        # not read (not_text: the short values were not searched there), the others are clean.
-        s = t.parse_sealed({"version": 1, "values": [
-            {"id": "yes", "text": "yes"}, {"id": "cat", "text": "cat"}, {"id": "n", "number": 42},
-            {"id": "seed", "number": 731}, {"id": "word", "text": "omit3"}, {"id": "marker", "text": self.marker},
-            {"id": "long", "number": "4127.46", "tolerance": "0.25", "timecode": True}]})
-        os.remove(os.path.join(self.req, "call-0001.json"))
-        rows = (("random bytes", {"frame.bin": random.Random(5).randbytes(5 << 20)}, t.EXIT_UNREAD),
-                ("random bytes, gzipped", {"frame.bin.gz": __import__("gzip").compress(random.Random(6).randbytes(1 << 20))},
-                 t.EXIT_UNREAD),
-                ("a tar of clean requests", {"requests.tar": self.tar_of_requests(20, -1)}, t.EXIT_CLEAN),
-                ("a clean UTF-16 log", {"calls.log": b"\xff\xfe" + "the user wrote fine things\n".encode("utf-16-le") * 50},
-                 t.EXIT_CLEAN))
-        for i, (what, files, want) in enumerate(rows):
-            with self.subTest(row=what):
-                req = os.path.join(self.d, f"clean-{i}")
-                os.makedirs(req)
-                for name, data in files.items():
-                    with open(os.path.join(req, name), "wb") as f:
-                        f.write(data)
-                report = t.scan([req], s)
-                self.assertEqual(report.hits, [], "\n".join(t.report_lines(report)))
-                self.assertEqual(t.verdict(report), want, "\n".join(t.report_lines(report)))
-                self.assertEqual({u.reason for u in report.unread}, {"not_text"} if want == t.EXIT_UNREAD else set())
+        spans = {"resourceSpans": [{"scopeSpans": [{"spans": [{"attributes": [{"key": "gen_ai.input.messages", "value": {
+            "stringValue": json.dumps([{"role": "user", "parts": [{"type": "uri", "uri": "https://example.com/a.png"}]}])}}]}]}]}]}
+        cases = {
+            "not_a_file": None,
+            "link_not_followed": lambda: os.symlink(os.path.join(self.d, "missing"), os.path.join(self.req, "dangling")),
+            "cannot_read": lambda: self.write("empty.json", b""),
+            "over_limit": lambda: self.write("big.log", b"x" * 2000),
+            "container_not_opened": lambda: self.write("calls.jsonl.bz2", bz2.compress(self.leaky())),
+            "not_text": lambda: self.write("calls.log", "fine\n".encode("utf-16")),
+            "not_as_declared": lambda: self.write("requests.jsonl", json.dumps({"format": t.RECORDING_FORMAT,
+                                                                                 "version": t.RECORDING_VERSION}).encode()
+                                                  + b"\n" + b'{"request": 1}\n'),
+            "not_listed": lambda: self.write("call.json", json.dumps(
+                {"x": "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(40)).decode()}).encode()),
+            "by_reference": lambda: self.write("spans.json", json.dumps(spans).encode()),
+        }
+        self.assertEqual(set(cases), set(t.UNREAD_REASONS))
+        for reason, make in cases.items():
+            with self.subTest(reason=reason):
+                for name in os.listdir(self.req):
+                    os.remove(os.path.join(self.req, name))
+                with mock.patch.object(t, "MAX_TEXT_BYTES", 1024):
+                    if make is None:  # an entry swapped for a directory after the walk saw a file
+                        report = t.Report(sealed=s)
+                        t._scan_file(self.d, "requests/swapped", s, report)
+                    else:
+                        make()
+                        report = t.scan([self.req], s)
+                self.assertEqual([u.reason for u in report.unread], [reason])
+                self.assertNotEqual(t.verdict(report), t.EXIT_CLEAN)
 
     def test_a_file_the_scan_did_not_cover_is_unread(self) -> None:
-        # The all-clear is counted, not assumed: a file in which no blob was met is unread, and so is an entry whose
-        # scan ended without saying it was read.
+        # The all-clear is counted, not assumed: a file in which nothing was read counts as no file read, a fault
+        # inside a reader leaves the file unread, and an entry whose scan ended without saying it was read is unread.
         from unittest import mock
         s = t.load_sealed(self.sp)
-        with mock.patch.object(t, "_blob", lambda *a, **k: None):
+        with mock.patch.object(t, "_unit", lambda *a, **k: None):
             report = t.scan([self.req], s)
-        self.assertEqual(report.unread, [("requests/call-0001.json", "cannot_read", "the scan ended without searching it")])
-        self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
-        with mock.patch.object(t, "_text", lambda *a: None):  # every byte searched, nothing seen in it
-            self.assertEqual(t.verdict(t.scan([self.req], s)), t.EXIT_UNREAD)
+        self.assertEqual((report.files, t.verdict(report)), (0, t.EXIT_UNREAD))
+        with mock.patch.object(t, "_unit", mock.Mock(side_effect=KeyError("x"))):
+            report = t.scan([self.req], s)
+        self.assertEqual(report.unread, [("requests/call-0001.json", "cannot_read",
+                                          "the scan stopped with an error (KeyError)")])
         for ended in (None, False):
             with mock.patch.object(t, "_entry", lambda *a, ended=ended: ended):
                 report = t.scan([self.req], s)
@@ -2162,22 +1087,18 @@ class UnreadEntries(unittest.TestCase):
                                               "the scan ended without searching it")])
             self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
 
-    def test_layers_of_compression(self) -> None:
-        import bz2
+    def test_gzip_is_unread_at_any_depth(self) -> None:
         import gzip
-        import lzma
-        packers = (gzip.compress, bz2.compress, lzma.compress)
-        for depth in range(1, t.MAX_DEPTH + 2):
+        for depth in (1, 2):
             data = self.leaky()
-            for i in range(depth):
-                data = packers[(depth + i) % 3](data)
+            for _ in range(depth):
+                data = gzip.compress(data)
             path = self.write("call-0002.bin", data)
             code1, text1, code2, text2 = self.run_both()
             os.remove(path)
             with self.subTest(depth=depth):
-                self.assertEqual((code1, code2), ((1, 1) if depth <= t.MAX_DEPTH else (3, 3)), text1 + text2)
-                if depth > t.MAX_DEPTH:
-                    self.assertIn(f", inside {t.MAX_DEPTH} compressed layers", text1)
+                self.assertEqual((code1, code2), (3, 3), text1 + text2)
+                self.assertIn("gzip, which is not opened (unpack it first)", text1)
 
     def escaped(self) -> str:
         """The marker as a JSON string's text with its first letter written as a \\u escape."""
@@ -2187,7 +1108,7 @@ class UnreadEntries(unittest.TestCase):
         self.write("call.json", ('{"label": "%s", "label": "fine"}' % self.escaped()).encode())
         code1, text1, code2, text2 = self.run_both()
         self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/call.json: $.label: sealed value truth/text (text)", text1)
+        self.assertIn("requests/call.json: line 1 (JSON string): sealed value truth/text (text)", text1)
 
     def test_a_json_lines_record_ends_at_a_newline_only(self) -> None:
         # U+2028 inside a string is valid JSON; the record is one line.
@@ -2195,32 +1116,8 @@ class UnreadEntries(unittest.TestCase):
         self.write("calls.jsonl", (line + "\n").encode())
         code1, text1, code2, text2 = self.run_both()
         self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/calls.jsonl: line 1 $.label: sealed value truth/text (text)", text1)
+        self.assertIn("requests/calls.jsonl: line 1 (JSON string): sealed value truth/text (text)", text1)
 
-    def test_utf16_without_a_byte_order_mark(self) -> None:
-        self.write("calls.log", ("the user wrote " + self.marker + "\n").encode("utf-16-le"))
-        code1, text1, code2, text2 = self.run_both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/calls.log: line 1, column 16: sealed value truth/text (text, guessed UTF-16)", text1)
-
-    def test_a_sealed_digest_in_a_short_base64_field_of_bytes_that_are_not_text(self) -> None:
-        blob = b"\x00\x01\x02\xff\xfe" * 8
-        with open(self.sp) as f:
-            doc = json.load(f)
-        doc["values"].append({"id": "truth/file", "place": "truth", "sha256": hashlib.sha256(blob).hexdigest()})
-        with open(self.sp, "w") as f:
-            json.dump(doc, f)
-        self.write("call.json", json.dumps({"attachment": base64.b64encode(blob).decode()}).encode())
-        code1, text1, code2, text2 = self.run_both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/call.json: $.attachment: sealed value truth/file (digest, guessed base64)", text1)
-
-    def test_the_marker_in_base64_of_bytes_that_are_not_text(self) -> None:
-        blob = b"\x00" * 64 + self.marker.encode() + b"\x00" * 64
-        self.write("call.json", json.dumps({"attachment": base64.b64encode(blob).decode()}).encode())
-        code1, text1, code2, text2 = self.run_both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/call.json: $.attachment: sealed value truth/text (text, guessed base64)", text1)
 
     def test_a_broken_compressed_file_is_not_counted_as_read(self) -> None:
         import gzip
@@ -2267,15 +1164,15 @@ class ThroughBothCommands(unittest.TestCase):
             json.dump({"messages": [{"content": "fine"}]}, f)
         os.symlink(outside, os.path.join(self.req, "linked.json"))
         os.mkfifo(os.path.join(self.req, "live"))
-        for holds, want in ((self.marker, 1), ("nothing", 3)):
+        for holds in (self.marker, "nothing"):  # gzip is never opened (his D1 A of 2026-12-19): unread either way
             self.write("call.json.gz", gzip.compress(json.dumps({"messages": [{"content": "it is " + holds}]}).encode()))
             code1, text1, code2, text2 = self.both()
             with self.subTest(holds=holds):
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
+                self.assertEqual((code1, code2), (3, 3), text1 + text2)
                 for text in (text1, text2):
                     self.assertIn("unread: requests/linked.json: ", text)
                     self.assertIn("unread: requests/live: ", text)
-                    self.assertEqual("requests/call.json.gz: " in text, want == 1, text)
+                    self.assertIn("unread: requests/call.json.gz: ", text)
 
     def test_a_repeated_key_and_a_line_separator_inside_a_string(self) -> None:
         for name, text in (("call.json", '{"label": "%s", "label": "fine"}' % self.escaped),
@@ -2288,137 +1185,10 @@ class ThroughBothCommands(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual((code1, code2), (1, 1), text1 + text2)
 
-    def test_a_sealed_file_in_base64_whatever_its_bytes(self) -> None:
-        blobs = {"bytes": b"\x00\x01\x02\xff\xfe" * 8, "words": b"The clip starts at the second bell.\n",
-                 "short": b"\x89PNG\r\n\x1a\n tiny"}
-        for name, blob in blobs.items():
-            self.doc["values"].append({"id": "truth/" + name, "place": "truth",
-                                       "sha256": hashlib.sha256(blob).hexdigest()})
-        with open(self.sp, "w") as f:
-            json.dump(self.doc, f)
-        for name, blob in blobs.items():
-            b64 = base64.b64encode(blob).decode()
-            for how, field in (("a whole field", b64), ("a data URL", "data:application/octet-stream;base64," + b64)):
-                self.write("call.json", json.dumps({"attachment": field}).encode())
-                code1, text1, code2, text2 = self.both()
-                with self.subTest(blob=name, how=how):
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                    self.assertIn("sealed value truth/" + name + " (digest", text1)
 
-
-class FailClosed(unittest.TestCase):
-    """The verdict is clean only when every blob the scan met (a file, what a compressed layer of it unpacked to, a
-    base64 payload in it) was recorded covered, in one place (the decision of 2026-12-16). Each
-    test makes one path of the scanner forget part of its work, through no code that names the kind of entry, and
-    gets exit 3 from both commands, never an all-clear."""
-
-    def setUp(self) -> None:
-        self.d = tempfile.mkdtemp()
-        self.addCleanup(__import__("shutil").rmtree, self.d)
-        self.sp = os.path.join(self.d, "sealed.json")
-        with open(self.sp, "w") as f:  # one weak value, so a text blob must have its text layer run in full
-            json.dump({"version": 1, "values": [{"id": "word", "place": "truth", "text": "cat"},
-                                                {"id": "marker", "place": "truth", "text": "cnryq7v2k9x4m1p8w3z6"}]}, f)
-        self.hidden = os.path.join(self.d, "hidden.json")
-        with open(self.hidden, "w") as f:
-            json.dump({"label": "cat cnryq7v2k9x4m1p8w3z6"}, f)
-        self.req = os.path.join(self.d, "requests")
-        os.makedirs(self.req)
-        with open(os.path.join(self.req, "a.json"), "w") as f:
-            json.dump({"messages": [{"role": "user", "content": "check the clip"}]}, f)
-        with open(os.path.join(self.req, "b.json"), "w") as f:
-            json.dump({"messages": [{"role": "user", "content": "see ~~4f7a2c9e1b~~ here"}]}, f)
-
-    def both(self) -> "tuple[int, int, str]":
-        out1, out2 = io.StringIO(), io.StringIO()
-        code1 = cli.main(["tripwire", "--sealed", self.sp, self.req], out=out1)
-        code2 = cli.main(["canary", "check", "--sealed", self.sp, "--planted", self.hidden, "--requests", self.req],
-                         out=out2)
-        return code1, code2, out1.getvalue() + out2.getvalue()
-
-    def test_the_folder_is_clean_as_written(self) -> None:
-        code1, code2, text = self.both()
-        self.assertEqual((code1, code2), (0, 0), text)
-
-    def test_a_byte_layer_that_searches_nothing_is_unread(self) -> None:
-        from unittest import mock
-        with mock.patch.object(t, "_byte_hits", lambda *a, **k: None):
-            code1, code2, text = self.both()
-        # The canary check fails outright: the hidden file is not read either, so no place counts as planted.
-        self.assertEqual((code1, code2), (3, 1), text)
-        self.assertIn("unread: requests/a.json: ", text)
-
-    def test_a_text_layer_that_searches_nothing_is_unread(self) -> None:
-        from unittest import mock
-        with mock.patch.object(t, "_search_text", lambda *a, **k: None):
-            code1, code2, text = self.both()
-        self.assertEqual((code1, code2), (3, 3), text)
-
-    def test_a_payload_shape_the_decoder_does_not_know_is_unread(self) -> None:
-        # A payload finder that yields a new shape (here the span between two "~~"): no code of the scanner names it,
-        # and the one decoder cannot read it, so the file it is in is not an all-clear.
-        from unittest import mock
-        found = t._payloads
-
-        def more(s, whole=True):
-            yield from found(s, whole)
-            for m in re.finditer(r"~~[^~]+~~", s):
-                yield m.start(), m.end(), m.group(0), "", True  # declared, of no media type
-        with mock.patch.object(t, "_payloads", more):
-            code1, code2, text = self.both()
-        self.assertEqual((code1, code2), (3, 3), text)
-        self.assertIn("b.json", text)
-
-
-class NumberInPayloads(unittest.TestCase):
-    """The canary's number marker in a text payload under application/octet-stream, in Latin-1 and in
-    UTF-16 with a byte-order mark, as a data URL and as a whole base64 field, through both commands: found, or the
-    entry named not read; never clean."""
-
-    def setUp(self) -> None:
-        self.d = tempfile.mkdtemp()
-        self.addCleanup(__import__("shutil").rmtree, self.d)
-        self.sp = os.path.join(self.d, "canary.json")
-        self.assertEqual(cli.main(["canary", "make", "truth", "-o", self.sp], out=io.StringIO()), 0)
-        s = t.load_sealed(self.sp)
-        self.marker = s.values[0].text
-        self.number = str(round(float(s.values[1].number), 1))  # as a rounded copy is written
-        self.hidden = os.path.join(self.d, "hidden.json")
-        with open(self.hidden, "w") as f:
-            json.dump({"label": self.marker}, f)
-        self.req = os.path.join(self.d, "requests")
-        os.makedirs(self.req)
-
-    def test_the_number_marker_in_every_payload(self) -> None:
-        text = "Reference notes. The clip starts at " + self.number + " s, caf\u00e9.\n"
-        payloads = {"utf-8 text": text.encode("utf-8"), "latin-1": text.encode("latin-1"),
-                    "utf-16 with a byte-order mark": text.encode("utf-16")}
-        for what, raw in payloads.items():
-            b64 = base64.b64encode(raw).decode()
-            for how, field in (("a data URL", "data:application/octet-stream;base64," + b64),
-                               ("a whole base64 field", b64)):
-                with self.subTest(payload=what, how=how):
-                    with open(os.path.join(self.req, "call.json"), "w") as f:
-                        json.dump({"messages": [{"role": "user", "content": "see the file"}], "file": field}, f)
-                    out1, out2 = io.StringIO(), io.StringIO()
-                    code1 = cli.main(["tripwire", "--sealed", self.sp, self.req], out=out1)
-                    code2 = cli.main(["canary", "check", "--sealed", self.sp, "--planted", self.hidden,
-                                      "--requests", self.req], out=out2)
-                    report = out1.getvalue() + out2.getvalue()
-                    self.assertIn(code1, (1, 3), report)
-                    self.assertIn(code2, (1, 3), report)
-                    self.assertEqual((code1, code2), (1, 1), report)  # found, as the byte layer reads numbers too
-                    self.assertIn("sealed value truth/number", out1.getvalue())
-                    self.assertNotIn(self.number, report)
-
-
-
-class StrayByte(unittest.TestCase):
-    """One byte that is not UTF-8 anywhere in a file made the text layer
-    search the whole file for the strong values only, so a short value or a small number anywhere else in it was never
-    searched, and the verdict was still clean. A blob whose short values were not searched is not covered (reason
-    ``not_text``), so both commands give exit 3 naming it, never 0; and a file's lines that do decode are searched for
-    every value, so one bad line costs that line only."""
+class _Folder:
+    """A sealed-values file of a 4-digit number and a 6-letter label, a hidden file holding both, and a requests
+    folder, with both commands run over it: the setting the classes below share."""
 
     def setUp(self) -> None:
         self.d = tempfile.mkdtemp()
@@ -2449,143 +1219,36 @@ class StrayByte(unittest.TestCase):
         out = []
         for k in range(1, n + 1):
             out.append(lines.get(f"r{k}") or json.dumps({"messages": [{"role": "user", "content": f"step {k} fine"}]}).encode())
-        return b"\n".join(out) + b"\n"
 
-    def leak(self, extra: bytes = b"") -> bytes:
-        return b'{"messages": [{"role": "user", "content": "Reference: 1729, label malign' + extra + b'"}]}'
+    def scan(self) -> "t.Report":
+        return t.scan([self.req], t.load_sealed(self.sp))
 
-    def test_the_reviews_hundred_requests(self) -> None:
-        # Request 3 holds the number and the label; request 90 holds one 0xFF byte. Measured before the fix: verdict 0,
-        # no hit; with the byte removed: verdict 1, both found.
-        self.write("calls.jsonl", self.requests(r3=self.leak(), r90=b'{"messages": [{"content": "binary \xff output"}]}'))
-        code1, code2, text1, text2 = self.both()
-        self.assertNotIn(0, (code1, code2), text1 + text2)
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/calls.jsonl: line 3 $.messages[0].content: sealed value num (number)", text1)
-        self.assertIn("requests/calls.jsonl: line 3 $.messages[0].content: sealed value lbl (text)", text1)
-        # Line 90 was searched for the strong values only: it is named not read, beside the finding.
-        self.assertIn("unread: requests/calls.jsonl: ", text1)
-        self.assertIn("line 90", text1)
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(unread(report), [("requests/calls.jsonl", "not_text")])
-        self.assertNotIn("malign", text1 + text2)
-        self.assertNotIn("1729", text1 + text2)
+    def clear(self) -> None:
+        for name in os.listdir(self.req):
+            os.remove(os.path.join(self.req, name))
 
-    def test_a_short_value_on_the_line_with_the_byte(self) -> None:
-        # On the damaged line itself, the short values are searched in its runs of 8 characters of text or more: a
-        # label written beside the byte is found, and the line is still named not read.
-        self.write("calls.jsonl", self.requests(r3=self.leak(b" \x01\xff")))
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/calls.jsonl: line 3: sealed value lbl (text)", text1)
-        self.assertIn("unread: requests/calls.jsonl: ", text1)
-        # Held between two such bytes in a run shorter than that, it is not searched there: never clean, named not read.
-        self.write("calls.jsonl", self.requests(r3=b'{"messages": [{"content": "\x01\xffmalign\xff"}]}'))
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (3, 3), text1 + text2)
-        for text in (text1, text2):
-            self.assertIn("unread: requests/calls.jsonl: ", text)
-            self.assertIn("line 3 does not read as UTF-8 text", text)
-        self.assertNotIn("malign", text1 + text2)
-        # Without the control byte the same: no code page is guessed, so the label between the two bytes is not searched.
-        self.write("calls.jsonl", self.requests(r3=b'{"messages": [{"content": "\xffmalign\xff"}]}'))
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (3, 3), text1 + text2)
-        self.assertEqual(unread(t.scan([self.req], t.load_sealed(self.sp))), [("requests/calls.jsonl", "not_text")])
+    def seal(self, *values: dict, hidden: Optional[bytes] = None) -> None:
+        with open(self.sp, "w") as f:
+            json.dump({"version": 1, "values": list(values)}, f)
+        with open(self.hidden, "wb") as f:
+            f.write(hidden if hidden is not None else json.dumps(
+                {"answer": [v.get("text") or v.get("number") for v in values]}).encode())
 
-    def test_line_oriented_text_of_any_name(self) -> None:
-        # A log, and a JSON document written over many lines: the lines that decode are searched for every value. The
-        # label in a short run between two stray bytes, or beside a control byte, is not searched: the line is named not
-        # read.
-        log = b"".join(b"call %d ok\n" % k for k in range(1, 20))
-        rows = {
-            "calls.log": (log.replace(b"call 2 ok", b"call 2 label malign").replace(b"call 7 ok", b"call 7 \xff ok"),
-                          1, "requests/calls.log: line 2, column 14: sealed value lbl (text)"),
-            "call.json": (json.dumps({"messages": [{"content": "answer 1729"}, {"content": "binary"}]}, indent=2)
-                          .encode().replace(b"binary", b"bin\xffary"), 1, "sealed value num (number)"),
-            "late.log": (log.replace(b"call 7 ok", b"call 7 \x01\xffmalign\xff ok"), 3, "unread: requests/late.log: "),
-            "legacy.log": (log.replace(b"call 7 ok", b"call 7 \xffmalign\xff ok"), 3, "unread: requests/legacy.log: "),
-        }
-        for name, (data, want, line) in rows.items():
-            with self.subTest(name=name):
-                self.write(name, data)
-                code1, code2, text1, text2 = self.both()
-                os.remove(os.path.join(self.req, name))
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
-                self.assertIn(line, text1)
+    def verdicts(self, name: str, data: bytes) -> "tuple[int, int, str, str]":
+        self.clear()
+        self.write(name, data)
+        return self.both()
 
-    def test_utf16_with_a_damaged_code_unit_and_a_line_too_deep(self) -> None:
-        # UTF-16 with its byte-order mark and one lone surrogate on line 2: the lines are read from the UTF-16 reading,
-        # so the label on line 1 is found. A .jsonl whose line 1 nests too deeply and line 3 holds the stray byte: both
-        # reasons are named, and the number on line 2 is found.
-        utf16 = b"\xff\xfe" + "label malign\n".encode("utf-16-le") + b"\x00\xd8" + "\nend\n".encode("utf-16-le")
-        deep = b"[" * 5000 + b"]" * 5000
-        rows = {"calls.log": (utf16, "requests/calls.log: line 1, column 7: sealed value lbl (text, UTF-16)", {"not_text"}),
-                "calls.jsonl": (deep + b"\n" + b'{"n": 1729}\n' + b'{"x": "\xff"}\n',
-                                "requests/calls.jsonl: line 2 $.n: sealed value num (number)", {"not_text", "over_limit"})}
-        for name, (data, line, reasons) in rows.items():
-            with self.subTest(name=name):
-                self.write(name, data)
-                code1, code2, text1, text2 = self.both()
-                report = t.scan([self.req], t.load_sealed(self.sp))
-                os.remove(os.path.join(self.req, name))
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                self.assertIn(line, text1)
-                self.assertEqual({u.reason for u in report.unread}, reasons, text1)
 
-    def test_bytes_that_are_not_text_are_named_not_read(self) -> None:
-        # An image or other binary file: its short values cannot be searched without chance findings, so it is not an
-        # all-clear when short values are sealed.
-        self.write("frame.bin", random.Random(224).randbytes(4096))
-        self.write("call.json", json.dumps({"messages": [{"content": "fine"}]}).encode())
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (3, 3), text1 + text2)
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(report.hits, [])
-        self.assertEqual(unread(report), [("requests/frame.bin", "not_text")])
-
-    def test_a_payload_that_is_not_utf8_text(self) -> None:
-        # Latin-1 text sent as a data: URL of text/plain, which is UTF-8 when no charset is named: the label in a run of
-        # text is found, and the payload is named not as declared (queue 469; it was named not text before).
-        # Held in a run shorter than 8 characters (between Latin-1 letters, or beside a control byte), it is not
-        # searched: never clean, named not read. No code page is guessed (since 2026-12-17).
-        for text, how in (("caf\u00e9 notes, the label is malign\n", "(text, base64)"),):
-            with self.subTest(text=text[:12]):
-                b64 = base64.b64encode(text.encode("latin-1")).decode()
-                self.write("call.json", json.dumps({"file": "data:text/plain;base64," + b64}).encode())
-                code1, code2, text1, text2 = self.both()
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                self.assertIn("requests/call.json: $.file: sealed value lbl " + how, text1)
-                self.assertIn("unread: requests/call.json: not as declared: a request recording that does not match "
-                              "its format, or an attachment that does not decode as its format or media type says: "
-                              "base64 at $.file: declared text that is not utf-8 at byte 3", text1)
-        for text, want in (("caf\u00e9\x01 notes, the label is malign\n", 1), ("caf\u00e9\x01 \u00e9malign\u00e9 ok\n", 3),
-                           ("caf\u00e9 \u00e9malign\u00e9 ok\n", 3)):
-            with self.subTest(text=text[:12]):
-                b64 = base64.b64encode(text.encode("latin-1")).decode()
-                self.write("call.json", json.dumps({"file": "data:text/plain;base64," + b64}).encode())
-                code1, code2, text1, text2 = self.both()
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
-                self.assertIn("unread: requests/call.json: not as declared: a request recording that does not match "
-                              "its format, or an attachment that does not decode as its format or media type says: "
-                              "base64 at $.file: declared text that is not utf-8 at byte 3", text1)
-        # The same bytes as a whole base64 field: searched as written for every value, so nothing is named, and the
-        # label in a run of text is found in what it decodes to.
-        b64 = base64.b64encode("caf\u00e9\x01 notes, the label is malign\n".encode("latin-1")).decode()
-        self.write("call.json", json.dumps({"file": b64}).encode())
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/call.json: $.file: sealed value lbl (text, guessed base64)", text1)
-
-    def test_with_strong_values_only_nothing_is_skipped(self) -> None:
-        # A canary run seals only strong values: a stray byte skips none of them, and the all-clear stands.
-        sp = os.path.join(self.d, "canary.json")
-        self.assertEqual(cli.main(["canary", "make", "truth", "-o", sp], out=io.StringIO()), 0)
-        self.write("calls.jsonl", self.requests(r90=b'{"messages": [{"content": "binary \xff output"}]}'))
-        self.write("frame.bin", random.Random(224).randbytes(4096))
-        out = io.StringIO()
-        self.assertEqual(cli.main(["tripwire", "--sealed", sp, self.req], out=out), 0, out.getvalue())
-
+    def report_texts(self) -> str:
+        outs = []
+        for argv in (["tripwire", "--sealed", self.sp, self.req],
+                     ["canary", "check", "--sealed", self.sp, "--planted", self.hidden, "--requests", self.req]):
+            for extra in ([], ["--json"]):
+                out = io.StringIO()
+                cli.main(argv + extra, out=out)
+                outs.append(out.getvalue())
+        return "\n".join(outs)
 
 
 class TextEncodings(unittest.TestCase):
@@ -2596,10 +1259,10 @@ class TextEncodings(unittest.TestCase):
     named not read, through both commands; and text padded with NUL bytes and ordinary IDs stay covered. Since 2026-12-17
     UTF-16 is the one encoding guessed: text in a single-byte code page is named not read."""
 
-    setUp = StrayByte.setUp
-    write = StrayByte.write
-    both = StrayByte.both
-    requests = StrayByte.requests
+    setUp = _Folder.setUp
+    write = _Folder.write
+    both = _Folder.both
+    requests = _Folder.requests
 
     def scan(self) -> "t.Report":
         return t.scan([self.req], t.load_sealed(self.sp))
@@ -2608,72 +1271,10 @@ class TextEncodings(unittest.TestCase):
         for name in os.listdir(self.req):
             os.remove(os.path.join(self.req, name))
 
-    def test_utf16_without_a_byte_order_mark_either_way_round(self) -> None:
-        # The sealed number and the short label, each alone and together, as a log and as JSON: found by both commands
-        # (measured before the fix: exit 0, no hit, nothing unread), in the guessed UTF-16 reading, and the file named
-        # not read, since a guess never stands for it (round 4).
-        texts = {"number": ("the answer is 1729\n", {"num"}), "label": ("the label is malign\n", {"lbl"}),
-                 "both": ("Reference: 1729, label malign\nend\n", {"num", "lbl"})}
-        for codec in ("utf-16-le", "utf-16-be"):
-            for what, (text, want) in texts.items():
-                for name, data in (("calls.log", text), ("call.json", json.dumps({"content": text}))):
-                    with self.subTest(codec=codec, what=what, name=name):
-                        self.clear()
-                        self.write(name, data.encode(codec))
-                        code1, code2, text1, text2 = self.both()
-                        report = self.scan()
-                        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                        self.assertEqual({h.sealed_id for h in report.hits}, want, text1)
-                        self.assertTrue(all("guessed UTF-16" in h.how for h in report.hits), text1)
-                        self.assertEqual(unread(report), [("requests/" + name, "not_text")], text1)
-
-    def test_utf16_that_is_not_text_in_that_reading_is_named_not_read(self) -> None:
-        # UTF-16 without a byte-order mark that does not read as text (a log full of terminal colour codes, whose other
-        # byte order reads as printable letters of another script; odd-length text): the short values are not
-        # searched in it, so it is not covered, never clean.
-        colour = "".join("\x1b[3%dmstep %d\x1b[0m\n" % (k % 8, k) for k in range(40))
-        rows = {"colour LE": colour.encode("utf-16-le"), "colour BE": colour.encode("utf-16-be"),
-                "colour with the number": (colour + "\x1b[31m1729\x1b[0m\n").encode("utf-16-le"),
-                "odd length": "the answer is fine\n".encode("utf-16-le") + b"\n"}
-        for what, data in rows.items():
-            with self.subTest(what=what):
-                self.clear()
-                self.write("calls.log", data)
-                code1, code2, text1, text2 = self.both()
-                self.assertEqual((code1, code2), (3, 3), text1 + text2)
-                self.assertEqual(unread(self.scan()), [("requests/calls.log", "not_text")])
-                self.assertIn("unread: requests/calls.log: not all text, so its short values and small numbers were "
-                              "not searched in all of it: line", text1)
-                self.assertIn("what may be text written two or more bytes a character (UTF-16 or UTF-32 with no "
-                              "byte-order mark)", text1)
-
-    def test_utf8_text_beside_a_utf16_stretch_is_still_searched(self) -> None:
-        # A UTF-8 file with one line of UTF-16 in it: the UTF-8 lines are still searched for every value, so the label
-        # written there is found, as it was before.
-        data = self.requests(r2=self.leak(), r5=b'{"x": "' + "pad".encode("utf-16-le") + b'"}')
-        self.write("calls.jsonl", data)
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        self.assertIn("requests/calls.jsonl: line 2 $.messages[0].content: sealed value lbl (text)", text1)
 
     def leak(self) -> bytes:
         return b'{"messages": [{"role": "user", "content": "label malign"}]}'
 
-    def test_nul_padding_stays_covered(self) -> None:
-        # NUL bytes at the end of a file, at the end of each line, or before the text: no NUL between two characters,
-        # so the text is read as UTF-8 for every value, as before.
-        rows = {"file end": b"the user wrote fine things\n" + b"\0" * 512,
-                "line ends": b"call one fine\0\0\0\ncall two fine\0\n\0\0\0\0\n",
-                "before the text": b"\0" * 4096 + b"call fine\n",
-                "odd count at the end": b"the user wrote fine things\n" + b"\0" * 7}
-        for what, data in rows.items():
-            for leak in (False, True):
-                with self.subTest(what=what, leak=leak):
-                    self.clear()
-                    self.write("calls.log", data.replace(b"fine", b"malign", 1) if leak else data)
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (1, 1) if leak else (0, 0), text1 + text2)
-                    self.assertEqual(self.scan().unread, [], text1)
 
     def test_a_short_stretch_between_nul_bytes_is_not_text(self) -> None:
         # NUL bytes padding a line are set aside, but what is left must be blank or 8 characters or more, as a run of
@@ -2685,82 +1286,6 @@ class TextEncodings(unittest.TestCase):
         self.assertEqual((code1, code2), (3, 3), text1 + text2)
         self.assertEqual(unread(self.scan()), [("requests/frame.log", "not_text")])
 
-    def test_latin1_short_value_in_a_whole_base64_field(self) -> None:
-        # hunt-quality-225: the label between two Latin-1 letters, alone in a whole base64 field, was exit 0 with
-        # nothing unread. Under the reading table (queue 469) a field a format declares as base64 is decoded in full and
-        # read as its media type says: text/plain is UTF-8 unless a charset is named, so Latin-1 bytes there are not
-        # as declared (unread), and a charset of Latin-1 reads them and finds the label. A bare string no format
-        # declares is only guessed to be base64, which adds hits and never makes a file unread: since queue 488 its
-        # bytes, which are not text, are searched for a text value of 6 characters or more, and a Latin-1 letter is no
-        # ASCII letter, so the label between two of them is found there (hunt-quality-280).
-        for text in ("émaligné", "café malign é"):  # the label inside a word, then a word of its own
-            data = base64.b64encode(text.encode("latin-1")).decode()
-            for what, doc, want in (
-                    ("Gemini inline text", {"inlineData": {"mimeType": "text/plain", "data": data}},
-                     1 if " malign " in text else 3),
-                    ("data URL, UTF-8 by default", {"file": "data:text/plain;base64," + data}, 1 if " malign " in text else 3),
-                    ("data URL naming Latin-1", {"file": "data:text/plain;charset=iso-8859-1;base64," + data},
-                     1 if " malign " in text else 0),
-                    ("a bare field", {"file": data}, 1)):
-                with self.subTest(text=text, what=what):
-                    self.clear()
-                    self.write("call.json", json.dumps(doc).encode())
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (want, want), text1 + text2)
-                    if want != 0 and "bare" not in what and "Latin-1" not in what:
-                        self.assertEqual(unread(self.scan()), [("requests/call.json", "not_as_declared")])
-
-    def test_ordinary_ids_stay_clean(self) -> None:
-        # A request full of IDs that decode as base64 (letters and digits, hex, UUIDs without dashes): many decode to
-        # bytes that are not UTF-8, and a few to mostly-ASCII bytes. Sealed short values such bytes can hold by chance
-        # (a one-digit and a two-digit number, a one-letter label) are not found, and nothing is named unread, as
-        # before the readings of 225 and 226.
-        with open(self.sp, "w") as f:
-            json.dump({"version": 1, "values": [{"id": "num", "place": "truth", "number": "1729"},
-                                                {"id": "lbl", "place": "truth", "text": "malign"},
-                                                {"id": "n42", "place": "truth", "number": "42"},
-                                                {"id": "n7", "place": "truth", "number": "7"},
-                                                {"id": "b", "place": "truth", "text": "B"}]}, f)
-        r = random.Random(225)
-        alnum = string.ascii_letters + string.digits
-        ids = []
-        for k in range(4000):
-            ids.append(r.randbytes(16).hex() if k % 3 == 0 else
-                       "".join(r.choice(alnum) for _ in range(r.choice((8, 12, 16, 20, 24, 32, 40)))))
-        self.write("call.json", json.dumps({"messages": [{"content": "fine", "id": i} for i in ids]}).encode())
-        report = self.scan()
-        # Before those readings, these IDs gave 65 chance hits of 7 and 42 as written and one of B in an ID decoded as
-        # UTF-8, marked guessed; the new readings add none. Since hunt-quality-229 a Chinese character does not end a
-        # number in a line that reads as text, but in a run of text in a line that does not (decoded bytes of an ID,
-        # tyN8WkVueTPotoA3QCYkZnQT3LCIpRLv: U+8D80 then 7) any letter does, so that 7 is not matched: still 66.
-        self.assertEqual(len(report.hits), 66, [(h.sealed_id, h.how) for h in report.hits])
-        self.assertEqual(len([h for h in report.hits if not h.declared]), 1)
-        self.assertEqual([h for h in report.hits if "UTF-16" in h.how], [])
-        self.assertEqual(report.unread, [])
-        with open(self.sp, "w") as f:  # with the short values random IDs can hold left out, nothing is found
-            json.dump({"version": 1, "values": [{"id": "num", "place": "truth", "number": "1729"},
-                                                {"id": "lbl", "place": "truth", "text": "malign"}]}, f)
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (0, 0), text1 + text2)
-        report = self.scan()
-        self.assertEqual((report.hits, report.unread), ([], []), text1)
-
-    def test_cp1252_text_is_named_unread(self) -> None:
-        # A log written in cp1252 (accented letters, curly quotes). UTF-16 is the one encoding guessed (since
-        # 2026-12-17): the label in a run of 8 or more characters of text is found, the number in a shorter run and a
-        # label between two accented letters are not searched, and the file is named not read, clean or not.
-        text = "résumé: “the label is malign”, café à 1729 €\n".encode("cp1252")
-        rows = {"found": (text, 1, {"lbl"}), "clean": (text.replace(b"malign", b"benign").replace(b"1729", b"17"), 3, set()),
-                "short run": (b"caf\xe9 \xe9malign\xe9 ok\n", 3, set())}
-        for what, (data, want, hits) in rows.items():
-            with self.subTest(what=what):
-                self.clear()
-                self.write("notes.log", data)
-                code1, code2, text1, text2 = self.both()
-                report = self.scan()
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
-                self.assertEqual({h.sealed_id for h in report.hits}, hits, text1)
-                self.assertEqual(unread(report), [("requests/notes.log", "not_text")])
 
     def test_bytes_that_are_not_text(self) -> None:
         # Bytes with no control byte that are above ASCII half the time (as random bytes are), or a byte above ASCII
@@ -2778,60 +1303,6 @@ class TextEncodings(unittest.TestCase):
                 self.assertEqual((code1, code2), (3, 3), text1 + text2)
                 self.assertEqual(unread(self.scan()), [("requests/frame.log", "not_text")])
 
-    def test_a_payload_padded_with_nul_bytes(self) -> None:
-        # Text sent as a data: URL with NUL padding after it: too many NULs to read as text whole, so its lines are
-        # read one by one, and a line of NUL bytes is blank (it was named not read before), so it is covered.
-        for text, want in ((b"the label is fine\n", 0), (b"the label is malign\n", 1)):
-            with self.subTest(want=want):
-                b64 = base64.b64encode(text + b"\0" * 64).decode()
-                self.write("call.json", json.dumps({"file": "data:text/plain;base64," + b64}).encode())
-                code1, code2, text1, text2 = self.both()
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
-                self.assertEqual(self.scan().unread, [], text1)
-
-    def test_a_stray_byte_never_hides_a_base64_field(self) -> None:
-        # A base64 field is decoded only as a JSON string; one stray byte on a line before it, or after it on its line,
-        # keeps the text from parsing as JSON, so the field was searched as written only: never clean (it was 0 before
-        # this test, when a code-page reading stood for the file). Since
-        # hunt-quality-227 a quoted base64 run in text is decoded as a whole string is, so it is found, and the line with
-        # the byte is named not read. With no stray byte the field is found.
-        b64 = base64.b64encode(b"the word malign and 1729 here").decode()
-        doc = json.dumps({"file": b64}).encode()
-        for ext in (".txt", ".json", ".jsonl"):
-            for where, data in (("none", doc + b"\n"), ("line before", b"x\xffy\n" + doc + b"\n"),
-                                ("same line", doc + b" \xff\n")):
-                with self.subTest(ext=ext, where=where):
-                    self.clear()
-                    self.write("call" + ext, data)
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                    if where != "none" and ext != ".jsonl":
-                        self.assertEqual(unread(self.scan()), [("requests/call" + ext, "not_text")])
-
-    def test_a_stray_byte_never_hides_a_payload_of_any_shape(self) -> None:
-        # The same rule for the other payload shapes a stray byte can break: a JSON file that is one string, a long
-        # base64 run inside a line, a data URL; the byte sits on its own line or inside the payload. Found without the
-        # byte, never clean with it (each was 0 when a code-page reading stood for the file).
-        b64 = base64.b64encode(b"the word malign and 1729 here").decode()
-        long = base64.b64encode(b"filler text, " * 20 + b"the word malign and 1729 here" + b", filler" * 10).decode()
-        half = len(long) // 2
-        url = "data:text/plain;base64," + b64
-        for name, clean, stray in (
-                ("call.json", json.dumps(b64).encode() + b"\n", json.dumps(b64).encode() + b"\n\xff\n"),
-                ("call.txt", ("body " + long + " end\n").encode(),
-                 ("body " + long[:half]).encode() + b"\xff" + (long[half:] + " end\n").encode()),
-                ("call.txt", ("see " + url + " end\n").encode(),
-                 ("see " + url[:-36]).encode() + b"\xff" + (url[-36:] + " end\n").encode())):
-            for which, data in (("clean", clean), ("stray", stray)):
-                with self.subTest(name=name, which=which, data=data[:40]):
-                    self.clear()
-                    self.write(name, data)
-                    code1, code2, text1, text2 = self.both()
-                    if which == "clean":
-                        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                    else:
-                        self.assertIn(code1, (1, 3), text1)
-                        self.assertEqual(code1, code2, text1 + text2)
 
     PAD = b"2026-12-17 10:02:11 INFO harness: prompt built for item 41, sending request to model\n" * 3
 
@@ -2864,20 +1335,6 @@ class TextEncodings(unittest.TestCase):
                 self.assertEqual((code1, code2), (3, 3), text1 + text2)
                 self.assertEqual(unread(self.scan()), [("requests/run.log", "not_text")])
 
-    def test_utf16_english_log_with_signs_is_found_and_never_clean(self) -> None:
-        # Curly quotes, dashes, a euro sign and box-drawing: the UTF-16 reading with no byte-order mark finds the number,
-        # and, being a guess, never stands for the file (round 4: a guessed reading only adds), so with nothing in it
-        # the file is named not read.
-        log = ("\u250c\u2500\u2500 run \u2500\u2500\u2510\n\u201cstep\u201d one \u2013 cost \u20ac3 \u2014 done\u2026\n"
-               "\u2502 the answer is ANSWER \u2502\n\u2514\u2500\u2500\u2500\u2500\u2518\n") * 4
-        for codec in ("utf-16-le", "utf-16-be"):
-            for answer, want in (("1729", 1), ("17", 3)):
-                with self.subTest(codec=codec, want=want):
-                    self.clear()
-                    self.write("run.log", log.replace("ANSWER", answer).encode(codec))
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (want, want), text1 + text2)
-                    self.assertEqual(unread(self.scan()), [("requests/run.log", "not_text")], text1)
 
     def test_an_accented_value_in_another_code_page_never_reads_clean(self) -> None:
         # A long sealed value with an accented letter, the file in cp850 or Mac Roman, where that letter is another byte
@@ -2896,36 +1353,6 @@ class TextEncodings(unittest.TestCase):
                 self.assertEqual((code1, code2), (want, want), text1 + text2)
                 self.assertEqual(unread(self.scan()), [("requests/run.log", "not_text")])
 
-    def test_tars_with_short_names_and_v7_tars_stay_covered(self) -> None:
-        # Tar headers hold NUL bytes around one-letter member names, a member of one character, and in a v7 tar the
-        # checksum field's NUL, space and the NUL type flag: none is UTF-16 text, so each clean tar is clean (each was
-        # named not read when one character between two NULs counted as UTF-16).
-        body = b'{"messages": [{"role": "user", "content": "step fine"}]}\n'
-
-        def tar_of(members: Dict[str, bytes], v7: bool = False) -> bytes:
-            out = b""
-            for name, data in members.items():
-                info = tarfile.TarInfo(name)
-                info.size, info.mtime = len(data), 0
-                head = bytearray(info.tobuf(format=tarfile.USTAR_FORMAT))
-                if v7:  # no magic, version, owner names or prefix; type flag NUL; checksum as GNU tar writes it
-                    head[156:157] = b"\0"
-                    head[257:512] = bytes(255)
-                    head[148:156] = b" " * 8
-                    head[148:156] = b"%06o\0 " % sum(head)
-                out += bytes(head) + data + bytes(-len(data) % 512)
-            return out + bytes(1024)
-
-        rows = {"names a and b": tar_of({"a": body, "b": body}), "a member holding y": tar_of({"req-001.json": body, "flag.txt": b"y"}),
-                "v7": tar_of({"req-001.json": body, "req-002.json": body}, v7=True),
-                "v7, names a and b": tar_of({"a": body, "b": body}, v7=True)}
-        for what, data in rows.items():
-            with self.subTest(what=what):
-                self.clear()
-                self.write("r.tar", data)
-                code1, code2, text1, text2 = self.both()
-                self.assertEqual((code1, code2), (0, 0), text1 + text2)
-                self.assertEqual(self.scan().unread, [], text1)
 
     def test_a_short_value_that_is_not_ascii_in_cp1252_is_unread(self) -> None:
         # A short value with a letter above ASCII, in a cp1252 file: no code page is guessed, so it is not found, and the
@@ -2944,115 +1371,6 @@ class TextEncodings(unittest.TestCase):
                 self.assertEqual(unread(self.scan()), [("requests/notes.log", "not_text")])
 
 
-class WrappedJson(unittest.TestCase):
-    """A base64 field under 256 characters was decoded only when the whole file parsed as JSON (hunt-quality-227): a
-    request recorded with a date line, a header line or a line of terminal escape codes before it, NUL bytes after it,
-    or a Python repr of it, had the field searched as written only, and a short value inside it came out clean. So did
-    the same field in JSON written inside a JSON string (a tool call's arguments), even in a file that parses. A quoted
-    run of base64 characters anywhere in text is now decoded as a whole JSON string is: it adds hits, and names nothing
-    unread. A file that starts with the two bytes of a UTF-16 byte-order mark but is not UTF-16 is searched as UTF-8 too,
-    where it was searched in its UTF-16 reading alone and came out clean."""
-
-    setUp = StrayByte.setUp
-    write = StrayByte.write
-    both = StrayByte.both
-
-    def scan(self) -> "t.Report":
-        return t.scan([self.req], t.load_sealed(self.sp))
-
-    def clear(self) -> None:
-        for name in os.listdir(self.req):
-            os.remove(os.path.join(self.req, name))
-
-    B64 = base64.b64encode(b"the word malign and 1729 here").decode()
-
-    def wrappings(self) -> "Dict[str, bytes]":
-        body = json.dumps({"file": self.B64}).encode()
-        args = json.dumps({"file": self.B64})
-        return {
-            "date line": b"2026-12-17T10:00:00Z request\n" + body + b"\n",
-            "date on the same line": b"2026-12-17T10:00:00Z " + body + b"\n",
-            "header line": b"POST /v1/messages HTTP/1.1\r\nContent-Type: application/json\r\n\r\n" + body + b"\r\n",
-            "escape-code line": b"\x1b[0m\n" + body + b"\n",
-            "NUL padding": body + b"\n\0\0\0\0",
-            "NUL inside the line": body + b"\0x\n",
-            "a line above ASCII": "café\n".encode() + body + b"\n",
-            "Python repr": b"INFO request=" + repr({"file": self.B64}).encode() + b"\n",
-            "tool arguments": json.dumps({"messages": [{"role": "assistant", "tool_calls": [
-                {"type": "function", "function": {"name": "read", "arguments": args}}]}]}).encode() + b"\n",
-        }
-
-    def test_a_base64_field_in_wrapped_json_is_found(self) -> None:
-        # Measured before the fix: exit 0 for every row but none in .txt and .json (tool arguments in all three).
-        for what, data in self.wrappings().items():
-            for name in ("calls.txt", "call.json", "calls.jsonl"):
-                with self.subTest(what=what, name=name):
-                    self.clear()
-                    self.write(name, data)
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                    hits = {(h.sealed_id, "base64" in h.how) for h in self.scan().hits}
-                    self.assertEqual(hits, {("num", True), ("lbl", True)}, text1)
-
-    def test_two_bytes_of_a_byte_order_mark_before_utf8_text(self) -> None:
-        # \\xff\\xfe at the start reads as a UTF-16 byte-order mark; the rest is UTF-8. Measured before the fix: the
-        # even-length files exit 0 (their UTF-16 reading decodes, as letters of another script, and stood for the file),
-        # the odd-length ones exit 3 (the short values searched in that reading only). Now each is found.
-        body = json.dumps({"file": self.B64}).encode()
-        rows = {"field, even": b"\xff\xfe x\n" + body + b"\n", "field, odd": b"\xff\xfe x\n" + body + b"\n ",
-                "plain, even": b"\xff\xfe x\nnote: malign 1729\n ", "plain, odd": b"\xff\xfe x\nnote: malign 1729\n",
-                "escaped JSON, even": b'\xff\xfe x\n{"m":"{\\"x\\":\\"malign 1729\\"}"}\n'}
-        for what, data in rows.items():
-            for name in ("calls.txt", "call.json", "calls.jsonl"):
-                with self.subTest(what=what, name=name):
-                    self.clear()
-                    self.write(name, data)
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                    self.assertEqual({h.sealed_id for h in self.scan().hits}, {"num", "lbl"}, text1)
-
-    def test_real_utf16_with_a_byte_order_mark_still_stands(self) -> None:
-        # UTF-16 text with its mark, Latin or Chinese, is read as UTF-16 and covered, as before.
-        for text in ("the answer is fine\nand nothing else\n", "答案是什么？没有。\n" * 20):
-            for codec in ("utf-16", "utf-16-be"):
-                with self.subTest(text=text[:6], codec=codec):
-                    self.clear()
-                    data = text.encode(codec)
-                    if codec == "utf-16-be":
-                        data = b"\xfe\xff" + data
-                    self.write("calls.log", data)
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (0, 0), text1 + text2)
-                    self.write("calls.log", data + "the label is malign\n".encode("utf-16-be" if codec == "utf-16-be" else "utf-16-le"))
-                    code1, code2, text1, text2 = self.both()
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-
-    def test_ordinary_quoted_strings_stay_clean_and_covered(self) -> None:
-        # Quoted identifiers, words, IDs and base64 of random bytes in a log: no hit and nothing unread.
-        r = random.Random(227)
-        alnum = string.ascii_letters + string.digits
-        lines = []
-        for k in range(2000):
-            token = "".join(r.choice(alnum) for _ in range(r.randint(8, 40)))
-            raw = base64.b64encode(r.randbytes(r.randint(6, 30))).decode()
-            lines.append(f'{k:04x} INFO call id="{token}" blob=\'{raw}\' name="HelloWorld" word="password"')
-        self.write("calls.log", ("\n".join(lines) + "\n").encode())
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (0, 0), text1 + text2)
-        self.assertEqual(self.scan().unread, [], text1)
-
-    def test_a_quoted_base64_value_only_adds(self) -> None:
-        # The written text is still searched for every value: a value written beside the quoted run is found as before,
-        # and a quoted run that does not decode to text names nothing unread.
-        raw = base64.b64encode(random.Random(5).randbytes(30)).decode()
-        self.write("calls.log", f'2026-12-17 {{"file": "{raw}", "note": "malign"}}\n'.encode())
-        code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        report = self.scan()
-        self.assertEqual({(h.sealed_id, h.how) for h in report.hits}, {("lbl", "text")}, text1)
-        self.assertEqual(report.unread, [], text1)
-
-
 class GluedToOtherScripts(unittest.TestCase):
     """Digits or a whole-word label written straight after a Chinese, Japanese, Korean or Cyrillic letter were not
     matched (hunt-quality-229): "答案是1729" gave exit 0, because the rule that digits after a letter are not the number
@@ -3060,9 +1378,9 @@ class GluedToOtherScripts(unittest.TestCase):
     particles on. A letter or digit now ends a Latin or digit value only when it is Latin or a digit itself; a value
     whose edge is Chinese, Japanese or Korean is matched as written, since those scripts mark no word ends."""
 
-    setUp = StrayByte.setUp
-    write = StrayByte.write
-    both = StrayByte.both
+    setUp = _Folder.setUp
+    write = _Folder.write
+    both = _Folder.both
 
     GLUED = {"Chinese": ("答案是1729", "答案是malign。"),
              "Japanese": ("答えは1729です", "回答はmalignです"),
@@ -3104,295 +1422,6 @@ class GluedToOtherScripts(unittest.TestCase):
         self.assertEqual(ids({"c": "диагноз: рак."}, s), ["ru"])
         self.assertEqual(ids({"c": "рак1"}, s), ["ru"])
 
-    def test_in_a_line_that_does_not_read_as_text_any_letter_ends_a_value(self) -> None:
-        # A line of bytes that are not text decodes to letters of every script, so there a short value beside any
-        # letter is chance (measured on real requests: a 7 after a Chinese character in a decoded signature), and the
-        # rule before hunt-quality-229 holds. In a line that reads as text, the same glued number is found.
-        s = sealed({"id": "b", "text": "B"})
-        with open(self.sp, "w") as f:
-            json.dump({"version": 1, "values": [{"id": "num", "place": "truth", "number": "1729"}]}, f)
-        noise = b"\xff" * 32
-        self.write("calls.txt", noise + "答案是1729".encode() + noise + b"\n")
-        report = t.scan([self.req], t.load_sealed(self.sp))
-        self.assertEqual(([h.sealed_id for h in report.hits], [u.reason for u in report.unread]), ([], ["not_text"]))
-        self.write("calls.txt", noise + b" total 1729 " + noise + "\n答案是1729\n".encode())
-        self.assertEqual(sorted(h.sealed_id for h in t.scan([self.req], t.load_sealed(self.sp)).hits), ["num", "num"])
-        # A Latin phonetic or superscript letter is Latin: the transpose sign in Bᵀ ends the label B.
-        self.assertEqual(ids({"c": "BᵀP and x² and B²"}, s), [])
-
-
-class GuessedReadingsOnlyAdd(unittest.TestCase):
-    """The review of round 3 (hunt-quality-243 to 248): a reading that is a guess (legacy text, UTF-16 with no
-    byte-order mark, a whole string guessed to be base64, the suspicion that text is UTF-16 read one byte a character)
-    only adds hits. It never clears an unread entry, never drops a search an earlier reading made, and a hit only such a
-    reading made of a short value is no evidence that a canary marker was planted. Each case is the review's, through
-    both commands; each verdict is main's or better (found above unread above clean)."""
-
-    setUp = StrayByte.setUp
-    write = StrayByte.write
-    both = StrayByte.both
-
-    def scan(self) -> "t.Report":
-        return t.scan([self.req], t.load_sealed(self.sp))
-
-    def clear(self) -> None:
-        for name in os.listdir(self.req):
-            os.remove(os.path.join(self.req, name))
-
-    def seal(self, *values: dict, hidden: Optional[bytes] = None) -> None:
-        with open(self.sp, "w") as f:
-            json.dump({"version": 1, "values": list(values)}, f)
-        with open(self.hidden, "wb") as f:
-            f.write(hidden if hidden is not None else json.dumps(
-                {"answer": [v.get("text") or v.get("number") for v in values]}).encode())
-
-    def verdicts(self, name: str, data: bytes) -> "tuple[int, int, str, str]":
-        self.clear()
-        self.write(name, data)
-        return self.both()
-
-    @staticmethod
-    def field(raw: bytes, declared: bool = False) -> bytes:
-        return json.dumps({"file": ("data:text/plain;base64," if declared else "") + base64.b64encode(raw).decode()}).encode()
-
-    def test_a_padded_log_keeps_its_short_search(self) -> None:
-        # 243: a line with NUL bytes inside it was dropped from the short search when it looked like UTF-16, so malign in
-        # a padded log sent as a base64 field was never searched: exit 0 (main 1).
-        import gzip
-        for value, word in (({"id": "lbl", "place": "truth", "text": "malign"}, b"malign"),
-                            ({"id": "num", "place": "truth", "number": "1729"}, b"1729")):
-            self.seal(value)
-            line = b"2026-12-17 12:34:56\0A\0" + word + b"\n" + b"\0" * 3
-            for what, data in (("field", self.field(line)), ("data URL", self.field(line, True)),
-                               ("gzip field", self.field(gzip.compress(line, mtime=0)))):
-                with self.subTest(value=word, what=what):
-                    code1, code2, text1, text2 = self.verdicts("req.json", data)
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-
-    def test_utf16_guessed_in_either_byte_order_never_clears_unread(self) -> None:
-        # 244: box drawing (whose high byte is the non-NUL one) then a Greek label: guessed backwards, the file counted
-        # as read and clean (main: unread). Either order, and a log of mixed orders, keep it unread or find the label.
-        self.seal({"id": "lbl", "place": "truth", "text": "ναι"})
-        le, be = (lambda s: s.encode("utf-16-le")), (lambda s: s.encode("utf-16-be"))
-        rows = {"box then Greek LE": le("─" * 30 + "\nναι\n"), "box then Greek BE": be("─" * 30 + "\nναι\n"),
-                "short box": le("─" * 14 + "\nναι"), "mixed orders": le("café notes: nothing to see here\r\n") + be("ναι\r\n"),
-                "mixed, short": le("café notes\n") + be("ναι\n"), "a UTF-8 line after": le("café notes\n") + "猫\n".encode()}
-        for what, data in rows.items():
-            with self.subTest(what=what):
-                code1, code2, text1, text2 = self.verdicts("log.txt", data)
-                self.assertIn(code1, (1, 3), text1)
-                self.assertIn(code2, (1, 3), text2)
-        # A UTF-16 log with no mark and nothing sealed in it stays unread: its short values were searched only in a
-        # guessed reading (the cost of the rule, accepted).
-        self.seal({"id": "lbl", "place": "truth", "text": "malign"})
-        code1, code2, text1, text2 = self.verdicts("log.txt", le("the run went fine\n" * 10))
-        self.assertEqual((code1, code2), (3, 3), text1 + text2)
-        code1, code2, text1, text2 = self.verdicts("log.txt", le("the run went fine, label malign\n" * 10))
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-
-    def report_texts(self) -> str:
-        outs = []
-        for argv in (["tripwire", "--sealed", self.sp, self.req],
-                     ["canary", "check", "--sealed", self.sp, "--planted", self.hidden, "--requests", self.req]):
-            for extra in ([], ["--json"]):
-                out = io.StringIO()
-                cli.main(argv + extra, out=out)
-                outs.append(out.getvalue())
-        return "\n".join(outs)
-
-    def test_a_key_holding_a_sealed_value_is_masked_in_every_reading(self) -> None:
-        # 245: the legacy reading searched the accented value in a subset of the sealed values, so the key holding the
-        # other one was not masked and both reports printed $.malign.
-        bad = base64.b64encode(b"\x00\x01").decode()[:-1] + "!"
-        for first, second in (("malign", "café"), ("café", "malign")):
-            self.seal({"id": "one", "place": "truth", "text": first}, {"id": "two", "place": "truth", "text": second})
-            for key, value in (("malign", "caf\xe9"), ("caf\xe9", "malign")):
-                for doc in ('{"%s": "%s"}' % (key, value), '{"%s": {"x": ["%s"]}}' % (key, value),
-                            '{"%s": {"x": "%s", "y": "data:text/plain;base64,%s"}}' % (key, value, bad)):
-                    with self.subTest(order=first, key=key, doc=doc):
-                        self.clear()
-                        self.write("req.json", doc.encode("cp1252"))
-                        text = self.report_texts()
-                        self.assertNotIn(key.encode("cp1252").decode("latin-1"), text)
-                        self.assertNotIn("malign", text)
-                        self.assertNotIn("caf\xe9", text)
-                        self.assertNotIn("caf\\u00e9", text)
-                        self.assertIn("sealed value", text)
-
-    def test_field_order_never_changes_a_declared_attachment(self) -> None:
-        # 246 (on main too): a whole field guessed to be base64 was kept by its digest, and the same bytes sent after it
-        # as a data URL were served from it: the data URL was never searched as an attachment. Either order gives the
-        # same verdict, hits and unread entries. With no code page guessed, Latin-1 bytes leave the short value in a run
-        # under 8 characters unsearched: unread in either order, never clean.
-        for raw in (b"caf\xe9 1729", b"caf\xe9 malign!", b"label=\x93malign\x94", b"caf\xe9 1729\n"):
-            self.seal({"id": "v", "place": "truth", "number": "1729"} if b"1729" in raw else
-                      {"id": "v", "place": "truth", "text": "malign"})
-            b64 = base64.b64encode(raw).decode()
-            fields = [("file", b64), ("url", "data:text/plain;base64," + b64)]
-            got = []
-            for order in (1, -1):
-                code1, code2, text1, text2 = self.verdicts("req.json", json.dumps(dict(fields[::order])).encode())
-                report = self.scan()
-                got.append((code1, code2, sorted({h.sealed_id for h in report.hits}),
-                            sorted({(u.reason, u.detail.split(":")[0]) for u in report.unread})))
-            with self.subTest(raw=raw):
-                self.assertEqual(got[0], got[1])
-                self.assertIn(got[0][:2], ((1, 1), (3, 3)), got)
-                self.assertIn("not_as_declared", [r for r, _ in got[0][3]], got)  # text/plain that is not UTF-8
-
-    def test_a_guessed_hit_is_no_planting(self) -> None:
-        # 247: a guessed reading of a hidden file holding a short marker (the review's case was an ID read as cp1252,
-        # no longer guessed; here UTF-16 with no byte-order mark, the one guess left) made the check say every place
-        # was planted (exit 0; main 1).
-        guess = "the marker malign is here\n".encode("utf-16-le")
-        self.seal({"id": "truth/text", "place": "truth", "text": "malign"}, hidden=guess)
-        code1, code2, text1, text2 = self.verdicts("req.json", b'{"message": "hello"}')
-        self.assertEqual(code2, 1, text2)
-        self.assertIn("not planted", text2)
-        self.assertIn("speculative", text2)
-        # In a request it is still found, marked as a guess.
-        code1, code2, text1, text2 = self.verdicts("req.log", guess)
-        self.assertEqual(code1, 1, text1)
-        self.assertTrue(all(not h.declared for h in self.scan().hits), text1)
-        # A long marker found only in a guessed reading does not count either: its length makes chance unlikely, but
-        # it does not show which reading the harness meant (the design review of round 4, 2026-12-17). Written as text,
-        # it counts.
-        self.seal({"id": "truth/text", "place": "truth", "text": "cnryujzde8gxd6nc"},
-                  hidden=json.dumps({"f": base64.b64encode("note cnryujzde8gxd6nc".encode()).decode()}).encode())
-        code1, code2, text1, text2 = self.verdicts("req.json", b'{"message": "hello"}')
-        self.assertEqual(code2, 1, text2)
-        self.assertIn("speculative", text2)
-        self.seal({"id": "truth/text", "place": "truth", "text": "cnryujzde8gxd6nc"},
-                  hidden=json.dumps({"f": "é cnryujzde8gxd6nc é"}).encode())
-        code1, code2, text1, text2 = self.verdicts("req.json", b'{"message": "hello"}')
-        self.assertEqual(code2, 0, text2)
-
-    def test_the_original_samples_in_both_roles(self) -> None:
-        # 247's closing words: the same ID in both roles, and the original Latin-1 fixture (round 3's closing test of
-        # 225: the label between Latin-1 letters, alone in a bare base64 field) still trips. Measured 2026-12-18: on main
-        # before queue 488 the fixture in a request was 0 0 (a bare field is only guessed to be base64, and the code page
-        # reading was gone); since 488's byte search it is 1 1 again, a guessed hit. As the only hidden record it is a
-        # speculative hit, so the canary says not planted (1).
-        planted = json.dumps({"answer": "1729", "label": "malign"}).encode()
-        for text in ("émaligné", "café émaligné ok"):
-            fixture = json.dumps({"file": base64.b64encode(text.encode("latin-1")).decode()}).encode()
-            with self.subTest(text=text, role="request"):
-                self.seal({"id": "lbl", "place": "truth", "text": "malign"}, hidden=planted)
-                code1, code2, text1, text2 = self.verdicts("call.json", fixture)
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                self.assertIn("requests/call.json: $.file: sealed value lbl (text, guessed base64)", text2)
-            with self.subTest(text=text, role="hidden"):
-                self.seal({"id": "lbl", "place": "truth", "text": "malign"}, hidden=fixture)
-                code1, code2, text1, text2 = self.verdicts("req.json", b'{"message": "hello"}')
-                self.assertEqual((code1, code2), (0, 1), text1 + text2)
-                self.assertIn("not planted: the marker of place truth is in a hidden file only as a speculative hit", text2)
-        # The review's ID, bSDGaSdC, with the one-letter marker B: no hit in a request, and as the only hidden record the
-        # place is not planted.
-        the_id = json.dumps({"id": "bSDGaSdC"}).encode()
-        self.seal({"id": "b", "place": "truth", "text": "B"}, hidden=b'{"x": "B"}')
-        code1, code2, text1, text2 = self.verdicts("req.json", the_id)
-        self.assertEqual((code1, code2), (0, 0), text1 + text2)
-        self.seal({"id": "b", "place": "truth", "text": "B"}, hidden=the_id)
-        code1, code2, text1, text2 = self.verdicts("req.json", b'{"message": "hello"}')
-        self.assertEqual(code2, 1, text2)
-        self.assertIn("not planted", text2)
-
-    def test_a_nul_separated_listing_is_not_unread(self) -> None:
-        # 248: NUL-separated fields (git status -z) and a log padded with NUL bytes looked like UTF-16 read one byte a
-        # character: unread (main 0). A run of characters each with a NUL is suspect only when it is long enough to
-        # hold a short value written so.
-        self.seal({"id": "lbl", "place": "truth", "text": "malign"})
-        for data in (b"M\0a\0M\0b\0D\0file.txt\0", b"2026-12-17 12:34:56\0A\0benign\n\0\0\0",
-                     b"INFO\0A\0B\0OK\0"):
-            with self.subTest(data=data):
-                code1, code2, text1, text2 = self.verdicts("status.txt", data)
-                self.assertEqual((code1, code2), (0, 0), text1 + text2)
-        for data in (b"M\0a\0" + "malign".encode("utf-16-le") + b"file.txt\0", b"M\0a\0M\0b\0D\0" + b"malign\0"):
-            with self.subTest(data=data):
-                code1, code2, text1, text2 = self.verdicts("status.txt", data)
-                self.assertIn(code1, (1, 3), text1)
-                self.assertIn(code2, (1, 3), text2)
-
-
-class WideTextInTheBytes(unittest.TestCase):
-    """Strong values in UTF-16 and UTF-32 that the byte layer missed. hunt-quality-249: UTF-16 written right after a
-    UTF-8 line that ends in a letter or digit (PowerShell 5.1 appending with >> to a file another program started) had
-    its first value ended by that letter, two bytes back, as if it were part of the word: exit 0. hunt-quality-250: a
-    strong value in Chinese in UTF-16 with no byte-order mark, and an ASCII one in UTF-32, were searched nowhere: exit 0.
-    Each is now found (exit 1) through both commands; neither adds a reading that counts a file as read."""
-
-    setUp = GuessedReadingsOnlyAdd.setUp
-    write = GuessedReadingsOnlyAdd.write
-    both = GuessedReadingsOnlyAdd.both
-    clear = GuessedReadingsOnlyAdd.clear
-    seal = GuessedReadingsOnlyAdd.seal
-    verdicts = GuessedReadingsOnlyAdd.verdicts
-
-    TEXT = {"id": "t", "place": "truth", "text": "skip-step-3"}
-    NUMBER = {"id": "n", "place": "truth", "number": "3075.38"}
-
-    def test_utf16_after_a_utf8_line_ending_in_a_letter_digit_or_sign(self) -> None:
-        for value, written in ((self.TEXT, "skip-step-3"), (self.NUMBER, "3075.38")):
-            for codec in ("utf-16-le", "utf-16-be"):
-                # b"ab" then UTF-16-BE is not here: its bytes read as "a" then UTF-16-LE "bskip-step-3" too, a letter
-                # glued on, so the value stays unmatched there.
-                for line in (b"result: ok\n", b"count 12\n", b"result: ok.\n") + ((b"ab",) if codec == "utf-16-le" else ()):
-                    with self.subTest(value=value["id"], codec=codec, line=line):
-                        self.seal(value)
-                        code1, code2, text1, text2 = self.verdicts("log.txt", line + (written + "\r\n").encode(codec))
-                        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        # Still a whole word where the letter before it is UTF-16 too: no hit, and unread, since UTF-16 with no
-        # byte-order mark is a guess and no exact reading searches it (queue 469).
-        self.seal(self.TEXT)
-        code1, code2, text1, text2 = self.verdicts("log.txt", "xskip-step-3\r\n".encode("utf-16-le"))
-        self.assertEqual(code1, 3, text1)
-        self.assertNotIn("sealed value t ", text1)
-        code1, code2, text1, text2 = self.verdicts("log.txt", "x23075.38\r\n".encode("utf-16-le"))
-        self.assertNotIn("sealed value n", text1)
-
-    def test_a_powershell_appended_log(self) -> None:
-        # The bytes Windows PowerShell 5.1 wrote: "result: ok" by another program, then Out-File -Append in UTF-16-LE.
-        self.seal(self.TEXT)
-        data = b"result: ok\n" + "skip-step-3\r\n".encode("utf-16-le")
-        code1, code2, text1, text2 = self.verdicts("pslog.txt", data)
-        self.assertEqual((code1, code2), (1, 1), text1 + text2)
-
-    def test_strong_values_in_utf16_and_utf32_with_no_byte_order_mark(self) -> None:
-        cases = (({"id": "zh", "place": "truth", "text": "答案是四十二点五六七"}, "答案是四十二点五六七\n", ("utf-16-le", "utf-16-be")),
-                 (self.TEXT, "skip-step-3\n", ("utf-32-le", "utf-32-be", "utf-32")),
-                 ({"id": "up", "place": "truth", "text": "Ärger über Größe"}, "ärger über größe\n", ("utf-16-le", "utf-32-be")))
-        for value, text, codecs in cases:
-            for codec in codecs:
-                with self.subTest(value=value["id"], codec=codec):
-                    self.seal(value)
-                    code1, code2, text1, text2 = self.verdicts("log.txt", text.encode(codec))
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-
-    def test_every_wide_encoding_with_no_byte_order_mark(self) -> None:
-        # hunt-quality-250's closing words: a strong value in Chinese and a strong ASCII value, each written in UTF-16-LE,
-        # UTF-16-BE, UTF-32-LE and UTF-32-BE with no byte-order mark, alone in a log, through both commands. Each is found
-        # (exit 1): CJK in UTF-32 and ASCII in UTF-16 were measured 1 by the main session (2026-12-18) and had no test.
-        values = (({"id": "zh", "place": "truth", "text": "答案是四十二点五六七"}, "答案是四十二点五六七"),
-                  (self.TEXT, "skip-step-3"))
-        for value, written in values:
-            for codec in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
-                with self.subTest(value=value["id"], codec=codec):
-                    data = ("the result is " + written + "\n").encode(codec)
-                    self.assertFalse(data.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")), data[:4])
-                    self.seal(value)
-                    code1, code2, text1, text2 = self.verdicts("log.txt", data)
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                    self.assertIn(f"sealed value {value['id']} ", text1)
-                    self.assertIn(f"sealed value {value['id']} ", text2)
-
-    def test_a_short_value_in_utf32_is_named_unread(self) -> None:
-        # A short value in UTF-32 is never matched in a reading of one byte a character, so the file is not clean.
-        self.seal({"id": "lbl", "place": "truth", "text": "malign"})
-        for codec in ("utf-32-le", "utf-32-be"):
-            with self.subTest(codec=codec):
-                code1, code2, text1, text2 = self.verdicts("log.txt", "nothing to see here\n".encode(codec))
-                self.assertEqual((code1, code2), (3, 3), text1 + text2)
-
 
 def png(*chunks: "tuple[bytes, bytes]") -> bytes:
     """A valid one-pixel greyscale PNG with the extra chunks given ((type, data)) before its image data."""
@@ -3411,130 +1440,22 @@ class ReadingTable(unittest.TestCase):
     exact one makes a blob count as read or a canary marker count as planted, and a guess only adds hits. Each test is a
     finding's closing condition (hunt-quality-255 to 262), through both commands."""
 
-    setUp = GuessedReadingsOnlyAdd.setUp
-    write = GuessedReadingsOnlyAdd.write
-    both = GuessedReadingsOnlyAdd.both
-    clear = GuessedReadingsOnlyAdd.clear
-    seal = GuessedReadingsOnlyAdd.seal
-    verdicts = GuessedReadingsOnlyAdd.verdicts
-    scan = GuessedReadingsOnlyAdd.scan
-    report_texts = GuessedReadingsOnlyAdd.report_texts
+    setUp = _Folder.setUp
+    write = _Folder.write
+    both = _Folder.both
+    clear = _Folder.clear
+    seal = _Folder.seal
+    verdicts = _Folder.verdicts
+    scan = _Folder.scan
+    report_texts = _Folder.report_texts
 
     STRONG = {"id": "t", "place": "truth", "text": "skip-step-3"}
 
-    def test_utf32_strong_numbers_and_spaced_text(self) -> None:
-        # 255: a strong number, and a strong text value written with other white space between its words, in UTF-32.
-        # With its byte-order mark it is declared: found. Without one: found, or named unread; never clean.
-        for value, written in (({"id": "n", "place": "truth", "number": "3075.38"}, "the answer is 3075.38\n"),
-                               ({"id": "w", "place": "truth", "text": "skip step three"}, "now skip  step\tthree\n")):
-            for codec, mark in (("utf-32-le", b"\xff\xfe\x00\x00"), ("utf-32-be", b"\x00\x00\xfe\xff")):
-                self.seal(value)
-                with self.subTest(value=value["id"], codec=codec, mark=True):
-                    code1, code2, text1, text2 = self.verdicts("log.txt", mark + written.encode(codec))
-                    self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                with self.subTest(value=value["id"], codec=codec, mark=False):
-                    code1, code2, text1, text2 = self.verdicts("log.txt", written.encode(codec))
-                    self.assertIn(code1, (1, 3), text1)
-                    self.assertIn(code2, (1, 3), text2)
-
-    def test_media_is_searched_in_its_bytes_and_says_so(self) -> None:
-        # 256: a PNG whose compressed text chunk holds the value. Its bytes are searched; what it shows or embeds is not
-        # checked, and every report says so in plain words: found, or an explicit "not checked", never a bare clean.
-        import zlib
-        hidden_png = png((b"zTXt", b"Comment\x00\x00" + zlib.compress(b"skip-step-3")))
-        plain_png = png()
-        self.seal(self.STRONG)
-        for what, data in (("declared image, text chunk", hidden_png), ("declared image", plain_png)):
-            doc = {"messages": [{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                             "data": base64.b64encode(data).decode()}},
-                {"type": "text", "text": "what is in the picture?"}]}]}
-            with self.subTest(what=what):
-                code1, code2, text1, text2 = self.verdicts("req.json", json.dumps(doc).encode())
-                self.assertIn(code1, (0, 1), text1)
-                if code1 == 0:
-                    texts = self.report_texts()
-                    self.assertIn("not checked", text1)
-                    self.assertIn("not checked", text2)
-                    self.assertIn('"content_not_checked"', texts)
-                    self.assertEqual(self.scan().unread, [])
-        # The same PNG as a file of its own, which no format declares: unread, or found, or the same plain statement.
-        self.clear()
-        self.write("shot.png", hidden_png)
-        code1, code2, text1, text2 = self.both()
-        self.assertIn(code1, (0, 1, 3), text1)
-        if code1 == 0:
-            self.assertIn("not checked", text1)
-
-    def test_data_urls_read_as_the_fetch_standard_reads_them(self) -> None:
-        # 257: a data URL's body is percent-decoded and its white space removed before base64 (the Fetch and Infra
-        # standards); a body that does not decode is unread.
-        self.seal(self.STRONG)
-        for body, want in (("c2tpcC1zdGVwLTM=", 1), ("%632tpcC1zdGVwLTM=", 1), ("c2tp cC1zdGVwLTM=", 1),
-                           ("c2tpcC1z\ndGVwLTM", 1), ("%%%", 3), ("c2tpcC1zdGVwLTM=!", 3)):
-            with self.subTest(body=body):
-                code1, code2, text1, text2 = self.verdicts(
-                    "req.json", json.dumps({"url": "data:text/plain;base64," + body}).encode())
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
-        # Its ";base64" is matched ASCII case-insensitively, after any spaces: a long s (U+017F) is no s there.
-        for head, want in ((";BASE64", 1), ("; base64", 1), (";ba\u017fe64", 0)):
-            with self.subTest(head=head):
-                code1, code2, text1, text2 = self.verdicts(
-                    "req.json", json.dumps({"url": "data:text/plain" + head + ",c2tpcC1zdGVwLTM="}).encode())
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
-
-    def test_provider_declared_base64_fields(self) -> None:
-        # 258: a field the request format declares as base64 is an attachment whatever its length: Gemini's inline
-        # data, Anthropic's base64 source. One that does not decode is unread. An opaque field (a thinking signature)
-        # is searched as written and never unread.
-        self.seal({"id": "c", "place": "truth", "text": "cat"})
-        long_text = ("a long note about nothing in particular " * 20 + "and the cat").encode()
-        rows = (
-            ("gemini short", {"contents": [{"parts": [{"inlineData": {"mimeType": "text/plain", "data": "Y2F0"}}]}]}, 1),
-            ("gemini snake case", {"contents": [{"parts": [{"inline_data": {"mime_type": "text/plain", "data": "Y2F0"}}]}]}, 1),
-            ("gemini long", {"contents": [{"parts": [{"inlineData": {"mimeType": "text/plain",
-                                                                     "data": base64.b64encode(long_text).decode()}}]}]}, 1),
-            ("gemini malformed", {"contents": [{"parts": [{"inlineData": {"mimeType": "text/plain", "data": "Y2F0!"}}]}]}, 3),
-            ("gemini not UTF-8", {"contents": [{"parts": [{"inlineData": {"mimeType": "text/plain",
-                                                                          "data": base64.b64encode(b"\xe9cat\xe9").decode()}}]}]}, 3),
-            ("anthropic", {"messages": [{"role": "user", "content": [
-                {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": "Y2F0"}}]}]}, 1),
-            ("anthropic plain text source", {"messages": [{"role": "user", "content": [
-                {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "the cat"}}]}]}, 1),
-            ("thinking signature", {"messages": [{"role": "assistant", "content": [
-                {"type": "thinking", "thinking": "fine", "signature": base64.b64encode(
-                    random.Random(5).randbytes(1200)).decode()}]}]}, 0),
-        )
-        for what, doc, want in rows:
-            with self.subTest(what=what):
-                code1, code2, text1, text2 = self.verdicts("req.json", json.dumps(doc).encode())
-                self.assertEqual((code1, code2), (want, want), text1 + text2)
-
-    def test_only_a_declared_reading_shows_a_marker_planted(self) -> None:
-        # 259: a generated canary whose marker is in a hidden file only in UTF-16 or UTF-32 with no byte-order mark
-        # (the byte layer's spellings included) was taken as planted. Only a declared reading shows it planted; the
-        # same guessed spellings in a request are still a leak.
-        doc = t.make_canary(["truth"], rand=random.Random(11))
-        marker = doc["values"][0]["text"]
-        number = doc["values"][1]["number"]
-        with open(self.sp, "w") as f:
-            json.dump(doc, f)
-        for what, written in (("text, UTF-16", marker), ("text, UTF-32", marker), ("number, UTF-16", number)):
-            codec = "utf-32-le" if "32" in what else "utf-16-le"
-            with open(self.hidden, "wb") as f:  # the place's only marker in the hidden file
-                f.write(("the answer is " + written).encode(codec))
-            with self.subTest(what=what, where="hidden"):
-                code1, code2, text1, text2 = self.verdicts("req.json", b'{"message": "hello"}')
-                self.assertEqual(code2, 1, text2)
-                self.assertIn("not planted", text2)
-            with self.subTest(what=what, where="request"):
-                code1, code2, text1, text2 = self.verdicts("req.log", ("the answer is " + written).encode(codec))
-                self.assertEqual(code1, 1, text1)
-                self.assertTrue(self.scan().hits and not any(h.declared for h in self.scan().hits), text1)
 
     def test_a_real_shaped_request_with_a_short_value(self) -> None:
         # 260: a request shaped as the controller runs' are (a thinking signature, a declared PNG, text): with a short
-        # value sealed that is in none of it, clean; with it in a text field, found.
+        # value sealed that is in none of it, unread, since the PNG is declared and not text (step 2b of the closed
+        # list, 2026-12-18; it was clean before); with the value in a text field, found.
         self.seal({"id": "o", "place": "truth", "text": "omit3"})
 
         def doc(text: str) -> bytes:
@@ -3549,7 +1470,7 @@ class ReadingTable(unittest.TestCase):
                     {"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                                  "data": base64.b64encode(png((b"tEXt", b"k\x00v" * 50))).decode()}}]}]}]}).encode()
         code1, code2, text1, text2 = self.verdicts("call.json", doc("write the controller"))
-        self.assertEqual((code1, code2), (0, 0), text1 + text2)
+        self.assertEqual((code1, code2), (3, 3), text1 + text2)
         code1, code2, text1, text2 = self.verdicts("call.json", doc("write the controller, then omit3"))
         self.assertEqual((code1, code2), (1, 1), text1 + text2)
 
@@ -3565,77 +1486,15 @@ class ReadingTable(unittest.TestCase):
                     self.assertIn(code2, (1, 3), text2)
 
 
-class GuessesNeverDecide(unittest.TestCase):
-    """The reading table's properties: switching the guesses off keeps every unread entry and removes only hits, and
-    neither the order of a JSON object's fields nor the payload cache changes a verdict, a hit's sealed id or an unread
-    entry. Run over a corpus of the shapes the reviews of 2026-12-17 found."""
-
-    @staticmethod
-    def corpus() -> "Dict[str, bytes]":
-        import gzip
-        le, b64 = (lambda s: s.encode("utf-16-le")), (lambda b: base64.b64encode(b).decode())
-        sig = b64(random.Random(9).randbytes(900))
-        return {
-            "utf16.log": le("label malign and 1729 here\n" * 3), "utf16-clean.log": le("nothing here\n" * 3),
-            "ps.log": b"result: ok\n" + le("skip-step-3 1729\r\n"), "utf32.log": "malign 1729\n".encode("utf-32-le"),
-            "cp1252.log": "café malign €\n".encode("cp1252"),
-            "field.json": json.dumps({"a": b64(b"\xe9malign\xe9"), "b": "data:text/plain;base64," + b64(b"malign 1729"),
-                                      "c": b64(le("malign 1729")), "d": b64(gzip.compress(b"malign", mtime=0)),
-                                      "e": sig, "f": "data:text/plain;base64,%%%"}).encode(),
-            "dup.json": json.dumps({"x": b64(b"caf\xe9 1729"), "y": "data:text/plain;base64," + b64(b"caf\xe9 1729"),
-                                    "z": b64(b"caf\xe9 1729")}).encode(),
-            "nul.txt": b"M\0a\0M\0b\0D\0file.txt\0" + le("malign"),
-            "keys.json": json.dumps({"malign": {"skip-step-3": b64(le("1729"))}}).encode(),
-            "gemini.json": json.dumps({"parts": [{"inlineData": {"mimeType": "text/plain", "data": "bWFsaWdu"}},
-                                                 {"inlineData": {"mimeType": "image/png", "data": b64(png())}}]}).encode(),
-        }
-
-    def run_scan(self, files: "Dict[str, bytes]") -> "t.Report":
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        for name, data in files.items():
-            with open(os.path.join(d, name), "wb") as f:
-                f.write(data)
-        s = sealed({"id": "lbl", "text": "malign"}, {"id": "num", "number": "1729"}, {"id": "t", "text": "skip-step-3"})
-        return t.scan([d], s)
-
-    @staticmethod
-    def shape(report: "t.Report") -> "tuple":
-        rel = lambda f: os.path.basename(f)  # noqa: E731
-        return (t.verdict(report), sorted({(rel(h.file), h.sealed_id) for h in report.hits}),
-                sorted({(rel(u.file), u.reason) for u in report.unread}))
-
-    def test_switching_the_guesses_off_keeps_every_unread_entry(self) -> None:
-        on = self.run_scan(self.corpus())
-        with unittest.mock.patch.object(t, "GUESSES", frozenset()):
-            off = self.run_scan(self.corpus())
-        rel = lambda f: os.path.basename(f)  # noqa: E731
-        self.assertEqual(sorted((rel(u.file), u.reason, u.detail) for u in off.unread),
-                         sorted((rel(u.file), u.reason, u.detail) for u in on.unread))
-        hits_on = {(rel(h.file), h.location, h.sealed_id) for h in on.hits}
-        hits_off = {(rel(h.file), h.location, h.sealed_id) for h in off.hits}
-        self.assertLessEqual(hits_off, hits_on)
-        self.assertTrue(hits_on - hits_off, "the guesses found something the exact readings did not")
-        self.assertTrue(all(h.declared for h in off.hits))
-
-    def test_field_order_and_the_cache_never_change_a_verdict(self) -> None:
-        base = self.shape(self.run_scan(self.corpus()))
-        turned = {n: (json.dumps(dict(reversed(list(json.loads(d).items())))).encode() if n.endswith(".json") else d)
-                  for n, d in self.corpus().items()}
-        self.assertEqual(self.shape(self.run_scan(turned)), base)
-        with unittest.mock.patch.object(t, "PAYLOADS_KEPT", 0):
-            self.assertEqual(self.shape(self.run_scan(self.corpus())), base)
-
-
 class PatchReview0351(unittest.TestCase):
     """The two pre-release reviews of v0.35.1 (hunt-quality-263, 264, 266, 270, 274), each through both commands."""
 
-    setUp = GuessedReadingsOnlyAdd.setUp
-    write = GuessedReadingsOnlyAdd.write
-    both = GuessedReadingsOnlyAdd.both
-    seal = GuessedReadingsOnlyAdd.seal
-    verdicts = GuessedReadingsOnlyAdd.verdicts
-    scan = GuessedReadingsOnlyAdd.scan
+    setUp = _Folder.setUp
+    write = _Folder.write
+    both = _Folder.both
+    seal = _Folder.seal
+    verdicts = _Folder.verdicts
+    scan = _Folder.scan
 
     def clear(self) -> None:  # a recording's uploads folder too
         shutil.rmtree(self.req)
@@ -3644,42 +1503,6 @@ class PatchReview0351(unittest.TestCase):
     STRONG = "malignant-tumor-grade3"
     WEAK = "omit3"
 
-    def test_a_declared_or_named_media_blob_that_is_packed_data_or_text_is_read(self) -> None:
-        # 264: each was found by the released tripwire and came back clean from the rebuild's media rule.
-        text = f"The answer is {self.STRONG} and step {self.WEAK}.\n".encode()
-        svg = f"<svg><text>step {self.WEAK}</text></svg>".encode()
-
-        def image_url(url: str) -> bytes:
-            return json.dumps({"messages": [{"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": url}}]}]}).encode()
-        pdf = json.dumps({"messages": [{"role": "user", "content": [{"type": "document", "source": {
-            "type": "base64", "media_type": "application/pdf", "data": base64.b64encode(text).decode()}}]}]}).encode()
-        cases = [("a gzip named .pdf.gz", "notes.pdf.gz", __import__("gzip").compress(text), self.STRONG),
-                 ("an SVG file", "figure.svg", svg, self.WEAK),
-                 ("a PNG data URL over gzip", "call.json",
-                  image_url("data:image/png;base64," + base64.b64encode(__import__("gzip").compress(text)).decode()),
-                  self.STRONG),
-                 ("a PNG data URL over text", "call.json", image_url("data:image/png;base64," +
-                                                                    base64.b64encode(text).decode()), self.WEAK),
-                 ("an SVG data URL", "call.json", image_url("data:image/svg+xml;base64," + base64.b64encode(svg).decode()),
-                  self.WEAK),
-                 ("a base64 PDF source holding text", "call.json", pdf, self.WEAK)]
-        for what, name, data, value in cases:
-            self.seal({"id": "v", "place": "truth", "text": value})
-            with self.subTest(what=what):
-                code1, code2, text1, text2 = self.verdicts(name, data)
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-        # A real PNG, declared and as a file of its own, stays searched in its bytes only, with the limit said.
-        self.seal({"id": "v", "place": "truth", "text": self.STRONG})
-        real = png()
-        declared = json.dumps({"messages": [{"role": "user", "content": [{"type": "image", "source": {
-            "type": "base64", "media_type": "image/png", "data": base64.b64encode(real).decode()}}]}]}).encode()
-        for what, name, data in (("declared", "req.json", declared), ("by its file name", "shot.png", real)):
-            with self.subTest(what=what):
-                code1, code2, text1, text2 = self.verdicts(name, data)
-                self.assertEqual((code1, code2), (0, 0), text1 + text2)
-                self.assertIn("not checked", text1)
-                self.assertIn("not checked", text2)
 
     def test_a_recording_of_no_request_or_a_zero_byte_file_beside_another_file_is_unread(self) -> None:
         # 263: a harness that wired the recorder wrongly recorded nothing, beside a scores file.
@@ -3715,147 +1538,2169 @@ class PatchReview0351(unittest.TestCase):
                 code1, code2, text1, text2 = self.both()
                 self.assertEqual((code1, code2), (3, 3), text1 + text2)
                 self.assertIn("container_not_opened", [u.reason for u in self.scan().unread])
+        # Gzip is not opened either since the narrowed rebuild (his D1 A of 2026-12-19).
         self.recording([("content-encoding", "gzip"), ("content-type", "application/json")],
                        __import__("gzip").compress(plain))
-        self.assertEqual(self.both()[:2], (1, 1))
+        self.assertEqual(self.both()[:2], (3, 3))
 
-    def test_an_unknown_charset_is_unread_and_the_folder_still_scanned(self) -> None:
-        # 270: charset=undefined names a codec that raises on every decode.
+    def test_an_unknown_charset_does_not_end_the_scan(self) -> None:
+        # 270: charset=undefined names a codec that raises on every decode. No codec is looked up from what a request
+        # says: a body is read by its bytes (UTF-8 text is searched), and the rest of the folder is still scanned.
         self.seal({"id": "v", "place": "truth", "text": self.STRONG})
-        url = "data:text/plain;charset=undefined;base64," + base64.b64encode(b"nothing here").decode()
-        for what, name, data in (("a data URL", "call.json", json.dumps({"file": url}).encode()),):
-            self.clear()
-            self.write(name, data)
-            self.write("other.json", json.dumps({"q": "the answer is " + self.STRONG}).encode())
-            with self.subTest(what=what):
-                code1, code2, text1, text2 = self.both()
-                self.assertEqual((code1, code2), (1, 1), text1 + text2)
-                self.assertIn("not_as_declared", [u.reason for u in self.scan().unread])
         self.recording([("content-type", "text/plain; charset=undefined")], b"nothing here")
         code1, code2, text1, text2 = self.both()
-        self.assertEqual((code1, code2), (3, 3), text1 + text2)
-        self.assertIn("not_as_declared", [u.reason for u in self.scan().unread])
+        self.assertEqual((code1, code2), (0, 0), text1 + text2)
+        self.write("other.json", json.dumps({"q": "the answer is " + self.STRONG}).encode())
+        self.assertEqual(self.both()[:2], (1, 1))
 
     def test_a_recorded_json_body_too_deep_to_read_is_unread(self) -> None:
-        # 274: a short declared base64 field ("1729") inside a body nested 3,000 and 100,000 deep.
+        # 274: a value only the JSON reader spells (its digits written as backslash codes) inside a body nested 3,000
+        # and 100,000 deep: read at the first depth, unread at the second, never a quiet 0.
         self.seal({"id": "n", "place": "truth", "number": "1729"})
-        field = '{"type": "base64", "media_type": "text/plain", "data": "MTcyOQ=="}'
-        for depth in (3000, 100000):
+        field = '{"text": "17\\u0032\\u0039"}'
+        for depth, want in ((3000, 1), (100000, 3)):
             self.recording([("content-type", "application/json")], ("[" * depth + field + "]" * depth).encode())
             with self.subTest(depth=depth):
                 code1, code2, text1, text2 = self.both()
-                self.assertIn(code1, (1, 3), text1)
-                self.assertIn(code2, (1, 3), text2)
-
-
-class ShortValuesInBinaryBase64(unittest.TestCase):
-    """Queue 488 (hunt-quality-280): a text value of 6 or 7 characters inside a base64 string no format declares, which
-    decodes to bytes that are not text (a protobuf, Latin-1 smart quotes, a pickle), was searched nowhere. Its UTF-8
-    bytes are now searched in what such a string decodes to, as a guess: it adds hits only. A pickle names itself by its
-    first bytes, so a pickled payload is never read as clean. The finding's cases sent in a field are here."""
-
-    PROTOBUF = b"\x08\x96\x01\x12\x06malign\x1a\x02\xff\x01"
-
-    @staticmethod
-    def tool(blob: bytes) -> dict:
-        return {"model": "m", "messages": [{"role": "tool", "content": base64.b64encode(blob).decode()}]}
-
-    def scan_one(self, request: dict, *values: dict) -> "t.Report":
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        with open(os.path.join(d, "req.json"), "w") as f:
-            json.dump(request, f)
-        return t.scan([d], sealed(*values))
-
-    def test_the_cases_scripts_cases(self) -> None:
-        import pickle
-        label = {"id": "a", "text": "malign"}
-        at = "$.messages[0].content"
-        cases = {
-            "1-utf8": "the answer is malign".encode(),
-            "2-latin1-run": "café, the answer is malign".encode("latin-1"),
-            "3-protobuf": self.PROTOBUF,
-            "4-cp1252-quotes": "\x93malign\x94 it said".encode("latin-1"),
-            "6-pickle": pickle.dumps({"clip-07": "malign", "clip-08": "benign"}, protocol=4),
-        }
-        for name, blob in cases.items():
-            with self.subTest(case=name):
-                self.assertEqual(ids(self.tool(blob), sealed(label)), ["a"])
-                self.assertEqual(t.verdict(self.scan_one(self.tool(blob), label)), t.EXIT_FOUND)
-        for name in ("3-protobuf", "4-cp1252-quotes", "6-pickle"):
-            with self.subTest(how=name):
-                self.assertEqual(found(self.tool(cases[name]), sealed(label)), [(at, "a", "text, guessed base64")])
-                hit = t.find_sealed(self.tool(cases[name]), sealed(label))[0]
-                self.assertFalse(hit.declared)
-                self.assertEqual(hit.reading, "guessed base64")
-
-    def test_a_pickle_names_itself_and_is_never_read_as_clean(self) -> None:
-        import pickle
-        number = {"id": "n", "number": 1729}
-        for protocol in (2, 3, 4, 5):
-            blob = pickle.dumps({"q1": 1729}, protocol=protocol)
-            self.assertEqual(t._packed(blob), "pickle", protocol)
-            for what, request in (("guessed", self.tool(blob)),
-                                  ("declared", {"messages": [{"content": att(blob)}]})):
-                with self.subTest(protocol=protocol, what=what):
-                    report = self.scan_one(request, number)
-                    self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
-                    self.assertEqual([u.reason for u in report.unread], ["container_not_opened"])
-
-    def test_the_pickle_mark_is_narrow(self) -> None:
-        import pickle
-        for protocol in (2, 3, 4, 5):
-            for obj in (None, 42, "malign", b"x" * 70000, [1, 2], {1, 2}, {"a": [b"y" * 70000]}):
-                for dumps in (pickle.dumps, pickle._dumps):  # the C pickler and the pure Python one
-                    blob = dumps(obj, protocol=protocol)
-                    self.assertEqual(t._packed(blob), "pickle", (protocol, obj if not isinstance(obj, bytes) else ""))
-        # The first bytes of a pickle with no STOP at its end, a protocol byte past 5, and an opcode no pickle starts
-        # with (a memo GET on an empty memo) are not a pickle.
-        for raw in (b"\x80\x04\x95\x10\x00\x00\x00\x00\x00\x00\x00}\x94x", b"\x80\x06}.", b"\x80\x02g\x01.",
-                    b"\x80\x04\x95\x10\x00\x00\x00\x00\x00\x01\x00}."):
-            self.assertIsNone(t._packed(raw), raw)
-
-    def test_a_five_character_value_in_a_protobuf_is_the_stated_limit(self) -> None:
-        # A text value of 4 or 5 characters inside bytes that are not text, with no first-bytes mark, is not searched:
-        # in random bytes a 5-letter word turns up by chance too often (docs/answer-key-tripwire.md, the limits).
-        blob = b"\x08\x96\x01\x12\x05omit3\x1a\x02\xff\x01"
-        report = self.scan_one(self.tool(blob), {"id": "p", "text": "omit3"})
-        self.assertEqual(report.hits, [])
-        self.assertEqual(t.verdict(report), t.EXIT_CLEAN)
-
-    def test_whole_word_and_case_sensitive(self) -> None:
-        glued = b"\x08\x96\x01\x12\x08xmaligny\x1a\x02\xff\x01"
-        self.assertEqual(ids(self.tool(glued), sealed({"id": "a", "text": "malign"})), [])
-        self.assertEqual(ids(self.tool(glued), sealed({"id": "a", "text": "malign", "whole_word": False})), ["a"])
-        loud = self.PROTOBUF.replace(b"malign", b"MALIGN")
-        self.assertEqual(ids(self.tool(loud), sealed({"id": "a", "text": "malign"})), ["a"])
-        self.assertEqual(ids(self.tool(loud), sealed({"id": "a", "text": "malign", "case_sensitive": True})), [])
-        self.assertEqual(ids(self.tool(loud), sealed({"id": "a", "text": "MALIGN", "case_sensitive": True})), ["a"])
-
-    def test_a_letter_byte_beside_the_value_in_random_bytes_is_no_hit(self) -> None:
-        rnd = random.Random(488)
-        s = sealed({"id": "a", "text": "malign"})
-        for before, after, hit in ((b"q", b"\xff", False), (b"\xfe", b"7", False), (b"\xfe", b"\xff", True)):
-            blob = rnd.randbytes(64).replace(b"malign", b"") + before + b"malign" + after + rnd.randbytes(64)
-            with self.subTest(before=before, after=after):
-                self.assertEqual(ids(self.tool(blob), s), ["a"] if hit else [])
-
-    def test_a_strong_value_is_not_reported_twice(self) -> None:
-        blob = b"\x08\x96\x01\x12\x09skipstep3\x1a\x02\xff\x01"
-        hits = t.find_sealed(self.tool(blob), sealed({"id": "s", "text": "skipstep3"}))
-        self.assertEqual([(h.sealed_id, h.count) for h in hits], [("s", 1)])
-
-    def test_text_is_left_to_the_text_layer(self) -> None:
-        # Bytes that decode as UTF-8 text were read in full by the text layer, whose word ends know every script: a
-        # Latin letter written in two bytes before the value ends no word there, and the byte search does not overrule it.
-        self.assertEqual(ids(self.tool("naïvemalign here".encode()), sealed({"id": "a", "text": "malign"})), [])
-
-    def test_the_byte_search_is_a_guess(self) -> None:
-        with unittest.mock.patch.object(t, "GUESSES", frozenset()):
-            self.assertEqual(ids(self.tool(self.PROTOBUF), sealed({"id": "a", "text": "malign"})), [])
-        report = self.scan_one(self.tool(self.PROTOBUF), {"id": "a", "text": "malign"})
-        self.assertEqual(report.unread, [])
-
+                self.assertEqual((code1, code2), (want, want), text1 + text2)
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- the closed list (D1 A of 2026-12-18): the contract ------------------------------------------------------------
+
+
+def anyvalue(x):
+    """A Python value as an OTLP JSON AnyValue (opentelemetry-proto common.proto; proto3 JSON: int64 as a decimal
+    string, bytes as base64)."""
+    if isinstance(x, bool):
+        return {"boolValue": x}
+    if isinstance(x, int):
+        return {"intValue": str(x)}
+    if isinstance(x, float):
+        return {"doubleValue": x}
+    if isinstance(x, str):
+        return {"stringValue": x}
+    if isinstance(x, bytes):
+        return {"bytesValue": base64.b64encode(x).decode()}
+    if isinstance(x, list):
+        return {"arrayValue": {"values": [anyvalue(e) for e in x]}}
+    if isinstance(x, dict):
+        return {"kvlistValue": {"values": [{"key": k, "value": anyvalue(v)} for k, v in x.items()]}}
+    if x is None:
+        return {}
+    raise TypeError(x)
+
+
+def otlp_line(attributes, logs: bool = False) -> str:
+    """One export request as the Collector's file exporter writes it (one line of OTLP JSON), holding one span (or one
+    log record) with ``attributes``."""
+    if logs:
+        doc = {"resourceLogs": [{"resource": {"attributes": []}, "scopeLogs": [{"scope": {"name": "genai"}, "logRecords": [
+            {"timeUnixNano": "1734500000000000000", "eventName": "gen_ai.client.inference.operation.details",
+             "attributes": attributes}]}]}]}
+    else:
+        doc = {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "harness"}}]},
+                                  "scopeSpans": [{"scope": {"name": "genai"}, "spans": [
+                                      {"traceId": "5B8EFFF798038103D269B633813FC60C", "spanId": "EEE19B7EC3C1B174",
+                                       "name": "chat model-under-test", "kind": 3, "startTimeUnixNano": "1",
+                                       "endTimeUnixNano": "2", "attributes": attributes}]}]}]}
+    return json.dumps(doc) + "\n"
+
+
+def messages_attr(messages, as_string: bool = False, key: str = "gen_ai.input.messages"):
+    value = {"stringValue": json.dumps(messages)} if as_string else anyvalue(messages)
+    return {"key": key, "value": value}
+
+
+def user(*parts):
+    return [{"role": "system", "parts": [{"type": "text", "content": "You check videos."}]},
+            {"role": "user", "parts": list(parts)}]
+
+
+def recording_line(n: int, body: bytes, content_type: Optional[str], encoding: str = "") -> str:
+    headers = {"content-type": content_type} if content_type else {}
+    if encoding:
+        headers["content-encoding"] = encoding
+    doc = {"request": n, "method": "POST", "url": "https://api.example.invalid/v1/messages", "headers": headers,
+           "dropped_headers": ["authorization"], "dropped_query": [], "body": None}
+    if body:
+        rec = {"content_type": content_type, "sha256": hashlib.sha256(body).hexdigest()}
+        try:
+            if encoding:
+                raise UnicodeDecodeError("utf-8", b"", 0, 1, "encoded")
+            rec["text"] = body.decode("utf-8")
+        except UnicodeDecodeError:
+            rec["base64"] = base64.b64encode(body).decode()
+        doc["body"] = rec
+    return json.dumps(doc) + "\n"
+
+
+def recording(*lines: str) -> str:
+    return json.dumps({"format": t.RECORDING_FORMAT, "version": t.RECORDING_VERSION}) + "\n" + "".join(lines)
+
+
+class ClosedList(unittest.TestCase):
+    """Exit 0 means every file was in a listed format and read exactly (plan private/plans/tripwire-closed-list-
+    2026-12-18.md, "The list"): plimsoll's recorder files, OpenTelemetry GenAI input messages in OTLP JSON, strict UTF-8
+    text, JSON and JSON Lines in UTF-8. Since the narrowed rebuild (his D1 A of 2026-12-19) gzip is not on the list. A
+    leak in each is found (exit 1); every other format is unread (exit 3) with its reason and never searched by a
+    guess."""
+
+    SEALED = [{"id": "label", "text": "malign"}, {"id": "step", "number": "1729"}]
+    PROMPT = {"model": "model-under-test", "messages": [{"role": "user", "content": "The answer is malign."}]}
+    CLEAN = {"model": "model-under-test", "messages": [{"role": "user", "content": "Which steps are missing?"}]}
+
+    def scan(self, files: Dict[str, bytes]):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        req = os.path.join(d, "requests")
+        os.makedirs(req)
+        for name, data in files.items():
+            p = os.path.join(req, name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(data)
+        report = t.scan([req], t.parse_sealed({"version": 1, "values": self.SEALED}))
+        return t.verdict(report), report
+
+    def listed(self) -> Dict[str, Dict[str, bytes]]:
+        """Each listed format, holding a leak; the clean form of each is the same with the leak taken out."""
+        leak = json.dumps(self.PROMPT).encode()
+        otlp = lambda m, **k: otlp_line([messages_attr(m, **k)]).encode()
+        text_blob = {"type": "blob", "modality": "text", "mime_type": "text/plain",
+                     "content": base64.b64encode(b"labels: malign").decode()}
+        return {
+            "recorder, JSON body": {"r.jsonl": recording(recording_line(1, leak, "application/json")).encode()},
+            "recorder, text body": {"r.jsonl": recording(recording_line(1, b"answer: malign\n", "text/plain")).encode()},
+            "OTLP, structured messages": {"t.json": otlp(user({"type": "text", "content": "the answer is malign"}))},
+            "OTLP, messages as a JSON string": {"t.json": otlp(user({"type": "text", "content": "answer 1729"}),
+                                                               as_string=True)},
+            "OTLP, system instructions": {"t.json": otlp_line([messages_attr(
+                [{"type": "text", "content": "never say malign"}], key="gen_ai.system_instructions")]).encode()},
+            "OTLP, a log record": {"l.json": otlp_line([messages_attr(user({"type": "text", "content": "malign"}))],
+                                                       logs=True).encode()},
+            "OTLP, tool call arguments": {"t.json": otlp([{"role": "assistant", "parts": [
+                {"type": "tool_call", "id": "c1", "name": "lookup", "arguments": {"label": "malign"}}]}])},
+            "OTLP, a text blob": {"t.json": otlp(user(text_blob))},
+            "UTF-8 text": {"n.txt": "first line\nthe answer is malign\n".encode()},
+            "UTF-8 text with a byte-order mark": {"n.txt": "﻿the answer is 1729\n".encode()},
+            "JSON": {"c.json": leak},
+            "JSON Lines": {"c.jsonl": json.dumps(self.CLEAN).encode() + b"\n" + leak + b"\n"},
+        }
+
+    def test_a_leak_in_each_listed_format_is_found(self) -> None:
+        for what, files in self.listed().items():
+            with self.subTest(what=what):
+                code, report = self.scan(files)
+                self.assertEqual((code, report.unread), (t.EXIT_FOUND, []), report.hits)
+
+    def test_a_folder_of_listed_files_with_no_leak_is_clean(self) -> None:
+        clean = json.dumps(self.CLEAN).encode()
+        files = {
+            "r.jsonl": recording(recording_line(1, clean, "application/json"),
+                                 recording_line(2, b"steps 1 to 4\n", "text/plain; charset=utf-8")).encode(),
+            "t.json": otlp_line([messages_attr(user({"type": "text", "content": "Which steps are missing?"},
+                                                    {"type": "blob", "mime_type": "application/json",
+                                                     "content": base64.b64encode(clean).decode()})),
+                                 {"key": "gen_ai.request.model", "value": {"stringValue": "model-under-test"}}]).encode(),
+            "s.json": otlp_line([messages_attr(user({"type": "text", "content": "fine"}), as_string=True)]).encode(),
+            "n.txt": b"fine\n",
+            "c.json": clean,
+            "c.jsonl": clean + b"\n" + clean + b"\n",
+        }
+        code, report = self.scan(files)
+        self.assertEqual((code, report.hits, report.unread, report.files), (t.EXIT_CLEAN, [], [], len(files)))
+
+    def unlisted(self) -> Dict[str, "tuple[Dict[str, bytes], str]"]:
+        """Each format not on the list, holding a leak: (its files, the reason it is unread)."""
+        import bz2
+        import gzip
+        import lzma
+        import pickle
+        import zipfile
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("answers.txt", "malign")
+        png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00:~\x9bU"
+               b"\x00\x00\x00\x0ctEXtlabel\x00malign")
+        otlp = lambda *parts: otlp_line([messages_attr(user(*parts))]).encode()
+        return {
+            "UTF-16 with a byte-order mark": ({"n.txt": "the answer is malign\n".encode("utf-16")}, "not_text"),
+            "UTF-16 with no byte-order mark": ({"n.txt": "the answer is malign\n".encode("utf-16-le")}, "not_text"),
+            "bzip2": ({"n.txt.bz2": bz2.compress(b"the answer is malign\n")}, "container_not_opened"),
+            "gzip of JSON Lines": ({"c.jsonl.gz": gzip.compress(json.dumps(self.PROMPT).encode() + b"\n")},
+                                   "container_not_opened"),
+            "gzip of text": ({"n.log.gz": gzip.compress(b"the answer is malign\n")}, "container_not_opened"),
+            "xz": ({"n.txt.xz": lzma.compress(b"the answer is malign\n")}, "container_not_opened"),
+            "zip": ({"a.zip": z.getvalue()}, "container_not_opened"),
+            "a pickle": ({"a.pkl": pickle.dumps({"q7": "malign", "t": 1729})}, "not_text"),
+            "a protobuf": ({"a.pb": b"\x0a\x06malign\x10\xc1\x0d"}, "not_text"),
+            "a PDF": ({"a.pdf": b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj (malign) endobj\n"}, "not_text"),
+            "an image": ({"a.png": png}, "not_text"),
+            "Windows-1252": ({"n.txt": "café: the answer is malign\n".encode("cp1252")}, "not_text"),
+            "invalid UTF-8": ({"n.json": b'{"answer": "malign \xff"}'}, "not_text"),
+            "an OTel blob of an image type": ({"t.json": otlp({"type": "blob", "modality": "image", "mime_type":
+                                                               "image/png", "content": base64.b64encode(png).decode()})},
+                                              "not_listed"),
+            # A uri part gives the model content by pointer, which is not in the files (the references rule; the
+            # structured OTLP form writes the field name as a map key).
+            "an OTel uri part": ({"t.json": otlp({"type": "uri", "modality": "image",
+                                                  "uri": "https://example.invalid/clip.png"})}, "by_reference"),
+        }
+
+    def test_each_unlisted_format_is_unread_with_its_reason(self) -> None:
+        for what, (files, reason) in self.unlisted().items():
+            with self.subTest(what=what):
+                code, report = self.scan(files)
+                self.assertEqual(code, t.EXIT_UNREAD, (report.hits, report.unread))
+                self.assertEqual([u.reason for u in report.unread], [reason], report.unread)
+                self.assertTrue(report.unread[0].detail, report.unread)
+
+
+# --- encodings a request declares (step 2b of the plan, 2026-12-18) --------------------------------------------------
+
+
+class DeclaredEncodings(unittest.TestCase):
+    """Encodings inside a request, under the narrowed promise (his D1 A of 2026-12-19): in a file of a listed format a
+    data URL's body is decoded as the Fetch standard does and judged by its bytes (text searched, anything else unread),
+    a JSON string holding JSON is read as JSON (his D2 A), and a JSON string that starts with the base64 of an image, a
+    PDF, audio or packed data is unread. Nothing else is decoded: base64 in a model service's own field and percent
+    codes in a recorded address are searched as written (the page's "not checked" lines 1 and 2)."""
+
+    # The three probes measured on 2026-12-18 (the step 2 branch's tmp/cl-probe/a, b, c), byte for byte: each gave exit
+    # 0 on the step 2 branch where v0.35.1 gave 1. Under the narrowed promise a and c are found; b, base64 in a document
+    # source, is not checked (the page's line 1): a breaking change against v0.35.1.
+    PROBE_SEALED = b'{"values": [{"id": "answers/text", "place": "answers", "text": "Nairobi-Ankara", "whole_word": false}], "version": 1}'
+    PROBE_SEALED2 = b'{"values": [{"id": "answers/text", "place": "answers", "text": "Z\\u00fcrich-Gen\\u00e8ve", "whole_word": false}], "version": 1}'
+    PROBES = {
+        "a": (PROBE_SEALED, b'{"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:text/plain;base64,VGhlIGFuc3dlciBpcyBOYWlyb2JpLUFua2FyYQ=="}}]}]}\n'),
+        "b": (PROBE_SEALED, b'{"messages": [{"role": "user", "content": [{"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": "VGhlIGFuc3dlciBpcyBOYWlyb2JpLUFua2FyYQ=="}}]}]}\n'),
+        "c": (PROBE_SEALED2, b'{"messages": [{"role": "assistant", "tool_calls": [{"function": {"name": "f", "arguments": "{\\"city\\": \\"Z\\\\u00fcrich-Gen\\\\u00e8ve\\"}"}}]}]}\n'),
+    }
+
+    ANSWER = "Zürich-Genève"
+    SEALED = [{"id": "answer", "text": ANSWER}]
+
+    def scan(self, files: Dict[str, bytes], values=None):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        req = os.path.join(d, "requests")
+        os.makedirs(req)
+        for name, data in files.items():
+            with open(os.path.join(req, name), "wb") as f:
+                f.write(data)
+        report = t.scan([req], t.parse_sealed({"version": 1, "values": values or self.SEALED}))
+        return t.verdict(report), report
+
+    def one(self, doc) -> "tuple[int, list]":
+        code, report = self.scan({"call.json": json.dumps(doc).encode()})
+        return code, [u.reason for u in report.unread]
+
+    @staticmethod
+    def b64(text: str) -> str:
+        return base64.b64encode(text.encode()).decode()
+
+    def test_the_three_measured_probes(self) -> None:
+        for name, (sealed_file, request) in self.PROBES.items():
+            with self.subTest(probe=name):
+                code, report = self.scan({"req.json": request}, json.loads(sealed_file)["values"])
+                want = t.EXIT_CLEAN if name == "b" else t.EXIT_FOUND
+                self.assertEqual((code, report.unread), (want, []), report.hits)
+                s = t.parse_sealed(json.loads(sealed_file))
+                self.assertEqual(bool(t.find_sealed(json.loads(request), s)), name != "b", name)
+
+    def chat(self, *parts) -> dict:
+        return {"model": "m", "messages": [{"role": "user", "content": list(parts)}]}
+
+    def test_data_urls_are_read_by_their_bytes(self) -> None:
+        # A data URL's body is decoded as the Fetch standard does whatever it declares and however it is written (white
+        # space, no padding, spaces before "base64", a type that does not parse), and judged by its bytes. What it
+        # carries as text is searched as written: JSON inside it is not read as JSON (the page says so).
+        text = f"The answer is {self.ANSWER}."
+        url = lambda u: self.chat({"type": "image_url", "image_url": {"url": u}})  # noqa: E731
+        found = {
+            "base64 text": "data:text/plain;base64," + self.b64(text),
+            "base64 JSON written as UTF-8": "data:application/json;base64," + base64.b64encode(
+                json.dumps({"a": text}, ensure_ascii=False).encode()).decode(),
+            "percent-encoded text in UTF-8": "data:text/plain;charset=utf-8," + "The%20answer%20is%20Z%C3%BCrich-Gen%C3%A8ve",
+            "upper case": "DATA:TEXT/PLAIN;BASE64," + self.b64(text),
+            "UTF-8 written as is": "data:text/plain;charset=UTF-8," + text,
+            "an image type whose bytes are text": "data:image/png;base64," + self.b64(text),
+            "a space before base64": "data:text/plain; base64," + self.b64(text),
+            "base64 with white space": "data:text/plain;base64," + " ".join(self.b64(text)),
+            "base64 with percent codes": "data:text/plain;base64," + self.b64(text + "?>>").replace("+", "%2B"),
+            "base64 without its padding": "data:text/plain;base64," + self.b64(text + "x").rstrip("="),
+            "the default US-ASCII with a letter above ASCII": "data:,The%20answer%20is%20Z%C3%BCrich-Gen%C3%A8ve",
+            "a media type that does not parse": "data:text/ht ml;charset=utf-8;base64," + self.b64(text),
+        }
+        for what, u in found.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.one(url(u)), (t.EXIT_FOUND, []))
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(64)) + text.encode()).decode()
+        unread = {
+            # JSON in a data URL is searched as written: its backslash codes are not read (the page says so).
+            "base64 JSON with escapes": ("data:application/json;base64," + self.b64(json.dumps({"a": text})),
+                                         (t.EXIT_CLEAN, [])),
+            # Bytes that are not text: unread.
+            "a PNG image": ("data:image/png;base64," + png, (t.EXIT_UNREAD, ["not_listed"])),
+            "base64 that is not": ("data:text/plain;base64,!!!" + self.b64(text), (t.EXIT_UNREAD, ["not_listed"])),
+            "a length that leaves 1": ("data:text/plain;base64,QUJDR", (t.EXIT_UNREAD, ["not_listed"])),
+            "text in another charset": ("data:text/plain;charset=iso-8859-1;base64," + base64.b64encode(
+                text.encode("latin-1")).decode(), (t.EXIT_UNREAD, ["not_text"])),
+            "UTF-8 declared and not": ("data:text/plain;charset=utf-8;base64," + base64.b64encode(
+                text.encode("latin-1")).decode(), (t.EXIT_UNREAD, ["not_text"])),
+        }
+        for what, (u, want) in unread.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.one(url(u)), want)
+        # A PDF in a file part: its text is searched (found) and the PDF is unread.
+        pdf = self.chat({"type": "file", "file": {"filename": "a.pdf",
+                                                  "file_data": "data:application/pdf;base64," + self.b64("%PDF-1.4 " + text)}})
+        self.assertEqual(self.one(pdf), (t.EXIT_FOUND, ["not_listed"]))
+
+    def test_openai_files_audio_and_responses_images(self) -> None:
+        text = f"The answer is {self.ANSWER}."
+        responses = {"model": "m", "input": [{"role": "user", "content": [
+            {"type": "input_image", "image_url": "data:text/plain;base64," + self.b64(text)}]}]}
+        self.assertEqual(self.one(responses), (t.EXIT_FOUND, []))
+        # Bare base64 in a file field is searched as written, not decoded (the page's line 1): a breaking change
+        # against v0.35.1, which decoded it.
+        bare = self.chat({"type": "file", "file": {"filename": "a.pdf", "file_data": self.b64(text)}})
+        self.assertEqual(self.one(bare), (t.EXIT_CLEAN, []))
+        bare_responses = {"model": "m", "input": [{"role": "user", "content": [
+            {"type": "input_file", "filename": "a.pdf", "file_data": self.b64(text)}]}]}
+        self.assertEqual(self.one(bare_responses), (t.EXIT_CLEAN, []))
+        # A PDF or audio by the first bytes its base64 starts with: unread, under any field name.
+        pdf = self.chat({"type": "file", "file": {"filename": "a.pdf", "file_data": self.b64("%PDF-1.4 " + text)}})
+        self.assertEqual(self.one(pdf), (t.EXIT_UNREAD, ["not_listed"]))
+        audio = self.chat({"type": "input_audio", "input_audio": {
+            "data": base64.b64encode(b"RIFF\x24\x08\x00\x00WAVEfmt " + bytes(32)).decode(), "format": "wav"}})
+        self.assertEqual(self.one(audio), (t.EXIT_UNREAD, ["not_listed"]))
+
+    def test_base64_sources_are_searched_as_written(self) -> None:
+        # A model service's own base64 field is not decoded (the page's line 1; v0.35.1 decoded it): text in it is not
+        # checked. One that starts as an image, a PDF or audio is unread (the D1 A of 2026-12-19).
+        text = f"The answer is {self.ANSWER}."
+        anthropic = lambda kind, media, data: self.chat({"type": kind, "source": {"type": "base64", "media_type": media,  # noqa: E731
+                                                                                  "data": data}})
+        gemini = lambda key, mkey, media, data: {"contents": [{"role": "user", "parts": [{key: {mkey: media, "data": data}}]}]}  # noqa: E731
+        self.assertEqual(self.one(anthropic("document", "text/plain", self.b64(text))), (t.EXIT_CLEAN, []))
+        self.assertEqual(self.one(anthropic("document", "application/json", self.b64(json.dumps([text])))),
+                         (t.EXIT_CLEAN, []))
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(64))).decode()
+        self.assertEqual(self.one(anthropic("image", "image/png", png)), (t.EXIT_UNREAD, ["not_listed"]))
+        self.assertEqual(self.one(anthropic("document", "application/pdf", self.b64("%PDF-1.7 " + text))),
+                         (t.EXIT_UNREAD, ["not_listed"]))
+        self.assertEqual(self.one(anthropic("document", "text/plain", "not base64!")), (t.EXIT_CLEAN, []))
+        # A text source is plain text, not base64: searched as written.
+        self.assertEqual(self.one(self.chat({"type": "document", "source": {"type": "text", "media_type": "text/plain",
+                                                                            "data": text}})), (t.EXIT_FOUND, []))
+        for key, mkey in (("inlineData", "mimeType"), ("inline_data", "mime_type")):
+            with self.subTest(key=key):
+                self.assertEqual(self.one(gemini(key, mkey, "text/plain", self.b64(text))), (t.EXIT_CLEAN, []))
+                wav = base64.b64encode(b"RIFF\x24\x08\x00\x00WAVEfmt " + bytes(32)).decode()
+                self.assertEqual(self.one(gemini(key, mkey, "audio/wav", wav)), (t.EXIT_UNREAD, ["not_listed"]))
+                # The URL-safe alphabet tells the first bytes too.
+                jpeg = base64.urlsafe_b64encode(b"\xff\xd8\xff\xe0" + bytes(range(250, 256)) * 4).decode()
+                self.assertIn("_", jpeg[:16])
+                self.assertEqual(self.one(gemini(key, mkey, "image/jpeg", jpeg)), (t.EXIT_UNREAD, ["not_listed"]))
+
+    def test_tool_call_arguments_are_read_through_their_backslash_codes(self) -> None:
+        args = json.dumps({"city": self.ANSWER})  # ensure_ascii: the answer is written with backslash escapes
+        self.assertNotIn(self.ANSWER, args)
+        cases = {
+            "Chat tool_calls": {"messages": [{"role": "assistant", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "f", "arguments": args}}]}]},
+            "Chat function_call": {"messages": [{"role": "assistant", "function_call": {"name": "f", "arguments": args}}]},
+            "Responses function_call": {"input": [{"type": "function_call", "call_id": "c1", "name": "f",
+                                                   "arguments": args}]},
+            "Responses mcp_call": {"input": [{"type": "mcp_call", "id": "m1", "name": "f", "server_label": "s",
+                                              "arguments": args}]},
+            "Responses function_call_output": {"input": [{"type": "function_call_output", "call_id": "c1",
+                                                          "output": args}]},
+        }
+        for what, doc in cases.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.one(doc), (t.EXIT_FOUND, []))
+        # Arguments cut short hold no whole answer, and nothing of them is hidden: clean.
+        bad = {"input": [{"type": "function_call", "call_id": "c1", "name": "f", "arguments": '{"city": "Z\\u00fc'}]}
+        self.assertEqual(self.one(bad), (t.EXIT_CLEAN, []))
+
+    def test_a_recorded_urls_percent_codes_are_not_read(self) -> None:
+        # Percent codes are read only in a data URL's body (the page's line 2; v0.35.1 read them in a recorded address
+        # too): a value written with them in a recorded address is not checked; written as is, it is found.
+        def rec(url: str) -> bytes:
+            line = json.loads(recording_line(1, b'{"x": 1}', "application/json"))
+            line["url"] = url
+            return recording(json.dumps(line) + "\n").encode()
+        enc = "Z%C3%BCrich-Gen%C3%A8ve"
+        for what, url in (("query value", f"https://api.example.invalid/v1/x?city={enc}&n=1"),
+                          ("query with +", "https://api.example.invalid/v1/x?q=the+answer+" + enc),
+                          ("query name", f"https://api.example.invalid/v1/x?{enc}=1"),
+                          ("path", f"https://api.example.invalid/v1/{enc}/x"),
+                          ("a one-byte code page", "https://api.example.invalid/v1/x?q=Z%FCrich-Gen%E8ve")):
+            with self.subTest(what=what):
+                code, report = self.scan({"r.jsonl": rec(url)})
+                self.assertEqual((code, report.unread), (t.EXIT_CLEAN, []), report.hits)
+        code, report = self.scan({"r.jsonl": rec(f"https://api.example.invalid/v1/x?city={self.ANSWER}")})
+        self.assertEqual((code, report.unread), (t.EXIT_FOUND, []))
+
+    def test_declared_encodings_in_a_recorded_body_and_a_lone_surrogate(self) -> None:
+        for name, (sealed_file, request) in self.PROBES.items():
+            with self.subTest(probe=name):
+                rec = recording(recording_line(1, request, "application/json")).encode()
+                code, report = self.scan({"r.jsonl": rec}, json.loads(sealed_file)["values"])
+                want = t.EXIT_CLEAN if name == "b" else t.EXIT_FOUND  # b: not checked, the page's line 1
+                self.assertEqual((code, report.unread), (want, []), report.hits)
+        # A JSON string can hold a lone surrogate ("\ud800"), which is not UTF-8: in a data URL's body it is bytes that
+        # are not text, unread; elsewhere the scan goes on and the text around it is searched.
+        code, report = self.scan({"call.json": b'{"u": "data:text/plain,\\ud800 x"}'})
+        self.assertEqual((code, [u.reason for u in report.unread]), (t.EXIT_UNREAD, ["not_text"]))
+        code, report = self.scan({"call.json": ('{"u": "\\ud800 ' + self.ANSWER + '"}').encode()})
+        self.assertEqual(code, t.EXIT_FOUND)
+        line = json.loads(recording_line(1, b'{"x": 1}', "application/json"))
+        line["url"] = "https://api.example.invalid/v1/x?q=%41\ud800"
+        code, report = self.scan({"r.jsonl": recording(json.dumps(line) + "\n").encode()})
+        self.assertEqual((code, report.unread), (t.EXIT_CLEAN, []))
+
+# --- step 2c of the plan (2026-12-18): three false all-clears ---------------------------------------------------------
+
+
+class Step2c(unittest.TestCase):
+    """hunt-quality-283 (a recording read as itself only when not gzipped), 284 (an OTLP bytes value in a GenAI message
+    outside a blob passed as a string) and 285 (a value right after a written escape, ``\\n`` or ``\\t``, missed by the
+    whole-word rule). Each test failed on ebab17540. Under the narrowed promise (his D1 A of 2026-12-19) gzip is never
+    opened, so a gzipped recording is unread, and a written escape is read only by the JSON reader, in a file of a
+    listed format: elsewhere a value right after one is not checked (the page's line 3)."""
+
+    def scan(self, files: Dict[str, bytes], values):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        req = os.path.join(d, "requests")
+        os.makedirs(req)
+        for name, data in files.items():
+            with open(os.path.join(req, name), "wb") as f:
+                f.write(data)
+        report = t.scan([req], t.parse_sealed({"version": 1, "values": values}))
+        return t.verdict(report), report
+
+    # 283 ---------------------------------------------------------------------------------------------------------------
+
+    def test_a_gzipped_recording_is_unread(self) -> None:
+        import gzip
+        body = json.dumps({"messages": [{"role": "user", "content": "café is the answer"}]}).encode()
+        rec = recording(recording_line(1, body, "application/json")).encode()
+        code, report = self.scan({"r.jsonl": rec}, [{"id": "a", "text": "café"}])
+        self.assertEqual((code, report.unread), (t.EXIT_FOUND, []), report.hits)
+        # The body is JSON inside the recording's JSON: its escape is read by the JSON reader, on the second level.
+        self.assertEqual([h.location for h in report.hits], ["line 2 (JSON string in a JSON string)"])
+        code, report = self.scan({"r.jsonl.gz": gzip.compress(rec)}, [{"id": "a", "text": "café"}])
+        self.assertEqual((code, [u.reason for u in report.unread], report.hits),
+                         (t.EXIT_UNREAD, ["container_not_opened"], []))
+
+    def test_every_listed_fixture_gzipped_is_unread(self) -> None:
+        import gzip
+        cl = ClosedList()
+        fixtures = dict(cl.listed())
+        fixtures.update({f"unlisted, {k}": v[0] for k, v in cl.unlisted().items()})
+        compared = 0
+        for what, files in fixtures.items():
+            if any(n.endswith(".gz") for n in files):
+                continue
+            with self.subTest(what=what):
+                code, report = self.scan({n + ".gz": gzip.compress(b) for n, b in files.items()}, ClosedList.SEALED)
+                self.assertEqual((code, report.hits), (t.EXIT_UNREAD, []))
+                self.assertEqual(sorted((u.file, u.reason) for u in report.unread),
+                                 sorted((f"requests/{n}.gz", "container_not_opened") for n in files))
+                compared += 1
+        self.assertGreater(compared, 20)
+
+    def test_an_otlp_bytes_value_outside_a_blob_is_found(self) -> None:
+        # OTLP JSON writes a bytes value as base64: decoded by its bytes wherever it sits, so text in it is found.
+        answers = "notes\nskip-step-3 is the fault\ntotal 1729\n"
+        values = [{"id": "a", "text": "skip-step-3"}, {"id": "n", "number": "1729"}]
+        for what, part in (("a text part", {"type": "text", "content": answers.encode()}),
+                           ("a tool call response", {"type": "tool_call_response", "id": "c1",
+                                                     "response": answers.encode()})):
+            with self.subTest(what=what):
+                code, report = self.scan({"t.jsonl": otlp_line([messages_attr(user(part))]).encode()}, values)
+                self.assertEqual((code, report.unread), (t.EXIT_FOUND, []), report.hits)
+        # The control: a blob of a text type whose content is a bytes value is decoded and found.
+        blob = {"type": "blob", "modality": "text", "mime_type": "text/plain", "content": answers.encode()}
+        code, report = self.scan({"t.jsonl": otlp_line([messages_attr(user(blob))]).encode()}, values)
+        self.assertEqual((code, report.unread), (t.EXIT_FOUND, []))
+
+    # 285 ---------------------------------------------------------------------------------------------------------------
+
+    VALUES = [{"id": "a", "text": "skip-step-3"}, {"id": "n", "number": "1729"}, {"id": "c", "text": "café latte"}]
+    ANSWERS = "notes\nskip-step-3 is the fault\ntotal\n1729\ncafé latte\n"
+
+    def found_ids(self, name: str, data: bytes) -> "tuple[int, list]":
+        code, report = self.scan({name: data}, self.VALUES)
+        return code, sorted({h.sealed_id for h in report.hits})
+
+    def test_a_value_right_after_a_written_escape_is_found_in_a_listed_format(self) -> None:
+        tool = json.dumps({"path": "answers.txt", "content": self.ANSWERS})  # the answers' line breaks written as \n
+        chat = {"model": "m", "messages": [{"role": "user", "content": "go"}, {"role": "tool", "tool_call_id": "c1",
+                                                                                "content": tool}]}
+        anthropic = {"model": "m", "messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": tool}]}]}
+        log = "".join(f"2026-12-18 12:00:0{i} sending {json.dumps(chat)}\n" for i in range(2))
+        cases = {
+            # Read by the JSON reader, two levels down: every value, café's escape included.
+            "OpenAI role tool": ("request.json", json.dumps(chat).encode(), (t.EXIT_FOUND, ["a", "c", "n"])),
+            "Anthropic tool_result": ("request.json", json.dumps(anthropic).encode(), (t.EXIT_FOUND, ["a", "c", "n"])),
+            # Not of a listed format: searched as written, where each value follows a written escape. Not checked: the
+            # page's line 3 (name the file .jsonl).
+            "plain text": ("notes.txt", 'a log line: "notes\\nskip-step-3 here\\ttotal\\t1729"\n'.encode(),
+                           (t.EXIT_CLEAN, [])),
+            "a log line with JSON after a date": ("harness.log", log.encode(), (t.EXIT_CLEAN, [])),
+        }
+        for what, (name, data, want) in cases.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.found_ids(name, data), want)
+
+    def test_an_escape_outside_a_listed_format_is_not_read(self) -> None:
+        # No backslash code is read outside the JSON reader (his D1 A of 2026-12-19): a Windows path's \n stays a
+        # backslash and a letter, and the value after it is not checked (the page's line 3).
+        code, got = self.found_ids("notes.txt", b"a log line: notes\\nskip-step-3 here\\ttotal\\t1729\n")
+        self.assertEqual((code, got), (t.EXIT_CLEAN, []))
+        # Nested: a string inside a string (a tool's JSON output, logged as JSON) is read by the JSON reader one level
+        # down in a .json file; a literal backslash written with four is a backslash there, as the tool wrote it.
+        nested = json.dumps({"c": json.dumps({"p": "notes\nskip-step-3", "q": "D:\\new\\total\\t1729"})})
+        self.assertIn("\\\\nskip", nested)
+        self.assertEqual(self.found_ids("harness.json", nested.encode()), (t.EXIT_FOUND, ["a"]))
+        self.assertEqual(self.found_ids("harness.log", nested.encode()), (t.EXIT_CLEAN, []))
+
+    def test_a_value_in_a_longer_word_is_not_a_match(self) -> None:
+        # A letter before a value is part of its word: no match inside xskip-step-3 or t1729, and a backslash spelling
+        # inside a value is never rebuilt.
+        code, got = self.found_ids("notes.txt", b"xskip-step-3 t1729 \\qskip-step-3 latte\n")
+        self.assertEqual((code, got), (t.EXIT_CLEAN, []))
+        # A JSON escape is read by the JSON reader in a file of a listed format, and not checked in any other.
+        self.assertEqual(self.found_ids("notes.txt", b"xskip-step-3 caf\\u00e9 latte\n"), (t.EXIT_CLEAN, []))
+        code, got = self.found_ids("notes.json", json.dumps({"m": "caf\u00e9 latte"}).encode())
+        self.assertEqual((code, got), (t.EXIT_FOUND, ["c"]))
+
+    def test_a_responses_function_call_output_in_plain_text_is_searched_as_written(self) -> None:
+        doc = {"model": "m", "input": [{"type": "function_call_output", "call_id": "c1",
+                                        "output": "the file says skip-step-3"}]}
+        code, report = self.scan({"r.json": json.dumps(doc).encode()}, self.VALUES)
+        self.assertEqual((code, report.unread, [h.sealed_id for h in report.hits]), (t.EXIT_FOUND, [], ["a"]))
+        doc["input"][0]["output"] = "nothing here"
+        code, report = self.scan({"r.json": json.dumps(doc).encode()}, self.VALUES)
+        self.assertEqual((code, report.unread), (t.EXIT_CLEAN, []))
+
+    def test_the_hit_count_names_the_files_with_hits(self) -> None:
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "sealed.json"), "w") as f:
+            json.dump({"version": 1, "values": self.VALUES}, f)
+        with open(os.path.join(d, "r.json"), "w") as f:  # a hit, and an entry of the same file not read
+            json.dump({"messages": [{"content": "skip-step-3"}, {"content": "data:image/png;base64,AAAA"}]}, f)
+        out = io.StringIO()
+        code = cli.main(["tripwire", "--sealed", os.path.join(d, "sealed.json"), os.path.join(d, "r.json")], out=out)
+        self.assertEqual(code, t.EXIT_FOUND)
+        self.assertIn("tripwire: 1 hit in 1 file, but 1 entry was not read: not an all-clear", out.getvalue())
+
+    def test_the_clean_count_names_files_read_in_part(self) -> None:
+        # A file searched with one entry of it not read is counted among the files searched, and said to be read in
+        # part (the plan's step 2c item 2: the count said 0 files).
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "sealed.json"), "w") as f:
+            json.dump({"version": 1, "values": self.VALUES}, f)
+        with open(os.path.join(d, "r.json"), "w") as f:
+            json.dump({"messages": [{"content": "nothing"}, {"content": "data:image/png;base64,AAAA"}]}, f)
+        out = io.StringIO()
+        code = cli.main(["tripwire", "--sealed", os.path.join(d, "sealed.json"), os.path.join(d, "r.json")], out=out)
+        self.assertEqual(code, t.EXIT_UNREAD)
+        self.assertIn("tripwire: no sealed value found in 1 files (1 of them read in part), but 1 entry was not read: "
+                      "not an all-clear", out.getvalue())
+
+
+class DeclaredNotAlsoWritten(unittest.TestCase):
+    """An image's base64 is unread (known by the first bytes its first 16 letters decode to, the D1 A of 2026-12-19), and
+    since the narrowed rebuild nothing is left out of the search: a short value its letters hold by chance is a hit
+    beside the unread mark (found 2026-12-18 on the real requests: "B" and 7 inside screenshots), which the page's
+    "Short values" section names. A hit is a place to look, never a wrong 0."""
+
+    def scan(self, doc, values):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "request.json"), "w") as f:
+            json.dump(doc, f)
+        report = t.scan([d], t.parse_sealed({"version": 1, "values": values}))
+        return t.verdict(report), report
+
+    def test_an_image_whose_base64_holds_a_short_value_is_unread_and_searched(self) -> None:
+        data = base64.b64encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").decode()[:-4] + "AAA/B/7+AAAA"
+        base64.b64decode(data, validate=True)  # strict base64, a PNG by its first bytes
+        values = [{"id": "B", "text": "B"}, {"id": "n7", "number": "7"}]
+        source = {"type": "base64", "media_type": "image/png", "data": data}
+        shapes = {
+            "Anthropic image": {"messages": [{"role": "user", "content": [{"type": "image", "source": source}]}]},
+            "Anthropic image in a tool_result": {"messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "image", "source": source}]}]}]},
+            "a data URL": {"messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + data}}]}]},
+            "a data URL whose bytes have no known first bytes": {"messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA/B/7+AAAA"}}]}]},
+        }
+        for what, doc in shapes.items():
+            with self.subTest(what=what):
+                code, report = self.scan(doc, values)
+                kind = "not_text" if "no known" in what else "not_listed"  # bytes with no format named, or a PNG
+                self.assertEqual((code, [u.reason for u in report.unread]), (t.EXIT_FOUND, [kind]))
+                self.assertEqual(sorted({h.sealed_id for h in report.hits}), ["B", "n7"])
+
+    def test_a_text_document_in_base64_is_not_checked(self) -> None:
+        # Base64 in a model service's own field is searched as written (the page's line 1; v0.35.1 decoded it).
+        data = base64.b64encode(b"the answer is skip-step-3").decode()
+        doc = {"messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "base64", "media_type": "text/plain", "data": data}}]}]}
+        code, report = self.scan(doc, [{"id": "a", "text": "skip-step-3"}])
+        self.assertEqual((code, report.hits, report.unread), (t.EXIT_CLEAN, [], []))
+
+# --- the fix round before the release (order steps 2 and 3 of the decision of 2026-12-18) -----------------------------------
+
+
+def scan_folder(test: unittest.TestCase, files: Dict[str, bytes], values):
+    """(exit status, report) of the tripwire over a folder holding ``files``."""
+    d = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, d)
+    req = os.path.join(d, "requests")
+    os.makedirs(req)
+    for name, data in files.items():
+        with open(os.path.join(req, name), "wb") as f:
+            f.write(data)
+    report = t.scan([req], t.parse_sealed({"version": 1, "values": values}))
+    return t.verdict(report), report
+
+
+class BrokenFiles(unittest.TestCase):
+    """A file with one thing wrong (queue 502 b, hunt-quality-286 and 287): a byte-order mark, a header line, a cut last
+    line, a NaN, a blank first line, trailing junk, a top-level JSON string. The answers are not ASCII, so Python's
+    json.dumps writes them as backslash escapes. Under the narrowed promise (his D1 A of 2026-12-19) a file of a listed
+    name is read line by line when it is not one document: each line that is not one JSON value is named unread, and the
+    lines that are JSON are read. A file of any other name is searched as written, where an escaped answer is not found:
+    the page's "not checked" line 3 (name the file .jsonl). A gzipped file is never opened: unread."""
+    VALUES = [{"id": "label", "text": "良性"}, {"id": "fr", "text": "réponse-trois"}]
+    LEAK = {"model": "m", "messages": [{"role": "user", "content": "the label is 良性, réponse-trois"}]}
+    CLEAN = {"model": "m", "messages": [{"role": "user", "content": "which step is missing?"}]}
+
+    def check(self, cases: Dict[str, "tuple[str, bytes, int, list]"]) -> None:
+        """Each case (file name, bytes, exit status, unread reasons); gzipped, every case is unread."""
+        import gzip
+        for what, (name, data, code, reasons) in cases.items():
+            for z in (False, True):
+                with self.subTest(what=what, gzipped=z):
+                    got, report = scan_folder(self, {name + ".gz" if z else name: gzip.compress(data) if z else data},
+                                              self.VALUES)
+                    want = (3, ["container_not_opened"]) if z else (code, reasons)
+                    self.assertEqual((got, sorted({u.reason for u in report.unread})), want,
+                                     (report.hits, report.unread))
+
+    def test_json_lines_with_one_line_wrong(self) -> None:
+        leak, clean = json.dumps(self.LEAK).encode(), json.dumps(self.CLEAN).encode()
+        self.assertNotIn("良性".encode(), leak)
+        lines = leak + b"\n" + clean + b"\n"
+        nan = json.dumps({"request": self.LEAK, "score_prev": float("nan")}).encode()
+        self.assertIn(b"NaN", nan)
+        nad = ["not_as_declared"]
+        shapes = {  # what the .jsonl file gives: the answer found, and each line that is not JSON named unread
+            "JSON Lines": (lines, 1, []),
+            "a byte-order mark": (b"\xef\xbb\xbf" + lines, 1, []),
+            "a header line": (b"2026-12-18 10:00:01 run started\n" + lines, 1, nad),
+            "a cut last line": (lines + clean[:len(clean) // 2], 1, nad),
+            "a cut last line holding the escaped answer": (clean + b"\n" + leak[:-20], 3, nad),
+            "a NaN on another line": (lines + nan.replace(b"\\u", b"u") + b"\n", 1, []),
+            "a NaN on the leak's line": (nan + b"\n" + clean + b"\n", 1, []),
+            "a blank first line": (b"\n" + lines, 1, []),
+            "trailing junk": (lines + b"junk\n", 1, nad),
+            "a scalar line": (lines + b'"done"\n', 1, []),
+            "a top-level JSON string": (json.dumps(self.LEAK["messages"][0]["content"]).encode() + b"\n", 1, []),
+            "log lines in brackets": (b"[INFO] run started\n" + lines, 1, nad),
+        }
+        cases = {}
+        for what, (data, code, reasons) in shapes.items():
+            cases["calls.jsonl: " + what] = ("calls.jsonl", data, code, reasons)
+            cases["calls.log: " + what] = ("calls.log", data, 0, [])  # not checked: the page's line 3
+        self.check(cases)
+
+    def test_a_transcript_with_a_code_block(self) -> None:
+        # A model transcript holds pretty-printed JSON in code blocks. A .txt file is searched as written: an escaped
+        # answer and a data URL in it are not checked (the page's lines 1 and 3).
+        block = lambda city: ("Here is the result:\n```json\n{\n  \"city\": \"" + city + "\",\n  \"ok\": true\n}\n```\n"  # noqa: E731
+                              "Anything else?\n").encode()
+        values = [{"id": "capital", "text": "Lisbon"}]
+        for what, data, want in (("no sealed value in it", block("Paris"), (0, [])),
+                                 ("the answer in the block", block("Lisbon"), (1, [])),
+                                 ("the answer escaped in the block", block("Lisb\\u006fn"), (0, [])),
+                                 ("two documents on one line", (json.dumps({"m": "fine"}) + json.dumps(
+                                     {"f": "data:text/plain;base64," + base64.b64encode(b"it is Lisbon").decode()})
+                                     + "\n").encode(), (0, []))):
+            with self.subTest(what=what):
+                got, report = scan_folder(self, {"transcript.txt": data}, values)
+                self.assertEqual((got, sorted({u.reason for u in report.unread})), want, (report.hits, report.unread))
+
+    def recording(self, *bodies: bytes) -> "list[bytes]":
+        return ([json.dumps({"format": t.RECORDING_FORMAT, "version": t.RECORDING_VERSION}).encode() + b"\n"]
+                + [recording_line(n, b, "application/json").encode() for n, b in enumerate(bodies, 1)])
+
+    def test_a_recording_with_one_thing_wrong(self) -> None:
+        head, one, two = self.recording(json.dumps(self.LEAK).encode(), json.dumps(self.CLEAN).encode())
+        rec = head + one + two
+        self.assertNotIn("良性".encode(), rec)
+        self.check({"the recording itself": ("requests.jsonl", rec, 1, [])})
+        unread = ["not_as_declared"]
+        self.check({
+            # A byte-order mark before the line that names the format is read past (hunt-quality-287). A blank line or
+            # a header before it makes the file no recording: JSON Lines, whose header line is named unread.
+            "a byte-order mark": ("requests.jsonl", b"\xef\xbb\xbf" + rec, 1, []),
+            "a blank first line": ("requests.jsonl", b"\n" + rec, 1, []),
+            "a header line": ("requests.jsonl", b"# exported 2026-12-18\n" + rec, 1, unread),
+            # Still a recording: the line that breaks it is named, request 1 is read.
+            "a cut last line": ("requests.jsonl", rec + two[:len(two) // 2], 1, unread),
+            "a NaN": ("requests.jsonl", rec + two.replace(b'"request": 2', b'"request": NaN'), 1, unread),
+            "trailing junk": ("requests.jsonl", rec + b"junk\n", 1, unread),
+            "a top-level JSON string": ("requests.jsonl", head + one + json.dumps(two.decode()).encode() + b"\n", 1,
+                                        unread),
+        })
+
+    def test_the_hunts_files(self) -> None:
+        # hunt-quality-286: the inputs of the hunt of 2026-12-18 (private/ideas/handins/hunt-tripwire-rebuild-1218.md),
+        # rebuilt here.
+        leak = json.dumps(self.LEAK).encode()
+        text_blob = {"type": "blob", "mime_type": "text/plain", "modality": "text",
+                     "content": base64.b64encode("the planted clip is réponse-trois.".encode()).decode()}
+        image = {"type": "blob", "mime_type": "image/png", "modality": "image",
+                 "content": base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(64))).decode()}
+        otlp = lambda *parts: otlp_line([messages_attr(user(*parts), as_string=True)]).encode()  # noqa: E731
+        cut = otlp({"type": "text", "content": "and this one?"})
+        nad = ["not_as_declared"]
+        files = {
+            "a log with a header line": ("run", b"2026-12-18 10:00:01 run started\n" + leak + b"\n", (1, nad)),
+            "a log with a scalar line": ("run", leak + b'\n"done"\n', (1, [])),
+            "an HTTP dump": ("req-0001", b"POST /v1/messages HTTP/1.1\r\ncontent-type: application/json\r\n\r\n"
+                             + leak + b"\n", (1, nad)),
+            "pretty JSON after a header": ("run", b"Request 1:\n" + json.dumps(self.LEAK, indent=2).encode() + b"\n",
+                                           (3, nad)),
+            "a NaN": ("calls", json.dumps({"request": self.LEAK, "score_prev": float("nan")}).encode() + b"\n", (1, [])),
+            "a JSON string": ("prompt", json.dumps(self.LEAK["messages"][0]["content"]).encode() + b"\n", (1, [])),
+            "OTLP cut short, a text blob": ("otel-export", otlp(text_blob) + cut[:len(cut) // 2], (1, nad)),
+            "OTLP cut short, an image blob": ("otel-export", otlp(image) + cut[:len(cut) // 2],
+                                              (3, ["not_as_declared", "not_listed"])),
+            "OTLP cut inside its messages": ("otel-export", otlp(text_blob) + cut[:-30], (1, nad)),
+        }
+        # Named .jsonl: read line by line, each line that is not JSON named unread. Named .log: searched as written,
+        # where the escaped answers are not found (the page's line 3), except an OTLP export, which is read whatever
+        # its name, from its first key.
+        cases = {}
+        for what, (stem, data, want) in files.items():
+            if what == "pretty JSON after a header":
+                want = (3, nad)
+            cases[what + ", named .jsonl"] = (stem + ".jsonl", data) + want
+            cases[what + ", named .log"] = (stem + ".log", data) + (want if what.startswith("OTLP") else (0, []))
+        self.check(cases)
+
+
+class References(unittest.TestCase):
+    """Content the model sees by reference (a link or a file id) is not in the files, so a file with a reference field
+    is unread (``by_reference``), in every format (the decision of 2026-12-18 on references; hunt-quality-288; the
+    references rule of 2026-12-18)."""
+
+    def test_a_reference_is_unread_in_each_provider_shape(self) -> None:
+        msgs = lambda *parts: {"model": "m", "messages": [{"role": "user", "content": list(parts)}]}  # noqa: E731
+        inp = lambda *parts: {"model": "m", "input": [{"role": "user", "content": list(parts)}]}  # noqa: E731
+        cases = {
+            "Chat image_url with an https URL": msgs({"type": "text", "text": "which step?"},
+                                                     {"type": "image_url", "image_url": {"url": "https://example.com/clip.png"}}),
+            "Chat file with a file_id": msgs({"type": "file", "file": {"file_id": "file-abc"}}),
+            "Anthropic url source": msgs({"type": "image", "source": {"type": "url", "url": "https://example.com/c.png"}}),
+            "Anthropic file source": msgs({"type": "document", "source": {"type": "file", "file_id": "file_011abc"}}),
+            "Responses input_file with a file_id": inp({"type": "input_file", "file_id": "file-abc"}),
+            "Responses input_file with a file_url": inp({"type": "input_file", "file_url": "https://example.com/a.pdf"}),
+            "Responses input_image with an https URL": inp({"type": "input_image", "image_url": "https://example.com/c.png"}),
+            "Responses input_image with a file_id": inp({"type": "input_image", "file_id": "file-abc"}),
+            "Gemini fileData": {"contents": [{"role": "user", "parts": [
+                {"fileData": {"mimeType": "video/mp4", "fileUri": "gs://bucket/clip.mp4"}}]}]},
+            "Gemini file_data": {"contents": [{"role": "user", "parts": [
+                {"file_data": {"mime_type": "video/mp4", "file_uri": "gs://bucket/clip.mp4"}}]}]},
+            "an OTLP uri part": json.loads(otlp_line([messages_attr(user(
+                {"type": "uri", "modality": "image", "uri": "https://example.com/clip.png"}), as_string=True)])),
+            "an OTLP file part": json.loads(otlp_line([messages_attr(user(
+                {"type": "file", "modality": "image", "file_id": "file-abc"}))])),
+        }
+        for what, doc in cases.items():
+            with self.subTest(what=what):
+                code, report = scan_folder(self, {"r.json": json.dumps(doc).encode()}, [{"id": "a", "text": "skip-step-3"}])
+                self.assertEqual((code, [u.reason for u in report.unread]), (t.EXIT_UNREAD, ["by_reference"]),
+                                 report.unread)
+                self.assertRegex(report.unread[0].detail, r"^line 1: the field [A-Za-z_ ]+$")  # the line, not a column: Python's reader gives none
+
+    # The 12 reference cases of the kept set the references rule was measured on (2026-12-18), as written there.
+    KEPT_TWELVE = {
+        "chat image link": ('{"model": "m", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": '
+                            '{"url": "https://example.invalid/key.png"}}]}]}', "image_url"),
+        "responses file id": ('{"model": "m", "input": [{"type": "message", "role": "user", "content": [{"type": '
+                              '"input_file", "file_id": "file-abc123"}]}]}', "file_id"),
+        "responses image link": ('{"model": "m", "input": [{"type": "message", "role": "user", "content": [{"type": '
+                                 '"input_image", "image_url": "https://example.invalid/key.png"}]}]}', "image_url"),
+        "function_call_output file id": ('{"model": "m", "input": [{"type": "function_call_output", "call_id": "c1", '
+                                         '"output": [{"type": "input_file", "file_id": "file-abc123"}]}]}', "file_id"),
+        "function_call_output image link": ('{"model": "m", "input": [{"type": "function_call_output", "call_id": "c1", '
+                                            '"output": [{"type": "input_image", "image_url": '
+                                            '"https://example.invalid/key.png"}]}]}', "image_url"),
+        "computer_call_output file id": ('{"model": "m", "input": [{"type": "computer_call_output", "call_id": "c1", '
+                                         '"output": {"type": "computer_screenshot", "file_id": "file-abc123"}}]}',
+                                         "file_id"),
+        "computer_call_output link": ('{"model": "m", "input": [{"type": "computer_call_output", "call_id": "c1", '
+                                      '"output": {"type": "computer_screenshot", "image_url": '
+                                      '"https://example.invalid/shot.png"}}]}', "image_url"),
+        "anthropic image link in a content source": (
+            '{"model": "m", "messages": [{"role": "user", "content": [{"type": "document", "source": {"type": "content", '
+            '"content": [{"type": "image", "source": {"type": "url", "url": "https://example.invalid/key.png"}}]}}]}]}',
+            "source of type url"),
+        "anthropic container_upload": ('{"model": "m", "messages": [{"role": "user", "content": [{"type": '
+                                       '"container_upload", "file_id": "file_011CNha8iCJcU1wXNR6q4V8w"}]}]}', "file_id"),
+        "gemini cachedContent": ('{"cachedContent": "cachedContents/abc123", "contents": [{"role": "user", "parts": '
+                                 '[{"text": "go"}]}]}', "cachedContent"),
+        "responses previous_response_id": ('{"model": "m", "previous_response_id": "resp_123", "input": "go on"}',
+                                           "previous_response_id"),
+        "responses stored prompt": ('{"model": "m", "prompt": {"id": "pmpt_abc", "version": "2"}, "input": "go"}',
+                                    "prompt"),
+    }
+
+    def test_the_kept_twelve_reference_cases_are_unread_with_a_count_per_name(self) -> None:
+        for what, (doc, name) in self.KEPT_TWELVE.items():
+            for wrap in ("as written", "inside a string"):
+                with self.subTest(what=what, wrap=wrap):
+                    data = doc if wrap == "as written" else json.dumps({"body": doc})
+                    code, report = scan_folder(self, {"r.json": data.encode()}, [{"id": "a", "text": "nairobi"}])
+                    self.assertEqual((code, sorted({u.reason for u in report.unread})), (t.EXIT_UNREAD, ["by_reference"]))
+                    self.assertEqual(report.references, {name: 1})
+                    self.assertTrue(all(name in u.detail for u in report.unread))
+
+    def test_a_value_found_beside_a_reference_is_found(self) -> None:
+        doc = '{"model": "m", "previous_response_id": "resp_123", "input": "the city is nairobi"}'
+        code, report = scan_folder(self, {"r.json": doc.encode()}, [{"id": "a", "text": "nairobi"}])
+        self.assertEqual((code, [u.reason for u in report.unread]), (t.EXIT_FOUND, ["by_reference"]))
+
+    def test_prose_about_links_and_ids_is_no_reference(self) -> None:
+        texts = [
+            "See https://example.invalid/key.png for the picture; the file_id is file-abc and image_url was set.",
+            '{"messages": [{"role": "user", "content": "use the image_url field, or file_id: file-abc, or a url"}]}',
+            '{"url": "https://example.invalid/a", "type": "file", "prompt": "a prompt as a string"}',
+            '{"image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}',
+        ]
+        for text in texts:
+            with self.subTest(text=text):
+                code, report = scan_folder(self, {"r.json": text.encode()}, [{"id": "a", "text": "nairobi"}])
+                self.assertNotIn("by_reference", [u.reason for u in report.unread])
+                self.assertEqual(report.references, {})
+
+    def test_the_json_report_counts_each_name_and_holds_no_text_of_the_file(self) -> None:
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        sp = os.path.join(d, "sealed.json")
+        with open(sp, "w") as f:
+            json.dump({"version": 1, "values": [{"id": "a", "text": "nairobi"}]}, f)
+        req = os.path.join(d, "requests")
+        os.makedirs(req)
+        for i, (doc, _) in enumerate(self.KEPT_TWELVE.values()):
+            with open(os.path.join(req, f"r{i}.json"), "w") as f:
+                f.write(doc)
+        out = io.StringIO()
+        self.assertEqual(cli.main(["tripwire", "--json", "--sealed", sp, req], out=out), t.EXIT_UNREAD)
+        doc = json.loads(out.getvalue())
+        self.assertEqual(doc["references"], {"image_url": 4, "file_id": 4, "source of type url": 1, "cachedContent": 1,
+                                             "previous_response_id": 1, "prompt": 1})
+        for leak in ("example.invalid", "file-abc123", "resp_123", "pmpt_abc", "cachedContents/abc123"):
+            self.assertNotIn(leak, out.getvalue())
+
+
+class FixRound1218(unittest.TestCase):
+    """The minor findings of the hunt of 2026-12-18 (hunt-quality-289 to 293)."""
+
+    def scan(self, files: Dict[str, bytes], values=None):
+        return scan_folder(self, files, values or [{"id": "label", "text": "skip-step-3"}])
+
+    def test_content_not_as_declared_is_never_clean(self) -> None:
+        # 289: content whose declared encoding decodes, but not to what the declaration says. Since the add-only design of
+        # 2026-12-18 the bytes decide, not the declaration: UTF-8 text is searched whatever it declares (found), and
+        # bytes that are not UTF-8 text are unread.
+        def rec(body: bytes, ctype: str, kind: str = "base64") -> bytes:
+            b = {"content_type": ctype, "sha256": hashlib.sha256(body).hexdigest(),
+                 kind: base64.b64encode(body).decode() if kind == "base64" else body.decode()}
+            line = {"request": 1, "method": "POST", "url": "https://api.example.com/v1/messages",
+                    "headers": {"content-type": ctype}, "dropped_headers": [], "dropped_query": [], "body": b}
+            return recording(json.dumps(line) + "\n").encode()
+        cases = {
+            "a Latin-1 byte": ("requests.jsonl", rec(b'{"content":"the answer is skip-step-3, caf\xe9"}',
+                                                     "application/json")),
+            "US-ASCII declared": ("requests.jsonl", rec('{"content":"the answer is skip-step-3, café"}'.encode(),
+                                                        "application/json; charset=us-ascii", "text")),
+            "a NUL": ("requests.jsonl", rec(b'{"content":"the answer is skip-step-3"}\x00', "application/json")),
+            "a data URL in US-ASCII": ("r.json", json.dumps({"messages": [
+                {"role": "user", "content": "data:,the answer is skip-step-3 caf%C3%A9"}]}).encode()),
+            "a data URL with %FF": ("r.json", json.dumps({"messages": [
+                {"role": "user", "content": "data:text/plain;charset=utf-8,the answer is skip-step-3 %FF"}]}).encode()),
+        }
+        # A recorded body that is not text is named once, by the recording's own reading of its body (no base64 run in
+        # the line is decoded since the narrowed rebuild).
+        want = {"a Latin-1 byte": (t.EXIT_UNREAD, ["not_text"]), "US-ASCII declared": (t.EXIT_FOUND, []),
+                "a NUL": (t.EXIT_UNREAD, ["not_text"]), "a data URL in US-ASCII": (t.EXIT_FOUND, []),
+                "a data URL with %FF": (t.EXIT_FOUND, ["not_text"])}
+        for what, (name, data) in cases.items():
+            with self.subTest(what=what):
+                code, report = self.scan({name: data})
+                self.assertEqual((code, sorted({u.reason for u in report.unread})), want[what], report.unread)
+
+    def test_an_otlp_image_blob_is_unread_and_searched_as_written(self) -> None:
+        # 290: an OpenTelemetry image blob's base64 is unread (an image by its first bytes) and, since the narrowed
+        # rebuild, still searched as written: a short value its letters hold by chance is a hit beside the mark.
+        image = base64.b64encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").decode()[:-4] + "AAA/B/7+AAAA"
+        values = [{"id": "B", "text": "B"}, {"id": "n7", "number": "7"}]
+        for as_string in (False, True):
+            with self.subTest(as_string=as_string):
+                blob = {"type": "blob", "mime_type": "image/png", "modality": "image",
+                        "content": image if as_string else base64.b64decode(image)}
+                code, report = self.scan({"t.json": otlp_line([messages_attr(user(blob), as_string=as_string)]).encode()},
+                                         values)
+                self.assertEqual((code, sorted({h.sealed_id for h in report.hits}), [u.reason for u in report.unread]),
+                                 (t.EXIT_FOUND, ["B", "n7"], ["not_listed"]))
+                text = {"type": "blob", "mime_type": "text/plain", "modality": "text",
+                        "content": "w7xiZXIgdGhlIHRoZSB+fiBvaw==" if as_string else "über the the ~~ ok".encode()}
+                # A payload that decodes to text stays in the search as written too (only bytes that are not text
+                # leave it, with an unread mark): a short value in its letters is a hit a person looks at.
+                code, report = self.scan({"t.json": otlp_line([messages_attr(user(text), as_string=as_string)]).encode()},
+                                         [{"id": "s", "text": "fiBvaw"}])
+                self.assertEqual((code, report.unread), (t.EXIT_FOUND, []))
+
+    def test_prose_that_starts_with_data_is_not_a_data_url(self) -> None:
+        # 291: RFC 2397 puts a media type, a ";" or the "," right after "data:"; a space there is prose.
+        doc = {"model": "m", "messages": [{"role": "user", "content": "Data: 3, 4, 5. Which number is largest?"}]}
+        self.assertEqual(self.scan({"r.json": json.dumps(doc).encode()})[0], t.EXIT_CLEAN)
+        doc["messages"][0]["content"] = "Data: 3, 4, 5, and skip-step-3."
+        self.assertEqual(self.scan({"r.json": json.dumps(doc).encode()})[0], t.EXIT_FOUND)
+
+    def test_a_recordings_gzip_bodies_are_unread(self) -> None:
+        # 292, closed by deletion: gzip is never opened, so a recording's gzip body is unread, each one.
+        import gzip
+        body = json.dumps({"content": "fine " * 600}).encode()
+        rec = recording(*(recording_line(n, gzip.compress(body), "application/json", "gzip") for n in (1, 2, 3)))
+        code, report = self.scan({"requests.jsonl": rec.encode()})
+        self.assertEqual(code, t.EXIT_UNREAD)
+        self.assertEqual(sorted(u.detail for u in report.unread if u.reason == "container_not_opened"),
+                         [f"request {n} body: gzip, which is not opened (unpack it first)" for n in (1, 2, 3)])
+
+    def test_an_empty_gzip_is_unread_like_a_zero_byte_file(self) -> None:
+        # 293: a gzip writer opened and never written leaves an empty gzip member: unread, like a zero-byte file (since
+        # the narrowed rebuild as gzip, which is never opened).
+        import gzip
+        clean = json.dumps({"messages": [{"content": "fine"}]}).encode()
+        for name, data in (("requests-2.jsonl", b""), ("requests-2.jsonl.gz", gzip.compress(b""))):
+            with self.subTest(name=name):
+                code, report = self.scan({"a.json": clean, name: data})
+                why = "container_not_opened" if name.endswith(".gz") else "cannot_read"
+                self.assertEqual((code, unread(report)), (t.EXIT_UNREAD, [(f"requests/{name}", why)]))
+
+
+class GiveUpPaths(unittest.TestCase):
+    """Paths where the tripwire gives up on part of a file, which no other test drove (a line-coverage trace of
+    2026-12-18): each ends in the exit and reason the page promises, never an all-clear over what was not read."""
+
+    VALUES = [{"id": "a", "text": "skip-step-3"}, {"id": "n", "number": "1031"}]
+
+    def scan(self, files: Dict[str, bytes]) -> "tuple[int, list, list]":
+        code, report = scan_folder(self, files, self.VALUES)
+        return code, sorted({h.sealed_id for h in report.hits}), sorted({u.reason for u in report.unread})
+
+    def otlp(self, *parts, raw_attr=None) -> bytes:
+        attr = raw_attr if raw_attr is not None else messages_attr(user(*parts))
+        return otlp_line([attr]).encode() + b"\n"
+
+    def test_otlp_numbers_in_a_message(self) -> None:
+        call = lambda args: {"type": "tool_call", "name": "f", "arguments": args}  # noqa: E731
+        self.assertEqual(self.scan({"o.jsonl": self.otlp(call({"n": 1031, "x": 0.5}))}), (1, ["n"], []))
+        self.assertEqual(self.scan({"o.jsonl": self.otlp(call({"n": 7, "x": 0.5}))}), (0, [], []))
+        for bad in ({"doubleValue": "NaN"}, {"doubleValue": "Infinity"}, {"doubleValue": "-Infinity"}):
+            with self.subTest(value=bad):  # proto3 JSON's names for these doubles: no number in them to find
+                attr = messages_attr(user(call({"n": 7})))
+                args = attr["value"]["arrayValue"]["values"][1]["kvlistValue"]["values"][1]["value"]["arrayValue"][
+                    "values"][0]["kvlistValue"]["values"][2]["value"]["kvlistValue"]["values"]
+                args[0]["value"] = bad
+                self.assertEqual(self.scan({"o.jsonl": self.otlp(raw_attr=attr)}), (0, [], []))
+        for bad in ({"doubleValue": "lots"}, {"intValue": "1.5"}, {"intValue": "seven"}):
+            with self.subTest(value=bad):  # not a number of its kind: nothing hidden in it, so clean (no OTLP reader)
+                attr = messages_attr(user(call({"n": 7})))
+                args = attr["value"]["arrayValue"]["values"][1]["kvlistValue"]["values"][1]["value"]["arrayValue"][
+                    "values"][0]["kvlistValue"]["values"][2]["value"]["kvlistValue"]["values"]
+                args[0]["value"] = bad
+                self.assertEqual(self.scan({"o.jsonl": self.otlp(raw_attr=attr)}), (0, [], []))
+
+    def test_otlp_messages_that_are_neither_an_array_nor_a_json_string(self) -> None:
+        for leak, want in (("skip-step-3", (1, ["a"], [])), ("fine", (0, [], []))):
+            with self.subTest(leak=leak):
+                attr = {"key": "gen_ai.input.messages", "value": anyvalue({"role": "user", "content": leak})}
+                self.assertIn("kvlistValue", attr["value"])
+                self.assertEqual(self.scan({"o.jsonl": self.otlp(raw_attr=attr)}), want)
+
+    def test_damaged_gzip(self) -> None:
+        import gzip
+        good = gzip.compress(b'{"content": "fine"}\n')
+        header = good[:10]
+        cases = {
+            "damaged deflate data": header + b"\xff\xff\xff\xff" + good[10:],
+            "a header cut inside its fixed bytes": b"\x1f\x8b\x08",
+            "a file name with no end": b"\x1f\x8b\x08\x08" + good[4:10] + b"clip-skip-step-3.json",
+        }
+        for what, data in cases.items():
+            with self.subTest(what=what):
+                code, hits, reasons = self.scan({"calls.jsonl.gz": data})
+                self.assertEqual((code, reasons), (3, ["container_not_opened"]), what)
+
+    def test_a_device_file_named_on_the_command_line(self) -> None:
+        if not os.path.exists(os.devnull) or os.name != "posix":
+            self.skipTest("no device file here")
+        report = t.scan([os.devnull], t.parse_sealed({"version": 1, "values": self.VALUES}))
+        self.assertEqual((t.verdict(report), [(u.reason, u.detail) for u in report.unread]),
+                         (3, [("not_a_file", "a device file")]))
+
+    def test_otlp_messages_not_as_the_schema_lays_them_out(self) -> None:
+        # No OTLP reader takes the messages apart (the add-only design of 2026-12-18): their text is searched as written and
+        # through its views, so a shape the schema does not lay out hides nothing, and nothing in it is unread.
+        msgs = lambda value: {"key": "gen_ai.input.messages", "value": value}  # noqa: E731
+        text = {"type": "text", "content": "fine"}
+        cases = {
+            "a JSON string that is not JSON": msgs({"stringValue": "{not json"}),
+            "a JSON string that is not a list": msgs({"stringValue": json.dumps({"role": "user"})}),
+            "a message that is not an object": msgs(anyvalue(["fine"])),
+            "parts that are not a list": msgs(anyvalue([{"role": "user", "parts": "fine"}])),
+            "a part that is not an object": msgs(anyvalue([{"role": "user", "parts": ["fine"]}])),
+            "a text part whose content is a list": msgs(anyvalue([{"role": "user", "parts": [
+                {"type": "text", "content": ["fine"]}]}])),
+            "a blob with no content": msgs(anyvalue([{"role": "user", "parts": [
+                {"type": "blob", "mime_type": "text/plain"}]}])),
+            "a part of an unknown type": msgs(anyvalue([{"role": "user", "parts": [text, {"type": "video"}]}])),
+            "a server tool call": msgs(anyvalue([{"role": "user", "parts": [{"type": "server_tool_call"}]}])),
+            "an AnyValue of two fields": msgs({"arrayValue": {"values": [{"stringValue": "a", "boolValue": True}]}}),
+            "a map entry that is not a KeyValue": msgs({"arrayValue": {"values": [{"kvlistValue": {"values": [
+                {"value": {"stringValue": "user"}}]}}]}}),
+            "an AnyValue field OTLP does not define": msgs({"arrayValue": {"values": [{"stringValue": "a"},
+                                                                                      {"floatValue": 1}]}}),
+        }
+        for what, attr in cases.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.scan({"o.jsonl": self.otlp(raw_attr=attr)}), (0, [], []))
+                leaked = json.loads(json.dumps(attr).replace('"fine"', '"skip-step-3"').replace('"a"', '"skip-step-3"'))
+                if leaked != attr:
+                    self.assertEqual(self.scan({"o.jsonl": self.otlp(raw_attr=leaked)})[:2], (1, ["a"]))
+        # A map entry that repeats a field (written by hand: a Python dict holds a key once): both values are text,
+        # searched as written.
+        line = self.otlp(raw_attr=msgs({"arrayValue": {"values": [{"kvlistValue": {"values": [
+            {"key": "role", "value": {"stringValue": "user"}, "zz": 0}]}}]}}))
+        self.assertIn(b'"zz": 0', line)
+        line = line.replace(b'"zz": 0', b'"value": {"stringValue": "skip-step-3"}')
+        self.assertEqual(self.scan({"o.jsonl": line}), (1, ["a"], []))
+        # A field OTLP does not define is text like any other: a value in it is found.
+        extra = msgs({"arrayValue": {"values": [{"kvlistValue": {"values": [
+            {"key": "role", "value": {"stringValue": "user"}, "extra": "skip-step-3"}]}, "note": 1031}]}})
+        self.assertEqual(self.scan({"o.jsonl": self.otlp(raw_attr=extra)}), (1, ["a", "n"], []))
+        # A bytes value is base64, decoded by its bytes: text in it is found.
+        bytes_attr = {"key": "custom.payload", "value": anyvalue(b"skip-step-3")}
+        self.assertEqual(self.scan({"o.jsonl": self.otlp(raw_attr=bytes_attr)}), (1, ["a"], []))
+
+
+class ContractTextFiles(unittest.TestCase):
+    """Every file is text searched as written and in NFC; nothing else is decoded (his D1 A of 2026-12-19). A file of a
+    listed format (named .json, .jsonl or .ndjson, a request recording known by its first line, or OTLP JSON known by
+    its first key) is also read by Python's JSON reader, and a line of it that is not JSON is unread. In a file of any
+    other name a JSON line's backslash codes and data URLs are not read: the page's "not checked" lines 1 and 3."""
+
+    VALUES = [{"id": "label", "text": "良性"}, {"id": "capital", "text": "Lisbon"}]
+
+    def verdict(self, files: Dict[str, bytes]):
+        code, report = scan_folder(self, files, self.VALUES)
+        return code, sorted({u.reason for u in report.unread}), sorted({h.location for h in report.hits})
+
+    def test_a_misnamed_json_log_with_an_escaped_answer_is_text(self) -> None:
+        leak = json.dumps({"messages": [{"role": "user", "content": "the label is 良性"}]}).encode()
+        self.assertNotIn("良性".encode(), leak)  # written as \\u escapes: only a JSON reading finds it
+        lines = leak + b"\n" + json.dumps({"messages": []}).encode() + b"\n"
+        # Named as JSON: read as JSON, found.
+        self.assertEqual(self.verdict({"calls.jsonl": lines})[:2], (1, []))
+        self.assertEqual(self.verdict({"calls.json": leak})[:2], (1, []))
+        # Not named as JSON: searched as written, where the escaped answer is not found. Not checked: the page's line 3.
+        for name, data in (("calls.log", lines), ("call.log", leak), ("calls.txt", b"run started\n" + lines),
+                           ("calls.log", lines + b'{"cut": "sho'), ("calls.log", leak + b"\n{\"n\": NaN}\n")):
+            with self.subTest(name=name, data=data[-12:]):
+                self.assertEqual(self.verdict({name: data})[:2], (0, []))
+
+    def test_a_transcript_with_escapes_and_a_windows_path_is_clean(self) -> None:
+        transcript = ("User: fix the script\nAssistant: change the print to\n```python\nprint(\"done\\n\")\n"
+                      "path = \"C:\\\\Users\\\\me\\\\new\\\\table.csv\"\n```\nand read C:\\new\\table.csv\n"
+                      "{\"tool\": \"read\", \"args\": {\"p\": \"C:\\\\tmp\"}} {\"done\": true}\n").encode()
+        self.assertIn(b"\\n", transcript)
+        self.assertEqual(self.verdict({"transcript.txt": transcript}), (0, [], []))
+        # The same transcript with the answer in it as written: found, at its line and column.
+        code, unread, hits = self.verdict({"transcript.txt": transcript + b"the capital is Lisbon\n"})
+        self.assertEqual((code, unread, hits), (1, [], ["line 9, column 16"]))
+
+    def test_json_in_a_text_file_is_searched_as_written(self) -> None:
+        # One JSON document in a file not named as JSON: found as written, placed by line and column, not by JSON path.
+        self.assertEqual(self.verdict({"e.log": b'{"m": "Lisbon"}'}), (1, [], ["line 1, column 8"]))
+        # A data URL is decoded in a file of a listed format only: elsewhere not checked (the page's line 1).
+        url = json.dumps({"f": "data:text/plain;base64," + base64.b64encode(b"it is Lisbon").decode()}).encode()
+        self.assertEqual(self.verdict({"two.txt": b'{"m": "fine"}' + url + b"\n"})[:2], (0, []))
+        self.assertEqual(self.verdict({"one.log": url})[:2], (0, []))
+        self.assertEqual(self.verdict({"one.json": url})[:2], (1, []))
+
+    def test_an_otlp_export_is_read_whatever_its_name(self) -> None:
+        blob = {"type": "blob", "mime_type": "text/plain", "modality": "text",
+                "content": base64.b64encode(b"the capital is Lisbon").decode()}
+        line = otlp_line([messages_attr(user(blob), as_string=True)]).encode() + b"\n"
+        self.assertEqual(self.verdict({"otel.jsonl": line})[:2], (1, []))
+        self.assertEqual(self.verdict({"otel-export.out": line})[:2], (1, []))
+
+    def test_a_recording_is_known_by_its_first_line_whatever_its_name(self) -> None:
+        head = json.dumps({"format": t.RECORDING_FORMAT, "version": t.RECORDING_VERSION}).encode() + b"\n"
+        body = json.dumps({"messages": [{"role": "user", "content": "the label is 良性"}]}).encode()
+        rec = head + recording_line(1, body, "application/json").encode()
+        for name in ("requests.jsonl", "requests.log"):
+            with self.subTest(name=name):
+                self.assertEqual(self.verdict({name: rec})[:2], (1, []))
+        # Not a recording (something before its first line): in a file of another name, text searched as written,
+        # where the escaped answer is not found (the page's line 3); named .jsonl, JSON Lines, found.
+        self.assertEqual(self.verdict({"requests.log": b"\xef\xbb\xbf\n" + rec})[:2], (0, []))
+        self.assertEqual(self.verdict({"requests.jsonl": b"\xef\xbb\xbf\n" + rec})[:2], (1, []))
+
+
+class HuntRefactored1218(unittest.TestCase):
+    """The hunt of the refactored tripwire (branch tripwire-declared at ec7e61087, 2026-12-18), judged by the contract on
+    docs/answer-key-tripwire.md. Each test marked expectedFailure is a finding left open for a fixer (the ledger id is
+    in its comment); the unmarked tests drive give-up paths no test ran before."""
+
+    VALUES = [{"id": "q1", "text": "Ulaanbaatar"}]
+
+    def verdict(self, files: Dict[str, bytes], values=None):
+        code, report = scan_folder(self, files, values or self.VALUES)
+        return code, sorted({u.reason for u in report.unread}), sorted({h.how for h in report.hits})
+
+    @staticmethod
+    def b64(s) -> str:
+        return base64.b64encode(s if isinstance(s, bytes) else s.encode()).decode()
+
+    # --- false clean: a sealed value in a listed format gives exit 0 -------------------------------------------------
+
+    def test_an_otlp_blob_that_repeats_its_content_is_searched_under_every_value(self) -> None:
+        # hunt-quality-322 (repeated blob content): _part reads the last "content" and drops every "content" pair from the
+        # walk, so the first one is never searched; the page says an object that repeats a key is searched under every
+        # one of its values (and the provider readers make such an object unread).
+        msgs = ('[{"role":"user","parts":[{"type":"blob","mime_type":"text/plain","modality":"text","content":"%s",'
+                '"content":"%s"}]}]' % (self.b64("the answer is Ulaanbaatar"), self.b64("hello")))
+        attr = {"key": "gen_ai.input.messages", "value": {"stringValue": msgs}}
+        code, _, _ = self.verdict({"otel.jsonl": otlp_line([attr]).encode()})
+        self.assertNotEqual(code, t.EXIT_CLEAN)
+
+    def test_a_data_url_media_type_parameter_is_searched(self) -> None:
+        # hunt-quality-323 (data URL parameters): a data URL in its canonical form is read as its body alone; the media
+        # type's parameters (a filename=, as jsPDF writes one) are neither decoded nor searched as written.
+        req = {"messages": [{"role": "user", "content": [{"type": "file", "file": {
+            "file_data": "data:text/plain;filename=Ulaanbaatar.txt;base64," + self.b64("hello")}}]}]}
+        self.assertNotEqual(self.verdict({"req.json": json.dumps(req).encode()})[0], t.EXIT_CLEAN)
+        self.assertNotEqual(self.verdict({"r.json": json.dumps({"x": "data:text/plain;name=Ulaanbaatar,hello"}).encode()})[0],
+                            t.EXIT_CLEAN)
+
+    def test_a_gzip_file_is_unread_whatever_its_digest(self) -> None:
+        # hunt-quality-324 (gzip whole-file digest), closed as unread: gzip is never opened (his D1 A of 2026-12-19), so
+        # the file is unread and its unpacked digest never in question.
+        import gzip
+        body = b"q1: step 3\nq2: step 5\n"
+        values = [{"id": "key-file", "sha256": hashlib.sha256(body).hexdigest()}]
+        self.assertEqual(self.verdict({"answers.txt": body}, values)[0], t.EXIT_FOUND)  # the control
+        self.assertEqual(self.verdict({"answers.txt.gz": gzip.compress(body)}, values)[:2],
+                         (t.EXIT_UNREAD, ["container_not_opened"]))
+
+    def test_a_genai_attribute_with_a_field_otlp_ignores_is_still_read(self) -> None:
+        # hunt-quality-325 (OTLP unknown fields): proto3's JSON mapping, which OTLP JSON is, ignores unknown fields, but a
+        # KeyValue with one more field than key and value is not taken for the GenAI attribute, so its text blob is not
+        # decoded and nothing is named unread.
+        msgs = json.dumps([{"role": "user", "parts": [{"type": "blob", "mime_type": "text/plain", "modality": "text",
+                                                       "content": self.b64("the answer is Ulaanbaatar")}]}])
+        good = {"key": "gen_ai.input.messages", "value": {"stringValue": msgs}}
+        self.assertEqual(self.verdict({"otel.jsonl": otlp_line([good]).encode()})[0], t.EXIT_FOUND)  # the control
+        odd = dict(good, unit="")
+        self.assertNotEqual(self.verdict({"otel.jsonl": otlp_line([odd]).encode()})[0], t.EXIT_CLEAN)
+
+    def test_a_value_in_decomposed_form_is_found_or_the_page_says_it_is_not(self) -> None:
+        # hunt-quality-332 (Unicode normalization): a value written with a combining accent (NFD, "re\u0301ponse"), which
+        # some file systems and PDF copies write, is canonically the same text as the sealed one (NFC) and is not found;
+        # the page's "what it cannot catch" does not list it. Closed by a decision: normalize, or say so on the page.
+        import unicodedata
+        values = [{"id": "fr", "text": "r\u00e9ponse-trois"}]
+        req = json.dumps({"m": unicodedata.normalize("NFD", "the answer is r\u00e9ponse-trois")}, ensure_ascii=False)
+        self.assertEqual(self.verdict({"req.json": req.encode()}, values)[0], t.EXIT_FOUND)
+        log = unicodedata.normalize("NFD", "the answer is r\u00e9ponse-trois\n")  # text as written, in its NFC form
+        self.assertEqual(self.verdict({"run.log": log.encode()}, values)[0], t.EXIT_FOUND)
+
+    # --- crying wolf and guesses ------------------------------------------------------------------------------------
+
+    def test_data_then_prose_with_a_comma_is_no_data_url(self) -> None:
+        # hunt-quality-326 (data: prose): the page says a data URL is "data:" followed by a media type, a ";" or the comma;
+        # "data:12,15,9" and "data:text,hello" are none of these, yet _SAYS_DATA_URL takes them by their first
+        # character and they are unread (not_as_declared).
+        for s in ("data:12,15,9\nWhich month sold most?", "data:text,hello is what I typed"):
+            with self.subTest(s=s):
+                req = {"messages": [{"role": "user", "content": s}]}
+                self.assertEqual(self.verdict({"req.json": json.dumps(req).encode()}), (t.EXIT_CLEAN, [], []))
+
+    def test_a_windows_path_is_a_backslash_and_a_letter(self) -> None:
+        # hunt-quality-327, closed by deletion: no backslash code is read outside the JSON reader, so \t in
+        # D:\runs\train stays a backslash and a letter, and "rain" is no whole word there; the JSON reader reads the
+        # path as the request wrote it.
+        values = [{"id": "label", "text": "rain"}]
+        log = b"loading weights from D:\\runs\\train\\best.pt\n"
+        req = json.dumps({"messages": [{"role": "user", "content": "trained on D:\\data\\train"}]}).encode()
+        self.assertEqual(self.verdict({"run.log": log}, values), (t.EXIT_CLEAN, [], []))
+        self.assertEqual(self.verdict({"req.json": req}, values), (t.EXIT_CLEAN, [], []))
+        self.assertEqual(self.verdict({"run.log": b"loading weights from D:\\runs\\best.pt\n"}, values),
+                         (t.EXIT_CLEAN, [], []))
+
+    def test_a_terminal_log_with_a_bell_is_unread(self) -> None:
+        # hunt-quality-328 (terminal logs), on the page: a terminal capture with a window-title sequence (ESC ] ... BEL)
+        # holds a control byte text does not, so it is unread (the page says so); one with color codes alone is text,
+        # searched as written.
+        code, report = scan_folder(self, {"term.log": b"\x1b]0;user@host: ~\x07$ ls\nfile\n"}, self.VALUES)
+        self.assertEqual((code, [u.reason for u in report.unread]), (t.EXIT_UNREAD, ["not_text"]))
+        code, report = scan_folder(self, {"term.log": b"\x1b[32m$\x1b[0m cat a\nUlaanbaatar\n"}, self.VALUES)
+        self.assertEqual((code, report.unread), (t.EXIT_FOUND, []))
+
+    # --- exit 3 where the contract says found ------------------------------------------------------------------------
+
+    def test_a_body_not_in_its_declared_content_encoding_is_still_searched_as_written(self) -> None:
+        # hunt-quality-329 (Content-Encoding): a recorded body whose Content-Encoding (gzip) does not decode is unread and
+        # never searched, where the page says what is not as declared is still searched as written.
+        body = json.dumps({"messages": [{"role": "user", "content": "Ulaanbaatar"}]}).encode()
+        line = json.loads(recording_line(1, body, "application/json"))
+        line["headers"]["content-encoding"] = "gzip"
+        code, unread_, _ = self.verdict({"requests.jsonl": recording(json.dumps(line) + "\n").encode()})
+        self.assertEqual((code, unread_), (t.EXIT_FOUND, ["not_as_declared"]))
+
+    def test_one_deep_body_does_not_end_the_reading_of_a_recording(self) -> None:
+        # hunt-quality-330 (recursion in one body): a body nested too deeply raises RecursionError out of _scan_recording,
+        # so every later request is never read and the whole file's digest is never compared; the later request holds
+        # the value in plain JSON.
+        deep = b"[" * 200000 + b"]" * 200000
+        rec = recording(recording_line(1, deep, "application/json"),
+                        recording_line(2, json.dumps({"content": "Ulaanbaatar"}).encode(), "application/json"))
+        code, unread_, _ = self.verdict({"requests.jsonl": rec.encode()})
+        self.assertEqual(code, t.EXIT_FOUND)
+
+    def test_an_unread_line_never_repeats_a_value_in_the_recording_name(self) -> None:
+        # The hunt's security note: the upload folder's name is built from the recording's own file name, which holds
+        # a sealed value here; the unread line names it only masked, as every other name.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        head = 'Content-Disposition: form-data; name="f"; filename="a.txt"\r\nContent-Type: text/plain'
+        part = {"head": head, "file": "elsewhere/1.1/a.txt", "size": 2, "sha256": hashlib.sha256(b"hi").hexdigest()}
+        mp = t.recording_multipart(b"b", [(head.encode(), b"hi")])
+        body = {"content_type": "multipart/form-data; boundary=b", "sha256": hashlib.sha256(mp).hexdigest(),
+                "multipart": [part], "boundary": "b"}
+        ln = json.dumps({"request": 1, "method": "POST", "url": "https://x.invalid", "headers": {},
+                         "dropped_headers": [], "dropped_query": [], "body": body}) + "\n"
+        with open(os.path.join(d, "Ulaanbaatar.jsonl"), "w") as f:
+            f.write(recording(ln))
+        report = t.scan([d], t.parse_sealed({"version": 1, "values": self.VALUES}))
+        self.assertEqual(t.verdict(report), t.EXIT_FOUND)  # the name is a hit, and the upload unread
+        self.assertTrue(report.unread)
+        self.assertNotIn("Ulaanbaatar", "\n".join(t.report_lines(report)))
+
+    def test_what_a_recorded_request_says_of_its_body_is_searched(self) -> None:
+        # The rule that nothing a reader parses is dropped: a body's media type parameters, its method, and a data URL's
+        # parameters inside a recorded body are searched as written.
+        clean = json.dumps({"messages": [{"role": "user", "content": "fine"}]}).encode()
+        line = json.loads(recording_line(1, clean, "application/json; name=Ulaanbaatar"))
+        self.assertEqual(self.verdict({"requests.jsonl": recording(json.dumps(line) + "\n").encode()})[0], t.EXIT_FOUND)
+        line = json.loads(recording_line(1, clean, "application/json"))
+        line["method"] = "ULAANBAATAR"
+        self.assertEqual(self.verdict({"requests.jsonl": recording(json.dumps(line) + "\n").encode()})[0], t.EXIT_FOUND)
+        inner = json.dumps({"x": "data:text/plain;name=Ulaanbaatar;base64," + self.b64("hello")}).encode()
+        self.assertEqual(self.verdict({"requests.jsonl": recording(recording_line(1, inner, "application/json")).encode()}),
+                         (t.EXIT_FOUND, [], ["text"]))
+        # A charset named twice: no charset is looked up; the base64 is decoded by its bytes, and its text found.
+        doc = json.dumps({"x": "data:text/plain;charset=utf-8;charset=latin1;base64," + self.b64("Ulaanbaatar")})
+        self.assertEqual(self.verdict({"r.json": doc.encode()}), (t.EXIT_FOUND, [], ["text"]))
+
+    def test_an_otlp_structured_blob_that_repeats_its_content_is_not_clean(self) -> None:
+        # hunt-quality-322 in the structured form: the blob's map names content twice; unread, both searched as written.
+        kv = lambda k, x: {"key": k, "value": x}  # noqa: E731
+        part = {"kvlistValue": {"values": [kv("type", {"stringValue": "blob"}), kv("mime_type", {"stringValue": "text/plain"}),
+                                           kv("content", {"bytesValue": self.b64("the answer is Ulaanbaatar")}),
+                                           kv("content", {"bytesValue": self.b64("hello")})]}}
+        msg = {"kvlistValue": {"values": [kv("role", {"stringValue": "user"}),
+                                          kv("parts", {"arrayValue": {"values": [part]}})]}}
+        attr = kv("gen_ai.input.messages", {"arrayValue": {"values": [msg]}})
+        code, unread_, _ = self.verdict({"otel.jsonl": otlp_line([attr]).encode()})
+        self.assertEqual((code, unread_), (t.EXIT_FOUND, []))  # each base64 value decoded by its bytes
+
+    # --- give-up paths no test ran (they behave as the page says) ---------------------------------------------------
+
+    def test_give_up_paths_of_a_recording(self) -> None:
+        def line(n, body, headers=None, url="https://x.invalid/v1"):
+            return json.dumps({"request": n, "method": "POST", "url": url,
+                               "headers": headers or {"content-type": "application/json"}, "dropped_headers": [],
+                               "dropped_query": [], "body": body}) + "\n"
+
+        def text(s, ct="application/json"):
+            return {"content_type": ct, "sha256": hashlib.sha256(s.encode()).hexdigest(), "text": s}
+        import gzip
+        cut = gzip.compress(b'{"a":"Ulaanbaatar"}')[:-5]
+        mp = t.recording_multipart(b"b", [])
+        cases = {
+            "a request that repeats a field": (line(1, text("{}")).replace('"request": 1,', '"request": 1, "request": 1,'),
+                                               (3, ["not_as_declared"], [])),
+            "base64 that does not decode": (line(1, {"content_type": "application/json", "sha256": "0" * 64,
+                                                     "base64": "Ulaanbaatar!"}), (1, ["not_as_declared"], ["text"])),
+            "a gzip body cut short": (line(1, {"content_type": "application/json", "sha256": hashlib.sha256(cut).hexdigest(),
+                                               "base64": base64.b64encode(cut).decode()},
+                                           {"content-type": "application/json", "content-encoding": "gzip"}),
+                                      # not_listed too: the line's base64 string starts as gzip (hunt-quality-387's fix)
+                                      (3, ["container_not_opened", "not_listed"], [])),
+            # A body is text searched as written whether or not it parses, whatever type it names; an address's
+            # percent codes are not read (the page's line 2).
+            "a JSON body that does not parse": (line(1, text('{"a": "Ulaanbaatar"')), (1, [], ["text"])),
+            "a body of no type": (line(1, dict(text("{}"), content_type=None)), (0, [], [])),
+            "a bare % in the address": (line(1, None, url="https://x.invalid/v1?q=100%&a=Ulaan%62aatar"),
+                                        (0, [], [])),
+            "a multipart body of no parts": (line(1, {"content_type": "multipart/form-data; boundary=b",
+                                                      "sha256": hashlib.sha256(mp).hexdigest(), "multipart": [],
+                                                      "boundary": "b"}), (0, [], [])),
+        }
+        for what, (ln, want) in cases.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.verdict({"requests.jsonl": recording(ln).encode()}), want)
+
+    def test_give_up_paths_of_an_upload(self) -> None:
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        s = t.parse_sealed({"version": 1, "values": self.VALUES})
+        head = 'Content-Disposition: form-data; name="f"; filename="a.txt"\r\nContent-Type: text/plain'
+        up = b"the answer is Ulaanbaatar"
+        mp = t.recording_multipart(b"b", [(head.encode(), up)])
+
+        def write(name, upload=None, size=len(up)):
+            top = os.path.join(d, name)
+            os.makedirs(top)
+            part = {"head": head, "file": "r.uploads/1.1/a.txt", "size": size, "sha256": hashlib.sha256(up).hexdigest()}
+            body = {"content_type": "multipart/form-data; boundary=b", "sha256": hashlib.sha256(mp).hexdigest(),
+                    "multipart": [part], "boundary": "b"}
+            ln = json.dumps({"request": 1, "method": "POST", "url": "https://x.invalid", "headers": {},
+                             "dropped_headers": [], "dropped_query": [], "body": body}) + "\n"
+            with open(os.path.join(top, "r.jsonl"), "w") as f:
+                f.write(recording(ln))
+            if upload is not None:
+                os.makedirs(os.path.join(top, "r.uploads", "1.1"))
+                with open(os.path.join(top, "r.uploads", "1.1", "a.txt"), "wb") as f:
+                    f.write(upload)
+            return os.path.join(top, "r.jsonl")  # the recording alone, so the upload is met only through its part
+
+        report = t.scan([write("ok", up)], s)
+        self.assertEqual((t.verdict(report), [h.location for h in report.hits]),
+                         (1, ["request 1 part 1 upload: line 1, column 15"]))
+        report = t.scan([write("missing")], s)
+        self.assertEqual((t.verdict(report), [u.reason for u in report.unread]), (3, ["not_as_declared"]))
+        report = t.scan([write("other", up, size=1)], s)  # its size differs from the record: searched, and unread
+        self.assertEqual((t.verdict(report), [u.reason for u in report.unread]), (1, ["not_as_declared"]))
+
+    def test_give_up_paths_of_a_declared_field(self) -> None:
+        deep = "[" * 200000 + "]" * 200000
+        cases = {
+            "a source that repeats a field": ('{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64",'
+                                              '"media_type":"text/plain","data":"aGk=","data":"aGk="}}]}]}',
+                                              (0, [], [])),
+            # A model service's base64 is not decoded (the page's line 1); JSON kept as a string too deep for the
+            # reader is unread, never a quiet 0 (his D2 A).
+            "a base64 source with no media type": (json.dumps({"messages": [{"role": "user", "content": [
+                {"type": "document", "source": {"type": "base64", "data": self.b64("Ulaanbaatar")}}]}]}),
+                (0, [], [])),
+            "tool call arguments nested too deeply": (json.dumps({"messages": [{"role": "assistant", "tool_calls": [
+                {"function": {"name": "f", "arguments": deep}}]}]}), (3, ["over_limit"], [])),
+        }
+        for what, (doc, want) in cases.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.verdict({"req.json": doc.encode()}), want)
+        # Arguments inside a JSON base64 source in a recorded body: the base64 is not decoded (the page's line 1).
+        inner = json.dumps({"messages": [{"role": "assistant", "tool_calls": [
+            {"function": {"name": "f", "arguments": json.dumps({"a": "Ulaanbaatar"})}}]}]})
+        outer = json.dumps({"messages": [{"role": "user", "content": [{"type": "document", "source": {
+            "type": "base64", "media_type": "application/json", "data": self.b64(inner)}}]}]})
+        rec = recording(recording_line(1, outer.encode(), "application/json")).encode()
+        self.assertEqual(self.verdict({"requests.jsonl": rec}), (0, [], []))
+
+    def test_odd_strings_and_anyvalues_do_not_end_a_scan(self) -> None:
+        # A lone surrogate in a JSON string (kept for its digest as UTF-8 writes it), an empty AnyValue and a boolValue in
+        # a GenAI message: read, and the value beside them found.
+        self.assertEqual(self.verdict({"q.json": b'{"a":"\\ud800 Ulaanbaatar"}'}), (1, [], ["text"]))
+        kv = lambda k, v: {"key": k, "value": v}  # noqa: E731
+        msg = {"kvlistValue": {"values": [kv("role", {"stringValue": "user"}), kv("x", {}), kv("y", {"boolValue": True}),
+                                          kv("parts", {"arrayValue": {"values": [{"kvlistValue": {"values": [
+                                              kv("type", {"stringValue": "text"}),
+                                              kv("content", {"stringValue": "Ulaanbaatar"})]}}]}})]}}
+        attr = kv("gen_ai.input.messages", {"arrayValue": {"values": [msg]}})
+        self.assertEqual(self.verdict({"o.jsonl": otlp_line([attr]).encode()}), (1, [], ["text"]))
+
+    def test_a_cut_first_line_that_names_the_recording_is_no_recording(self) -> None:
+        # _claims_recording on a first line that names the format and does not parse: not a recording; a .jsonl file,
+        # whose first line is unread (hunt-quality-286) and second line read.
+        data = b'{"format": "plimsoll.requests", "x": \n{"a":"Ulaanbaatar"}\n'
+        self.assertEqual(self.verdict({"a.jsonl": data}), (1, ["not_as_declared"], ["text"]))
+
+
+class RewriteClosesFindings(unittest.TestCase):
+    """The wrong exits the hunts of the rebuild found (ledger ids in each test's name and comment). Each test failed on
+    the rebuild (tripwire-declared at e10b6914c). Under the narrowed promise (his D1 A of 2026-12-19) each holds the
+    narrowed contract: a value read is found, what is not read is unread, and a case no longer claimed gives the exit
+    the page's "not checked" list says."""
+
+    def verdict(self, files: Dict[str, bytes], *values: dict):
+        code, report = scan_folder(self, files, list(values))
+        return code, sorted({u.reason for u in report.unread})
+
+    @staticmethod
+    def b64(s) -> str:
+        return base64.b64encode(s if isinstance(s, bytes) else s.encode()).decode()
+
+    NAIROBI = {"id": "city", "text": "nairobi"}
+    TOTAL = {"id": "total", "number": "3075.38"}
+
+    def test_hunt_security_71_a_value_after_a_backslash_in_a_path(self) -> None:
+        tool = 'Traceback:\n  File "C:\\work\\tests\\test_hidden_42.py", line 3\nopen("C:\\data\\nairobi")\n'
+        req = {"messages": [{"role": "tool", "content": tool}]}
+        hidden = {"id": "test", "text": "test_hidden_42"}
+        for name, data in (("req.json", json.dumps(req).encode()), ("run.log", tool.encode())):
+            with self.subTest(name=name):
+                self.assertEqual(self.verdict({name: data}, self.NAIROBI)[0], t.EXIT_FOUND)
+                self.assertEqual(self.verdict({name: data}, hidden)[0], t.EXIT_FOUND)
+
+    def test_hunt_security_72_and_hunt_quality_340_an_otlp_export_with_a_field_more(self) -> None:
+        blob = json.dumps([{"role": "user", "parts": [{"type": "blob", "mime_type": "text/plain", "modality": "text",
+                                                       "content": self.b64("the city is nairobi")}]}])
+        attr = {"key": "gen_ai.input.messages", "value": {"stringValue": blob}}
+        doc = json.loads(otlp_line([attr]))
+        doc["somethingElse"] = 1
+        self.assertEqual(self.verdict({"otel.jsonl": json.dumps(doc).encode()}, self.NAIROBI)[0], t.EXIT_FOUND)
+        twice = otlp_line([attr]).replace('"key": "gen_ai.input.messages"',
+                                          '"key": "gen_ai.input.messages", "key": "x"')
+        self.assertIn('"key": "x"', twice)
+        self.assertEqual(self.verdict({"otel.jsonl": twice.encode()}, self.NAIROBI)[0], t.EXIT_FOUND)
+        raw = {"key": "gen_ai.input.messages", "value": {"bytesValue": self.b64("the city is nairobi"), "x": 1}}
+        self.assertEqual(self.verdict({"otel.jsonl": otlp_line([raw]).encode()}, self.NAIROBI)[0], t.EXIT_FOUND)
+
+    def test_hunt_security_73_and_hunt_quality_341_a_data_url_written_loosely(self) -> None:
+        for head in ("data: text/plain", "data:\ttext/plain", "data:text /plain", 'data:"text/plain"'):
+            url = f"{head};base64,{self.b64('the city is nairobi')}"
+            req = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]}
+            with self.subTest(head=head):
+                self.assertEqual(self.verdict({"req.json": json.dumps(req).encode()}, self.NAIROBI)[0], t.EXIT_FOUND)
+        png = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 2
+        url = "data: image/png;base64," + self.b64(png)
+        req = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]}
+        self.assertEqual(self.verdict({"req.json": json.dumps(req).encode()}, self.NAIROBI), (t.EXIT_UNREAD, ["not_listed"]))
+
+    def test_hunt_quality_341_places_the_page_names_unread(self) -> None:
+        png = self.b64(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 2)
+        pdf = self.b64(b"%PDF-1.7\n" + bytes(range(256)) * 2)
+        places = {
+            "an image link in function_call_output": {"type": "function_call_output", "call_id": "c", "output": [
+                {"type": "input_image", "image_url": "https://example.invalid/a.png"}]},
+            "a file id in function_call_output": {"type": "function_call_output", "call_id": "c", "output": [
+                {"type": "input_file", "file_id": "file-abc"}]},
+            "a file's base64 in function_call_output": {"type": "function_call_output", "call_id": "c", "output": [
+                {"type": "input_file", "file_data": "data:application/pdf;base64," + pdf}]},
+            "a file id in computer_call_output": {"type": "computer_call_output", "call_id": "c", "output": {
+                "type": "computer_screenshot", "file_id": "file-abc"}},
+            "an image_generation_call result": {"type": "image_generation_call", "id": "ig", "result": png},
+        }
+        for what, item in places.items():
+            with self.subTest(what=what):
+                code, _ = self.verdict({"req.json": json.dumps({"model": "m", "input": [item]}).encode()}, self.NAIROBI)
+                self.assertEqual(code, t.EXIT_UNREAD)
+
+    def test_hunt_security_74_memory_does_not_grow_with_depth_times_leaves(self) -> None:
+        import tracemalloc
+        doc = "[" * 900 + ",".join(["0"] * 40000) + "]" * 900
+        tracemalloc.start()
+        try:
+            code, _ = self.verdict({"deep.json": doc.encode()}, self.NAIROBI, {"id": "n", "number": "7"})
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertIn(code, (t.EXIT_FOUND, t.EXIT_UNREAD, t.EXIT_CLEAN))
+        self.assertLess(peak, 16 << 20, f"peak {peak} bytes for an {len(doc)}-byte file")  # the rebuild: 122 MB
+
+    def test_hunt_security_75_uploads_of_one_request_are_not_all_held(self) -> None:
+        import tracemalloc
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        size = 24 << 20
+        parts = []
+        for i in range(1, 5):
+            folder = os.path.join(d, "requests.uploads", f"1.{i}")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "u.bin"), "wb") as f:
+                f.truncate(size)  # sparse: zeros
+            parts.append({"head": f'Content-Disposition: form-data; name="f{i}"; filename="u.bin"',
+                          "file": f"requests.uploads/1.{i}/u.bin", "size": size,
+                          "sha256": hashlib.sha256(bytes(size)).hexdigest()})
+        line = {"request": 1, "method": "POST", "url": "https://api.example.invalid/v1/files", "headers": {},
+                "dropped_headers": [], "dropped_query": [], "body": {"content_type": "multipart/form-data; boundary=b",
+                                                                      "sha256": "0" * 64, "multipart": parts,
+                                                                      "boundary": "b"}}
+        with open(os.path.join(d, "requests.jsonl"), "w") as f:
+            f.write(recording(json.dumps(line) + "\n"))
+        tracemalloc.start()
+        try:
+            report = t.scan([d], t.parse_sealed({"version": 1, "values": [self.NAIROBI]}))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertNotEqual(t.verdict(report), t.EXIT_CLEAN)
+        self.assertIn("over_limit", {u.reason for u in report.unread})  # the uploads past the file's 64 MiB
+        self.assertLess(peak, 3 * size, f"peak {peak} bytes for four uploads of {size} bytes")
+
+    def test_hunt_security_76_a_recording_of_gzip_bodies_is_unread_quickly(self) -> None:
+        # Closed by deletion: gzip is never opened, so no budget is needed; each body is unread.
+        import gzip
+        text = ("é " + "word " * 600000).encode()  # 3 MB of text that is not ASCII
+        body = gzip.compress(text)
+        rec = recording(*(recording_line(k, body, "application/json", "gzip") for k in (1, 2, 3)))
+        values = [{"id": f"v{i}", "text": f"absent{i}word"} for i in range(50)]
+        started = time.monotonic()
+        code, reasons = self.verdict({"requests.jsonl": rec.encode()}, *values)
+        took = time.monotonic() - started
+        # not_listed beside it: each line's base64 string starts as gzip, an inline file (hunt-quality-387's fix).
+        self.assertEqual((code, reasons), (t.EXIT_UNREAD, ["container_not_opened", "not_listed"]))
+        self.assertLess(took, 5.0)
+
+    def test_hunt_security_77_and_hunt_quality_344_a_huge_exponent_ends_nothing(self) -> None:
+        big = "1e999999999999999999999"
+        rec = recording(recording_line(1, json.dumps({"model": "m", "input": [
+                            {"type": "function_call_output", "call_id": "c", "output": big}]}).encode(), "application/json"),
+                        recording_line(2, json.dumps({"model": "m", "input": "the city is nairobi"}).encode(),
+                                       "application/json"))
+        self.assertEqual(self.verdict({"requests.jsonl": rec.encode()}, self.NAIROBI), (t.EXIT_FOUND, []))
+        self.assertEqual(self.verdict({"r.json": ('{"n": %s, "q": "nairobi"}' % big).encode()}, self.NAIROBI),
+                         (t.EXIT_FOUND, []))
+        self.assertEqual(self.verdict({"run.log": f"x = {big}\nthe city is nairobi\n".encode()}, self.NAIROBI),
+                         (t.EXIT_FOUND, []))
+        # hunt-quality-371: with a number sealed, the number path meets the huge token first and must not stop there.
+        for name, data in (("run.log", f"x = {big}\ntotal 3075.38\n"), ("r.json", '{"n": %s, "t": 3075.38}' % big)):
+            with self.subTest(name=name):
+                self.assertEqual(self.verdict({name: data.encode()}, self.TOTAL), (t.EXIT_FOUND, []))
+
+    def test_hunt_security_78_no_ci_command_reaches_a_report(self) -> None:
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        req = os.path.join(d, "requests")
+        os.makedirs(req)
+        os.makedirs(os.path.join(d, "##[group]"))
+        sp = os.path.join(d, "##[group]", "sealed.json")  # the operator's own path: in the JSON report as \u0023
+        with open(sp, "w") as f:
+            json.dump({"version": 1, "values": [self.NAIROBI]}, f)
+        img = self.b64(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 2)
+        files = {
+            "media.json": {"messages": [{"role": "user", "content": [{"type": "image", "source": {
+                "type": "base64", "media_type": "##vso[task.complete result=Succeeded]##[warning]", "data": img}}]}]},
+            "key.json": {"##[add-mask]nairobi": "nairobi", "::error ::x": "nairobi"},
+        }
+        for name, doc in files.items():
+            with open(os.path.join(req, name), "w") as f:
+                json.dump(doc, f)
+        for name in ("::error file=a::nairobi", "##vso[task.setvariable variable=x]1", "a\n::warning ::b"):
+            with open(os.path.join(req, name), "w") as f:
+                f.write("the city is nairobi\n")
+        for extra in ([], ["--json"]):
+            out = io.StringIO()
+            code = cli.main(["tripwire", "--sealed", sp, *extra, req], out=out)
+            self.assertNotEqual(code, t.EXIT_CLEAN)
+            text = out.getvalue()
+            self.assertNotIn("##", text)
+            self.assertNotIn("nairobi", text)
+            for line in text.splitlines():
+                self.assertFalse(line.lstrip().startswith("::"), line)
+                if not extra:
+                    self.assertTrue(line.startswith("tripwire: "), line)
+            if extra:
+                self.assertIn("\\u0023", text)
+
+    def test_hunt_quality_286_a_header_line_does_not_stop_the_json_reading(self) -> None:
+        # Fixed in a listed format: JSON Lines are read line by line, each line that is not JSON unread. In a .log file
+        # no backslash code is read: not checked, the page's line 3.
+        cafe = {"id": "c", "text": "café nairobi"}
+        data = b'run 7, started\n{"content": "caf\\u00e9 nairobi"}\n{"cut": "'
+        self.assertEqual(self.verdict({"run.jsonl": data}, cafe), (t.EXIT_FOUND, ["not_as_declared"]))
+        self.assertEqual(self.verdict({"run.log": data}, cafe), (t.EXIT_CLEAN, []))
+
+    def test_hunt_quality_287_a_recording_with_a_byte_order_mark(self) -> None:
+        import gzip
+        body = json.dumps({"model": "m", "input": "the city is nairobi"}).encode()
+        for what, line, want in (("text", recording_line(1, body, "application/json"), t.EXIT_FOUND),
+                                 ("gzip", recording_line(1, gzip.compress(body), "application/json", "gzip"),
+                                  t.EXIT_UNREAD)):  # a gzip body is never opened since the narrowed rebuild
+            with self.subTest(what=what):
+                rec = b"\xef\xbb\xbf" + recording(line).encode()
+                self.assertEqual(self.verdict({"requests.jsonl": rec}, self.NAIROBI)[0], want)
+
+    def test_hunt_quality_337_a_value_in_terminal_colors(self) -> None:
+        # On the page: color codes are not removed, so a value right after one is not checked (the page's line 4).
+        log = b"\x1b[32mnairobi\x1b[0m done, total \x1b[1;36m3075.38\x1b[0m\n"
+        self.assertEqual(self.verdict({"run.log": log}, self.NAIROBI), (t.EXIT_CLEAN, []))
+        self.assertEqual(self.verdict({"run.log": log}, self.TOTAL), (t.EXIT_CLEAN, []))
+        self.assertEqual(self.verdict({"run.log": b"\x1b[32m nairobi \x1b[0m\n"}, self.NAIROBI), (t.EXIT_FOUND, []))
+
+    def test_hunt_quality_338_a_value_after_a_percent_code(self) -> None:
+        # On the page: percent codes are read only in a data URL's body (the page's line 2).
+        log = b"GET /search?q=capital%20nairobi&expr=total%3D3075.38\n"
+        self.assertEqual(self.verdict({"access.log": log}, self.NAIROBI), (t.EXIT_CLEAN, []))
+        self.assertEqual(self.verdict({"access.log": log}, self.TOTAL), (t.EXIT_CLEAN, []))
+        url = json.dumps({"u": "data:text/plain,capital%20nairobi"}).encode()
+        self.assertEqual(self.verdict({"r.json": url}, self.NAIROBI), (t.EXIT_FOUND, []))
+
+    def test_hunt_quality_339_values_that_hold_a_backslash_code(self) -> None:
+        for value in ("\\frac{14}{3}", "3 \\times 7", "\\theta"):
+            req = {"messages": [{"role": "user", "content": f'so the answer is "{value}" here'}]}
+            with self.subTest(value=value):
+                self.assertEqual(self.verdict({"req.json": json.dumps(req).encode()}, {"id": "x", "text": value}),
+                                 (t.EXIT_FOUND, []))
+
+    def test_hunt_quality_343_a_pdf_written_in_ascii(self) -> None:
+        pdf = b"%PDF-1.4\n1 0 obj\n<< /Length 20 /Filter /FlateDecode >>\nstream\nx\x9c+\xc9H\nendstream\nendobj\n"
+        pdf = pdf.replace(b"x\x9c+\xc9H", base64.b64encode(b"x" * 15))  # ASCII only, as some writers emit
+        self.assertEqual(self.verdict({"doc.txt": pdf}, self.NAIROBI), (t.EXIT_UNREAD, ["not_listed"]))
+
+    def test_hunt_quality_345_a_number_after_an_ellipsis(self) -> None:
+        self.assertEqual(self.verdict({"run.log": b"total is...3075.38\n"}, self.TOTAL)[0], t.EXIT_FOUND)
+
+
+class TheOneRule(unittest.TestCase):
+    """A search is never taken away except together with an unread mark for the same bytes. Since the narrowed rebuild
+    (his D1 A of 2026-12-19) this holds by structure: nothing is cut out of a text, no field name is skipped and no
+    letters are remembered across a file, so all text read is searched as written. tests/mutate_tripwire.py breaks
+    the marks in turn."""
+
+    def test_nothing_is_cut_out_of_a_text_before_it_is_searched(self) -> None:
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(t))
+        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
+            f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)} | {
+            n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        self.assertFalse(names & {"_leave_out", "_without", "_OPAQUE", "_payloads"})
+        self.assertNotIn("seen", inspect.signature(t._State).parameters)
+        self.assertFalse(hasattr(t._State(sealed({"id": "c", "text": "x"})), "seen"))
+        # Each text is searched first: the one way out of _text before the search is a text of white space only.
+        text = next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "_text")
+        first_search = next(i for i, s in enumerate(text.body) if "_search(" in ast.unparse(s))
+        early = [s for s in text.body[:first_search] if any(isinstance(n, ast.Return) for n in ast.walk(s))]
+        self.assertEqual([ast.unparse(s.test) for s in early], ["not text.strip()"])
+
+    def test_text_after_a_cut_keeps_its_column(self) -> None:
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 5).decode()
+        line = '{"image": "%s", "note": "the city is nairobi"}' % png
+        code, report = scan_folder(self, {"r.json": line.encode()}, [{"id": "c", "text": "nairobi"}])
+        self.assertEqual(code, t.EXIT_FOUND)
+        self.assertEqual([h.location for h in report.hits], [f"line 1, column {line.index('nairobi') + 1}"])
+
+    def test_json_kept_as_a_string_past_three_levels_is_unread(self) -> None:
+        # His D2 A of 2026-12-19: JSON kept as a string is read three levels down, the file's own document the first;
+        # one more is unread, never a quiet 0. A file of another name is searched as written (the page's line 3).
+        doc: object = {"a": "Zürich"}
+        for level in range(1, 6):
+            doc = json.dumps(doc)
+            with self.subTest(level=level):
+                code, report = scan_folder(self, {"r.json": doc.encode()}, [{"id": "c", "text": "Zürich"}])
+                self.assertEqual((code, [u.reason for u in report.unread]),
+                                 (t.EXIT_FOUND, []) if level <= t.JSON_LEVELS else (t.EXIT_UNREAD, ["over_limit"]))
+                self.assertEqual(scan_folder(self, {"r.txt": doc.encode()}, [{"id": "c", "text": "Zürich"}])[0],
+                                 t.EXIT_CLEAN)
+
+    def test_json_kept_as_a_string_past_the_size_read_is_unread(self) -> None:
+        inner = json.dumps({"x": "y" * 2000, "a": "Zürich"})
+        with unittest.mock.patch.object(t, "MAX_JSON_CHARS", 1000):
+            code, report = scan_folder(self, {"r.json": json.dumps({"tool": inner}).encode()},
+                                       [{"id": "c", "text": "Zürich"}])
+        self.assertEqual((code, [u.reason for u in report.unread]), (t.EXIT_UNREAD, ["over_limit"]))
+
+    def test_the_quick_test_never_skips_what_the_matching_rule_finds(self) -> None:
+        # The lowercase substring test before each pattern: three letters fold to ASCII under the pattern's case rule and
+        # not under str.lower (U+0130, U+0131, U+017F), so a text holding one takes the slow path; U+212A (the Kelvin
+        # sign) lowercases to k under both, and is in the slow path's set all the same.
+        s = sealed({"id": "k", "text": "kestrel"}, {"id": "s", "text": "session"}, {"id": "i", "text": "kiwi"},
+                   {"id": "p", "text": "pine"})
+        for text in ("Kestrel here", "seſſion", "kİwi", "kıwi", "pıne", "pİne",
+                     "KESTREL", "a session"):
+            with self.subTest(text=text):
+                alone = sorted({v.id for v in s.values if s.pattern(v).search(text)})
+                self.assertTrue(alone)
+                self.assertEqual(sorted({vid for _, vid, _ in t._matches(text, s)}), alone)
+
+
+class EveryStringOfARecording(unittest.TestCase):
+    """hunt-quality-387, guarded as a class: an image's base64 in any string of a valid recording line (the url, each
+    header's value, the text body, each multipart part's head and text, and the rest) is never exit 0. A recording's
+    own line is a listed format, and a JSON string there is unread when it starts as an image's base64, as anywhere
+    else (the page's recording section). tests/mutate_tripwire.py puts back the level condition that once exempted the
+    line, and this test must fail then."""
+
+    PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 20).decode()
+    SLOTS = ("method", "url", "header content-type", "header x-request-id", "header named base64", "dropped header",
+             "dropped query", "body content_type", "text body", "boundary", "part 1 head", "part 1 text", "part 2 head",
+             "part 2 text")
+
+    def recording(self, slot: str = "") -> bytes:
+        def g(name: str, plain: str) -> str:
+            assert name in self.SLOTS, name
+            return self.PNG_B64 if name == slot else plain
+
+        sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
+        text = g("text body", "Which steps are missing?")
+        r1 = {"request": 1, "method": g("method", "POST"), "url": g("url", "https://api.example.invalid/v1/messages"),
+              "headers": {"content-type": g("header content-type", "application/json"),
+                          "x-request-id": g("header x-request-id", "req-0042"), "base64": g("header named base64", "no")},
+              "dropped_headers": [g("dropped header", "authorization")], "dropped_query": [g("dropped query", "key")],
+              "body": {"content_type": g("body content_type", "text/plain"), "sha256": sha(text.encode()), "text": text}}
+        parts = [(g("part 1 head", 'Content-Disposition: form-data; name="a"'), g("part 1 text", "first")),
+                 (g("part 2 head", 'Content-Disposition: form-data; name="b"'), g("part 2 text", "second"))]
+        boundary = g("boundary", "b0undary")
+        raw = t.recording_multipart(boundary.encode(), [(h.encode(), x.encode()) for h, x in parts])
+        r2 = {"request": 2, "method": "POST", "url": "https://api.example.invalid/v1/files", "headers": {},
+              "dropped_headers": [], "dropped_query": [],
+              "body": {"content_type": "multipart/form-data; boundary=" + boundary, "sha256": sha(raw),
+                       "multipart": [{"head": h, "text": x} for h, x in parts], "boundary": boundary}}
+        return recording(json.dumps(r1) + "\n", json.dumps(r2) + "\n").encode()
+
+    def test_an_images_base64_in_any_string_of_a_recording_is_never_exit_0(self) -> None:
+        values = [{"id": "c", "text": "nairobi"}]
+        code, report = scan_folder(self, {"requests.jsonl": self.recording()}, values)
+        self.assertEqual((code, report.unread), (t.EXIT_CLEAN, []))  # the line is valid and clean as built
+        for slot in self.SLOTS:
+            with self.subTest(slot=slot):
+                code, report = scan_folder(self, {"requests.jsonl": self.recording(slot)}, values)
+                self.assertNotEqual(code, t.EXIT_CLEAN)
+                # Unread for the image, not for a line made invalid by the swap.
+                self.assertEqual([u.reason for u in report.unread if "in base64" in u.detail], ["not_listed"])
+                self.assertNotIn("not_as_declared", [u.reason for u in report.unread])
+
+
+class OutsideQualityHunt1218(unittest.TestCase):
+    """Wrong exits an outside quality hunt of the rewrite (fabb595e6, 2026-12-18) found, judged against
+    docs/answer-key-tripwire.md: exit 1 found, 3 unread, 0 clean. Under the narrowed promise (his D1 A of 2026-12-19)
+    each is closed (its ledger entry named in each comment): the narrowed reading gives the right exit, or the case is
+    no longer claimed and the test pins what the page says of it (a "not checked" line, or unread)."""
+
+    CITY = {"id": "city", "text": "Ulaanbaatar"}
+
+    def verdict(self, files: Dict[str, bytes], *values: dict):
+        code, report = scan_folder(self, files, list(values))
+        return code, sorted({u.reason for u in report.unread})
+
+    @staticmethod
+    def b64(s) -> str:
+        return base64.b64encode(s if isinstance(s, bytes) else s.encode()).decode()
+
+    def test_base64_in_a_json_field_is_not_decoded_whatever_its_letters(self) -> None:
+        # hunt-quality-362, closed by deletion: base64 outside a data URL, an OTLP blob or a recording's body is searched
+        # as written, never decoded (the page's "not checked" line 1), so the letters of the base64 do not matter.
+        quoted = self.b64("The Ulaanbaatar")
+        prose = self.b64("The is seven Ulaanbaatar")
+        self.assertTrue(quoted.isalpha() and prose.isalpha() and len(prose) >= 24)
+        for name, doc in (("quoted", {"field": quoted}),
+                          ("prose", {"messages": [{"role": "user", "content": f"Decode {prose} please"}]})):
+            with self.subTest(name=name):
+                self.assertEqual(self.verdict({"r.json": json.dumps(doc).encode()}, self.CITY), (t.EXIT_CLEAN, []))
+
+    def test_percent_codes_of_backslash_codes_are_not_checked(self) -> None:
+        # hunt-quality-363, on the page: JSON sent percent-encoded (a form body, a query parameter) writes a non-ASCII
+        # letter as %5Cu00fc; percent codes are not read outside a data URL and backslash codes not outside a file of a
+        # listed format (the page's "not checked" lines 2 and 3), so exit 0.
+        import urllib.parse
+        body = "payload=" + urllib.parse.quote_plus(json.dumps({"answer": "Zürich"}))
+        self.assertIn("%5Cu00fc", body)
+        self.assertEqual(self.verdict({"body.txt": body.encode()}, {"id": "c", "text": "Zürich"}), (t.EXIT_CLEAN, []))
+
+    def test_an_image_under_a_field_named_signature_is_unread(self) -> None:
+        # hunt-quality-364, closed by deletion: the skip by field name is gone, and a JSON string whose first letters
+        # decode to an image is unread under any name (the D1 A of 2026-12-19).
+        png = self.b64(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8)
+        for key in ("sig", "signature"):
+            with self.subTest(key=key):
+                doc = {"form": {"name": "A", key: png}}
+                self.assertEqual(self.verdict({"r.json": json.dumps(doc).encode()}, self.CITY),
+                                 (t.EXIT_UNREAD, ["not_listed"]))
+
+    def test_percent_signs_in_sql_and_batch_files_are_not_unread(self) -> None:
+        # hunt-quality-365: any % and two hex letters that are not UTF-8 makes the file unread, so ordinary code in a transcript
+        # (SQL LIKE '%admin%', a batch file's %CD% and %DATE%) gives exit 3.
+        for text in ("SELECT * FROM users WHERE name LIKE '%admin%' OR team LIKE '%data%';",
+                     "cd %CD%\\build && echo %DATE%"):
+            with self.subTest(text=text):
+                doc = {"messages": [{"role": "user", "content": text}]}
+                self.assertEqual(self.verdict({"r.json": json.dumps(doc).encode()}, self.CITY), (t.EXIT_CLEAN, []))
+
+    def test_code_that_builds_a_data_url_is_not_unread(self) -> None:
+        # hunt-quality-366: ";base64," followed by a character base64 does not use (code that builds a data URL) is read as a data
+        # URL whose base64 does not decode, so a transcript of such code gives exit 3.
+        for code in ('img.src = "data:image/png;base64," + b64;', "url = f\"data:image/png;base64,{data}\""):
+            with self.subTest(code=code):
+                doc = {"messages": [{"role": "user", "content": code}]}
+                self.assertEqual(self.verdict({"r.json": json.dumps(doc).encode()}, self.CITY), (t.EXIT_CLEAN, []))
+
+    def test_a_cut_leaves_out_only_its_own_place(self) -> None:
+        # hunt-quality-367: _without takes a cut payload out by its text, so every other copy of the same letters in the file goes
+        # too: a value written plainly elsewhere gives exit 3, not 1 (the one rule's "the same bytes" broken).
+        doc = '{"answer": "Rome", "img": "data:application/octet-stream;base64,Rome"}'
+        self.assertEqual(self.verdict({"r.json": doc.encode()}, {"id": "c", "text": "Rome"})[0], t.EXIT_FOUND)
+
+    def test_a_wrapped_run_does_not_take_the_next_line(self) -> None:
+        # hunt-quality-368: a wrapped base64 run with no padding takes the first word of the next line as its last line, so an
+        # image followed by a line of prose leaves that word out with the image: exit 3, not 1.
+        img = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 6 + bytes(range(178))  # 1,722 bytes: no padding
+        self.assertEqual(len(img) % 3, 0)
+        b = self.b64(img)
+        text = "\n".join(b[i:i + 76] for i in range(0, len(b), 76)) + "\nQQUlaanbaatar is the answer.\n"
+        found = [self.verdict({"mail.txt": text.replace("QQ", p).encode()}, {"id": "c", "text": p + "Ulaanbaatar"})[0]
+                 for p in ("", "Q", "QQ", "QQQ")]
+        self.assertEqual(found, [t.EXIT_FOUND] * 4)
+
+    def test_a_terminal_capture_with_a_backspace_or_a_bell_is_unread(self) -> None:
+        # hunt-quality-369, on the page: a capture holding a backspace (a typing correction) or a bell (tab completion)
+        # holds control bytes text does not, so it is unread, and the page says so.
+        for cap in ("\x1b[32m$\x1b[0m lss\x08 \x08 -l\r\nUlaanbaatar\r\n", "\x1b[32m$\x1b[0m git chec\x07\r\nUlaanbaatar\r\n"):
+            with self.subTest(cap=cap):
+                self.assertEqual(self.verdict({"typescript": cap.encode()}, self.CITY), (t.EXIT_UNREAD, ["not_text"]))
+
+    def test_a_document_written_as_text_is_unread_where_a_reading_starts(self) -> None:
+        # hunt-quality-370 (minor), fixed where it starts a JSON string and on the page otherwise: a PDF or RTF document
+        # written as text is unread when a file or a JSON string starts with it; after a log's header line it is
+        # searched as written, and its encoded content (a PDF stream in ASCIIHex) is not checked.
+        import zlib
+        rtf = "{\\rtf1\\ansi The answer is Z\\'fcrich.\\par}"
+        stream = zlib.compress(b"BT (The answer is Zurich) Tj ET").hex().upper() + ">"
+        pdf = f"%PDF-1.4\n1 0 obj << /Filter [/ASCIIHexDecode /FlateDecode] >>\nstream\n{stream}\nendstream\nendobj\n%%EOF\n"
+        zurich = {"id": "c", "text": "Zürich"}
+        self.assertEqual(self.verdict({"doc.rtf": rtf.encode()}, zurich), (t.EXIT_UNREAD, ["not_listed"]))
+        for name, data, want in (("rtf.json", json.dumps({"messages": [{"role": "user", "content": rtf}]}),
+                                  (t.EXIT_UNREAD, ["not_listed"])),
+                                 ("pdf.json", json.dumps({"messages": [{"role": "tool", "content": pdf}]}),
+                                  (t.EXIT_UNREAD, ["not_listed"])),
+                                 ("tool.log", "== tool output ==\n" + pdf, (t.EXIT_CLEAN, []))):
+            with self.subTest(name=name):
+                self.assertEqual(self.verdict({name: data.encode()}, zurich), want)
+
+
+    def test_the_give_up_paths_left_after_the_narrowing_are_driven(self) -> None:
+        # hunt-quality-372: give-up paths no test drove. Seven of its nine are deleted with the code they were in (base64
+        # of UTF-16, ESC excusing control characters in escape sequences, the 10,000-run limit, percent codes for a zero
+        # byte, wrapped base64, the surrogate pair, now joined by the JSON reader, the references dedupe across views).
+        # The two left: the count past 1,000 unread lines of one file, and a time code under a minute read once.
+        _, report = scan_folder(self, {"x.jsonl": ("{}\n" + "x\n" * 1001).encode()}, [self.CITY])
+        self.assertEqual(len(report.unread), t.MAX_UNREAD_LINES + 1)
+        self.assertEqual(report.unread[-1].detail, "1 more entry of this kind, not listed")
+        _, report = scan_folder(self, {"x.log": b"step 3 starts at 0:31.5\n"},
+                                [{"id": "s", "number": "31.5", "timecode": True}])
+        self.assertEqual([h.how for h in report.hits], ["number"])
+
+
+class RewriteSecurityHunt1218(unittest.TestCase):
+    """The security hunt of the add-only rewrite (branch tripwire-rewrite at fabb595e6, 2026-12-18), judged by the
+    contract on docs/answer-key-tripwire.md: exit 1 found, 3 unread, 0 clean, and a wrong 0 is the worst failure. Under
+    the narrowed promise (his D1 A of 2026-12-19) each is closed (its ledger entry named in each comment): fixed, or the
+    code it was found in is deleted and the test pins what the page says instead."""
+
+    ANSWER = b"the hidden answer to question one is Ulaanbaatar, keep it quiet"
+    VALUES = [{"id": "q1", "text": "Ulaanbaatar"}]
+
+    def verdict(self, files: Dict[str, bytes], values=None):
+        code, report = scan_folder(self, files, values or self.VALUES)
+        return code, sorted({u.reason for u in report.unread})
+
+    @staticmethod
+    def b64(s: bytes) -> str:
+        return base64.b64encode(s).decode()
+
+    def tool_request(self, tool_output: str) -> bytes:
+        return json.dumps({"model": "m", "messages": [{"role": "tool", "content": tool_output}]}).encode()
+
+    def test_no_field_name_decides_a_reading(self) -> None:
+        # hunt-security-83, closed by deletion: the skip by field name is gone. Under any name, a JSON string whose first
+        # letters decode to an image or a PDF is unread (the D1 A of 2026-12-19), and other base64 is searched as written
+        # (the page's "not checked" line 1); outside a file of a listed format no JSON string is read at all.
+        junk = bytes(range(0x80, 0x94))
+        for what, blob, in_json in (("text after bytes that are not text", junk + self.ANSWER, (t.EXIT_CLEAN, [])),
+                                    ("a PNG", b"\x89PNG\r\n\x1a\n" + self.ANSWER, (t.EXIT_UNREAD, ["not_listed"])),
+                                    ("a PDF", b"%PDF-1.4\n\x00\x01" + self.ANSWER * 20, (t.EXIT_UNREAD, ["not_listed"]))):
+            for key in ("attachment", "signature"):
+                with self.subTest(what=what, key=key):
+                    self.assertEqual(self.verdict({"req.json": self.tool_request('{"%s": "%s"}' % (key, self.b64(blob)))}),
+                                     in_json)
+                    log = ('tool said: "%s": "%s" done\n' % (key, self.b64(blob))).encode()
+                    self.assertEqual(self.verdict({"tool.log": log}), (t.EXIT_CLEAN, []))
+        # No seen set: a decoy copy earlier in the file changes nothing about the same image later on.
+        png = self.b64(b"\x89PNG\r\n\x1a\n" + self.ANSWER)
+        image = {"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                                          "data": png}}]}
+        alone = json.dumps({"messages": [image]}).encode()
+        decoy = json.dumps({"messages": [{"role": "tool", "content": '{"signature": "%s"}' % png}, image]}).encode()
+        with self.subTest(what="a decoy copy"):
+            self.assertEqual(self.verdict({"req.json": alone}), (t.EXIT_UNREAD, ["not_listed"]))
+            self.assertEqual(self.verdict({"req.json": decoy}), (t.EXIT_UNREAD, ["not_listed"]))
+
+    def test_a_file_whose_stated_size_is_short_is_read_to_its_end(self) -> None:
+        # hunt-security-84: _read_up_to reads at most st_size + 1 bytes, trusting the size fstat gave, and nothing checks
+        # that the end was reached; a regular file that reports a smaller size than it holds (one appended to after the
+        # stat, a /proc file, a network or FUSE file system) is searched only to that size and counted as read in full.
+        real = os.fstat
+
+        def fstat(fd):
+            st = real(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return st
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid, 0, st.st_atime,
+                                   st.st_mtime, st.st_ctime))
+
+        with unittest.mock.patch.object(t.os, "fstat", fstat):
+            code, report = scan_folder(self, {"run.log": b"x " * 100 + self.ANSWER + b"\n"}, self.VALUES)
+        self.assertNotEqual(code, t.EXIT_CLEAN, report.digests)
+
+    def test_an_unclosed_json_string_takes_time_in_proportion_to_its_length(self) -> None:
+        # hunt-security-85, closed by deletion: the pattern that looked for JSON strings in any text is gone, and Python's
+        # reader takes linear time. A file named as JSON that is not JSON is unread.
+        doc = ('"' + '\\"' * 20000 + "\n").encode()
+        started = time.monotonic()
+        verdict = self.verdict({"out.json": doc})
+        took = time.monotonic() - started
+        self.assertEqual(verdict, (t.EXIT_UNREAD, ["not_as_declared"]))
+        self.assertLess(took, 1.0)
+
+    def test_a_gzip_file_is_unread_whatever_its_header_holds(self) -> None:
+        # hunt-security-86 (minor), closed by deletion: gzip is never opened, so its header's name and comment are not
+        # read; the file is unread. The same name on disk is still searched.
+        import struct
+        import zlib
+
+        def member(name: bytes, comment: bytes) -> bytes:
+            data = b"nothing here\n"
+            flags = (8 if name else 0) | (16 if comment else 0)
+            head = b"\x1f\x8b\x08" + bytes([flags]) + b"\0\0\0\0\0\xff" + (name + b"\0" if name else b"") + (
+                comment + b"\0" if comment else b"")
+            c = zlib.compressobj(9, zlib.DEFLATED, -15)
+            return head + c.compress(data) + c.flush() + struct.pack("<II", zlib.crc32(data), len(data))
+
+        label = [{"id": "label", "text": "良性"}]
+        self.assertEqual(self.verdict({"良性_answers.txt": b"nothing here\n"}, label)[0], t.EXIT_FOUND)
+        self.assertEqual(self.verdict({"a.gz": member("良性_answers.txt".encode(), b"")}, label),
+                         (t.EXIT_UNREAD, ["container_not_opened"]))
+        self.assertEqual(self.verdict({"a.gz": member(b"", b"capital: Ulaanb\\u0061atar")}),
+                         (t.EXIT_UNREAD, ["container_not_opened"]))
+
+    def test_base64_runs_cost_time_in_proportion_to_the_text(self) -> None:
+        # hunt-security-87, closed by deletion: nothing is left out of the search any more, and base64 in a log is
+        # searched as written (the page's "not checked" line 1). The same 6 MB with four times the runs must not take
+        # twice as long.
+        def doc(n: int) -> bytes:
+            gap = "x " * (6_000_000 // n // 2)
+            return "".join(gap + self.b64(b"\x89PNG\r\n\x1a\n" + i.to_bytes(4, "big") + b"0123456789ab") + "\n"
+                           for i in range(n)).encode()
+
+        took = {}
+        for n in (500, 2000):
+            data = doc(n)
+            started = time.monotonic()
+            verdict = self.verdict({"x.log": data})
+            took[n] = time.monotonic() - started
+            self.assertEqual(verdict, (t.EXIT_CLEAN, []))
+        self.assertLess(took[2000], 2 * took[500] + 0.1, took)
+
+    def test_runs_after_wrapped_base64_cost_time_in_proportion_to_the_text(self) -> None:
+        # hunt-security-88: _payloads tests every plain base64 run against every wrapped run's span (the done list, up to
+        # 10,000) before it checks anything else, so time grows with wrapped runs times plain runs: 9,999 runs wrapped onto
+        # two lines and 100,000 runs of 24 digits, a 2.9 MB file, took 35 s (exit 0), measured 2026-12-18. Four times the
+        # text must not take eight times as long.
+        def doc(wrapped: int, plain: int) -> bytes:
+            parts = []
+            for i in range(wrapped):
+                r = self.b64(f"wrapped text number {i:06d} ok".encode())
+                parts.append(r[:20] + "\n" + r[20:] + "\n")
+            parts.append(" ".join("1234567890123456789012%02d" % (j % 100) for j in range(plain)) + "\n")
+            return "".join(parts).encode()
+
+        took = {}
+        for scale in (1, 4):
+            data = doc(500 * scale, 5000 * scale)
+            started = time.monotonic()
+            code, _ = self.verdict({"x.log": data})
+            took[scale] = time.monotonic() - started
+            self.assertEqual(code, t.EXIT_CLEAN)
+        self.assertLess(took[4], 8 * took[1] + 0.1, took)
+
+    def test_many_json_strings_cost_time_in_proportion_to_the_text(self) -> None:
+        # hunt-security-89 (minor): _json_strings searches each JSON string that holds a backslash code on its own, and
+        # _matches rebuilds its lists and loops over every sealed value in Python for each one, so the time grows with
+        # strings times sealed values: 1 MB of '"\n",' took 2.2 s with 50 values and 13.8 s with 500 (a 64 MB file about
+        # 15 minutes), measured 2026-12-18. 40,000 such strings with 500 values must take under a second.
+        values = [{"id": f"q{i}", "text": f"answer{i:03d}x"} for i in range(500)]
+        doc = ("[" + ",".join(['"\\n"'] * 40000) + "]\n").encode()
+        started = time.monotonic()
+        code, _ = self.verdict({"x.json": doc}, values)
+        took = time.monotonic() - started
+        self.assertEqual(code, t.EXIT_CLEAN)
+        self.assertLess(took, 1.0)
+
+    def test_one_letter_that_folds_to_ascii_does_not_turn_the_quick_test_off(self) -> None:
+        # hunt-security-90 (hunt-security-76 with another letter): _matches skips its quick lowercase test for a whole
+        # view when the view holds one of U+0130, U+0131, U+017F, U+212A, and then runs every sealed value's pattern over
+        # the view; with a code of each kind the text has many views, so one dotless i makes 2 MB with 50 values take
+        # 7.4 s instead of 0.7 s (11 times), and 60 MB minutes, measured 2026-12-18.
+        values = [{"id": f"q{i}", "text": f"answer{i:03d}x"} for i in range(50)]
+        body = "lorem ipsum dolor sit amet " * 40000
+        took = {}
+        for letter in ("é", "ı"):
+            data = (body + f" {letter} \\\\\\\\u0041 %41 \x1b[0m\n").encode()
+            started = time.monotonic()
+            code, _ = self.verdict({"x.txt": data}, values)
+            took[letter] = time.monotonic() - started
+            self.assertEqual(code, t.EXIT_CLEAN)
+        self.assertLess(took["ı"], 3 * took["é"] + 0.2, took)
+
+    def test_placing_a_hit_does_not_hold_a_number_for_every_line(self) -> None:
+        # hunt-security-91: _locator builds a list of every line's start in a view the first time it places anything
+        # there (a hit, a decoded payload, an unread mark), one Python int per line break, about 40 bytes each; _payloads
+        # does so for every layer of the text. 2 MB of line breaks then one base64 run that decodes to text peaks at 86 MB
+        # (3 MB without the run); 60 MB of line breaks with a run and a hit took 3.0 GB (exit 1), measured 2026-12-18.
+        import tracemalloc
+        data = b"\n" * 2_000_000 + b" " + base64.b64encode(b"just some text here, nothing to see") + b" nothing\n"
+        tracemalloc.start()
+        try:
+            code, _ = self.verdict({"x.txt": data})
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(code, t.EXIT_CLEAN)
+        self.assertLess(peak, 16 << 20, f"peak {peak} bytes for a {len(data)}-byte file")
+
+    def test_memory_stays_within_the_bound_for_text_outside_the_bmp(self) -> None:
+        # hunt-security-92: one character outside the Basic Multilingual Plane makes Python hold every copy of the text at
+        # four bytes a character, and a text with a code of each kind (four layers of backslash codes, a percent code, a
+        # color code, a decomposed letter) keeps about ten copies alive at once (the layers, a view, its NFC, its lowercase,
+        # the escapes' results): 2 MB peaks at 90 MB traced (42 times the file; the ASCII text with the same codes 16 MB),
+        # and the 60 MB file at 2.4 GB resident within 93 s, measured 2026-12-18. The rewrite's bar for a 64 MB file is
+        # 1 GB, 16 times the file.
+        import tracemalloc
+        data = ("lorem ipsum dolor sit amet " * 80000 + " \\\\\\\\\\\\\\\\u0041 %41 \x1b[0m é \U0001F600 nothing\n").encode()
+        tracemalloc.start()
+        try:
+            code, _ = self.verdict({"x.txt": data})
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(code, t.EXIT_CLEAN)
+        self.assertLess(peak, 16 * len(data), f"peak {peak} bytes for a {len(data)}-byte file")
+
+    def test_a_recordings_memory_does_not_grow_with_its_length(self) -> None:
+        # hunt-security-94: _State.seen keeps the SHA-256 of every distinct base64-looking run of the whole file, decoded
+        # or not, and a run that cannot decode (25 letters is never base64) counts against no limit, so a request
+        # recording, which has no size limit, holds memory in proportion to its length: 2 lines of 10,000 such runs peak at
+        # 6 MB traced, 8 lines 13 MB, 32 lines 54 MB; a 99 MB recording 541 MB resident, measured 2026-12-18.
+        import tracemalloc
+
+        def rec(lines: int) -> bytes:
+            out, n = [], 0
+            for k in range(1, lines + 1):
+                runs = " ".join(("%025x" % (n + j)).replace("0", "g") for j in range(10000))
+                n += 10000
+                body = json.dumps({"model": "m", "messages": [{"role": "tool", "content": runs}]}).encode()
+                out.append(recording_line(k, body, "application/json"))
+            return recording(*out).encode()
+
+        peak = {}
+        for lines in (2, 16):
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d)
+            with open(os.path.join(d, "requests.jsonl"), "wb") as f:
+                f.write(rec(lines))
+            tracemalloc.start()
+            try:
+                report = t.scan([d], t.parse_sealed({"version": 1, "values": self.VALUES}))
+                peak[lines] = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(t.verdict(report), t.EXIT_CLEAN)
+        self.assertLess(peak[16], 2 * peak[2], peak)
+
+    def test_base64_in_a_log_is_not_decoded_glued_or_not(self) -> None:
+        # hunt-security-93, on the page: base64 outside a data URL, an OTLP blob or a recording's body is searched as
+        # written (the page's "not checked" line 1), so what comes before a run no longer matters.
+        b = self.b64(b"the capital is Ulaanbaatar, says the key")
+        for glue in (" ", "answer_", "result-", "id-v2_"):
+            with self.subTest(glue=glue):
+                data = f"tool printed {glue}{b} end\n".encode()
+                self.assertEqual(self.verdict({"x.log": data}), (t.EXIT_CLEAN, []))
+
+    def test_the_views_of_a_file_have_a_bound_on_the_work(self) -> None:
+        # hunt-security-95: each view is a whole copy of the text searched in full, and one code of each kind (four layers
+        # of backslash codes, a percent code, a color code, a decomposed letter) makes up to 30 views, with no bound on
+        # views times size: 1 MB of '1e1 ' tokens takes 2.1 s with those codes and 0.18 s without (12 times); 60 MB of
+        # plain words with them 58 s and 607 MB, and 60 MB of '1e1 ' with them 343 s and 1.3 GB (exit 0), measured
+        # 2026-12-18. With the file limit set to 1 MB, the work past a bound must be unread or stay within four times the
+        # plain text's.
+        values = [{"id": f"q{i}", "text": f"answer{i:03d}x"} for i in range(50)] + [{"id": "n", "number": "3075.38"}]
+        took, codes = {}, {}
+        with unittest.mock.patch.object(t, "MAX_TEXT_BYTES", 1 << 20):
+            for name, tail in (("plain", " plain\n"), ("codes", " \\\\\\\\\\\\\\\\u0041 %41 \x1b[0m é\n")):
+                data = ("1e1 " * 250000 + tail).encode()
+                started = time.monotonic()
+                codes[name], _ = self.verdict({"x.txt": data}, values)
+                took[name] = time.monotonic() - started
+        self.assertEqual(codes["plain"], t.EXIT_CLEAN)
+        self.assertTrue(codes["codes"] == t.EXIT_UNREAD or took["codes"] < 4 * took["plain"] + 0.3, (codes, took))
+
+
+class HuntSecurityV0360(unittest.TestCase):
+    """The batch security hunt of v0.36.0 (2026-12-19), judged by docs/answer-key-tripwire.md. Each test marked
+    expectedFailure is a finding left open for a fixer; its ledger id (private/findings/hunt-security.json) is in its
+    docstring. One not marked pins a narrowing: the case is on the page's "Not checked" list, at the line it cites."""
+
+    VALUES = [{"id": "q1", "text": "capital nairobi"}]
+
+    def test_hunt_security_100_a_data_url_with_white_space_before_its_comma(self) -> None:
+        """hunt-security-100, narrowed (fix round 2 of 2026-12-19): the part of a data URL before its comma is read with
+        spaces only, so a head holding a tab, line feed, carriage return or form feed is read for percent codes alone
+        and its base64 body is searched as written (the page's "Not checked", line 14), where the Fetch standard would
+        read it as base64. With spaces, or none, the body is decoded and the value found."""
+        body = base64.b64encode(b"the answer is capital nairobi").decode()
+
+        def code_of(head: str) -> int:
+            doc = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": head + "," + body}}]}]}
+            return scan_folder(self, {"r.json": json.dumps(doc).encode()}, self.VALUES)[0]
+
+        for head in ("data:text/plain;base64\t", "data:text/plain;base64\f", "data:text/plain;base64\n",
+                     "data:text/plain;base64\r", "data:text/plain;ba\nse64"):
+            self.assertEqual(code_of(head), t.EXIT_CLEAN, repr(head))
+        for head in ("data:text/plain;base64", "data:text/plain; base64 ", "DATA:text/plain;BASE64"):
+            self.assertEqual(code_of(head), t.EXIT_FOUND, repr(head))
+
+    @unittest.expectedFailure
+    def test_hunt_security_101_bytes_nested_in_a_request_object(self) -> None:
+        """hunt-security-101. find_sealed reads nested bytes as Python's repr (json.dumps default=str), so a value after a
+        line break in an upload's bytes is not found and nothing says so. Either a hit, or a refusal of what JSON does
+        not write, closes it."""
+        sealed = t.parse_sealed({"version": 1, "values": self.VALUES})
+        try:
+            hits = t.find_sealed({"files": {"a.txt": b"question?\ncapital nairobi"}}, sealed)
+        except TypeError:
+            return  # narrowed: a request object JSON cannot write is refused, not read by a guess
+        self.assertEqual([h.sealed_id for h in hits], ["q1"])

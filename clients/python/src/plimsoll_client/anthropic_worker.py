@@ -315,6 +315,28 @@ class PlimsollTools:
         self._open.pop(key, None)  # one dict operation, atomic: the loop takes no lock
         return ToolError(f"the sandbox session ended ({e.reason or 'unknown'}); the next call opens a new one")
 
+    async def _failed(self, key: str, ws: Workspace, tool: str, e: Exception) -> ToolError:
+        """The tool error of a call that failed. A session the client sends nothing more on
+        (``Session.stopped``: a call ended without an answer it could check) is closed and
+        dropped, as an ended one is, so the next call opens a new one instead of failing on
+        the same session for good."""
+        session = getattr(ws, "session", None)
+        if getattr(session, "stopped", None) is None:
+            return ToolError(f"{tool}: {e}")
+        try:
+            await to_thread(self._drop, key, ws)
+        except Exception as close_error:  # still a tool error, naming both (hunt-quality-383)
+            return ToolError(f"{tool}: {e}; the sandbox session takes no more calls, and closing it failed: {close_error}; "
+                             "the next call opens a new one")
+        return ToolError(f"{tool}: {e}; the sandbox session takes no more calls, so it was closed and the next call opens a new one")
+
+    def _drop(self, key: str, ws: Workspace) -> None:
+        """Forgets the session's workspace, so the next call opens a new one, then closes it."""
+        with self._lock:
+            if self._open.get(key) is ws:
+                del self._open[key]
+        _close_quietly(ws)
+
     # ---- the tools ----
 
     def tools(self, ctx: Any) -> List[BetaAsyncFunctionTool[Any]]:
@@ -352,7 +374,7 @@ class PlimsollTools:
                 except SessionEndedError as e:
                     raise tools._ended(key, e) from e
                 except (PlimsollError, ValueError, RuntimeError) as e:
-                    raise ToolError(f"bash: {e}") from e
+                    raise await tools._failed(key, ws, "bash", e) from e
                 text = _bash_text(out)
                 if out.timed_out:
                     raise ToolError(f"bash: command timed out after {timeout:g}s" + ("\n" + text if text else ""))
@@ -382,7 +404,7 @@ class PlimsollTools:
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
-                raise ToolError(f"read: {e}") from e
+                raise await tools._failed(key, ws, "read", e) from e
             if not view_range and len(raw) > tools._max_file_bytes:
                 raise ToolError(
                     f"read: {file_path} exceeds the {tools._max_file_bytes}-byte limit. "
@@ -414,7 +436,7 @@ class PlimsollTools:
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (WorkspacePathError, WorkspaceTooLargeError, OSError, PlimsollError, ValueError, RuntimeError) as e:
-                raise ToolError(f"write: {e}") from e
+                raise await tools._failed(key, ws, "write", e) from e
             return f"wrote {len(content)} bytes to {file_path}"
 
         return write
@@ -431,7 +453,7 @@ class PlimsollTools:
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
-                raise ToolError(f"edit: {e}") from e
+                raise await tools._failed(key, ws, "edit", e) from e
             return f"edited {file_path} ({count} replacement(s))"
 
         return edit
@@ -456,7 +478,7 @@ class PlimsollTools:
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
-                raise ToolError(f"glob: {e}") from e
+                raise await tools._failed(key, ws, "glob", e) from e
             return "\n".join(matches) if matches else "no matches"
 
         return glob
@@ -473,7 +495,7 @@ class PlimsollTools:
             except SessionEndedError as e:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
-                raise ToolError(f"grep: {e}") from e
+                raise await tools._failed(key, ws, "grep", e) from e
             return text or "no matches"
 
         return grep

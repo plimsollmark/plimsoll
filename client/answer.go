@@ -84,12 +84,34 @@ func newRequestID() string {
 func bindAnswers() connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			if cerr := ctx.Err(); cerr != nil {
+				// The caller's context ended before this call reached the HTTP client, so
+				// nothing was sent (finding hunt-quality-98).
+				return nil, unsentRefusal(cerr)
+			}
 			ex := &exchange{id: newRequestID()}
 			req.Header().Set(protocol.RequestIDHeader, ex.id)
 			resp, err := next(context.WithValue(ctx, exchangeKey{}, ex), req)
 			return ex.settle(resp, err)
 		}
 	}
+}
+
+// unsentRefusal is the error of a call this client did not send because the caller's
+// context had ended: canceled or deadline_exceeded, marked not dispatched, reason request,
+// as the Python and TypeScript clients mark it.
+func unsentRefusal(cerr error) error {
+	code := connect.CodeCanceled
+	if errors.Is(cerr, context.DeadlineExceeded) {
+		code = connect.CodeDeadlineExceeded
+	}
+	ce := connect.NewError(code, cerr)
+	if reason, ok := refusalWireByName(sandbox.RefusalRequest.String()); ok {
+		if d, err := connect.NewErrorDetail(&plimsollv1.NotDispatched{Reason: reason}); err == nil {
+			ce.AddDetail(d)
+		}
+	}
+	return ce
 }
 
 // bindingHTTPClient records each answer's echo and mark from the raw HTTP answer:

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
@@ -70,11 +71,10 @@ func TestSmokeChecksRefuse(t *testing.T) {
 		{"a root shared from the node", checkRootMountKinds(append(kataMounts, "none /tmp virtiofs rw,nodev,relatime 0 0"), []string{"/dev/shm", "/tmp", "/work"}, []string{"tmpfs"}), `/tmp is mounted as "virtiofs"`},
 		{"a root not mounted", checkRootMountKinds(kataMounts[:1], []string{"/dev/shm", "/work"}, []string{"tmpfs"}), `/work is mounted as ""`},
 
-		{"every connection unanswered", checkEgress(map[string]string{"tcp 1.1.1.1:443": "timeout", "tcp 10.0.0.1:10250": "EHOSTUNREACH"}, "10.0.0.1"), ""},
-		{"a connection refused by its destination", checkEgress(map[string]string{"tcp 10.0.0.1:10250": "ECONNREFUSED"}, "10.0.0.1"), "connections left the pod"},
-		{"a connection open", checkEgress(map[string]string{"tcp 1.1.1.1:443": "open"}, "10.0.0.1"), "connections left the pod"},
-		{"no connection tried", checkEgress(nil, "10.0.0.1"), "no connection attempts"},
-		{"no default route", checkEgress(map[string]string{"tcp 1.1.1.1:443": "timeout"}, ""), "no default route"},
+		{"every connection unanswered", checkEgress(map[string]string{"tcp 1.1.1.1:443": "timeout", "tcp 10.0.0.1:6443": "EHOSTUNREACH"}), ""},
+		{"a connection refused by its destination", checkEgress(map[string]string{"tcp 10.0.0.1:6443": "ECONNREFUSED"}), "connections left the pod"},
+		{"a connection open", checkEgress(map[string]string{"tcp 1.1.1.1:443": "open"}), "connections left the pod"},
+		{"no connection tried", checkEgress(nil), "no connection attempts"},
 
 		{"writes beneath the roots", checkWritable(4900, []string{"/work", "/work/a", "/tmp"}, nil, []string{"/work", "/tmp"}), ""},
 		{"a directory outside the roots", checkWritable(4900, []string{"/work", "/etc"}, nil, []string{"/work"}), "/etc"},
@@ -280,5 +280,40 @@ func TestSmokeRunnerNamesSandboxdBelowPid1(t *testing.T) {
 		if got := m != nil && m[1] != "1"; got != ok {
 			t.Errorf("%q: %t", stderr, got)
 		}
+	}
+}
+
+// The boundary test's API targets: an address is taken as it is, with the scheme's port when
+// none is given; a name that does not resolve fails the smoke test, naming why, rather than
+// leaving the API server out of the attempts unseen (hunt-security-98).
+func TestAPITargetsRefuseANameThatDoesNotResolve(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for server, want := range map[string]string{"https://172.24.0.2:6443": "172.24.0.2:6443", "https://[fd00::1]": "[fd00::1]:443"} {
+		if got, err := (&Provider{cfg: Config{APIServer: server}}).apiTargets(ctx); err != nil || !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %v, %v; want [%s]", server, got, err, want)
+		}
+	}
+	// .invalid is reserved never to resolve (RFC 2606).
+	got, err := (&Provider{cfg: Config{APIServer: "https://api.plimsoll-test.invalid:6443"}}).apiTargets(ctx)
+	if err == nil || !strings.Contains(err.Error(), "API server's name") {
+		t.Fatalf("a name that does not resolve: %v, %v; want an error", got, err)
+	}
+}
+
+// hunt-security-103 (the batch security hunt of v0.36.0, 2026-12-19): the boundary test
+// called its default-route attempt "the node's kubelet", but on Calico the pod's gateway is
+// 169.254.1.1, which no host holds, so that attempt read closed whatever the policy did.
+// Each pod's tier check tries the node at status.hostIP (podEgressTargets), the boundary
+// test's own pod included, so the boundary script no longer reads a default route or aims
+// any attempt at one: its targets are only what plimsolld hands it.
+func TestHuntSecurity103BoundaryTestAimsNoAttemptAtThePodsGateway(t *testing.T) {
+	for _, s := range []string{"report.gateway", "/proc/net/route", kubeletPort} {
+		if strings.Contains(boundaryScript, s) {
+			t.Errorf("the boundary script holds %q: it still derives an attempt from the pod's default route, which on Calico is no host", s)
+		}
+	}
+	if !strings.Contains(boundaryScript, "egressTry(extra, ") {
+		t.Error("the boundary script does not try exactly the targets plimsolld hands it")
 	}
 }

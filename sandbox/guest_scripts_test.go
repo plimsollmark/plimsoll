@@ -26,12 +26,16 @@ import (
 var guestScriptTests = map[string]string{
 	"agentsandbox/smoke.go:boundaryScript": "TestDockerRunsTheAgentSandboxBoundaryScript",
 	"agentsandbox/smoke.go:runnerScript":   "TestDockerRunsTheAgentSandboxRunnerScript",
-	"openshell/smoke.go:mainJS":            "TestDockerRunsTheOpenShellSmokeProject",
-	"openshell/smoke.go:smokeProbeScript":  "TestDockerRunsTheOpenShellSmokeScript",
-	"openshell/grant.go:relayScript":       "TestDockerRunsTheOpenShellGrantRelay",
-	"e2b.go:vmSmokeProbe":                  "TestDockerRunsTheE2BSmokeScript",
-	"e2b.go:e2bSessionNodeScript":          "TestE2BSessionDockerSmokeTest",
-	"sessiontest/files.go:stopHelpers":     "TestDockerSessionConformance",
+	// egressJS is the start of both boundaryScript and podEgressScript; the tier check's
+	// test runs it as each pod's check does.
+	"agentsandbox/smoke.go:egressJS":            "TestDockerRunsTheAgentSandboxTierCheck",
+	"agentsandbox/lifecycle.go:podEgressScript": "TestDockerRunsTheAgentSandboxTierCheck",
+	"openshell/smoke.go:mainJS":                 "TestDockerRunsTheOpenShellSmokeProject",
+	"openshell/smoke.go:smokeProbeScript":       "TestDockerRunsTheOpenShellSmokeScript",
+	"openshell/grant.go:relayScript":            "TestDockerRunsTheOpenShellGrantRelay",
+	"e2b.go:vmSmokeProbe":                       "TestDockerRunsTheE2BSmokeScript",
+	"e2b.go:e2bSessionNodeScript":               "TestE2BSessionDockerSmokeTest",
+	"sessiontest/files.go:stopHelpers":          "TestDockerSessionConformance",
 }
 
 // targetGuestScripts are the Node programs of a provider whose sandboxes no docker-suite run

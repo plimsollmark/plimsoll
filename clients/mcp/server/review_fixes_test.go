@@ -243,3 +243,17 @@ func TestAnOpenTheDaemonWouldMakeRoomForIsRefused(t *testing.T) {
 		t.Error("the idle sandbox was deleted to make room")
 	}
 }
+
+// Two stdio servers on one machine with one token and no owner set (two editor windows)
+// are two owners to the daemon: an open in one never has the daemon close the other's idle
+// sandbox for room at its per-owner cap (hunt-quality-47).
+func TestTwoServersAreTwoOwners(t *testing.T) {
+	d := fakedaemon.Serve(t, fakedaemon.Options{Sessions: 4, PerOwner: 1})
+	a, b := connect(t, local(d.URL)), connect(t, local(d.URL))
+	h := a.ok("open_sandbox", nil)["sandbox"]
+	a.ok("run_code", map[string]any{"code": "x = 1", "sandbox": h})
+	b.ok("open_sandbox", nil)
+	if out := a.ok("run_code", map[string]any{"code": "x", "sandbox": h}); out["freshSandbox"] == true {
+		t.Error("the other server's open had the daemon delete this one's idle sandbox")
+	}
+}

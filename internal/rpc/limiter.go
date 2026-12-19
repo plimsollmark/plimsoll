@@ -53,12 +53,17 @@ type rate struct {
 	lastTrim time.Time
 }
 
-func newRate(r Rate, what string) rate {
-	b := float64(r.Burst)
-	if b <= 0 {
-		b = float64(r.PerMin)
+// EffectiveBurst is the bucket's capacity as the limiter holds it: Burst, or PerMin when
+// Burst is not positive. A startup line that shows a burst shows this one.
+func (r Rate) EffectiveBurst() int {
+	if r.Burst <= 0 {
+		return r.PerMin
 	}
-	return rate{perMin: r.PerMin, burst: b, refill: float64(r.PerMin) / 60.0, what: what, buckets: make(map[string]*bucket)}
+	return r.Burst
+}
+
+func newRate(r Rate, what string) rate {
+	return rate{perMin: r.PerMin, burst: float64(r.EffectiveBurst()), refill: float64(r.PerMin) / 60.0, what: what, buckets: make(map[string]*bucket)}
 }
 
 // CodeLimiter is admission control for sandbox runs. It sheds load (never queues)

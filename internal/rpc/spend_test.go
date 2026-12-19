@@ -197,8 +197,8 @@ func (*panickingMetered) RunJavaScript(context.Context, sandbox.Request) (sandbo
 	panic("the provider failed")
 }
 
-// The clients file's allowance reaches the caller's principal, and Uncapped names the
-// callers without one.
+// The clients file's allowance reaches the caller's principal, Uncapped names the
+// callers without one and AllowanceAtMost those with too small a one.
 func TestClientsCarryTheirAllowance(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "clients.json")
 	tok := strings.Repeat("a", 40)
@@ -218,6 +218,14 @@ func TestClientsCarryTheirAllowance(t *testing.T) {
 	}
 	if got := v.Uncapped(); len(got) != 1 || got[0] != "bob" {
 		t.Fatalf("Uncapped = %v; want [bob]", got)
+	}
+	// An allowance no larger than the provider's teardown refuses every run, so
+	// plimsolld refuses a file naming one (hunt-quality-153).
+	if got := v.AllowanceAtMost(600); len(got) != 1 || got[0] != "alice" {
+		t.Fatalf("AllowanceAtMost(600) = %v; want [alice]", got)
+	}
+	if got := v.AllowanceAtMost(599); len(got) != 0 {
+		t.Fatalf("AllowanceAtMost(599) = %v; want none", got)
 	}
 	if err := os.WriteFile(path, []byte(strings.Replace(body, "600", "-1", 1)), 0o600); err != nil {
 		t.Fatal(err)

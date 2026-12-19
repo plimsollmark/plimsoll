@@ -10,6 +10,7 @@ import os
 import tempfile
 import threading
 import time
+import types
 import unittest
 from typing import Any, Dict, List, Optional
 
@@ -237,6 +238,33 @@ class BashTests(unittest.TestCase):
         self.assertTrue(h.made[0].closed)
         self.assertFalse(h.made[1].closed)
         self.assertEqual(h.tools.open_sessions, ["sess_1"])
+
+    def test_a_session_the_client_stopped_is_closed_and_the_next_call_opens_a_new_one(self) -> None:
+        # The client sends nothing more on a session once a call ended without an answer it
+        # could check (Session.stopped); its error is a PlimsollError, not SessionEndedError
+        # (hunt-quality-147).
+        h = Harness()
+        h.call("bash", command="echo hi")
+        first = h.ws
+        first.session = types.SimpleNamespace(stopped=None)  # type: ignore[attr-defined]
+
+        def cut(command: str, *, timeout: Optional[float] = None) -> ExecOutcome:
+            first.session.stopped = "a call ended without an answer it could check"  # type: ignore[attr-defined]
+            raise PlimsollError("plimsoll: the call may have run; this session sends nothing more")
+
+        first.exec = cut  # type: ignore[method-assign]
+        with self.assertRaises(ToolError) as cm:
+            h.call("bash", command="echo again")
+        self.assertIn("the next call opens a new one", str(cm.exception))
+        self.assertTrue(first.closed)
+        self.assertEqual(h.call("bash", command="echo fresh"), "fresh\n")
+        self.assertEqual(len(h.made), 2)
+        # A failure that leaves the session taking calls keeps it.
+        h.ws.session = types.SimpleNamespace(stopped=None)  # type: ignore[attr-defined]
+        with self.assertRaises(ToolError):
+            h.call("read", file_path="missing.txt")
+        self.assertFalse(h.ws.closed)
+        self.assertEqual(len(h.made), 2)
 
     def test_the_runner_cleanup_closes_the_session(self) -> None:
         h = Harness()
@@ -572,6 +600,34 @@ class DaemonTests(unittest.TestCase):
         with self.assertRaises(SessionEndedError):
             ws.session.run_project({}, ["true"])
         tools.close(ctx)  # a second close is nothing
+
+
+class StoppedSessionCloseTests(unittest.TestCase):
+    """hunt-quality-383. _drop closed a stopped session with its own try/except PlimsollError, a sixth copy of
+    workspace.close_quietly, and let any other error out of the close replace the tool error: the model got a raw
+    RuntimeError where the other tools' failures are ToolErrors. The tool error names the close's failure, and the
+    next call opens a new session."""
+
+    def test_a_close_that_fails_otherwise_still_ends_in_a_tool_error(self) -> None:
+        h = Harness()
+        h.call("bash", command="echo hi")
+        first = h.ws
+        first.session = types.SimpleNamespace(stopped=None)  # type: ignore[attr-defined]
+
+        def cut(command: str, *, timeout: Optional[float] = None) -> ExecOutcome:
+            first.session.stopped = "a call ended without an answer it could check"  # type: ignore[attr-defined]
+            raise PlimsollError("plimsoll: the call may have run; this session sends nothing more")
+
+        def close() -> None:
+            raise RuntimeError("the transport's own failure")
+
+        first.exec = cut  # type: ignore[method-assign]
+        first.close = close  # type: ignore[method-assign]
+        with self.assertRaises(ToolError) as caught:
+            h.call("bash", command="echo again")
+        self.assertIn("the transport's own failure", str(caught.exception))
+        h.call("bash", command="echo hi")
+        self.assertIsNot(h.ws, first)
 
 
 if __name__ == "__main__":

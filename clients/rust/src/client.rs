@@ -669,9 +669,11 @@ impl Client {
     /// The longest one call may take, from looking up the host's name to the last byte of its
     /// answer: a deadline for the whole call, not a limit on each read. A lookup that has not
     /// ended by then is given up (nothing was sent); its thread ends when the resolver answers.
+    /// A timeout over a year (`Duration::MAX` for "never") is a year: a deadline the clock
+    /// can hold, longer than any call.
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Client {
-        self.timeout = timeout;
+        self.timeout = timeout.min(Duration::from_hours(365 * 24));
         self
     }
 

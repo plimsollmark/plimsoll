@@ -4,6 +4,8 @@
 package server
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -73,7 +75,18 @@ type Config struct {
 	// MaxSandboxes and MaxOutputBytes: see the defaults.
 	MaxSandboxes   int
 	MaxOutputBytes int
-	// Owner is the end user the daemon's per-owner session cap counts. Default "local".
+	// Owner is the end user the daemon's per-owner session cap counts. Default "local-"
+	// and a random name for this server (one per process over stdio): a stdio server counts only its own sandboxes
+	// before an open, so two servers on one machine with one token (two editor windows)
+	// under one owner would have the daemon close one's idle sandbox to make room for the
+	// other's. The cost of the default (hunt-security-105): the daemon's per-owner
+	// eviction never reaches the sandboxes of an earlier server killed before it closed
+	// them (a host may allow a stdio server half a second), so they stay on the daemon
+	// until it ends them, at the latest when SessionLifetime runs out, and where the
+	// daemon sets SANDBOX_MAX_SESSIONS_PER_CALLER (hardened mode requires it with
+	// sessions on) they count against this token's cap, so a restarted server's opens can
+	// be refused for up to that lifetime. An embedder that sets Owner to one stable name
+	// per user gets that eviction back, and with it the two windows' eviction above.
 	Owner string
 	// GrantProfile and GrantDescription, both or neither, are set by whoever installs
 	// the server, never by a model: the name of a grant profile the operator configured
@@ -302,7 +315,7 @@ func (c Config) withDefaults() (Config, error) {
 		c.MaxOutputBytes = DefaultMaxOutputBytes
 	}
 	if c.Owner == "" {
-		c.Owner = "local"
+		c.Owner = localOwner()
 	}
 	if c.ReceiptsMaxBytes == 0 {
 		c.ReceiptsMaxBytes = 1 << 30
@@ -354,4 +367,11 @@ func (c Config) withDefaults() (Config, error) {
 		return c, fmt.Errorf("the run timeout (%s) must be at least %s under the call timeout (%s), which also covers opening a sandbox; a sandbox call that waited for its turn or reopened its sandbox is refused, not cut off, when less than the run timeout plus %s remains", c.RunTimeout, spaced(runTimeoutGap), c.CallTimeout, spaced(runAnswerMargin))
 	}
 	return c, nil
+}
+
+// localOwner is a default Owner, a new one for each server (Config.Owner says why).
+func localOwner() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never returns an error (Go 1.24 and later)
+	return "local-" + hex.EncodeToString(b[:])
 }

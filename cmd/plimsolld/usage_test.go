@@ -1,14 +1,17 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/plimsollmark/plimsoll/internal/settings"
+	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
 func TestParseArgsAcceptsOnlyHelp(t *testing.T) {
@@ -48,7 +51,7 @@ func TestEveryReadVariableIsASetting(t *testing.T) {
 		_, _ = metricsAddrWith(rec)
 		_, _ = guardAddrWith(rec, true)
 		_, _ = tlsConfigFromEnv(rec)
-		_, _ = loadPaidConfig(rec, true)
+		_, _ = loadPaidConfig(rec, time.Minute)
 		_ = newLogHandler(rec, io.Discard)
 	}
 	if len(seen) < 40 {
@@ -97,5 +100,31 @@ func TestInsecureIsReadAsABool(t *testing.T) {
 	for _, on := range []string{"1", " true ", "TRUE"} {
 		d := startDaemon(t, append(slices.Clone(base), "PLIMSOLL_INSECURE="+on), 30*time.Second)
 		_ = d.cmd.Process.Kill()
+	}
+}
+
+// meteredTeardowns is each provider the paid allowance meters, with its BillingTeardown. A
+// provider whose package does not ship adds itself from its own test file's init, as
+// tierTests does, so this file builds without it.
+var meteredTeardowns = map[string]time.Duration{
+	"e2b": (&sandbox.E2B{}).BillingTeardown(), "dockercloud": (&sandbox.DockerCloud{}).BillingTeardown(),
+}
+
+// plimsolld -h names every provider the paid allowance meters, each with the time its
+// reservation adds past a run's timeout, the provider's own BillingTeardown, read beside
+// its name ("68 s on e2b and dockercloud"), so a wrong number for one provider fails even
+// when another provider has it (hunt-quality-152, hunt-quality-384).
+func TestPaidAllowanceHelpNamesEveryMeteredProvider(t *testing.T) {
+	stated := map[string]string{} // provider to the seconds the help states for it
+	doc := strings.Join(strings.Fields(settings.PaidSecondsPerDay.Doc), " ")
+	for _, m := range regexp.MustCompile(`(\d+) s on ([a-z0-9]+(?: and [a-z0-9]+)*)`).FindAllStringSubmatch(doc, -1) {
+		for _, name := range strings.Split(m[2], " and ") {
+			stated[name] = m[1]
+		}
+	}
+	for name, tail := range meteredTeardowns {
+		if want := fmt.Sprint(int(tail.Seconds())); stated[name] != want {
+			t.Errorf("SANDBOX_PAID_SECONDS_PER_DAY's help %q states %q s for %s, want its %s s", doc, stated[name], name, want)
+		}
 	}
 }

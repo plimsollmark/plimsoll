@@ -125,8 +125,9 @@ for (const afterHeaders of [false, true]) {
   });
 }
 
-test("requestTimeoutMs must be a positive number", () => {
-  for (const bad of [0, -1, Number.NaN, 2 ** 31]) {
+test("requestTimeoutMs must be a positive whole number", () => {
+  // A fraction passed once and made every call throw an unmarked RangeError (hunt-quality-148).
+  for (const bad of [0, -1, Number.NaN, 2 ** 31, 1500.5, Number.POSITIVE_INFINITY]) {
     assert.throws(() => new PlimsollClient({ baseUrl: "http://127.0.0.1:1", requestTimeoutMs: bad }), /requestTimeoutMs/);
   }
 });

@@ -60,10 +60,11 @@ class TestAnthropicSDKRecorded(unittest.TestCase):
         check_exact(self, report, path)
         mine = [h for h in report.hits if h.file.endswith("requests.jsonl")]
         where = {(h.sealed_id, h.location) for h in mine}
-        self.assertIn(("label", "request 1 body: $.messages[0].content"), where)
-        self.assertIn(("label", "request 3 body: $.messages[0].content"), where)
-        self.assertIn(("upload-name", "request 2 part 1 head"), where)
-        self.assertTrue(any(i == "upload-text" and loc.startswith("request 2 part 1: ") for i, loc in where), where)
+        # Request k is line k + 1 of the recording; an upload is read as a file of its own.
+        for line, value in ((2, "label"), (4, "label"), (3, "upload-name")):
+            self.assertTrue(any(i == value and loc.startswith(f"line {line}, column ") for i, loc in where), where)
+        self.assertTrue(any(i == "upload-text" and loc.startswith("request 2 part 1 upload: line 1, column ")
+                            for i, loc in where), where)
         self.assertTrue(os.path.isfile(os.path.join(folder, "requests.uploads", "2.1", UPLOAD_NAME)))
 
     def test_a_clean_run_is_clean_and_holds_no_credential(self) -> None:

@@ -86,6 +86,18 @@ func TestBuildReturnsResourcesMetadata(t *testing.T) {
 	}
 }
 
+// A memory cap over wasm's 4096 MB ceiling is refused, never pinned to the ceiling
+// while Describe states the configured number (hunt-quality-208).
+func TestBuildRefusesWasmMemoryOverTheCeiling(t *testing.T) {
+	if _, err := Build(mapEnv(map[string]string{"SANDBOX_PROVIDER": "wasm", "SANDBOX_MEMORY_MB": "4097"})); err == nil {
+		t.Fatal("SANDBOX_MEMORY_MB=4097 on wasm was accepted")
+	}
+	p, err := Build(mapEnv(map[string]string{"SANDBOX_PROVIDER": "wasm", "SANDBOX_MEMORY_MB": "4096"}))
+	if err != nil || p.Sandbox.(*WasmSandbox).MemoryPages != wasmMaxPages {
+		t.Fatalf("SANDBOX_MEMORY_MB=4096 on wasm: %+v, %v", p.Sandbox, err)
+	}
+}
+
 // The docker provider reads both seccomp settings: the profile every run gets and
 // the one a run whose grant sets sdk_env gets instead. Neither is checked here;
 // Preflight does that against the files (verifySeccomp).

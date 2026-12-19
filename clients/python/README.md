@@ -1123,7 +1123,15 @@ does not load or anything else goes wrong, and 3 when it finds nothing but some 
 read, or no file with anything in it was (a FIFO, a link out of the folder, a zip, an
 empty folder). Exit 3 is new
 in the release after 0.34.0, which exited 0 over entries it skipped; a script that reads exit 0
-as clean needs no change. In Python, `verdict(report)` gives the same status: an empty
+as clean needs no change. UTF-8 text is searched as written; a file of a listed format (`.json`,
+`.jsonl`, `.ndjson`, OpenTelemetry's OTLP JSON, the request recorder's files) is also read with
+Python's JSON reader, and only what that format says is encoded (a data URL, an OTLP blob, a
+recorded body) is decoded. Base64, percent codes, backslash codes and terminal color codes
+anywhere else are searched as written, not decoded: the page lists each case it does not check.
+Anything it cannot read (gzip and other packed files, a PDF, an image, text in another encoding,
+an image sent inline, content given by a link or a file id) is named unread, exit 3; nothing is
+left out of the search without such a line.
+In Python, `verdict(report)` gives the same status: an empty
 `report.hits` is not an all-clear. `find_sealed(request, sealed)` checks one request before it
 is sent. The file formats, a
 worked example, the matching rules and what it cannot catch:

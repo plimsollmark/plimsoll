@@ -407,12 +407,38 @@ so an operator who changes the class restarts the daemon, as for a changed templ
    one the pod's node reports, since a pod on the node's own kernel shares it; and the seccomp
    status, which under runc must show a filter of the runtime's: the command runs behind the
    guest guard, whose own filter makes the mode read 2 whatever the runtime did, so the check
-   counts filters (`Seccomp_filters`) and requires more than the guard's one. A handler's name is configuration on
+   counts filters (`Seccomp_filters`) and requires more than the guard's one. The same command
+   then tries once to connect out, to the public addresses the smoke test tries and to the
+   node's kubelet at the address the API server states for the pod's node (its
+   `status.hostIP`), never at the pod's own default gateway, which on some network plugins
+   (Calico's `169.254.1.1`) is no host at all. Each attempt is bounded by one second, because a
+   pod the warm pool has just made can connect out before its network policy takes hold (live
+   on kind with kindnet); a pod any of whose attempts is answered is refused, and so is one
+   the API server states no node address for. A handler's name is configuration on
    each node, which the API does not show: live on kind, with a node's runsc handler remapped
    to runc after the smoke test had passed, a run was signed at the kernel tier on the host's
    kernel until this check was added. A pod that fails it is refused, not dispatched, reason
-   `environment`; one that passes is held to the run's floor at its tier, reason `isolation`. On kind it cost nothing measurable (a median of 75 ms per snippet with and
-   without it).
+   `environment`; one that passes is held to the run's floor at its tier, reason `isolation`. On kind the kernel, boot ID and seccomp reads cost nothing measurable (a median of 75 ms per snippet with and
+   without them). The connection attempts make **every run on a correctly configured cluster
+   start about one second later** (the script measured 1,025 ms where every attempt is
+   dropped, against 14 ms for node's own start), since the attempts wait together for no
+   answer, and the smoke test's pods pay it too. Not checked by these attempts: an open path
+   that answers later than one second reads as closed; a cluster that keeps pods from the
+   node's kubelet port by a firewall of the node's own makes the attempts prove nothing, since
+   no target here is known to answer when the policy is absent (the startup smoke test's
+   cross-pod attempt has such a control; this check has none); and the API server's own
+   address is not tried. A pod refused here is deleted, and the run is refused, not retried
+   on another pod. A cluster whose network plugin switches a new pod's policy on only after
+   the pod starts has its fresh pods refused here, so let the plugin hold a new pod back until
+   its policy is in force: on Calico, set `linuxPolicySetupTimeoutSeconds` in the operator's
+   Installation (`calicoNetwork`; the CNI configuration's key is `policy_setup_timeout_seconds`)
+   with Felix's `endpointStatusPathPrefix` set, and a new pod's containers wait until its
+   policy is programmed or that many seconds pass
+   ([EXTERNAL · official docs ↗](https://docs.tigera.io/calico/latest/reference/configure-cni-plugins)).
+   Cilium's CNI plugin builds a new pod's endpoint synchronously before the pod starts.
+   kube-network-policies, the policy controller often paired with kindnet, has no such
+   setting, and its `fail-open` flag, on by default, lets packets through while the controller
+   is not running; these attempts then answer, and the pod is refused.
 5. Sends one command to sandboxd: the snippet to `node -`, or a project's plan to the
    runner, as the guest user (uid 61000, no capabilities, `no_new_privs`, behind the guest
    guard, under `env -i`).
@@ -442,9 +468,10 @@ the read-back cannot see:
   else, except a message queue in `/dev/mqueue` (below);
 - each volume refuses writes once its size limit is full; under Kata, where none does, every
   volume and `/dev/shm` is instead a tmpfs of the VM's own kernel, so in its memory;
-- no connection leaves the pod: to the internet, the cloud metadata address, the API
-  server's address and the node's kubelet, every attempt times out or is refused inside the
-  pod;
+- no connection leaves the pod: to the internet, the cloud metadata address and the API
+  server's address, every attempt times out or is refused inside the pod. The node's kubelet
+  is not tried here: the tier check every claimed pod passes (step 4 above), the smoke test's
+  own pods included, tries it at the node's address;
 - nor does one to another sandbox pod's TLS terminator port, 9090: the test claims a second
   sandbox, which runs no code, and the guest of the first dials it. The addresses above are
   outside the cluster, and a network plugin can treat traffic between pods apart, so this is

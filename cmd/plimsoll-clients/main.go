@@ -31,7 +31,10 @@ Commands:
           Read an existing token from stdin and add a caller.
   limit   -id NAME -paid-seconds-per-day N
           Set the caller's daily allowance on a metered provider (E2B, Docker
-          Cloud): seconds of microVM wall time per UTC day; 0 removes it.
+          Cloud, lambdamicrovm): seconds of microVM wall time per UTC day; 0
+          removes it. A daemon on such a provider refuses to start while any
+          caller's allowance is no larger than the time a run reserves past its
+          timeout (68 s on E2B and Docker Cloud, 48 s on lambdamicrovm).
   list    [-json]
           List configured caller IDs, scopes and allowances, without tokens or
           fingerprints.

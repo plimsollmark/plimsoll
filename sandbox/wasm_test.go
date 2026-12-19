@@ -198,15 +198,26 @@ func TestWasmZeroValueTimeoutFallbacks(t *testing.T) {
 
 func TestWasmMemoryPagesClamped(t *testing.T) {
 	t.Parallel()
-	// An oversized resource envelope (8 GiB → 131072 pages) exceeds wazero's 4 GiB
-	// ceiling; it must be pinned to the max, not panic the runtime on first run.
+	// An oversized resource envelope (8 GiB, 131072 pages) exceeds wazero's 4 GiB
+	// ceiling: it is refused, not pinned while Describe states 8 GiB (hunt-quality-208).
 	w := testWasm()
 	Resources{MemoryMB: 8192}.applyWasm(w)
+	if w.Preflight(context.Background()) == nil {
+		t.Fatal("an 8 GiB envelope passed Preflight")
+	}
+	_, err := w.RunJavaScript(context.Background(), Request{Code: `console.log("ok")`})
+	if _, marked := NotDispatchedReason(err); !marked {
+		t.Fatalf("run with oversized memory envelope: %v, want refused before dispatch", err)
+	}
+	// Set directly by an embedder, it is pinned to the max rather than panic the
+	// runtime on the first run.
+	w = testWasm()
+	w.MemoryPages = 2 * wasmMaxPages
 	if got := w.memoryLimitPages(); got != wasmMaxPages {
 		t.Fatalf("pages = %d, want clamped to %d", got, wasmMaxPages)
 	}
 	if _, err := w.RunJavaScript(context.Background(), Request{Code: `console.log("ok")`}); err != nil {
-		t.Fatalf("run with oversized memory envelope errored: %v", err)
+		t.Fatalf("run with oversized memory pages errored: %v", err)
 	}
 }
 

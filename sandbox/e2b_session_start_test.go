@@ -725,6 +725,23 @@ func TestE2BSessionRefusesAUsrLocalTheOpenCouldNotClose(t *testing.T) {
 	}
 }
 
+// An open that exits with a code it does not name (a crash of its own, a machine that
+// killed it) has run none of the caller's code either: the general refusal is marked not
+// dispatched, reason environment, so placement may try the open on another daemon
+// (finding hunt-quality-77).
+func TestE2BSessionMarksAnOpensUnnamedExitNotDispatched(t *testing.T) {
+	t.Parallel()
+	e, rec := newE2BRecorder(t)
+	rec.openExit, rec.openStderr = 7, "something the open did not expect\n"
+	_, err := e.OpenSession(context.Background(), SessionOptions{Lifetime: time.Minute})
+	if err == nil {
+		t.Fatal("the session opened after the open exited 7")
+	}
+	if reason, ok := NotDispatchedReason(err); !ok || reason != RefusalEnvironment || !strings.Contains(err.Error(), "cannot hold a session (exit 7)") {
+		t.Errorf("the refusal %q is marked %v, %v; want not dispatched, environment, the open's general failure", err, reason, ok)
+	}
+}
+
 // The open's own refusal of its machine (e2b_session.js, refuse, exit 2) refuses the
 // session as not dispatched, reason environment, wrapping ErrUnsupported so that over
 // RPC it is never an internal error: none of the caller's code has run. Its words are

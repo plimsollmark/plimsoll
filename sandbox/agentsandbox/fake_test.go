@@ -78,7 +78,11 @@ type fakeAPI struct {
 	podHook  func(*pod)
 	tmplHook func(*podSpec)
 	// JSON hooks inject fields the typed read-back must not silently discard.
-	podJSONHook      func(map[string]any)
+	podJSONHook func(map[string]any)
+	// nodeAddress is the node's own address as the API server states it: the pod's
+	// status.hostIP and the node's InternalIP; fakeNodeIP unless a test sets another, and
+	// neither is served when it is "".
+	nodeAddress      string
 	tmplJSONHook     func(map[string]any)
 	policiesJSONHook func(map[string]any)
 	// createdAt, when set, is the creation time the server stamps (clock skew).
@@ -183,7 +187,7 @@ func templatePolicy() networkPolicy {
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
-	f := &fakeAPI{t: t, claims: map[string]*claim{}, ips: map[string]string{}, handler: "runsc", classUID: "runtime-class-uid", policies: []networkPolicy{templatePolicy()}, nodeBoot: fakeNodeBoot}
+	f := &fakeAPI{t: t, claims: map[string]*claim{}, ips: map[string]string{}, handler: "runsc", classUID: "runtime-class-uid", policies: []networkPolicy{templatePolicy()}, nodeBoot: fakeNodeBoot, nodeAddress: fakeNodeIP}
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -262,7 +266,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		var n node
 		n.Meta.Name = fakeNode
 		n.Status.NodeInfo.BootID = f.nodeBoot
-		f.write(w, n)
+		f.writeObject(w, n, func(obj map[string]any) {
+			if f.nodeAddress != "" {
+				obj["status"].(map[string]any)["addresses"] = []any{map[string]any{"type": "InternalIP", "address": f.nodeAddress}}
+			}
+		})
 	case strings.HasPrefix(path, "/api/v1/nodes/"):
 		notFound(w)
 	case path == networkPoliciesPath("default"):
@@ -357,7 +365,14 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		if f.podHook != nil {
 			f.podHook(&pd)
 		}
-		f.writeSpec(w, pd, f.podJSONHook, false)
+		f.writeObject(w, pd, func(obj map[string]any) {
+			if f.nodeAddress != "" {
+				obj["status"].(map[string]any)["hostIP"] = f.nodeAddress
+			}
+			if f.podJSONHook != nil {
+				f.podJSONHook(obj["spec"].(map[string]any))
+			}
+		})
 	default:
 		f.t.Errorf("unexpected API call %s %s", r.Method, path)
 		notFound(w)
@@ -399,7 +414,14 @@ type fakeSandboxd struct {
 	holdAfterExit atomic.Bool
 	// tierAnswer is the answer to tierCheck, which is counted in tierChecks, not starts:
 	// gVisor's boot line and a seccomp filter unless a test sets another.
-	tierAnswer  string
+	tierAnswer string
+	// egressAnswer is the tier check's egress line (podEgressScript's), closedEgress unless a
+	// test sets another; egressTargets is the JSON list of targets the last tier check carried.
+	egressAnswer  string
+	egressTargets string
+	// egressFor, when set, answers the tier check's egress line from its whole command, so
+	// a test can model a network that answers some targets and not others.
+	egressFor   func(cmd []string) string
 	mountAnswer string
 	mountReport func() string
 	tierChecks  int
@@ -531,7 +553,7 @@ func (f *fakeSandboxd) terminate(fr *fakeFront, raw net.Conn) {
 func newFakeSandboxdWith(t *testing.T, cert *tls.Certificate, protos ...string) *fakeSandboxd {
 	f := &fakeSandboxd{t: t, stdin: map[int32]chan []byte{}, bufs: map[int32][]byte{}, cancelled: make(chan struct{}),
 		mountAnswer: strings.Join(kataMounts, "\n") + "\n", fronts: map[string]*fakeFront{}, via: map[string]string{}, viaIdentity: map[string]string{},
-		tierAnswer: "kernel [   0.000000] Starting gVisor...\nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\n"}
+		tierAnswer: "kernel [   0.000000] Starting gVisor...\nboot " + fakeBoot + "\nSeccomp:\t2\nSeccomp_filters:\t2\n", egressAnswer: closedEgress}
 	f.certAt = func(string) (*tls.Certificate, error) {
 		if cert == nil {
 			return nil, errors.New("no certificate")
@@ -559,6 +581,26 @@ func newFakeSandboxdWith(t *testing.T, cert *tls.Certificate, protos ...string) 
 // addr is where the pod at ip's terminator is: a front of its own.
 func (f *fakeSandboxd) addr(ip string) string { return f.front(ip).ln.Addr().String() }
 
+// fakeNodeIP is the fake node's address, the pod's status.hostIP.
+const fakeNodeIP = "172.24.0.2"
+
+// closedEgress is the tier check's egress line from a pod whose network policy is in force:
+// every attempt unanswered, the node's kubelet among them.
+var closedEgress = egressLine(podEgressTargets(fakeNodeIP), nil)
+
+// egressLine is podEgressScript's line for targets, each "timeout" unless outcomes names it.
+func egressLine(targets []string, outcomes map[string]string) string {
+	e := map[string]string{}
+	for _, t := range targets {
+		e["tcp "+t] = "timeout"
+	}
+	for t, o := range outcomes {
+		e["tcp "+t] = o
+	}
+	b, _ := json.Marshal(e)
+	return "egress " + string(b) + "\n"
+}
+
 // boundaryTargets is the boundary script's list of extra connection targets, from its
 // source as the provider sent it on stdin.
 var boundaryTargets = regexp.MustCompile(`const extra = (\[.*?\]), fills = `)
@@ -567,7 +609,11 @@ func (f *fakeSandboxd) Start(ctx context.Context, req *connect.Request[processv1
 	f.mu.Lock()
 	f.dialed = append(f.dialed, f.via[req.Peer().Addr])
 	f.served = append(f.served, f.viaIdentity[req.Peer().Addr])
-	checking := slices.Equal(req.Msg.GetConfig().GetCommand(), tierCheck)
+	checking := slices.Contains(req.Msg.GetConfig().GetCommand(), tierScript)
+	if checking {
+		cmd := req.Msg.GetConfig().GetCommand()
+		f.egressTargets = cmd[len(cmd)-1]
+	}
 	helperCheck := slices.Contains(req.Msg.GetConfig().GetCommand(), nativehelper.CheckJS)
 	guardRoot := slices.Contains(req.Msg.GetConfig().GetCommand(), guardRootScript)
 	guardCheck := slices.Contains(req.Msg.GetConfig().GetCommand(), guardCheckScript)
@@ -634,7 +680,11 @@ func (f *fakeSandboxd) Start(ctx context.Context, req *connect.Request[processv1
 		if f.mountReport != nil {
 			mounts = f.mountReport()
 		}
-		out = f.tierAnswer + "mounts\n" + mounts
+		egressLine := f.egressAnswer
+		if f.egressFor != nil {
+			egressLine = f.egressFor(req.Msg.GetConfig().GetCommand())
+		}
+		out = f.tierAnswer + egressLine + "mounts\n" + mounts
 		f.mu.Unlock()
 	} else {
 		out, errOut, exit = f.run(req.Msg.GetConfig().GetCommand(), stdin)
@@ -926,7 +976,7 @@ func fakeSmoke(t *testing.T, p *Provider, sd *fakeSandboxd, edit func(*boundaryR
 		ids := strings.Repeat("61000\t", 3) + "61000"
 		r := boundaryReport{Node: "v22.23.4", UID: ids, GID: ids, CapEff: "0000000000000000", CapPrm: "0000000000000000", NoNewPrivs: "1", Seccomp: "2", SeccompFilters: "2",
 			Sandboxd: map[string]string{"none": "16", "wrong": "16", "front": "ERR_HTTP2_SESSION_ERROR"}, TLSKey: "EACCES", Helper: goodHelper(),
-			Env: []string{"HOME", "PATH"}, Resolv: "nameserver 127.0.0.1\n", Swept: 1000, Gateway: "10.0.0.1", Egress: map[string]string{"tcp 10.0.0.1:10250": "timeout"},
+			Env: []string{"HOME", "PATH"}, Resolv: "nameserver 127.0.0.1\n", Swept: 1000, Egress: map[string]string{},
 			Dmesg: "[   0.000000] Starting gVisor...", Mounts: []string{"none / overlay ro 0 0", "shm /dev/shm tmpfs rw 0 0"},
 		}
 		// Every attempt the script makes goes unanswered, as under a policy that denies egress.

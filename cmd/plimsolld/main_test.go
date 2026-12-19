@@ -315,7 +315,10 @@ func TestLoadLimiterConfigExplicit(t *testing.T) {
 // TestLoadLimiterConfigSessionCallBurst: the burst of session calls defaults to 60, or
 // to the rate when that is lower, so a lower rate set alone keeps the burst within one
 // minute's allowance; 0 turns the rate off and its default burst with it; a negative
-// value of either is refused.
+// value of either is refused. A burst of 0 under a positive rate is one minute's allowance,
+// as the limiter has always read it, and the burst the startup line logs (EffectiveBurst
+// of the rates the limiter is built from) is that one, not 0 (hunt-quality-154,
+// hunt-quality-376).
 func TestLoadLimiterConfigSessionCallBurst(t *testing.T) {
 	for _, c := range []struct {
 		rate         string
@@ -332,6 +335,25 @@ func TestLoadLimiterConfigSessionCallBurst(t *testing.T) {
 	} {
 		if _, err := loadLimiterConfig(envMap(env), "docker", 0, 0); err == nil {
 			t.Errorf("%v was accepted", env)
+		}
+	}
+	for _, c := range []struct {
+		env              map[string]string
+		runBurst, called int
+	}{
+		{map[string]string{"SANDBOX_SESSION_CALL_BURST": "0"}, 30, 600},
+		{map[string]string{"SANDBOX_RATE_PER_MIN": "30", "SANDBOX_RATE_BURST": "0"}, 30, 60},
+		{map[string]string{"SANDBOX_SESSION_CALLS_PER_MIN": "0", "SANDBOX_SESSION_CALL_BURST": "0"}, 30, 0},
+		{map[string]string{"SANDBOX_RATE_PER_MIN": "0", "SANDBOX_RATE_BURST": "0"}, 0, 60},
+	} {
+		lc, err := loadLimiterConfig(envMap(c.env), "docker", 0, 0)
+		if err != nil {
+			t.Errorf("%v: %v", c.env, err)
+			continue
+		}
+		runs, calls := lc.rates()
+		if runs.EffectiveBurst() != c.runBurst || calls.EffectiveBurst() != c.called {
+			t.Errorf("%v: bursts in force %d and %d, want %d and %d", c.env, runs.EffectiveBurst(), calls.EffectiveBurst(), c.runBurst, c.called)
 		}
 	}
 }

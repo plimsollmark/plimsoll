@@ -293,3 +293,15 @@ Part of the [plimsoll README](../README.md).
   not count against the new process's limits. Several daemons may share one docker host,
   and a leftover names no daemon, so a restarted daemon cannot tell its own leftovers from
   another daemon's live sandboxes.
+- **The time limit `run_code` states is the adapter's, not the daemon's.** The
+  <dfn>*MCP*</dfn> server (plimsoll's adapter for the Model Context Protocol) offers AI
+  models <dfn>*tools*</dfn>, named actions a model can call. Its `run_code` tool tells the
+  model each call may run for `PLIMSOLL_TIMEOUT_MS` (50 seconds
+  unless set), written when the server starts and before it has asked the daemon
+  anything. A daemon whose own cap is shorter stops the code at that cap (the `wasm`
+  provider stops it at 30 seconds), so set `PLIMSOLL_TIMEOUT_MS` no larger than the
+  daemon's cap.
+- **The Go client reports a call canceled mid-connection as one that may have run.** A
+  call whose context had already ended before it started is marked as never sent. One
+  canceled while its connection was being made, with nothing written yet, comes back
+  without that mark, so a session treats it as possibly run and takes no more calls.

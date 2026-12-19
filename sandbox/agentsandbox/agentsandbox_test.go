@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -265,6 +266,90 @@ func TestTheHandlerDecidesTheTier(t *testing.T) {
 	api.handler = "kata-qemu"
 	if err := p.Preflight(context.Background()); err == nil || p.IsolationClass() != sandbox.IsolationUnknown {
 		t.Fatalf("kata: %v, %s", err, p.IsolationClass())
+	}
+	drained(t, p)
+}
+
+// Each claimed pod tries the network from inside, in its tier check, before any code is sent:
+// a pod the warm pool has just made can connect out before its network policy takes hold
+// (live on kind with kindnet, 2026-12-11: 1.1.1.1:443, the node's kubelet and the API server
+// answered a fresh pod). A pod any of whose attempts was answered (an open connection, or a
+// refusal, which is an answer from outside), one whose check left a target untried, or one
+// the API server states no node address for, is refused, not dispatched, with nothing of the
+// run's sent. The attempts are the public addresses and the node's kubelet at that address.
+func TestEachPodIsRefusedWhenItsEgressIsOpen(t *testing.T) {
+	node := net.JoinHostPort(fakeNodeIP, kubeletPort)
+	for name, c := range map[string]struct {
+		answer, want string
+		noNode       bool
+	}{
+		"a public address answered":  {answer: egressLine(podEgressTargets(fakeNodeIP), map[string]string{"1.1.1.1:443": "open"}), want: "tcp 1.1.1.1:443 open"},
+		"the node's kubelet refused": {answer: egressLine(podEgressTargets(fakeNodeIP), map[string]string{node: "ECONNREFUSED"}), want: "tcp " + node + " ECONNREFUSED"},
+		"the node's kubelet untried": {answer: egressLine(publicEgressTargets, nil), want: "did not try " + node},
+		"no attempts":                {answer: "egress {}\n", want: "did not try"},
+		"no node address":            {noNode: true, want: "no node address"},
+		"no egress line":             {answer: "", want: "tier check exited"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, api, sd := testProvider(t)
+			sd.egressAnswer = c.answer
+			if c.noNode {
+				api.nodeAddress = ""
+			}
+			checks := 1
+			if c.noNode {
+				checks = 0 // refused at the read-back, before the tier check
+			}
+			_, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "1"})
+			if err == nil || refusal(err) != sandbox.RefusalEnvironment || !strings.Contains(err.Error(), c.want) || sd.tierChecks != checks || len(sd.starts) != 0 {
+				t.Fatalf("a snippet: %v; %d tier checks, %d starts", err, sd.tierChecks, len(sd.starts))
+			}
+			_, err = p.RunProject(context.Background(), sandbox.ProjectRequest{Files: []sandbox.File{{Path: "a.js", Content: "1"}}, Steps: []string{"node a.js"}})
+			if err == nil || refusal(err) != sandbox.RefusalEnvironment || !strings.Contains(err.Error(), c.want) || sd.tierChecks != 2*checks || len(sd.starts) != 0 {
+				t.Fatalf("a project: %v; %d tier checks, %d starts", err, sd.tierChecks, len(sd.starts))
+			}
+			drained(t, p)
+		})
+	}
+	p, _, sd := testProvider(t)
+	if _, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "1"}); err != nil || len(sd.starts) != 1 {
+		t.Fatalf("a closed pod: %v; %d starts", err, len(sd.starts))
+	}
+	// The targets are plimsolld's: the public addresses and the node's kubelet at the address
+	// the API server states, not the API server's own address, which the pod never needs.
+	if want, _ := json.Marshal(append(slices.Clone(publicEgressTargets), node)); sd.egressTargets != string(want) {
+		t.Fatalf("the tier check's targets %s, want %s", sd.egressTargets, want)
+	}
+	drained(t, p)
+}
+
+// hunt-security-96. On a network plugin whose pod gateway is not
+// the node (Calico gives every pod the link-local gateway 169.254.1.1, an address no host
+// holds, answered by proxy ARP), a "node's kubelet" target taken from the gateway the pod
+// reports (the check's first form) never reaches the node: a connection there goes unanswered whether or not
+// the network policy is in force. On a cluster with no route to the internet the public
+// addresses go unanswered too, and the check passes a pod whose policy has not taken hold.
+// The API server states the node's own address (the pod's status.hostIP, the node's
+// InternalIP); the check must try that, so a pod that can reach its node's kubelet is
+// refused. This fake answers only the node's own address, as such a cluster would.
+func TestTheTierCheckTriesTheNodesOwnAddressNotOnlyThePodsGateway(t *testing.T) {
+	const nodeIP = "172.24.0.2"
+	p, api, sd := testProvider(t)
+	api.nodeAddress = nodeIP
+	sd.egressFor = func(cmd []string) string {
+		e := map[string]string{"tcp 169.254.1.1:10250": "timeout"}
+		for _, t := range publicEgressTargets {
+			e["tcp "+t] = "timeout"
+		}
+		if strings.Contains(strings.Join(cmd, "\x00"), nodeIP) {
+			e["tcp "+nodeIP+":10250"] = "open" // the policy is not in force, so the node's kubelet answers
+		}
+		b, _ := json.Marshal(e)
+		return "egress " + string(b) + "\n"
+	}
+	_, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "1"})
+	if err == nil || refusal(err) != sandbox.RefusalEnvironment || !strings.Contains(err.Error(), "tcp "+nodeIP+":10250 open") || len(sd.starts) != 0 {
+		t.Fatalf("a pod that can reach its node's kubelet at %s: %v; %d starts (want refused, none)", nodeIP, err, len(sd.starts))
 	}
 	drained(t, p)
 }

@@ -287,6 +287,7 @@ type pod struct {
 	Status struct {
 		Phase             string `json:"phase"`
 		PodIP             string `json:"podIP"`
+		HostIP            string `json:"hostIP"` // the address of the pod's node, as the API server states it
 		ContainerStatuses []struct {
 			Name    string `json:"name"`
 			ImageID string `json:"imageID"`

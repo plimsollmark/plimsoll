@@ -31,6 +31,14 @@ type limiterConfig struct {
 	CallBurst   int
 }
 
+// rates are the two per-caller buckets the limiter is built from. The startup line logs
+// each one's EffectiveBurst, so the burst it shows is the one in force: a burst of 0 under a
+// positive rate is one minute's allowance, as every release has read it (hunt-quality-154,
+// hunt-quality-376).
+func (lc limiterConfig) rates() (runs, calls rpc.Rate) {
+	return rpc.Rate{PerMin: lc.RatePerMin, Burst: lc.Burst}, rpc.Rate{PerMin: lc.CallsPerMin, Burst: lc.CallBurst}
+}
+
 // minimumIsolationWith parses the daemon-wide startup floor. IsolationNone is
 // not accepted: a configured security floor must require an actual execution
 // boundary, while an empty value is the only way to request no floor.
@@ -638,8 +646,11 @@ func loadSessionPool(getenv func(string) string, sc rpc.SessionConfig) (int, err
 // open since such a session would bill for its whole lifetime. Sessions on a metered
 // provider draw on the allowance (internal/rpc sessionMeter: the open, each call, the
 // idle time); this used to refuse them outright, from before they were metered
-// (review, 2026-10-23).
-func loadPaidConfig(getenv func(string) string, metered bool) (int64, error) {
+// (review, 2026-10-23). teardown is the provider's BillingTeardown, 0 when it does not
+// bill by the second; every run reserves its timeout plus it, so an allowance no larger
+// than it would refuse every run and is refused here (hunt-quality-153).
+func loadPaidConfig(getenv func(string) string, teardown time.Duration) (int64, error) {
+	metered := teardown > 0
 	paid, err := settings.PaidSecondsPerDay.Get(getenv)
 	if err != nil {
 		return 0, err
@@ -648,7 +659,10 @@ func loadPaidConfig(getenv func(string) string, metered bool) (int64, error) {
 		return 0, fmt.Errorf("SANDBOX_PAID_SECONDS_PER_DAY=%d must not be negative", paid)
 	}
 	if paid > 0 && !metered {
-		return 0, errors.New("SANDBOX_PAID_SECONDS_PER_DAY applies only to a provider billed by the second (e2b, dockercloud): leave it unset")
+		return 0, errors.New("SANDBOX_PAID_SECONDS_PER_DAY applies only to a provider billed by the second (e2b, dockercloud, lambdamicrovm): leave it unset")
+	}
+	if metered && paid > 0 && int64(paid) <= int64(teardown.Seconds()) {
+		return 0, fmt.Errorf("SANDBOX_PAID_SECONDS_PER_DAY=%d would refuse every run: each run reserves its timeout plus this provider's %d s teardown", paid, int64(teardown.Seconds()))
 	}
 	if metered {
 		n, err := settings.MaxSessions.Get(getenv)

@@ -204,11 +204,15 @@ func TestGVisorFromEnv(t *testing.T) {
 		env  func(string) string
 		want string
 	}{
-		"not a boolean":   {env("SANDBOX_WSLC_GVISOR", "yes"), "SANDBOX_WSLC_GVISOR"},
-		"pair no digest":  {env("SANDBOX_WSLC_RUNSC_HELPERS", "gvisor_sentry"), "not NAME=SHA512"},
-		"pair empty":      {env("SANDBOX_WSLC_RUNSC_HELPERS", "x="), "not NAME=SHA512"},
-		"name twice":      {env("SANDBOX_WSLC_RUNSC_HELPERS", "x="+kit.runscSum+",x="+kit.runscSum), "twice"},
-		"shared mode":     {env("SANDBOX_WSLC_MODE", "shared"), "per-run only"},
+		"not a boolean":  {env("SANDBOX_WSLC_GVISOR", "yes"), "SANDBOX_WSLC_GVISOR"},
+		"pair no digest": {env("SANDBOX_WSLC_RUNSC_HELPERS", "gvisor_sentry"), "not NAME=SHA512"},
+		"pair empty":     {env("SANDBOX_WSLC_RUNSC_HELPERS", "x="), "not NAME=SHA512"},
+		"name twice":     {env("SANDBOX_WSLC_RUNSC_HELPERS", "x="+kit.runscSum+",x="+kit.runscSum), "twice"},
+		"shared mode":    {env("SANDBOX_WSLC_MODE", "shared"), "per-run only"},
+		// Set at all in the shared mode, 0 included, fails as docs/wslc.md says
+		// (finding wslc-33); only a value read as true used to.
+		"shared mode, 0": {env("SANDBOX_WSLC_MODE", "shared", "SANDBOX_WSLC_GVISOR", "0", "SANDBOX_WSLC_RUNSC_PATH", "",
+			"SANDBOX_WSLC_RUNSC_SHA512", "", "SANDBOX_WSLC_RUNSC_HELPERS", ""), "per-run only"},
 		"no digest":       {env("SANDBOX_WSLC_RUNSC_SHA512", ""), "needs SANDBOX_WSLC_RUNSC_SHA512"},
 		"digest, not set": {env("SANDBOX_WSLC_GVISOR", ""), "need SANDBOX_WSLC_GVISOR=1"},
 	} {

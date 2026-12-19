@@ -96,8 +96,9 @@ func main() {
 
 	// A provider billed by the second: what is wrong with its allowances is refused
 	// before the smoke test below creates a billed microVM.
-	metered := sandbox.IsMetered(sb)
-	paidPerDay, err := loadPaidConfig(os.Getenv, metered)
+	teardown := sandbox.MeteredTeardown(sb)
+	metered := teardown > 0
+	paidPerDay, err := loadPaidConfig(os.Getenv, teardown)
 	if err != nil {
 		slog.Error("invalid paid-provider configuration", "error", err)
 		os.Exit(1)
@@ -239,6 +240,11 @@ func main() {
 		verifier = fv
 		multiClientAuth = true
 		uncapped = fv.Uncapped()
+		if small := fv.AllowanceAtMost(int64(teardown.Seconds())); len(small) > 0 { // none when not metered
+			slog.Error("these callers' paid_seconds_per_day would refuse every run: each run reserves its timeout plus this provider's teardown",
+				"callers", strings.Join(small, ", "), "teardown_seconds", int64(teardown.Seconds()))
+			os.Exit(1)
+		}
 		slog.Info("multi-client auth enabled", "clients", fv.Len())
 	case settings.Token.Get(os.Getenv) != "":
 		if err := clientconfig.CheckToken(settings.Token.Get(os.Getenv)); err != nil {
@@ -433,8 +439,8 @@ func main() {
 	// floor joins every request's minimum and the provider refuses such a sandbox
 	// before code runs. None outside hardened mode.
 	svc.Floor = isolationFloor(hardened, want)
-	svc.Limiter = rpc.NewCodeLimiter(maxConcurrent, perKey,
-		rpc.Rate{PerMin: ratePerMin, Burst: burst}, rpc.Rate{PerMin: lc.CallsPerMin, Burst: lc.CallBurst})
+	runRate, callRate := lc.rates()
+	svc.Limiter = rpc.NewCodeLimiter(maxConcurrent, perKey, runRate, callRate)
 	// A provider billed by the second draws each run on the caller's daily allowance
 	// (paid_seconds_per_day in PLIMSOLL_CLIENTS_FILE) and on the daemon's.
 	svc.Spend = rpc.NewSpendCap(paidPerDay)
@@ -585,10 +591,10 @@ func main() {
 			"auth", verifier != nil,
 			"max_concurrent", maxConcurrent,
 			"per_key_concurrent", perKey,
-			"rate_per_min", ratePerMin,
-			"rate_burst", burst,
-			"session_calls_per_min", lc.CallsPerMin,
-			"session_call_burst", lc.CallBurst,
+			"rate_per_min", runRate.PerMin,
+			"rate_burst", runRate.EffectiveBurst(),
+			"session_calls_per_min", callRate.PerMin,
+			"session_call_burst", callRate.EffectiveBurst(),
 		}
 		if log := providers[sb.Name()].resourceLog; log != nil {
 			args = append(args, log(sb, res)...)

@@ -337,7 +337,9 @@ func (s *e2bSession) setUp(ctx context.Context, md map[string]string) error {
 		if out.Exited && out.ExitCode == e2bOpenRefusedExit {
 			return e2bSessionOpenRefused(out.Stderr)
 		}
-		return fmt.Errorf("e2b session: the machine cannot hold a session (exit %d): %s", out.ExitCode, truncateForError(strings.TrimSpace(out.Stderr)))
+		// Any other exit: the open runs before any of the caller's code, so nothing of
+		// theirs ran (finding hunt-quality-77).
+		return NotDispatched(RefusalEnvironment, fmt.Errorf("e2b session: the machine cannot hold a session (exit %d): %s", out.ExitCode, truncateForError(strings.TrimSpace(out.Stderr))))
 	}
 	var prepared struct {
 		Envd     int               `json:"envd"`

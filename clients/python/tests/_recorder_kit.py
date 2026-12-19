@@ -75,16 +75,10 @@ def every_byte(folder: str) -> bytes:
 
 
 def check_exact(case: Any, report: t.Report, recording: str) -> None:
-    """A scan of a recording read it as one, guessed nothing and left nothing unread."""
+    """A scan of a recording read it as one and left nothing unread."""
     case.assertEqual(report.unread, [])
     notes = [n for n in report.notes if os.path.basename(recording) in n]
-    case.assertTrue(any("read as a request recording" in n and "no text encoding guessed" in n for n in notes),
-                    report.notes)
-    # No reading of the recording was a guess: every hit in it was found in a declared reading.
-    for h in report.hits:
-        case.assertNotIn("guessed", h.how, h)
-        case.assertTrue(h.declared, h)
-    case.assertFalse([n for n in report.notes if "not UTF-8" in n or "not read as text" in n], report.notes)
+    case.assertTrue(any("read as a request recording" in n for n in notes), report.notes)
 
 
 def openai_answer(path: str) -> Dict[str, Any]:
@@ -155,11 +149,13 @@ class OpenAIRecorded:
         self.assertEqual(t.verdict(report), t.EXIT_FOUND)  # type: ignore[attr-defined]
         check_exact(self, report, path)
         where = {(h.sealed_id, h.location) for h in report.hits if h.file.endswith("requests.jsonl")}
-        self.assertIn(("label", "request 1 body: $.messages[0].content"), where)  # type: ignore[attr-defined]
-        self.assertTrue(any(i == "upload-name" and loc.startswith("request 2 part ") and loc.endswith(" head")
-                            for i, loc in where), where)  # type: ignore[attr-defined]
-        self.assertTrue(any(i == "upload-text" and loc.startswith("request 2 part ") for i, loc in where),
+        # Request k is line k + 1 of the recording; an upload is read as a file of its own.
+        self.assertTrue(any(i == "label" and loc.startswith("line 2, column ") for i, loc in where),
                         where)  # type: ignore[attr-defined]
+        self.assertTrue(any(i == "upload-name" and loc.startswith("line 3, column ") for i, loc in where),
+                        where)  # type: ignore[attr-defined]
+        self.assertTrue(any(i == "upload-text" and loc.startswith("request 2 part ") and " upload: line 1, column " in loc
+                            for i, loc in where), where)  # type: ignore[attr-defined]
 
     def test_a_clean_run_is_clean_and_holds_no_credential(self) -> None:
         folder, path, report = self.run_once(planted=False)

@@ -82,6 +82,23 @@ func (v *FileVerifier) Uncapped() []string {
 	return out
 }
 
+// AllowanceAtMost lists, sorted, the callers whose daily allowance is set and no
+// larger than n seconds: on a metered provider whose teardown is n, every run of theirs
+// would be refused, so plimsolld refuses the file (hunt-quality-153).
+func (v *FileVerifier) AllowanceAtMost(n int64) []string {
+	if v == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range v.clients {
+		if p.PaidSecondsPerDay > 0 && p.PaidSecondsPerDay <= n {
+			out = append(out, p.UserID)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Len reports how many clients are configured.
 func (v *FileVerifier) Len() int {
 	if v == nil {

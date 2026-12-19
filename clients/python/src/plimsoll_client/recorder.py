@@ -74,7 +74,11 @@ _CREDENTIAL_WORDS = frozenset((
     "pwd", "jwt"))
 
 _FILENAME = re.compile(r'(?:^|;)\s*filename="((?:[^"\\]|\\.)*)"', re.I)
-_UNSAFE_NAME = re.compile(r"[/\\\x00-\x1f\x7f]")
+# Windows refuses these in a name, and reads a ':' as a drive or a stream.
+_UNSAFE_NAME = re.compile(r'[/\\\x00-\x1f\x7f:*?"<>|]')
+# A device name on Windows, with or without an extension: CON.txt still opens the console. Windows reads the
+# superscript digits as digits here too (COM¹ is a device; Microsoft's "Naming Files, Paths, and Namespaces").
+_RESERVED_NAME = re.compile(r"(?i)(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)")
 _MAX_NAME_BYTES = 200
 
 
@@ -89,14 +93,15 @@ def is_credential_name(name: str) -> bool:
 
 
 def _safe_name(name: str) -> str:
-    """``name`` as one file name: no separator, control character or dot name, at most 200 bytes of UTF-8."""
-    name = _UNSAFE_NAME.sub("_", name).strip()
-    if name in ("", ".", ".."):
-        return "upload"
-    raw = name.encode("utf-8")
-    if len(raw) > _MAX_NAME_BYTES:
-        name = raw[:_MAX_NAME_BYTES].decode("utf-8", "ignore")
-    return name
+    """``name`` as one file name on any system: no separator, control character, character Windows refuses, dot name
+    or trailing dot or space (Windows drops them), no Windows device name, at most 200 bytes of UTF-8."""
+    def cut(n: str) -> str:
+        return n.encode("utf-8")[:_MAX_NAME_BYTES].decode("utf-8", "ignore").rstrip(". ")
+
+    name = cut(_UNSAFE_NAME.sub("_", name).strip())
+    if _RESERVED_NAME.match(name):  # on the final name: "aux ." is "aux" once its trailing dot goes (hunt-security-99)
+        name = cut("_" + name)
+    return name or "upload"
 
 
 def _upload_name(head: str) -> Optional[str]:

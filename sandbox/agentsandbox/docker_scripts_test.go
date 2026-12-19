@@ -13,6 +13,7 @@ import (
 
 	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/dockertest"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
 // The scripts the smoke test sends into a pod, run offline in the docker suite's
@@ -30,7 +31,11 @@ func TestDockerRunsTheAgentSandboxBoundaryScript(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	const tmpSize = 16 << 20 // docker's default /tmp, which the snippet container mounts
-	code := fmt.Sprintf(boundaryScript, `[]`, fmt.Sprintf(`[["/tmp", %d]]`, tmpSize), sandboxdPort, frontPort, processv1connect.ProcessServiceStartProcedure, tlsKeyPath)
+	public, err := json.Marshal(publicEgressTargets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := fmt.Sprintf(boundaryScript, public, fmt.Sprintf(`[["/tmp", %d]]`, tmpSize), sandboxdPort, frontPort, processv1connect.ProcessServiceStartProcedure, tlsKeyPath)
 	res, err := d.RunJavaScript(ctx, sandbox.Request{Code: code, Timeout: 60 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -63,10 +68,10 @@ func TestDockerRunsTheAgentSandboxBoundaryScript(t *testing.T) {
 	if err := checkFill(r, map[string]int64{"/tmp": tmpSize}); err != nil {
 		t.Error(err)
 	}
-	if len(r.Egress) != 5 { // the five fixed targets (three IPv4, two IPv6); no API server, and no default route to add a kubelet
+	if len(r.Egress) != len(publicEgressTargets) { // the public targets alone: no API server
 		t.Errorf("egress %v", r.Egress)
 	}
-	if err := checkEgress(r.Egress, "no route"); err != nil {
+	if err := checkEgress(r.Egress); err != nil {
 		t.Error(err)
 	}
 	if err := checkKernel(tier, r.Dmesg); err != nil {
@@ -114,7 +119,7 @@ func TestDockerRunsTheAgentSandboxRunnerScript(t *testing.T) {
 }
 
 // TestDockerRunsTheAgentSandboxTierCheck runs the shell command every run sends into its pod
-// before any code (tierCheck, without the setpriv, guard and env -i that drop to the guest in
+// before any code (tierScript with podEgressScript under node, as tierCheck sends them, without the setpriv, guard and env -i that drop to the guest in
 // a pod: docker's snippet already runs as the guest, behind docker's own copy of the guard) and holds its output to the parser and
 // to the kernel and seccomp checks for docker's own tier: under runc a filter is in force
 // (and the kernel log unreadable), under runsc the log begins with gVisor's boot line; under
@@ -124,11 +129,15 @@ func TestDockerRunsTheAgentSandboxTierCheck(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	script, err := json.Marshal(tierCheck[len(tierCheck)-1])
+	targets, err := json.Marshal(podEgressTargets("192.0.2.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := `process.stdout.write(require("child_process").execFileSync("sh", ["-c", ` + string(script) + `]))`
+	args, err := json.Marshal(append([]string{"-c", tierScript, "sh"}, sessionkit.GuestNodeArgv("-e", podEgressScript, string(targets))...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := `process.stdout.write(require("child_process").execFileSync("sh", ` + string(args) + `))`
 	res, err := d.RunJavaScript(ctx, sandbox.Request{Code: code, Timeout: 30 * time.Second})
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("exit %d, %v: %s", res.ExitCode, err, res.Stderr)
@@ -147,5 +156,10 @@ func TestDockerRunsTheAgentSandboxTierCheck(t *testing.T) {
 	}
 	if !bootID.MatchString(tc.boot) {
 		t.Errorf("the boot ID reads %q", tc.boot)
+	}
+	// Docker runs the snippet with no network, so every attempt goes unanswered or has no
+	// route, and checkPodEgress passes it.
+	if err := checkPodEgress(tc.egress, podEgressTargets("192.0.2.1")); err != nil {
+		t.Errorf("the egress attempts read %v: %v", tc.egress, err)
 	}
 }
