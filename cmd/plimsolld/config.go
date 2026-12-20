@@ -309,9 +309,8 @@ type hardenedFacts struct {
 	// callers in PLIMSOLL_CLIENTS_FILE without a paid_seconds_per_day.
 	Metered  bool
 	Uncapped []string
-	// LooseFiles names, one "SETTING: problems" each, the callers, grants and withheld
-	// files a user other than the daemon's own or root could change (configfile), as
-	// read from the descriptors the daemon opened.
+	// LooseFiles names, one "SETTING: problems" each, the files the settings name that a
+	// user other than the daemon's own or root could change (configfile).
 	LooseFiles []string
 }
 
@@ -378,11 +377,11 @@ func enforceHardenedPolicy(getenv func(string) string, f hardenedFacts) error {
 		fail("PLIMSOLL_INSECURE must not be set in hardened mode")
 	}
 
-	// The files that decide who may call and what a run may reach: one another local user
-	// can change hands that user a caller of their own at the next restart, so hardened
-	// mode holds them to OpenSSH's rule for authorized_keys (internal/settings/configfile).
+	// The files the settings name: one another local user can change hands that user a
+	// caller of their own, a looser profile or a certificate authority, so hardened mode
+	// holds them to OpenSSH's rule for authorized_keys (internal/settings/configfile).
 	for _, loose := range f.LooseFiles {
-		fail("hardened mode refuses a file another user of this machine could change (%s): make the file and every directory named owned by root or the daemon's user, and remove their group and others write bits (chmod go-w)", loose)
+		fail("hardened mode refuses a file "+notKnownSafe+" (%s): make it a regular file, it and every directory named owned by root or the daemon's user, and remove their group and others write bits (chmod go-w)", loose)
 	}
 
 	// Transport: bearer tokens on cleartext are replayable by anyone on the path.

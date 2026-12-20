@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/sandbox/internal/lease"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
@@ -160,6 +161,9 @@ type DockerSandbox struct {
 	// SmokeTest proved in force from a guest-started program in every image (smokeGuestGuard);
 	// "" until one has, and again while one runs. GuestGuard states it.
 	provenGuard string
+	// leases holds the name of every fresh container (a run's, a smoke check's) from before
+	// its docker run starts until its cleanup is over, so ReconcileOrphans spares it.
+	leases lease.Set
 	// quarantine holds the containers whose removal could not be confirmed, each with
 	// the capacity of the call that made it, until ReconcileOrphans confirms it gone.
 	quarantine providerkit.Quarantine

@@ -426,7 +426,8 @@ An entry that was not read in full is named on a line of its own, starting `trip
 with one of nine reasons and what exactly, and takes the all-clear away: the command exits 3 and
 the last line says how many entries were not read (`N files` there counts the files searched,
 with how many of them were read in part). One file lists at most 1,000 such lines and counts the
-rest by reason (`N more entries of this kind, not listed`). A folder with no file in it that holds
+rest by reason (`N more entries of this kind, not listed`). A recorded body that is packed
+data or an image gets two such lines, one for the recorder's base64 and one for what it holds. A folder with no file in it that holds
 anything but white space exits 3 too (`no file with anything in it was read, not an all-clear`):
 a harness that recorded nothing, or a mistyped path to an empty folder, has not passed. Beside
 other files, a file of zero bytes and a recording with no request in it are
@@ -469,7 +470,12 @@ if hits:
 
 `find_sealed` checks one request object (dictionaries, lists, strings, numbers) with the same
 rules for finding a value, as the JSON it serializes to (a string as text, bytes as a file's
-bytes), so a harness can refuse to send a request that leaks. It searches the text as written and,
+bytes), so a harness can refuse to send a request that leaks. A dictionary or list holding
+anything JSON does not write (a file's raw bytes, an object) raises `TypeError` naming its type and
+place, with any key that is not a common field name shown as `[...]`, since it could be an answer.
+Check raw bytes on their own, pass an SDK's object as its dictionary (`model_dump()` on the
+Anthropic SDK's, whose agent loop puts such objects back into `messages`), or pass the body as it
+is sent. It searches the text as written and,
 when it is JSON, reads it as a listed format is read ([above](#what-it-reads)), but it returns hits
 only: an image or a PDF
 sent inline, or a pointer field, gives no hit and no other sign. Run the command over the
@@ -584,6 +590,9 @@ instead. A value written in one of these ways is not found, and the run can stil
     its URL parser removes those anywhere in a URL before the Fetch standard reads it; a form
     feed it percent-encodes, and then it does not read the body as base64 either. The tripwire
     reads the part before the comma with spaces only.
+15. **A request field under a name the tripwire does not list.** It knows the base64 and
+    JSON-in-a-string fields OpenAI, Anthropic and Gemini document, by name. One that a model company
+    renames or adds later is searched as written, never decoded, and is not named unread.
 
 **Not found in any release:**
 

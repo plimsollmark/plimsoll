@@ -7,14 +7,17 @@
 // Cells run as scripts in this process's global scope. Top-level let, const and
 // class declarations are rewritten to var first (parsed with the acorn copy inside
 // Node), so a later cell may declare a name again, as a notebook allows, and a cell
-// that throws leaves no name stuck uninitialized. A cell with top-level await is
-// wrapped by Node's own REPL transform, which keeps its declarations global. When
-// Node's internals are not reachable, cells run unrewritten.
+// that throws leaves no name stuck uninitialized. A let with no value is given
+// undefined, since a var would keep an earlier cell's value. A cell with top-level
+// await is then wrapped by Node's own REPL transform, which keeps its declarations
+// global. When Node's internals are not reachable, cells run unrewritten.
 //
 // Everything here sits inside one function, so none of the interpreter's own names
-// is a global a cell could collide with.
+// is a global a cell could collide with, and the globals it uses are read once, here,
+// so a cell may declare their names ("let process;").
 (() => {
 "use strict";
+const { Buffer, Error, JSON, Promise, String, globalThis, process } = global;
 const fs = require("node:fs");
 const net = require("node:net");
 const util = require("node:util");
@@ -48,7 +51,8 @@ function printError(e) {
 }
 
 // rewrite turns top-level let/const into var and class declarations into var
-// assignments, by offsets in the source, so everything else is untouched.
+// assignments, by offsets in the source, so everything else is untouched. It writes the
+// output from left to right: put copies the source up to an offset, then adds text.
 function rewrite(code) {
   if (!acorn) return code;
   let ast;
@@ -57,19 +61,27 @@ function rewrite(code) {
   } catch {
     return code; // the engine reports the syntax error itself
   }
-  const edits = [];
+  let out = "";
+  let from = 0;
+  const put = (at, text) => {
+    out += code.slice(from, at) + text;
+    from = at;
+  };
   for (const node of ast.body) {
     if (node.type === "VariableDeclaration" && node.kind !== "var") {
-      edits.push({ at: node.start, cut: node.kind.length, text: "var" });
-    } else if (node.type === "ClassDeclaration" && node.id) {
-      edits.push({ at: node.start, cut: 0, text: "var " + node.id.name + " = " });
-      edits.push({ at: node.end, cut: 0, text: ";" });
+      put(node.start, "var");
+      from += node.kind.length;
+      for (const d of node.declarations) {
+        // A declaration that ended at a line break needs its semicolon now: after a
+        // value, a next line that starts with "(" or "[" would continue it.
+        if (!d.init) put(d.end, d.end === node.end ? " = undefined;" : " = undefined");
+      }
+    } else if (node.type === "ClassDeclaration") {
+      put(node.start, "var " + node.id.name + " = ");
+      put(node.end, ";");
     }
   }
-  edits.sort((a, b) => b.at - a.at);
-  let out = code;
-  for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.at + e.cut);
-  return out;
+  return out + code.slice(from);
 }
 
 let cells = 0;

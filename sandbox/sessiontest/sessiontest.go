@@ -129,7 +129,9 @@ func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 			run(c.name+"/"+string(lang), func(t *testing.T) { c.run(t, p, cfg, lang) })
 		}
 	}
+	run("JavaScriptDeclarationsStartFresh", func(t *testing.T) { jsDeclarations(t, p, cfg) })
 	if slices.Contains(langs, sandbox.LanguagePython) {
+		run("PythonFindsWhatACellDefinedByItsModule", func(t *testing.T) { pythonMainModule(t, p, cfg) })
 		run("UnreapedChildOfAPythonCellLeavesTheSessionUsable", func(t *testing.T) { pythonChildUnreaped(t, p, cfg) })
 		run("InterpreterIdentityCannotBeSubstituted", func(t *testing.T) { interpreterNotSubstituted(t, p, cfg) })
 		run("ForgedRelayIdentityIsNotKept", func(t *testing.T) { forgedRelayIdentity(t, p, cfg) })
@@ -366,6 +368,49 @@ func cellStateSurvives(t *testing.T, p sandbox.SessionProvider, cfg Config, lang
 	if got.ExitCode != 0 || got.InterpreterStarted || strings.TrimSpace(got.Stdout) != "42" {
 		t.Fatalf("a later cell read %+v, want 42 from the same interpreter", got)
 	}
+}
+
+// answers runs one cell after another in s and fails t unless each exits 0 and prints
+// exactly what it should.
+func answers(t *testing.T, s sandbox.Session, lang sandbox.Language, cells [][2]string) {
+	t.Helper()
+	for _, c := range cells {
+		got := cell(t, s, lang, c[0], 30*time.Second)
+		if got.ExitCode != 0 || strings.TrimSpace(got.Stdout) != c[1] {
+			t.Errorf("the cell %q: exit %d, stdout %q, stderr %q; want %s", c[0], got.ExitCode, got.Stdout, got.Stderr, c[1])
+		}
+	}
+}
+
+// A top-level declaration in a JavaScript cell means what it means in a notebook: a name
+// declared with no value starts as undefined whatever an earlier cell left in it, with or
+// without a semicolon, and declarations need no space between them.
+func jsDeclarations(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	largest := func(of string) string {
+		return "let best;\nfor (const s of " + of + ") if (best === undefined || s > best) best = s;\nbest"
+	}
+	answers(t, open(t, p, cfg.Lifetime), sandbox.LanguageJavaScript, [][2]string{
+		{largest("[120, 310, 95]"), "310"},
+		{largest("[80, 140, 60]"), "140"},
+		{"let one = 1, best, two = 2;\n[one, best, two].join()", "'1,,2'"},
+		{"best = 5; let two\n(best)", "5"},
+		{"let best;\nawait 0;\nString(best)", "'undefined'"},
+		{"class A{}class B{}\nnew B() instanceof B", "true"},
+		{"class D{}let x=1;x", "1"},
+	})
+}
+
+// What a Python cell defines is found by its module's name, __main__, as a script's
+// definitions are: pickle and typing look a class or a function up that way, and a process
+// pool hands its workers a cell's function by it.
+func pythonMainModule(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	answers(t, open(t, p, cfg.Lifetime), sandbox.LanguagePython, [][2]string{
+		{"import pickle, typing\nclass Order:\n    def __init__(self, n):\n        self.n = n\nclass Line:\n    order: 'Order'\nOrder.__module__", "'__main__'"},
+		{"pickle.loads(pickle.dumps(Order(7))).n", "7"},
+		{"typing.get_type_hints(Line)['order'] is Order", "True"},
+		{"import __main__\n__main__.Order is Order", "True"},
+		{"def double(x):\n    return 2 * x\nimport multiprocessing\nwith multiprocessing.Pool(1) as pool:\n    print(pool.map(double, [1, 2]))", "[2, 4]"},
+	})
 }
 
 func cellErrorKeepsState(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {

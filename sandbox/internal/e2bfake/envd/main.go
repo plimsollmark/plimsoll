@@ -256,6 +256,13 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	// variables envd adds after it, then the request's.
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + home,
 		"USER=" + s.user(r), "LOGNAME=" + s.user(r), "E2BFAKE_TEMPLATE=1"}
+	// A template's ENV, which E2B's agent hands every process after its own: the image's
+	// variables named E2BFAKE_ENV_X, as X.
+	for _, kv := range os.Environ() {
+		if set, ok := strings.CutPrefix(kv, "E2BFAKE_ENV_"); ok {
+			cmd.Env = append(cmd.Env, set)
+		}
+	}
 	for k, v := range req.Process.Envs {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}

@@ -1,9 +1,8 @@
-// Package configfile reads a file one of plimsolld's settings names (the callers file,
-// PLIMSOLL_CLIENTS_FILE; the grants file, PLIMSOLL_GRANTS_FILE; the withheld set,
-// PLIMSOLL_WITHHELD_FILE) and judges whether a user other than the daemon's own and root
-// could change what the daemon reads from it.
+// Package configfile reads a file one of plimsolld's settings names (the callers, grants
+// and withheld files, and those settings.Files lists) and judges whether a user other than
+// the daemon's own and root could change what the daemon reads from it.
 //
-// Each of those files decides who may run code and what a run may reach, so a file
+// Those files decide who may run code, what a run may reach and whom the daemon trusts, so a file
 // another local user can write, or a directory that lets another user put a file of
 // their own in its place, hands that user a caller of their own at the next restart. The
 // rule is OpenSSH's for a user's authorized_keys file under StrictModes (sshd(8): "If
@@ -11,8 +10,8 @@
 // users, then the file could be modified or replaced by unauthorized users"; safe_path
 // in openssh-portable's misc.c), with one difference stated below:
 //
-//   - The file, read through the descriptor the daemon opened (fstat, never a second
-//     lookup of the name), is a regular file, owned by root or by the daemon's effective
+//   - The file (Read judges the descriptor the daemon opened; Check looks the name up and
+//     never opens it, since a second open of a one-shot pipe waits forever) is a regular file, owned by root or by the daemon's effective
 //     user, and has neither the group-write bit (0o020) nor the others-write bit (0o002).
 //     Read bits are not judged: a group-readable file (a Kubernetes secret mounted with
 //     fsGroup is 0o440 or 0o640) is accepted.
@@ -31,7 +30,7 @@
 //     (sticky) must itself be owned by root or the daemon's user, or another user could
 //     have made it.
 //   - The file the walk reaches must be the file the daemon opened (same device and
-//     inode); a difference means the path changed while it was read.
+//     inode, for Read; Check has opened none); a difference means the path changed while it was read.
 //
 // What the caller does with a finding is its own: plimsolld refuses to start in hardened
 // mode and logs one warning line otherwise. A finding names paths, mode bits and owner
@@ -80,6 +79,20 @@ func Read(path string) ([]byte, *Finding, error) {
 		return raw, nil, nil
 	}
 	return raw, &Finding{Problems: problems}, nil
+}
+
+// Check judges the file at path by the same rule from its metadata alone: it never opens
+// it, so a pipe is not waited on and a key is not read a second time. A path that cannot be
+// looked up is an error.
+func Check(path string) (*Finding, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if problems := judge(path, info); len(problems) > 0 {
+		return &Finding{Problems: problems}, nil
+	}
+	return nil, nil
 }
 
 // mode is a permission and sticky bit set printed as an operator would type it to chmod.

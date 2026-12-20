@@ -15,6 +15,7 @@ package settings
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +34,10 @@ type Meta struct {
 	// DocWith names the setting whose -h entry documents this one too ("A / B"); Doc is
 	// then empty.
 	DocWith string
+	// File marks a setting whose value names a file the daemon reads, which Files lists;
+	// NotFile are the values that name none.
+	File    bool
+	NotFile []string
 
 	section *Section
 }
@@ -279,6 +284,29 @@ func Lookup(name string) (provider string, ok bool) {
 		return "", false
 	}
 	return m.section.Provider, true
+}
+
+// NamedFile is a file a setting names.
+type NamedFile struct{ Setting, Path string }
+
+// Files is every file the settings marked File name, in the order declared: those of
+// every build's sections, and those of the selected provider's own section, whose
+// defaults count there.
+func Files(getenv func(string) string) []NamedFile {
+	var out []NamedFile
+	for _, v := range all {
+		m := v.meta()
+		s, ok := v.(interface {
+			Get(func(string) string) string
+		})
+		if !m.File || !ok || m.section.Provider != "" && m.section.Provider != Provider.Get(getenv) {
+			continue
+		}
+		if p := s.Get(getenv); p != "" && !slices.Contains(m.NotFile, p) {
+			out = append(out, NamedFile{m.Name, p})
+		}
+	}
+	return out
 }
 
 // Names is every declared variable, sorted.

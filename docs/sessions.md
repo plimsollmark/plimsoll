@@ -631,9 +631,13 @@ interpreter per language, a Python or Node.js process that stays alive between c
   run and its interpreter keeps its state. Files written before the failing one stay.
 - **What a cell sees.** Variables, functions and imports from earlier cells of the same
   language. The value of the cell's last expression is printed, as a notebook shows it.
-  In JavaScript, top-level `let`, `const` and `class` behave as in a notebook (a later
-  cell may declare the same name again) and top-level `await` works; in Python,
-  top-level `await` works.
+  In JavaScript, a later cell may declare a top-level `let`, `const` or `class` name again,
+  and `let x;` starts as `undefined` whatever an earlier cell left in `x`; a top-level
+  `const` can be assigned to, which a notebook refuses. In Python, what a cell defines
+  belongs to the module `__main__`, so `pickle` and `typing.get_type_hints` find it. Top-level
+  `await` works in both. Python's `multiprocessing` forks its workers unless a cell chooses
+  another start method; workers started with `spawn` or `forkserver` cannot run a function a
+  cell defined, and a `Pool` of them waits until the call's deadline.
 - **The result** is a snippet's (stdout, stderr, the truncation flags) with an exit code
   of 0 when the code ran, 1 when it raised (the error is on stderr) and 124 when the
   call's deadline ended it, plus two flags: `interpreter_started` (this call started a
@@ -1259,6 +1263,10 @@ where that code cannot become root:
   process start and a reset of its access token at every address the machine has (or
   listens at none of them). A template whose `setpriv` is not util-linux's is refused at
   open (BusyBox's cannot change user).
+  These checks close the ways to root a user of the machine is given. They do not cover a
+  flaw in the guest kernel E2B boots: plimsoll loads no system-call filter in an E2B machine,
+  as it does in a docker container, and does not read that kernel's settings. The virtual
+  machine stays the boundary either way.
 - **The session's code cannot write `/usr/local`.** E2B's template build ends by making
   `/usr/local` and everything in it writable by every user in the machine (mode 777, the
   permission setting that lets any user write a file or a folder), and programs that run
@@ -1329,8 +1337,13 @@ where that code cannot become root:
   (a library folder named relatively, and an OpenSSL settings file naming a module in
   `/work`), puts the session's own library where they lead, shows each route is taken by
   the session's own `node`, and fails if any program of plimsoll's takes one;
-  `make e2b-session-live`, which is paid, has the same check for E2B itself. What
-  plimsoll does not check is the template itself
+  `make e2b-session-live`, which is paid, has the same check for E2B itself. The
+  open refuses a template, as not dispatched with the reason `environment`, when its
+  environment holds a variable the loader reads (`LD_LIBRARY_PATH`, for one), when its
+  loader settings name a folder or library the session's user could change, or when that
+  user could change `ionice` or `nice`, which E2B's agent runs ahead of every command, or
+  a folder searched for them. After a resume the environment and those two programs are checked again, since
+  E2B can replace its agent there. What plimsoll does not check is the rest of the template
   ([limitations.md](limitations.md)).
 - **Files are written as the session's user.** A call's files go into a staging
   directory only root can read, and a helper that has dropped to the session's user

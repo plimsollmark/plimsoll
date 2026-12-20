@@ -45,6 +45,10 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
+// notKnownSafe is what both words about a setting's file, the warning and hardened mode's
+// refusal, say of it; the tests that neither is said read it from here.
+const notKnownSafe = "not known to be safe from other users of this machine"
+
 // parseArgs accepts only a help request. Any other argument is refused rather
 // than ignored: a daemon that silently starts despite a misspelt flag leaves its
 // operator believing a setting is in force when it is not.
@@ -193,7 +197,7 @@ func main() {
 		}
 		looseFiles = append(looseFiles, setting+": "+found.String())
 		if !hardened {
-			slog.Warn("a file a setting names can be changed by a user other than the daemon's own or root; hardened mode refuses to start on it",
+			slog.Warn("a file a setting names is "+notKnownSafe+"; hardened mode refuses to start on it",
 				"setting", setting, "problems", found.String())
 		}
 	}
@@ -309,6 +313,17 @@ func main() {
 			os.Exit(1)
 		}
 		fileModes(settings.NameOf(settings.WithheldFile), withheldSet.FileModes())
+	}
+	// The files read by others (the TLS setup, a provider, the image scan) are judged here
+	// by the same rule, from their metadata alone (a key handed over through a pipe can be
+	// read once). One that passes is no other user's to change afterwards either, so it need
+	// not be the same look; one that cannot be looked up is not known to pass.
+	for _, f := range settings.Files(os.Getenv) {
+		found, err := configfile.Check(f.Path)
+		if err != nil {
+			found = &configfile.Finding{Problems: []string{"the file cannot be checked: " + err.Error()}}
+		}
+		fileModes(f.Setting, found)
 	}
 	facts := hardenedFacts{
 		Provider:        sb.Name(),
@@ -530,8 +545,9 @@ func main() {
 	// Once a minute, in the background:
 	//   - Reap execution resources that leaked past the per-run lifecycle (e.g. E2B
 	//     microVMs whose create response was malformed or whose teardown retries all
-	//     failed). The provider guarantees it never destroys a resource another run
-	//     may still be using, so the loop is safe alongside in-flight runs.
+	//     failed). The provider holds what its own runs in flight use by name, never by
+	//     the clock, so the loop is safe alongside them; another daemon's resources are
+	//     reaped by the lifetime each declares.
 	//   - Re-check isolation evidence that has lapsed below what startup proved. A
 	//     provider whose tier fell (openshell to unknown after a failed gateway check,
 	//     docker from kernel to container after a failed refresh) has every request

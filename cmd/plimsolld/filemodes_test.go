@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -94,7 +95,7 @@ func looseWarnings(t *testing.T, log string) map[string][]string {
 		var rec struct {
 			Level, Msg, Setting, Problems string
 		}
-		if json.Unmarshal([]byte(line), &rec) != nil || !strings.Contains(rec.Msg, "a file a setting names can be changed") {
+		if json.Unmarshal([]byte(line), &rec) != nil || !strings.Contains(rec.Msg, "a file a setting names is "+notKnownSafe) {
 			continue
 		}
 		if rec.Level != "WARN" {
@@ -136,7 +137,7 @@ func TestHardenedRefusesAFileAnotherUserCanChange(t *testing.T) {
 				}
 				setMode(t, target, c.mode)
 				code, log := exitDaemon(t, modesEnv(files, true), 30*time.Second)
-				want := "hardened mode refuses a file another user of this machine could change (" + setting + ": "
+				want := "hardened mode refuses a file " + notKnownSafe + " (" + setting + ": "
 				if code == 0 || !strings.Contains(log, want) || !strings.Contains(log, c.problem) {
 					t.Fatalf("exit %d, want a refusal naming %s and %q; log:\n%s", code, setting, c.problem, log)
 				}
@@ -147,7 +148,7 @@ func TestHardenedRefusesAFileAnotherUserCanChange(t *testing.T) {
 					t.Fatalf("the refusal quotes a file's content; log:\n%s", log)
 				}
 				for other := range files {
-					if other != setting && strings.Contains(log, "could change ("+other+": ") {
+					if other != setting && strings.Contains(log, notKnownSafe+" ("+other+": ") {
 						t.Fatalf("%s refused although only %s is loose; log:\n%s", other, setting, log)
 					}
 				}
@@ -162,11 +163,127 @@ func TestHardenedRefusesAFileAnotherUserCanChange(t *testing.T) {
 				setMode(t, filepath.Dir(path), m[0])
 			}
 			_, log := exitDaemon(t, modesEnv(files, true), 30*time.Second)
-			if strings.Contains(log, "another user of this machine could change") {
+			if strings.Contains(log, notKnownSafe) {
 				t.Fatalf("hardened mode refused a file nobody else can change; log:\n%s", log)
 			}
 		})
 	}
+}
+
+// otherModeFiles writes the files of the settings that name one beyond modeFiles' three,
+// each alone in a directory of its own, for a daemon whose provider (wasm) reads none of
+// docker's: a setting that names a file is judged whatever the provider.
+func otherModeFiles(t *testing.T) map[string]string {
+	t.Helper()
+	cert, key := writeSelfSignedPair(t)
+	base := t.TempDir()
+	out := map[string]string{}
+	for setting, from := range map[string]string{
+		settings.NameOf(settings.TLSCert):           cert,
+		settings.NameOf(settings.TLSKey):            key,
+		settings.NameOf(settings.WithheldKnownFile): "",
+		settings.NameOf(settings.DockerSeccomp):     "",
+		settings.NameOf(settings.DockerSeccompSDK):  "",
+	} {
+		raw := []byte("{}")
+		if from != "" {
+			var err error
+			if raw, err = os.ReadFile(from); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dir := filepath.Join(base, strings.ToLower(setting))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out[setting] = filepath.Join(dir, "file")
+		if err := os.WriteFile(out[setting], raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// TestEveryFileASettingNamesIsJudged runs the real main() with each of the other files a
+// setting names loose in turn: hardened mode refuses it and names it alone, any other mode
+// logs one warning line for it, and with every file closed neither says a word. A missing
+// file cannot be judged, so hardened mode refuses that too.
+func TestEveryFileASettingNamesIsJudged(t *testing.T) {
+	const refusal = "hardened mode refuses a file " + notKnownSafe + " ("
+	for setting := range otherModeFiles(t) {
+		for _, c := range []int{1, 2} { // a file others can write, a directory the group can
+			c := looseCases[c]
+			t.Run(setting+" "+c.name, func(t *testing.T) {
+				files := otherModeFiles(t)
+				target := files[setting]
+				if c.dir {
+					target = filepath.Dir(target)
+				}
+				setMode(t, target, c.mode)
+				code, log := exitDaemon(t, append(modesEnv(files, true), "PLIMSOLL_TOKEN="+modesToken), 30*time.Second)
+				if code == 0 || !strings.Contains(log, refusal+setting+": ") || !strings.Contains(log, c.problem) || strings.Count(log, refusal) != 1 {
+					t.Fatalf("exit %d, want one refusal, naming %s and %q; log:\n%s", code, setting, c.problem, log)
+				}
+			})
+		}
+	}
+	known := settings.NameOf(settings.WithheldKnownFile)
+	t.Run("a missing file", func(t *testing.T) {
+		files := otherModeFiles(t)
+		if err := os.Remove(files[known]); err != nil {
+			t.Fatal(err)
+		}
+		_, log := exitDaemon(t, append(modesEnv(files, true), "PLIMSOLL_TOKEN="+modesToken), 30*time.Second)
+		if !strings.Contains(log, refusal+known+": ") || !strings.Contains(log, "cannot be checked") {
+			t.Fatalf("want a refusal naming %s; log:\n%s", known, log)
+		}
+	})
+	t.Run("a key handed over once through a pipe", func(t *testing.T) {
+		files := otherModeFiles(t)
+		tlsKey := settings.NameOf(settings.TLSKey)
+		key, err := os.ReadFile(files[tlsKey])
+		if err != nil {
+			t.Fatal(err)
+		}
+		pipe := func(t *testing.T) {
+			t.Helper()
+			if err := os.Remove(files[tlsKey]); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(files[tlsKey], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = os.WriteFile(files[tlsKey], key, 0o600) }()
+		}
+		pipe(t)
+		d := startDaemon(t, append(modesEnv(files, false), "PLIMSOLL_TOKEN="+modesToken), 60*time.Second)
+		log := d.logText()
+		d.stop(t, 30*time.Second)
+		if warned := looseWarnings(t, log); len(warned) != 1 || len(warned[tlsKey]) != 1 || !strings.Contains(warned[tlsKey][0], "is not a regular file") {
+			t.Fatalf("want one warning, for %s, got %q; log:\n%s", tlsKey, warned, log)
+		}
+		pipe(t)
+		_, log = exitDaemon(t, append(modesEnv(files, true), "PLIMSOLL_TOKEN="+modesToken), 30*time.Second)
+		if !strings.Contains(log, refusal+tlsKey+": ") || !strings.Contains(log, "is not a regular file") {
+			t.Fatalf("want a refusal naming %s; log:\n%s", tlsKey, log)
+		}
+	})
+	t.Run("closed files draw no refusal", func(t *testing.T) {
+		_, log := exitDaemon(t, append(modesEnv(otherModeFiles(t), true), "PLIMSOLL_TOKEN="+modesToken), 30*time.Second)
+		if strings.Contains(log, refusal) || !strings.Contains(log, "hardened-mode policy violation") {
+			t.Fatalf("hardened mode refused a file nobody else can change; log:\n%s", log)
+		}
+	})
+	t.Run("a warning outside hardened mode", func(t *testing.T) {
+		files := otherModeFiles(t)
+		setMode(t, files[known], 0o602)
+		d := startDaemon(t, append(modesEnv(files, false), "PLIMSOLL_TOKEN="+modesToken), 60*time.Second)
+		log := d.logText()
+		d.stop(t, 30*time.Second)
+		if warned := looseWarnings(t, log); len(warned) != 1 || len(warned[known]) != 1 {
+			t.Fatalf("want one warning, for %s, got %q; log:\n%s", known, warned, log)
+		}
+	})
 }
 
 // TestLooseFileWarnsOutsideHardenedMode runs the real main() outside hardened mode with

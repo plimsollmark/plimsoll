@@ -2,10 +2,12 @@
 // in / under sessionkit.ControlArgvClosed, so nothing of the machine's environment
 // reaches it, and takes its mode as its first argument:
 //
-//   open <guest> <work> <stage> <helper>   as root, before any of the session's code:
-//     makes the machine one where the guest uid cannot become root again (closing
-//     /usr/local to it among the rest: closeUsrLocal), creates the work and staging
-//     directories, makes the work directory a mount of its own (ownMount), proves the
+//   open <guest> <work> <stage> <helper>   as root, before any of the session's
+//     code: makes the machine one where the guest uid cannot become root again (closing
+//     /usr/local to it among the rest: closeUsrLocal), refuses one whose loader settings
+//     (loaderSettings), or the PATHs plimsoll's programs and the agent's are found
+//     through (byName, startPrograms), lead to something the guest could change, creates
+//     the work and staging directories, makes the work directory a mount of its own (ownMount), proves the
 //     drop, finds the programs every later start names by path (pin), checks what is at
 //     the native helper's path (helperAt), and prints {"envd": <pid>, "bins": {name:
 //     path}, "usrLocal": {entries, changed, ms}, "helper": "absent" | "present", "arch":
@@ -13,6 +15,8 @@
 //     /usr/local did, and whether the template holds a file at the helper's path. Exit 2
 //     with the reason on stderr refuses the session; exit 24 (usrLocalExit) refuses it
 //     because /usr/local could not be closed.
+//   start <guest>   as root, after a resume, where E2B can replace its agent:
+//     startPrograms again, before any call. Exit 2 with the reason on stderr refuses it.
 //   install <staged> <helper> <size>   as root, before any of the session's code: puts the
 //     native helper the daemon uploaded to <staged> (in the root-only staging directory)
 //     at <helper>, where nothing was (installHelper). Exit 2 with the reason on stderr
@@ -227,6 +231,124 @@ function pin(guest) {
   }
   return bins;
 }
+
+// leads refuses the machine when the guest could change what p names, as untrusted says
+// it: p absolute, or read against /, where every program of plimsoll's starts. A path
+// that ends at a missing name passes, since the folder it is missing from was found to be
+// no guest's to change; so the session's own folders are made before this is asked. what
+// names the setting the path is from.
+function leads(what, p, guest, want) {
+  let why;
+  try {
+    why = untrusted(p.startsWith("/") ? p : "/" + p, guest, want);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+  if (why) refuse("the machine's " + what + " names " + p + ", which must lead only to what root alone can change: " + why);
+}
+
+// loaderSettings refuses a machine whose dynamic loader settings lead a program started as
+// root into what the guest could change. It reads the settings files of both C libraries,
+// whichever the machine has: glibc's preload file, its search folders (with the files they
+// include) and the cache built from them, and musl's search folders. A library named
+// without a slash is found through those folders. Not read: a link in a library folder
+// that the cache does not list, the folders written into a program's own header, and
+// $ORIGIN, $LIB and $PLATFORM in a preload entry, whose path is checked up to that name.
+function loaderSettings(guest) {
+  const read = (file) => {
+    leads("loader settings", file, guest, "file");
+    try {
+      return fs.readFileSync(file);
+    } catch (e) {
+      if (e.code === "ENOENT") return Buffer.alloc(0);
+      throw e;
+    }
+  };
+  const lines = (file) => read(file).toString("latin1").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
+  for (const p of lines("/etc/ld.so.preload").join(" ").split(/[\s:]+/)) {
+    if (p.includes("/")) leads("/etc/ld.so.preload", p, guest, "file");
+  }
+  const seen = new Set();
+  const folders = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    for (const line of lines(file)) {
+      const [word, ...rest] = line.split(/\s+/);
+      if (word === "hwcap") continue;
+      if (word !== "include") {
+        leads(file, line.replace(/=[^/]*$/, ""), guest, "dir");
+        continue;
+      }
+      for (const pattern of rest) included(path.resolve(path.dirname(file), pattern), file).forEach(folders);
+    }
+  };
+  // included is the files pattern names, with * and ? in its last name alone.
+  const included = (pattern, file) => {
+    const dir = path.dirname(pattern);
+    if (/[*?[]/.test(dir) || pattern.includes("[")) refuse("the machine's " + file + " includes " + pattern + ", a pattern the open does not read");
+    leads(file, dir, guest, "dir");
+    const name = new RegExp("^" + path.basename(pattern).replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+    }
+    return names.filter((n) => name.test(n)).map((n) => path.join(dir, n));
+  };
+  folders("/etc/ld.so.conf");
+  for (const p of cacheLibs(read("/etc/ld.so.cache"))) leads("/etc/ld.so.cache", p, guest, "file");
+  for (const p of read("/etc/ld-musl-x86_64.path").toString("latin1").split(/[\n:]+/).filter(Boolean)) {
+    leads("/etc/ld-musl-x86_64.path", p, guest, "dir");
+  }
+}
+
+// cacheLibs is the library paths in glibc's loader cache: a 48-byte header, whose fields
+// after the 20-byte mark begin with the number of entries, then 24-byte entries whose
+// third field is where the path starts, counted from the mark. An older ldconfig puts a
+// table of its own before the mark. Anything else is refused, since the loader might read it.
+function cacheLibs(cache) {
+  if (cache.length === 0) return [];
+  const at = cache.indexOf("glibc-ld.so.cache1.1");
+  const b = cache.subarray(Math.max(at, 0));
+  const count = at >= 0 && b.length >= 48 ? b.readUInt32LE(20) : -1;
+  if (count < 0 || 48 + 24 * count > b.length) refuse("the machine's /etc/ld.so.cache is in a form the open does not read");
+  const libs = new Set();
+  for (let i = 0; i < count; i++) {
+    const start = b.readUInt32LE(48 + 24 * i + 8);
+    const end = b.indexOf(0, start);
+    if (start >= b.length || end < 0) refuse("the machine's /etc/ld.so.cache names a path outside itself");
+    libs.add(b.toString("latin1", start, end));
+  }
+  return [...libs];
+}
+
+// byName refuses a machine where the guest could change a program found by one of names
+// through search, a PATH called what, or put one earlier on it.
+function byName(what, search, names, guest) {
+  for (const name of names) {
+    for (const d of search.split(":")) {
+      leads(what, d || "/", guest, "dir");
+      const p = (d || "/") + "/" + name;
+      leads(what, p, guest);
+      const st = fs.statSync(p, { throwIfNoEntry: false });
+      if (st && st.isFile() && st.mode & 0o111) break;
+    }
+  }
+}
+
+// startPrograms checks ionice and nice, which E2B's agent runs as root ahead of every
+// command. The agent, this program's parent, finds them through the PATH it was started
+// with, not the one it hands a command.
+function startPrograms(guest) {
+  const env = fs.readFileSync("/proc/" + process.ppid + "/environ", "latin1").split("\0");
+  const search = (env.find((kv) => kv.startsWith("PATH=")) || "PATH=").slice(5);
+  byName("agent's PATH", search, ["ionice", "nice"], guest);
+}
+
+// launcherTools are what the interpreter launcher (sessionkit's launch script) runs by
+// name through the control PATH.
+const launcherTools = ["setsid", "mkdir", "rm", "chmod", "mkfifo", "head", "sleep", "kill", "sed", "cut", "od", "tr"];
 
 // The exit of an open refused because something under /usr/local stays the guest's to
 // write (closeUsrLocal); e2b_session.go reads it as the template's fault: unsupported,
@@ -534,6 +656,9 @@ function open([guestArg, work, stage, helper]) {
   dir(work, guest, guest, 0o700);
   ownMount(work, bins);
   dir(stage, 0, 0, 0o700);
+  loaderSettings(guest);
+  startPrograms(guest);
+  byName("control PATH", process.env.PATH, launcherTools, guest);
   if (!helper || !helper.startsWith("/")) refuse("the native helper's path is not absolute");
   const helperState = helperAt(helper, guest);
   // Prove the drop the session's code will run under, and that the known ways back to
@@ -725,6 +850,9 @@ function artifacts([work, maxArg, ...paths]) {
 switch (mode) {
   case "open":
     open(args);
+    break;
+  case "start":
+    startPrograms(Number(args[0]));
     break;
   case "stage":
     stage(args);

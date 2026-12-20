@@ -312,3 +312,6 @@ with node, when the machine has node.
 That a loop overfit or did not: the squeeze is evidence, the unseen flights are the measurement.
 That a model was not told more than its brief: the model runs outside plimsoll. Anything about
 hardware: a tier is the daemon's configuration and provider evidence plus its startup checks.
+That a controller is kept in by the words its source may not hold (`process`, `constructor` and the
+like): that check is a courtesy with a clear message, and source that builds such a word from two
+pieces passes it. What holds the controller is node's permission model and the sandbox.

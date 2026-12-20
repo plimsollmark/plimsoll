@@ -308,6 +308,9 @@ type Provider struct {
 	// attachWait bounds how long a session's attach test waits for its target to appear
 	// (proveNoAttach): 15 s, a field so a test can wait less.
 	attachWait time.Duration
+	// startAllowance is providerkit.StartAllowance, a field so a test can wait less: a run's
+	// start and, at the vm tier, every sandbox's create (createBox).
+	startAllowance time.Duration
 	// staleAfter is staleMargin, a field so the live suite can wait seconds, not minutes.
 	staleAfter time.Duration
 	// skew is the gateway's clock minus this process's, measured at each create
@@ -392,6 +395,8 @@ func newProvider(cfg Config, client openshellv1connect.OpenShellClient) (*Provid
 		attachWait: 15 * time.Second,
 		staleAfter: staleMargin,
 		pf:         providerkit.Check{TTL: preflightTTL, Err: errors.New("openshell: no gateway check has completed yet")},
+
+		startAllowance: providerkit.StartAllowance,
 	}, nil
 }
 
@@ -513,15 +518,15 @@ func (p *Provider) ready(ctx context.Context, grant *sandbox.HostAPIGrant, floor
 // vm tier, the check from inside. The sandbox declares the allowance and the budget as its
 // lifetime. On success the caller owns the sandbox and must deleteLater it.
 func (p *Provider) start(ctx context.Context, grant *sandbox.HostAPIGrant, floor sandbox.IsolationClass, budget time.Duration) (box, sandbox.IsolationClass, error) {
-	startCtx, cancel := context.WithTimeout(ctx, providerkit.StartAllowance)
+	startCtx, cancel := context.WithTimeout(ctx, p.startAllowance)
 	defer cancel()
 	tier, err := p.ready(startCtx, grant, floor)
 	if err != nil {
 		return box{}, tier, err
 	}
-	b, err := p.createFor(startCtx, providerkit.StartAllowance+budget)
+	b, err := p.createFor(startCtx, p.startAllowance+budget)
 	if err != nil {
-		return box{}, tier, providerkit.DeadlineAware(startCtx, err)
+		return box{}, tier, sandbox.RefuseStart(ctx, startCtx, Name, p.startAllowance, err)
 	}
 	return b, tier, nil
 }

@@ -1640,9 +1640,10 @@ func (d *DockerSandbox) Drain(ctx context.Context) error {
 
 // ReconcileOrphans removes containers this provider does not hold whose declared
 // lifetime ended more than dockerReapMargin ago: what a crashed daemon left behind,
-// and a run's container that outlived its CLI and every removal attempt. A
-// container's lifetime is its label, so a live run or session of another daemon on
-// the same docker host is never touched.
+// and a run's container that outlived its CLI and every removal attempt. It holds
+// its runs in flight, open sessions, pool members and quarantined containers by name,
+// whatever the clock says. Another daemon's container on the same docker host is judged
+// by its lifetime label alone, so it is spared while the host's clock keeps time.
 func (d *DockerSandbox) ReconcileOrphans(ctx context.Context) (int, error) {
 	if n := reapDeadHostDirs(os.TempDir(), time.Now()); n > 0 {
 		slog.Info("docker: removed host directories that stopped processes left", "count", n)
@@ -1681,7 +1682,9 @@ func (d *DockerSandbox) ReconcileOrphans(ctx context.Context) (int, error) {
 	// no name is one the pass can remove or confirm gone.
 	for _, line := range strings.Split(string(out), "\n") {
 		name, exp, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
-		if !ok || name == "" || held[name] {
+		// The leases are read after the listing: a run leases its name before docker can
+		// list it, so a listed name with no lease is a run that is over.
+		if !ok || name == "" || held[name] || d.leases.Tracked(name) {
 			continue
 		}
 		unix, err := strconv.ParseInt(exp, 10, 64)

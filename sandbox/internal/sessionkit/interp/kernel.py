@@ -5,16 +5,20 @@
 # cell's start and end markers.
 #
 # A cell runs as a notebook cell does: its statements in one global namespace, top-level
-# await allowed, and the value of a final expression printed with repr and kept as _.
+# await allowed, and the value of a final expression printed with repr and kept as _. That
+# namespace is the module __main__'s, in place of this program's own, so what looks a
+# name up by its module (pickle, typing, a process pool) finds what a cell defined.
 import ast
 import asyncio
 import inspect
 import json
 import linecache
+import multiprocessing
 import os
 import socket
 import sys
 import traceback
+import types
 
 # Started with -I, so a file in the work directory (a json.py an earlier call wrote)
 # shadowed none of the imports above. A cell's own imports find the work directory
@@ -22,7 +26,17 @@ import traceback
 sys.path.insert(0, "")
 
 directory = sys.argv[1]
-namespace = {"__name__": "__main__", "__builtins__": __builtins__}
+main = sys.modules["__main__"] = types.ModuleType("__main__")
+namespace = main.__dict__
+namespace["__builtins__"] = __builtins__
+# What a cell defines is in this process alone, so a pool's workers are forked from it
+# unless a cell sets another start method: one that starts a new Python (the default since
+# Python 3.14) cannot find a cell's function, and its Pool waits for ever. This is the
+# default and not set_start_method, after which a cell could choose no other.
+try:
+    multiprocessing.context._default_context._default_context = multiprocessing.get_context("fork")
+except AttributeError:
+    pass
 loop = asyncio.new_event_loop()
 cells = 0
 

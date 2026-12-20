@@ -91,6 +91,8 @@ func (d *DockerSandbox) runSnippet(ctx context.Context, execState dockerExecutio
 	// work finishes (an infinite loop would never stop). Force-removing by name
 	// guarantees the workload is torn down even when the client was killed.
 	name := "crsbx-" + providerkit.RandHex(8)
+	d.leases.Track(name)
+	defer d.leases.Untrack(name)
 
 	// The seccomp profile this run applies, selected from its grant (a run whose grant
 	// asks for the local address gets the sdk_env variant), and refused before anything
@@ -337,6 +339,8 @@ func (d *DockerSandbox) runPlan(ctx context.Context, execState dockerExecutionSt
 	}
 
 	name := "crsbx-" + providerkit.RandHex(8)
+	d.leases.Track(name)
+	defer d.leases.Untrack(name)
 
 	// The runner reads the plan from stdin. Launch the Preflight-verified content ID,
 	// not the mutable tag. mountArgs (the broker socket bind) are docker options, so

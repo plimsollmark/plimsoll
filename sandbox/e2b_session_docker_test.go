@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1250,6 +1252,87 @@ func TestE2BSessionDockerMarksTheOpensRefusalNotDispatched(t *testing.T) {
 	if n := f.containers(t); n != 0 {
 		t.Errorf("the refused open left %d sandboxes", n)
 	}
+}
+
+// e2bCacheWith is a loader cache in glibc's own format (ld.so.cache, "1.1") with one
+// library at lib, as a Dockerfile line that writes it.
+func e2bCacheWith(lib string) string {
+	strs := "libroad.so\x00" + lib + "\x00"
+	b := []byte("glibc-ld.so.cache1.1")
+	u32 := func(v int) { b = binary.LittleEndian.AppendUint32(b, uint32(v)) }
+	for _, v := range []int{1, len(strs), 2, 0, 0, 0, 0} { // entries, bytes of strings, little-endian, the rest
+		u32(v)
+	}
+	for _, v := range []int{3, 48 + 24, 48 + 24 + len("libroad.so") + 1, 0, 0, 0} { // flags, name, path, unused
+		u32(v)
+	}
+	return "RUN echo " + base64.StdEncoding.EncodeToString(append(b, strs...)) + " | base64 -d > /etc/ld.so.cache\n"
+}
+
+// A template one of whose own settings would lead a program started as root into a folder
+// the session's user can change refuses the session, naming the setting, with no sandbox
+// left; the same settings naming the system's own folders, or a library not there in a
+// folder of the root's, open it. /work does not exist in the template, as in a real one:
+// the open makes it. The stand-in's C library is musl, so glibc's files are read here and
+// not used. ENV PATH is the PATH the stand-in's agent starts with; the loader variable is
+// handed to its commands alone, as E2B's agent hands a template's ENV.
+func TestE2BSessionDockerRefusesALeadingTemplate(t *testing.T) {
+	t.Parallel()
+	open := func(t *testing.T, f *e2bFake, steps string) error {
+		t.Helper()
+		img, err := e2bDerived(f.image, steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.image = img
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		s, err := f.provider().OpenSession(ctx, sandbox.SessionOptions{Lifetime: time.Minute, DiskBytes: 64 << 20})
+		if err == nil {
+			_ = s.Close(context.Background())
+			<-s.Done()
+		} else if n := f.containers(t); n != 0 {
+			t.Errorf("the refused open left %d sandboxes", n)
+		}
+		return err
+	}
+	for _, tc := range []struct{ name, steps, want string }{
+		{"a loader variable", "ENV E2BFAKE_ENV_LD_LIBRARY_PATH=/work/lib\n", "LD_LIBRARY_PATH"},
+		{"glibc's preload file", "RUN echo '/work/road.so # a comment' > /etc/ld.so.preload\n", "/etc/ld.so.preload names /work/road.so"},
+		{"a preload file the guest can write", "RUN touch /etc/ld.so.preload && chmod 666 /etc/ld.so.preload\n", "/etc/ld.so.preload"},
+		{"a library folder glibc's settings include", "RUN mkdir -p /etc/ld.so.conf.d && echo 'include ld.so.conf.d/*.conf' > /etc/ld.so.conf && echo /tmp/lib > /etc/ld.so.conf.d/z.conf\n", "/etc/ld.so.conf.d/z.conf names /tmp/lib"},
+		{"glibc's cache", e2bCacheWith("/work/libroad.so"), "/etc/ld.so.cache names /work/libroad.so"},
+		{"a link behind glibc's cache", "RUN ln -s /work/libroad.so /usr/lib/libroad.so\n" + e2bCacheWith("/usr/lib/libroad.so"), "/etc/ld.so.cache names /usr/lib/libroad.so"},
+		{"musl's search file", "RUN printf '/lib:/usr/lib\\n/work/lib\\n' > /etc/ld-musl-x86_64.path\n", "/etc/ld-musl-x86_64.path names /work/lib"},
+		{"a folder before nice's on the agent's PATH", "ENV PATH=/tmp/bin:/usr/local/bin:/usr/bin:/bin\n", "/tmp/bin"},
+		{"a folder where a settings file is read", "RUN mkdir -p /etc/ld.so.conf.d/bak.conf && echo 'include ld.so.conf.d/*.conf' > /etc/ld.so.conf\n", "must lead only to what root alone can change: /etc/ld.so.conf.d/bak.conf is not a regular file"},
+		{"a linked nice", "RUN rm -f /bin/nice /usr/bin/nice && ln -s /work/nice /bin/nice\n", "nice"},
+		{"a linked launcher tool", "RUN rm -f /usr/bin/setsid && ln -s /work/setsid /usr/bin/setsid\n", "setsid"},
+	} {
+		f := newE2BFake(t) // made here, since a case's name is too long for its socket's path
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := open(t, f, tc.steps)
+			if err == nil {
+				t.Fatal("the session opened")
+			}
+			if reason, ok := sandbox.NotDispatchedReason(err); !ok || reason != sandbox.RefusalEnvironment || !errors.Is(err, sandbox.ErrE2BOpenRefused) {
+				t.Errorf("the refusal %q is marked %v, %v; want the open's refusal, not dispatched, environment", err, reason, ok)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the refusal %q does not say %q", err, tc.want)
+			}
+		})
+	}
+	f := newE2BFake(t)
+	t.Run("settings that stay in the system's folders", func(t *testing.T) {
+		t.Parallel()
+		if err := open(t, f, "ENV PATH=/opt/none:/usr/local/bin:/usr/bin:/bin\n"+
+			"RUN printf '# /work/no.so\\n/usr/$LIB/security.so bare.so\\n' > /etc/ld.so.preload && printf '/lib:/usr/local/lib\\nusr/lib\\n' > /etc/ld-musl-x86_64.path && printf 'hwcap 1 x\\n/usr/local/lib\\ninclude none.d/*.conf\\n' > /etc/ld.so.conf\n"+
+			e2bCacheWith("/usr/lib/not-there.so")); err != nil {
+			t.Errorf("the session was refused: %v", err)
+		}
+	})
 }
 
 // e2bRootUsesOfUsrLocal is what logE2BRootUsesOfUsrLocal runs as root: every process

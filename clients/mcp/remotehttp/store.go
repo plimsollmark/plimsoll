@@ -36,6 +36,7 @@ const (
 	maxRefreshHistory = 4096
 	// refreshGrace lets a client that lost a rotation's answer retry with the
 	// token it sent; Okta's documented default for the same window is 30 seconds.
+	// A refresh refused before its rotation (store.register) needs no window.
 	refreshGrace = 30 * time.Second
 )
 
@@ -108,6 +109,10 @@ type store struct {
 	failed bool
 	now    func() time.Time
 	write  func([]byte) error
+	// register readies the tool server for a grant before a refresh rotates its token
+	// (New sets it): one that refuses, because it is stopping or full, leaves the token
+	// current, so the client's retry is no reuse however long the restart takes.
+	register func(id, client string) error
 	// recent holds each grant's last rotation answer in memory only, never on
 	// disk, so a retry inside refreshGrace gets the same answer back.
 	recent map[string]rotation
@@ -148,6 +153,7 @@ func openStore(dir, origin string) (*store, error) {
 	}
 	s := &store{dir: dir, lock: lock, now: time.Now, recent: map[string]rotation{}}
 	s.write = s.replace
+	s.register = func(string, string) error { return nil }
 	f, err := openPrivate(filepath.Join(dir, "state.json"), os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		if origin == "" {
@@ -502,6 +508,9 @@ func (s *store) refresh(token, client, resource, scope string) (tokenPair, strin
 				s.commit = append(s.commit, func() { revoked = "refresh_reuse" })
 				revoke(d, g)
 				return nil
+			}
+			if err := s.register(g.ID, g.Client); err != nil {
+				return err
 			}
 			if r, ok := s.recent[g.ID]; retry && ok && r.from == h && now.Before(r.ends) && digest(r.pair.RefreshToken) == g.RefreshHash {
 				// A retry, or a refresh racing this one with the same token:

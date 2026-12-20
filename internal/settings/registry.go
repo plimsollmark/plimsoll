@@ -126,9 +126,9 @@ PLIMSOLL_ADDR binds a loopback address (the default
 does; :8746 or 0.0.0.0:8746 is refused), and it
 answers only requests addressed to localhost or a
 loopback address`})
-	TLSCert = sectionDaemon.trimmed(Meta{Name: "PLIMSOLL_TLS_CERT", Doc: `PEM certificate and key; when set the daemon serves
+	TLSCert = sectionDaemon.trimmed(Meta{Name: "PLIMSOLL_TLS_CERT", File: true, Doc: `PEM certificate and key; when set the daemon serves
 TLS (HTTP/1.1 + HTTP/2 via ALPN) instead of cleartext`})
-	TLSKey   = sectionDaemon.trimmed(Meta{Name: "PLIMSOLL_TLS_KEY", DocWith: "PLIMSOLL_TLS_CERT"})
+	TLSKey   = sectionDaemon.trimmed(Meta{Name: "PLIMSOLL_TLS_KEY", File: true, DocWith: "PLIMSOLL_TLS_CERT"})
 	Hardened = sectionDaemon.bool(Meta{Name: "PLIMSOLL_HARDENED", Doc: `=1 enforces the production policy at startup: vm or
 verified kernel isolation, multi-client auth, TLS on
 every non-loopback listener (RPC, metrics, guard),
@@ -140,10 +140,10 @@ budget, per-caller rate limiting with a burst of at
 most one minute's rate, a per-caller concurrency cap
 below SANDBOX_MAX_CONCURRENT, a per-caller session cap
 with sessions on, and paid_seconds_per_day on every
-caller of e2b or dockercloud, and callers, grants and
-withheld files (and every directory on their paths)
-owned by root or the daemon's user and not writable by
-group or others. Every rule but isolation
+caller of e2b or dockercloud, and every file a setting
+names for the daemon to read (and every directory on
+its path) owned by root or the daemon's user and not
+writable by group or others. Every rule but isolation
 is checked before the billed smoke test. Any violation
 refuses to serve. Isolation is also held on every run:
 kernel is a floor joined to each request's minimum, so
@@ -179,11 +179,11 @@ and refuse any run below it, not dispatched
 make docker-images as plimsoll/sandbox-sim:latest);
 unset = module runs unsupported`})
 	DockerRuntime = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_RUNTIME", Doc: `runsc (gVisor) for the docker provider; "" = runc`})
-	DockerSeccomp = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_SECCOMP", Doc: `seccomp profile path (or "unconfined") for docker; ""
+	DockerSeccomp = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_SECCOMP", File: true, NotFile: []string{"default", "unconfined"}, Doc: `seccomp profile path (or "unconfined") for docker; ""
 keeps docker's built-in default. Set it to the shipped
 audited profile (docker/seccomp.json) to also deny
 ptrace, io_uring, keyctl and similar; see docs/seccomp.md`})
-	DockerSeccompSDK = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_SECCOMP_SDK", Doc: `the profile a run gets instead of SANDBOX_DOCKER_SECCOMP
+	DockerSeccompSDK = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_SECCOMP_SDK", File: true, NotFile: []string{"derived", "unconfined"}, Doc: `the profile a run gets instead of SANDBOX_DOCKER_SECCOMP
 when its grant profile sets sdk_env (the local address a
 standard client library reaches the broker through, which
 needs IPv4 TCP sockets the default denies). "derived" makes
@@ -276,10 +276,10 @@ broker's socket and teardown need a local daemon`})
 // agentsandbox settings.
 var (
 	AgentsandboxAPIServer = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_API_SERVER", Default: "https://kubernetes.default.svc", Doc: `the API server (default https://kubernetes.default.svc)`})
-	AgentsandboxCAFile    = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_CA_FILE", Default: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt", Doc: `its CA and a bearer token file, read at every request
+	AgentsandboxCAFile    = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_CA_FILE", File: true, Default: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt", Doc: `its CA and a bearer token file, read at every request
 (default: the pod's service account files under
 /var/run/secrets/kubernetes.io/serviceaccount)`})
-	AgentsandboxTokenFile     = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_TOKEN_FILE", Default: "/var/run/secrets/kubernetes.io/serviceaccount/token", DocWith: "SANDBOX_AGENTSANDBOX_CA_FILE"})
+	AgentsandboxTokenFile     = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_TOKEN_FILE", File: true, Default: "/var/run/secrets/kubernetes.io/serviceaccount/token", DocWith: "SANDBOX_AGENTSANDBOX_CA_FILE"})
 	AgentsandboxNamespace     = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_NAMESPACE", Doc: `the namespace of the pool, its template and every claim`})
 	AgentsandboxWarmPool      = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_WARM_POOL", Doc: `the SandboxWarmPool each run claims from`})
 	AgentsandboxRuntimeClass  = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_RUNTIME_CLASS", Doc: `the RuntimeClass the template's pods must name`})
@@ -295,14 +295,14 @@ Hardened mode accepts it`})
 	AgentsandboxImage = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_IMAGE", Doc: `the image the template's one container must run, as the
 template writes it (@sha256: when
 SANDBOX_REQUIRE_PINNED_IMAGES=1)`})
-	AgentsandboxSandboxdTokenFile = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_SANDBOXD_TOKEN_FILE", Doc: `a file holding the token sandboxd checks; the template
+	AgentsandboxSandboxdTokenFile = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_SANDBOXD_TOKEN_FILE", File: true, Doc: `a file holding the token sandboxd checks; the template
 starts sandboxd with --auth-token-sha256 of it.
 SANDBOX_MEMORY_MB and SANDBOX_CPUS must equal the
 template's limits (default 256 MiB and 1 CPU);
 SANDBOX_DISK_MB, when set, bounds the sum of its volumes'
 size limits; SANDBOX_PIDS fails startup, because the
 kubelet sets the process limit`})
-	AgentsandboxSandboxdCAFile = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_SANDBOXD_CA_FILE", Doc: `the PEM certificate authority every pod's TLS
+	AgentsandboxSandboxdCAFile = sectionAgentsandbox.text(Meta{Name: "SANDBOX_AGENTSANDBOX_SANDBOXD_CA_FILE", File: true, Doc: `the PEM certificate authority every pod's TLS
 certificate must chain to: the in-cluster issuer's
 that signs each pod's own certificate (the system roots
 are never used); required. Each pod's TLS terminator
@@ -343,9 +343,9 @@ SANDBOX_DISK_MB fail startup: the image sets the size`})
 // openshell settings.
 var (
 	OpenshellGatewayURL      = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_GATEWAY_URL", Doc: `the gateway, https://host:port with no path`})
-	OpenshellCAFile          = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CA_FILE", Doc: `PEM CA the gateway's certificate must chain to`})
-	OpenshellCertFile        = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CERT_FILE", Doc: `PEM client certificate and key`})
-	OpenshellKeyFile         = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_KEY_FILE", DocWith: "SANDBOX_OPENSHELL_CERT_FILE"})
+	OpenshellCAFile          = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CA_FILE", File: true, Doc: `PEM CA the gateway's certificate must chain to`})
+	OpenshellCertFile        = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_CERT_FILE", File: true, Doc: `PEM client certificate and key`})
+	OpenshellKeyFile         = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_KEY_FILE", File: true, DocWith: "SANDBOX_OPENSHELL_CERT_FILE"})
 	OpenshellGatewayStateDir = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_GATEWAY_STATE_DIR", Doc: `optional: the directory the gateway keeps its state
 under ($XDG_STATE_HOME as the gateway sees it, usually
 ~/.local/state), when the operator knows it. v0.1.11's docker
@@ -481,7 +481,7 @@ each container; SANDBOX_PIDS fails startup`})
 
 // WithheldKnown settings.
 var (
-	WithheldKnownFile = sectionWithheldKnown.trimmed(Meta{Name: "PLIMSOLL_WITHHELD_KNOWN_FILE", Doc: `JSON lists of unreadable image files, keyed by verified
+	WithheldKnownFile = sectionWithheldKnown.trimmed(Meta{Name: "PLIMSOLL_WITHHELD_KNOWN_FILE", File: true, Doc: `JSON lists of unreadable image files, keyed by verified
 content ID, path, reason and whole size. Create/update:
 plimsoll-withheld known-unreadable -set SET -known FILE IMAGE
 With a withheld set and docker, any unlisted unreadable

@@ -22,13 +22,13 @@ import (
 // dcTTLSlack more), so a slow start never leaves the run's code to be cut off by either; a
 // caller's earlier deadline shortens both (remainingBudget). On success the caller owns
 // both: it closes the guard and destroys the sandbox. A failure is reported by
-// refuseStart: past the allowance it is a not-dispatched refusal.
+// RefuseStart: past the allowance it is a not-dispatched refusal.
 func (d *DockerCloud) start(ctx context.Context, grant *HostAPIGrant, timeout time.Duration) (guard *dcGuard, closeGuard func(), vm dcVM, err error) {
 	allowance := startAllowanceOr(d.startAllowance)
 	startCtx, cancel := context.WithTimeout(ctx, allowance)
 	defer cancel()
 	fail := func(err error) (*dcGuard, func(), dcVM, error) {
-		return nil, func() {}, dcVM{}, refuseStart(ctx, startCtx, d.Name(), allowance, err)
+		return nil, func() {}, dcVM{}, RefuseStart(ctx, startCtx, d.Name(), allowance, err)
 	}
 	lifetime := remainingBudget(ctx, allowance+timeout)
 	guard, closeGuard, err = d.openGuard(startCtx, grant, lifetime)

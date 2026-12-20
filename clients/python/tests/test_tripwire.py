@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import datetime
 import hashlib
 import io
 import json
@@ -17,7 +18,7 @@ import time
 import unittest
 import unittest.mock
 from decimal import Decimal
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from plimsoll_client import tripwire as t
 from plimsoll_client import tripwire as cli  # its command line is the module's main()
@@ -187,7 +188,7 @@ class NumberValues(unittest.TestCase):
         for v in ("31.5", "31.50", "t=31.5s", "31.5 sec", "at 0:31.5", "31.5000", "-31.5", "(31.5)", "3.15e1"):
             with self.subTest(v=v):
                 self.assertEqual(ids({"x": v}, self.s), ["t3"])
-        for v, column in ((31.5, 7), (Decimal("31.50"), 8), (-31.5, 8)):
+        for v, column in ((31.5, 7), ("31.50", 8), (-31.5, 8)):
             with self.subTest(v=v):
                 self.assertEqual(found({"x": v}, self.s), [(f"line 1, column {column}", "t3", "number")])
 
@@ -3693,14 +3694,36 @@ class HuntSecurityV0360(unittest.TestCase):
         for head in ("data:text/plain;base64", "data:text/plain; base64 ", "DATA:text/plain;BASE64"):
             self.assertEqual(code_of(head), t.EXIT_FOUND, repr(head))
 
-    @unittest.expectedFailure
     def test_hunt_security_101_bytes_nested_in_a_request_object(self) -> None:
-        """hunt-security-101. find_sealed reads nested bytes as Python's repr (json.dumps default=str), so a value after a
-        line break in an upload's bytes is not found and nothing says so. Either a hit, or a refusal of what JSON does
-        not write, closes it."""
+        """hunt-security-101, narrowed: a request object holding anything JSON does not write is refused, by its place
+        and type, never read as Python's repr of it (where a value after a line break is not found)."""
         sealed = t.parse_sealed({"version": 1, "values": self.VALUES})
-        try:
-            hits = t.find_sealed({"files": {"a.txt": b"question?\ncapital nairobi"}}, sealed)
-        except TypeError:
-            return  # narrowed: a request object JSON cannot write is refused, not read by a guess
-        self.assertEqual([h.sealed_id for h in hits], ["q1"])
+        body = b"question?\ncapital nairobi"
+        for request, said in (
+            ({"messages": [{"content": body}]}, "request['messages'][0]['content'] is bytes"),
+            ({"answers": {"capital nairobi": body}}, "request[...][...] is bytes"),
+            ({"parts": ["x", ("y", bytearray(body))]}, "request['parts'][1][1] is bytearray"),
+            ({"at": datetime.date(2026, 1, 2)}, "request[...] is date"),
+            ({b"key": "x"}, "request has a key that is bytes"),
+            ({"x": Decimal("31.50")}, "request[...] is Decimal"),
+            (bytearray(body), "request is bytearray"),
+        ):
+            with self.subTest(said=said), self.assertRaises(TypeError) as e:
+                t.find_sealed(request, sealed)
+            self.assertIn(said, str(e.exception))
+            self.assertNotIn("nairobi", str(e.exception))
+            self.assertIn("model_dump()", str(e.exception))
+        # a request that holds itself, or is nested too deeply: no error of json's, which names the key from Python 3.14
+        loop: Dict[str, Any] = {}
+        loop["capital nairobi"] = loop
+        deep: Any = body
+        for _ in range(100_000):
+            deep = {"capital nairobi": deep}
+        for request in (loop, deep):
+            with self.assertRaises(TypeError) as e:
+                t.find_sealed(request, sealed)
+            self.assertIn("request: it holds itself, is nested too deeply", str(e.exception))
+            self.assertIsNone(e.exception.__context__)
+        # what JSON writes is read as before, and bytes given as the whole request are a file's bytes
+        for request in (body, {"a": ["capital nairobi", 1, None, True, 2.5]}, {"a": ("x", {1: "capital nairobi"})}):
+            self.assertEqual([h.sealed_id for h in t.find_sealed(request, sealed)], ["q1"])

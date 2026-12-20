@@ -52,10 +52,12 @@ import (
 //     program by the full path the open found for it on the root before any of the
 //     session's code ran (e2b_session.js pin), never by a search. The guest's own
 //     processes get envd's environment as the open read it (guestEnv), handed to them
-//     explicitly, and change into the work folder themselves. What plimsoll does not
-//     check: a template that replaces the system files these programs load (a library,
-//     the loader's settings, /etc/ld.so.preload), or sets a variable that loads code
-//     into /bin/sh and /usr/bin/env before -i clears it. That is the operator's.
+//     explicitly, and change into the work folder themselves. The open refuses a
+//     template whose environment holds a variable the loader reads (readGuestEnv), or
+//     whose loader settings, or the programs envd runs ahead of every command, lead to
+//     what the session could change (e2b_session.js loaderSettings, startPrograms): a
+//     check for a mistake, made inside the machine, which a template made to hide one
+//     passes. The rest of the template's system files are the operator's.
 //   - envd writes files as root and may follow a link the guest planted, so a call's
 //     files reach the guest through a root-only staging directory and a root program
 //     that becomes the guest before writing them; a relay starts as root and drops to
@@ -242,7 +244,7 @@ func (e *E2B) OpenSession(ctx context.Context, opts SessionOptions) (Session, er
 	vm, err := e.create(ctx, opts.Lifetime+e2bSessionMargin, e2bCreate{metadata: md, guard: grants.guard()})
 	if err != nil {
 		grants.close()
-		return nil, err
+		return nil, refuseE2BOpen(ctx, err)
 	}
 	s := &e2bSession{e: e, vm: vm, uid: e.guestUID(), tier: e.IsolationClass(), grants: grants, routes: NewRouteBudget()}
 	// What the create asked E2B for, not a shorter sum of its own: the create's
@@ -251,6 +253,7 @@ func (e *E2B) OpenSession(ctx context.Context, opts SessionOptions) (Session, er
 	s.billEnd.Store(vm.billEnd.UnixNano())
 	s.life = sessionkit.NewLife(vm.id, s.hooks())
 	if err := s.setUp(ctx, md); err != nil {
+		err = refuseE2BOpen(ctx, err)
 		s.abandon(ctx)
 		return nil, err
 	}
@@ -261,6 +264,19 @@ func (e *E2B) OpenSession(ctx context.Context, opts SessionOptions) (Session, er
 		return nil, AtCapacity(CapacityProvider, errE2BDraining)
 	}
 	return s, nil
+}
+
+// refuseE2BOpen marks a failed open not dispatched: an open carries none of the caller's
+// code, so none ran. One cut by the caller's deadline or cancellation is the caller's; a
+// refusal that states its reason keeps it; any other is the environment's.
+func refuseE2BOpen(ctx context.Context, err error) error {
+	if deadline.Expired(ctx) != nil {
+		return RefuseDeadline(ctx, err)
+	}
+	if _, marked := NotDispatchedReason(err); marked {
+		return err
+	}
+	return NotDispatched(RefusalEnvironment, err)
 }
 
 // abandon gives up a session that failed to open: its grant channel and its sandbox.
@@ -337,9 +353,7 @@ func (s *e2bSession) setUp(ctx context.Context, md map[string]string) error {
 		if out.Exited && out.ExitCode == e2bOpenRefusedExit {
 			return e2bSessionOpenRefused(out.Stderr)
 		}
-		// Any other exit: the open runs before any of the caller's code, so nothing of
-		// theirs ran (finding hunt-quality-77).
-		return NotDispatched(RefusalEnvironment, fmt.Errorf("e2b session: the machine cannot hold a session (exit %d): %s", out.ExitCode, truncateForError(strings.TrimSpace(out.Stderr))))
+		return fmt.Errorf("e2b session: the machine cannot hold a session (exit %d): %s", out.ExitCode, truncateForError(strings.TrimSpace(out.Stderr)))
 	}
 	var prepared struct {
 		Envd     int               `json:"envd"`
@@ -509,7 +523,10 @@ func checkE2BBins(bins map[string]string) error {
 // readGuestEnv reads the environment envd hands a process of root's, which every guest
 // process gets, as it did when envd started it directly: before any of the session's
 // code, by the pinned /usr/bin/env, in /. Names that describe the reader (e2bEnvDropped)
-// and names no shell could carry are left out.
+// and names no shell could carry are left out. One with a variable the loader or C library
+// reads at startup is refused, as docker refuses an image's (checkLoaderEnv): envd's
+// /bin/sh, ionice and nice and plimsoll's /usr/bin/env start as root with it, before
+// env -i clears anything.
 func (s *e2bSession) readGuestEnv(ctx context.Context) ([]string, error) {
 	out, err := s.e.envdRun(ctx, s.machine(), envdProcess{user: e2bRootUser, cmd: e2bEnv, args: []string{"-0"}, cwd: e2bControlDir}, 64<<10, 4096)
 	if err != nil {
@@ -521,6 +538,9 @@ func (s *e2bSession) readGuestEnv(ctx context.Context) ([]string, error) {
 	var env []string
 	for _, kv := range strings.Split(out.stdout, "\x00") {
 		name, _, ok := strings.Cut(kv, "=")
+		if sessionkit.LoaderStartupVariable(name) {
+			return nil, e2bSessionOpenRefused(fmt.Sprintf("the template's environment sets %q, which the C library or dynamic loader reads before any program in the machine runs, plimsoll's own included", name))
+		}
 		if !ok || !e2bEnvName.MatchString(name) || e2bEnvDropped[name] {
 			continue
 		}
@@ -696,6 +716,9 @@ func (s *e2bSession) resume(ctx context.Context) error {
 		s.vm.trafficAccessToken = got.TrafficAccessToken
 	}
 	s.mu.Unlock()
+	if err := s.checkAgentStart(ctx); err != nil {
+		return fmt.Errorf("e2b resume: %w", err)
+	}
 	argv, err := s.control(nil, sessionkit.SweepArgv(0, sessionkit.MeasureWalk, nil, s.life.Keep())...)
 	if err != nil {
 		return err
@@ -703,6 +726,24 @@ func (s *e2bSession) resume(ctx context.Context) error {
 	out, err := s.root(ctx, argv, 4096, 4096)
 	if err != nil || !out.Exited || out.ExitCode != sessionkit.SweepClean {
 		return fmt.Errorf("e2b resume: the sweep of the interpreters the pause left exited %d (err %v)", out.ExitCode, err)
+	}
+	return nil
+}
+
+// checkAgentStart checks again, after a resume, what envd hands and starts ahead of every
+// program, since E2B can replace envd there: its environment, and the programs it finds
+// through its own PATH. The guest's own environment stays the open's.
+func (s *e2bSession) checkAgentStart(ctx context.Context) error {
+	if _, err := s.readGuestEnv(ctx); err != nil {
+		return err
+	}
+	argv, err := s.control(nil, sessionkit.NodeArgv("-e", e2bSessionJS, "start", strconv.Itoa(s.uid))...)
+	if err != nil {
+		return err
+	}
+	out, err := s.root(ctx, argv, 4096, 4096)
+	if err != nil || !out.Exited || out.ExitCode != 0 {
+		return fmt.Errorf("the check of the agent's programs exited %d (err %v): %s", out.ExitCode, err, truncateForError(strings.TrimSpace(out.Stderr)))
 	}
 	return nil
 }

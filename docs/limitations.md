@@ -57,20 +57,23 @@ Part of the [plimsoll README](../README.md).
   billed.
 - **An E2B template's system files are the operator's to
   trust.** A template is the machine image an operator chooses for E2B's virtual
-  machines, and plimsoll does not read its files. In a session, plimsoll's own programs
+  machines. In a session, plimsoll's own programs
   run as root beside `/work`, and plimsoll closes from its side the routes by which they
   could load a file the session wrote: each starts in `/`, with an empty environment and
   an empty OpenSSL settings file, by the full path the session's open found for it
-  ([sessions](sessions.md#e2b)). It does not check a template that replaces a system
-  file those programs load so that it points into `/work`: a library, the loader's own
-  settings (the loader is the part of the system that loads the libraries a program
-  needs; `/etc/ld.so.preload`, for one, names libraries it loads into every program), or
-  the settings file of a library other than OpenSSL. Nor does it check a template that
-  sets an environment variable which loads code into the first two programs of every
-  command, E2B's `/bin/sh` and plimsoll's `/usr/bin/env`, which start before the
-  environment is cleared. Such a template would let a session's code run inside
+  ([sessions](sessions.md#e2b)). The open also refuses a template with a setting that
+  would lead a program started as root into what the session can change: an environment
+  variable the loader reads, the loader's settings files (the loader is the part of the
+  system that loads the libraries a program needs; `/etc/ld.so.preload`, for one, names
+  libraries it loads into every program), or the folders E2B's agent looks in for the
+  programs it runs ahead of every command. That finds a mistake in a template, not a
+  trap: the check runs inside the machine, on the template's own programs, so a template
+  made to hide such a setting passes it. It does not read a library that was replaced,
+  a link in a library folder that the loader's cache does not list, the folders written
+  into a program itself, or the settings file of a library other than OpenSSL. A template
+  with one of those that points into `/work` would let a session's code run inside
   plimsoll's programs as root, so use E2B's base template or one built from a base you
-  trust.
+  trust. A single run makes none of these checks.
 - **A hosted provider can read what it stores and runs.** Docker Cloud keeps an image in
   its store and runs it on its machines; E2B its templates; an
   [OpenShell (INTERNAL · glossary →)](trainers/glossary.html#openshell) gateway or a

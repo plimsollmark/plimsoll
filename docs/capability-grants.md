@@ -207,6 +207,9 @@ call the API there, so the model learns it from the tool's description, not by f
 | wasm | the TypeScript tools and the MCP server only, as a snippet without files or top-level `await` | no |
 | agentsandbox, wslc, dockercloud | no grants | no grants |
 
+The Python column is part of each client release: the daemon's answer does not state it. So an
+older client with a newer daemon can leave out Python on a provider that has since gained it.
+
 A call in a language that cannot reach the API, a daemon that cannot carry the grant, and
 an unknown profile are refused before anything runs, marked
 [not dispatched (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#dispatch),

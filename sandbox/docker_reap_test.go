@@ -176,3 +176,94 @@ func TestDockerReconcileSkipsANamelessContainer(t *testing.T) {
 		t.Fatal("removeContainer took an empty name")
 	}
 }
+
+// A container this provider started is spared by the orphan pass for as long as its run is
+// in flight, whatever its lifetime label says, and is the pass's to remove once the run has
+// ended. The stand-in docker lists each container with a label long past, which is what a
+// host clock that jumped forward makes of a live run's. Every way a fresh container is
+// started is here.
+func TestDockerReconcileSparesARunInFlightWhateverTheClockSays(t *testing.T) {
+	files, err := dockerProcessFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := writeGuestGuard(files.guard)
+	if err != nil {
+		t.Skipf("no guest guard is built for this machine: %v", err)
+	}
+	st := dockerExecutionState{host: "unix:///nonexistent/plimsoll-test/docker.sock", guard: guard, isolation: IsolationContainer,
+		imageID: "sha256:image", projectImageID: "sha256:project", moduleImageID: "sha256:module"}
+	project := ProjectRequest{Steps: []string{"true"}}
+	for _, c := range []struct {
+		name  string
+		start func(ctx context.Context, d *DockerSandbox)
+	}{
+		{"snippet", func(ctx context.Context, d *DockerSandbox) { _, _ = d.runSnippet(ctx, st, Request{Code: "1"}) }},
+		{"project", func(ctx context.Context, d *DockerSandbox) { _, _ = d.runPlan(ctx, st, st.projectImageID, project) }},
+		{"module", func(ctx context.Context, d *DockerSandbox) { _, _ = d.runPlan(ctx, st, st.moduleImageID, project) }},
+		{"smoke guard check", func(ctx context.Context, d *DockerSandbox) {
+			_ = d.smokeGuestGuardUnder(ctx, st, st.imageID, false, "", false)
+		}},
+		{"smoke probe", func(ctx context.Context, d *DockerSandbox) {
+			_ = d.smokeProbe(ctx, st, st.imageID, false, false, "", dockerClaims.Start())
+		}},
+		{"smoke runner file", func(ctx context.Context, d *DockerSandbox) {
+			_ = d.smokeNativeHelper(ctx, st, st.projectImageID, dockerClaims.Start())
+		}},
+		{"smoke guard library", func(ctx context.Context, d *DockerSandbox) {
+			_ = d.smokeGuard(ctx, st, st.projectImageID, dockerClaims.Start())
+		}},
+		{"smoke process limit", func(ctx context.Context, d *DockerSandbox) {
+			_ = d.proveSandboxPidsLimit(ctx, st, st.imageID, dockerClaims.Start())
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			started, release, log := filepath.Join(dir, "started"), filepath.Join(dir, "release"), filepath.Join(dir, "removed")
+			// docker run records its container's name and stays until released; the label
+			// listing answers that name with a lifetime that ended in 1970; an exact-name
+			// listing answers "gone".
+			script := "#!/bin/sh\n[ \"$1\" = --config ] && shift 2\n[ \"$1\" = --host ] && shift 2\n" +
+				"case \"$1\" in\n" +
+				"run) while [ \"$1\" != --name ]; do shift; done; echo \"$2\" > '" + started + ".tmp'; mv '" + started + ".tmp' '" + started + "'\n" +
+				"  while [ ! -e '" + release + "' ]; do sleep 0.02; done; exit 0;;\n" +
+				"ps) case \"$*\" in *label=*) printf '%s\\t1\\n' \"$(cat '" + started + "')\";; esac; exit 0;;\n" +
+				"rm) echo \"$3\" >> '" + log + "'; exit 0;;\nesac\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			d := DefaultDocker("")
+			d.stateMu.Lock()
+			d.daemonHost = st.host
+			d.stateMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			ended := make(chan struct{})
+			go func() { defer close(ended); c.start(ctx, d) }()
+			for {
+				if _, err := os.Stat(started); err == nil {
+					break
+				}
+				select {
+				case <-ended:
+					t.Fatal("the run ended without starting docker")
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			if n, err := d.ReconcileOrphans(ctx); n != 0 || err != nil {
+				t.Errorf("the pass during the run: n=%d err=%v; want nothing removed", n, err)
+			}
+			if got := removedNames(t, log); len(got) != 0 {
+				t.Errorf("the pass removed %v while its run was in flight", got)
+			}
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			<-ended
+			if n, err := d.ReconcileOrphans(ctx); n != 1 || err != nil {
+				t.Errorf("the pass after the run: n=%d err=%v; want the container it left removed", n, err)
+			}
+		})
+	}
+}

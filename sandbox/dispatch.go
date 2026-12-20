@@ -272,14 +272,14 @@ func startAllowanceOr(allowance time.Duration) time.Duration {
 	return StartAllowance
 }
 
-// refuseStart is how e2b and dockercloud report a failed start: everything a run does
+// RefuseStart is how e2b, dockercloud and openshell report a failed start: everything a run does
 // before its code is sent, on its own clock (startCtx, StartAllowance), under the caller's
 // ctx. A refusal already marked keeps its mark. A start cut by the caller's own deadline or
 // cancellation is the caller's (RefuseDeadline). A start that outlasted the allowance ran
 // nothing, so it is a not-dispatched capacity refusal of the provider's (startOverdue): a
 // caller may retry it. Any other failure is returned as it was, unmarked, as before the
 // allowance existed.
-func refuseStart(ctx, startCtx context.Context, provider string, allowance time.Duration, err error) error {
+func RefuseStart(ctx, startCtx context.Context, provider string, allowance time.Duration, err error) error {
 	if err == nil {
 		return nil
 	}

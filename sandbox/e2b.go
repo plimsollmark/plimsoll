@@ -625,13 +625,13 @@ func (e *E2B) admit(floor IsolationClass, rule SoftwareRule) error {
 // timeout as their lifetime, so a slow start never leaves the run's code to be cut off
 // by either; a caller's earlier deadline shortens both (remainingBudget). On success the
 // caller owns both: it closes the guard and kills the microVM. A failure is reported by
-// refuseStart: past the allowance it is a not-dispatched refusal.
+// RefuseStart: past the allowance it is a not-dispatched refusal.
 func (e *E2B) start(ctx context.Context, grant *HostAPIGrant, timeout time.Duration) (guard *e2bGuardConfig, closeGuard func(), vm e2bVM, err error) {
 	allowance := startAllowanceOr(e.startAllowance)
 	startCtx, cancel := context.WithTimeout(ctx, allowance)
 	defer cancel()
 	fail := func(err error) (*e2bGuardConfig, func(), e2bVM, error) {
-		return nil, func() {}, e2bVM{}, refuseStart(ctx, startCtx, "e2b", allowance, err)
+		return nil, func() {}, e2bVM{}, RefuseStart(ctx, startCtx, "e2b", allowance, err)
 	}
 	lifetime := remainingBudget(ctx, allowance+timeout)
 	guard, closeGuard, err = e.openGuard(startCtx, grant, lifetime)
@@ -1046,7 +1046,11 @@ func (e *E2B) create(ctx context.Context, timeout time.Duration, opts e2bCreate)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		herr := fmt.Errorf("e2b create sandbox: HTTP %d: %s", resp.StatusCode, truncateForError(strings.TrimSpace(string(raw))))
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			// A 4xx is the control plane refusing the request: no microVM was made.
+			// A 4xx is the control plane refusing the request: no microVM was made. A 429
+			// is its quota or rate limit, so a later try can pass.
+			if resp.StatusCode == http.StatusTooManyRequests {
+				return e2bVM{}, AtCapacity(CapacityProvider, fmt.Errorf("%w: E2B is at its own limit for this account (HTTP 429); retry later: %w", ErrAtCapacity, Private(herr)))
+			}
 			return e2bVM{}, herr
 		}
 		// Any other answer proves nothing about creation: a 502 or 504 from a proxy

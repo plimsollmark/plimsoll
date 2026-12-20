@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/gen/go/openshell/openshellv1"
 	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/runtimeclass"
 )
@@ -212,5 +213,75 @@ func TestVMSmokeNeedsTwoKernels(t *testing.T) {
 				t.Errorf("two VMs: boot IDs %v, %d checks from inside", ev.BootIDs, f.checksInside())
 			}
 		}
+	}
+}
+
+// TestEveryVMCreateIsHeldToTheStartAllowance: the uptime read tells a VM of its own from a
+// node's kernel only while no node can have booted since the create, so at the vm tier every
+// create is held to the start allowance, whatever longer deadline its caller has: a run's, a
+// session's, a pool member's and the smoke test's. A create that answers past it is refused,
+// and so is one that answers at once for a sandbox that stays pending past it, as a pod
+// waiting for a new node does. The same create within the allowance is served, and the
+// docker driver's sessions, whose tier rests on no uptime, are not held to it.
+func TestEveryVMCreateIsHeldToTheStartAllowance(t *testing.T) {
+	t.Parallel()
+	const late, allowance = 300 * time.Millisecond, 100 * time.Millisecond
+	open := func(ctx context.Context, p *Provider) error {
+		s, err := p.OpenSession(ctx, sandbox.SessionOptions{Lifetime: time.Minute})
+		if err == nil {
+			_ = s.Close(ctx)
+		}
+		return err
+	}
+	slow := func(f *fakeGateway) { f.createDelay = late }
+	pending := func(f *fakeGateway) { f.failPhase = openshellv1.SandboxPhase_SANDBOX_PHASE_PROVISIONING }
+	for _, tc := range []struct {
+		name      string
+		class     func(*Config)
+		gateway   func(*fakeGateway)
+		allowance time.Duration
+		create    func(context.Context, *Provider) error
+		refused   bool
+	}{
+		{"a session", kataClass, slow, allowance, open, true},
+		{"a session whose sandbox stays pending", kataClass, pending, allowance, open, true},
+		{"a run", kataClass, slow, allowance, func(ctx context.Context, p *Provider) error {
+			_, err := p.RunJavaScript(ctx, sandbox.Request{Code: "1"})
+			return err
+		}, true},
+		{"a pool member", kataClass, slow, allowance, func(ctx context.Context, p *Provider) error {
+			s, _, err := p.makePoolMember(ctx, nil, time.Now().Add(time.Minute))
+			if err == nil {
+				p.discardPoolMember(s, func() {})
+			}
+			return err
+		}, true},
+		{"the smoke test", kataClass, slow, allowance, func(ctx context.Context, p *Provider) error { return p.SmokeTest(ctx) }, true},
+		{"a session within the allowance", kataClass, slow, time.Minute, open, false},
+		{"a session on the docker driver", nil, slow, allowance, open, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, p := newFakeWith(t, tc.class)
+			tc.gateway(f)
+			f.run = (&sessionScript{}).run
+			p.startAllowance = tc.allowance
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			err := tc.create(ctx, p)
+			if ctx.Err() != nil {
+				t.Fatalf("the create was held only to its caller's own deadline: %v", err)
+			}
+			// Nothing ran, and the allowance is plimsoll's, not the caller's deadline: the
+			// refusal says both, so a router may try elsewhere.
+			if reason, _ := sandbox.NotDispatchedReason(err); tc.refused && (reason != sandbox.RefusalCapacity ||
+				sandbox.CapacityLimitOf(err) != sandbox.CapacityProvider || errors.Is(err, context.DeadlineExceeded) ||
+				!strings.Contains(err.Error(), "start allowance")) {
+				t.Fatalf("err = %v (%v, %v), want a provider capacity refusal at the start allowance", err, reason, sandbox.CapacityLimitOf(err))
+			}
+			if !tc.refused && err != nil {
+				t.Fatalf("err = %v, want it served", err)
+			}
+		})
 	}
 }

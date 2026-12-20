@@ -23,6 +23,7 @@ import (
 	"github.com/plimsollmark/plimsoll/gen/go/openshell/openshellv1"
 	"github.com/plimsollmark/plimsoll/gen/go/openshell/sandboxv1"
 	"github.com/plimsollmark/plimsoll/sandbox"
+	"github.com/plimsollmark/plimsoll/sandbox/internal/deadline"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 )
 
@@ -197,7 +198,9 @@ func (p *Provider) createFor(ctx context.Context, lifetime time.Duration) (box, 
 
 // createBox is create with the lifetime to declare, the main process (nil leaves the
 // gateway's default, a login shell), extra labels and the driver config (the sized
-// /tmp; nil sends none).
+// /tmp; nil sends none). At the vm tier it has the start allowance and no longer, whatever
+// its caller's deadline: the check from inside tells a sandbox's own kernel from its node's
+// by uptime, which holds only while no node can have booted since the create (checkOwnBoot).
 //
 // Every sandbox comes from here, and only from an operation counted before Drain
 // began, which tracks the name before its count ends: Drain waits for the count, then
@@ -205,7 +208,20 @@ func (p *Provider) createFor(ctx context.Context, lifetime time.Duration) (box, 
 // Not proven: that the gateway never completes a create whose request was cancelled
 // after the delete for its name found nothing and the name was untracked. Such a
 // sandbox would outlive Drain until another instance's ReconcileOrphans reaps it.
-func (p *Provider) createBox(ctx context.Context, lifetime time.Duration, command []string, extra map[string]string, disk *structpb.Struct) (box, map[string]string, error) {
+func (p *Provider) createBox(ctx context.Context, lifetime time.Duration, command []string, extra map[string]string, disk *structpb.Struct) (_ box, _ map[string]string, err error) {
+	if p.cfg.RuntimeClass != "" {
+		caller := ctx
+		startCtx, cancel := context.WithTimeout(ctx, p.startAllowance)
+		defer cancel()
+		ctx = startCtx
+		// A create the allowance ended ran nothing and is the provider's to state; one its
+		// caller's own context ended (a run's start is one such caller) is the caller's.
+		defer func() {
+			if deadline.Expired(caller) == nil {
+				err = sandbox.RefuseStart(caller, startCtx, Name, p.startAllowance, err)
+			}
+		}()
+	}
 	leave, entered := p.sessions.Enter()
 	if !entered {
 		return box{}, nil, sandbox.AtCapacity(sandbox.CapacityProvider, errDraining)
@@ -228,7 +244,7 @@ func (p *Provider) createBox(ctx context.Context, lifetime time.Duration, comman
 		}
 	}()
 	issued := time.Now()
-	_, err := p.client.CreateSandbox(ctx, connect.NewRequest(&openshellv1.CreateSandboxRequest{
+	_, err = p.client.CreateSandbox(ctx, connect.NewRequest(&openshellv1.CreateSandboxRequest{
 		WorkspaceScope: ws(),
 		Name:           b.name,
 		Labels:         labels,

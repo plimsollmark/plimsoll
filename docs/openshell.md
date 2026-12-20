@@ -246,14 +246,19 @@ gateway's (a fork bomb stays inside the virtual machine, bounded by its memory);
 sandbox took about 5 to 6 seconds to become ready on kind, against about half a second on the
 docker driver.
 
-Two things follow from that cluster's measurements:
+Three things follow from that cluster's measurements:
 
 - **A run's timeout starts when its sandbox is ready.** Creating the sandbox has 30 seconds
   of its own (on both drivers), so a 5-second snippet gets its 5 seconds of code however
   long the create took. A create that takes longer than 30 seconds fails the run before any
   of its code is sent. The sandbox's lifetime at the gateway is the allowance plus the run's budget.
-  30 seconds is well short of the minutes a newly added node takes to boot, which the uptime
-  read relies on.
+- **At the `vm` tier every sandbox has those 30 seconds and no more:** a session's, a [session
+  pool](sessions.md) member's and the startup smoke test's two, as well as a run's. 30 seconds is
+  well short of the minutes a newly added node takes to boot, which the uptime read relies on: a
+  sandbox that waited for a new node could otherwise read the node's young kernel as its own. So a
+  sandbox that must wait for a node, or for its image to be pulled, longer than that is refused
+  and deleted; have the image on every node before plimsolld starts. On the docker driver a
+  session's create keeps its caller's deadline.
 - **Sessions run on a guest kernel without Yama.** The guest kernel Kata 4.2.0 ships has no
   Yama (the kernel module behind `kernel.yama.ptrace_scope`), which a session read until
   2026-12-11 and refused when it was missing. A session needs code of a call unable to

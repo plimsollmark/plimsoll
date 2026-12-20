@@ -364,3 +364,61 @@ func TestTheHelpStatesTheSessionIdleFloor(t *testing.T) {
 		}
 	}
 }
+
+// namesAFile is the shape of a variable whose value is a file's path.
+var namesAFile = regexp.MustCompile(`_(FILE|PATH|CERT|KEY|SECCOMP|SECCOMP_SDK)$`)
+
+// notListed are the settings of that shape Files leaves out, each with why.
+var notListed = map[string]string{
+	"PLIMSOLL_CLIENTS_FILE":   "read through configfile where it is loaded",
+	"PLIMSOLL_GRANTS_FILE":    "read through configfile where it is loaded",
+	"PLIMSOLL_WITHHELD_FILE":  "read through configfile where it is loaded",
+	"E2B_API_KEY":             "a key, not a path",
+	"AWS_SECRET_ACCESS_KEY":   "a key, not a path",
+	"SANDBOX_WSLC_RUNSC_PATH": "held to a SHA-512 the operator states",
+	"SANDBOX_WSLC_PATH":       "a Windows program, whose mode here is not its access there",
+}
+
+// TestEverySettingThatNamesAFileIsListed fails when a setting that names a file is
+// declared without File, so the daemon would read that file and never judge its owner
+// and write bits, or when a setting left out for a reason is gone.
+func TestEverySettingThatNamesAFileIsListed(t *testing.T) {
+	for _, name := range Names() {
+		v := byName[name].meta()
+		if _, left := notListed[name]; namesAFile.MatchString(name) && v.File == left {
+			t.Errorf("%s: File is %v, and it is in the list of those left out: %v", name, v.File, left)
+		}
+	}
+	for name := range notListed {
+		if _, ok := byName[name]; !ok {
+			t.Errorf("%s is left out and is no setting", name)
+		}
+	}
+}
+
+// TestFilesAreTheSelectedProvidersOwn: another provider's files are never listed, the
+// selected one's are, defaults included, and a value that names no file is not a path.
+func TestFilesAreTheSelectedProvidersOwn(t *testing.T) {
+	list := func(env map[string]string) string {
+		var names []string
+		for _, f := range Files(func(k string) string { return env[k] }) {
+			names = append(names, f.Setting+"="+f.Path)
+		}
+		return strings.Join(names, " ")
+	}
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"nothing set", nil, ""},
+		{"another provider's file", map[string]string{"SANDBOX_PROVIDER": "wasm", "SANDBOX_OPENSHELL_CA_FILE": "/ca", "PLIMSOLL_TLS_KEY": "/key"}, "PLIMSOLL_TLS_KEY=/key"},
+		{"the selected provider's, with its defaults", map[string]string{"SANDBOX_PROVIDER": "agentsandbox", "SANDBOX_AGENTSANDBOX_SANDBOXD_CA_FILE": "/ca"},
+			"SANDBOX_AGENTSANDBOX_CA_FILE=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt SANDBOX_AGENTSANDBOX_TOKEN_FILE=/var/run/secrets/kubernetes.io/serviceaccount/token SANDBOX_AGENTSANDBOX_SANDBOXD_CA_FILE=/ca"},
+		{"a value that names no file", map[string]string{"SANDBOX_PROVIDER": "docker", "SANDBOX_DOCKER_SECCOMP": "unconfined", "SANDBOX_DOCKER_SECCOMP_SDK": "derived"}, ""},
+	} {
+		if got := list(tc.env); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

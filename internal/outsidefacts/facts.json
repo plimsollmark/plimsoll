@@ -4010,6 +4010,54 @@
       "real_test": "clients/python/tests/test_tripwire.py::test_hunt_security_73_and_hunt_quality_341_a_data_url_written_loosely",
       "boundary": "none",
       "number": "none"
+    },
+    {
+      "id": "glibc-loader-cache-layout",
+      "file": "sandbox/e2b_session.js",
+      "symbol": "function cacheLibs(",
+      "kind": "format",
+      "fact": "glibc's /etc/ld.so.cache holds \"glibc-ld.so.cache1.1\", then the number of entries at byte 20, then from byte 48 24-byte entries whose third 32-bit field is where the library's path starts, counted from that mark.",
+      "owner": "glibc (ldconfig)",
+      "version": "the glibc of this machine and of node:24-bookworm's base",
+      "read": "measured 2026-12-19: the paths read equal those this machine's ldconfig -p prints",
+      "fails": "closed",
+      "refusal": "The open refuses the session (exit 2, not dispatched, environment): \"the machine's /etc/ld.so.cache is in a form the open does not read\".",
+      "real_test": "sandbox/e2b_session_start_test.go::TestE2BSessionReadsTheLoadersCache",
+      "boundary": "none",
+      "number": "none"
+    },
+    {
+      "id": "e2b-agent-runs-ionice-and-nice",
+      "file": "sandbox/e2b_session.js",
+      "symbol": "startPrograms",
+      "kind": "behavior",
+      "fact": "E2B's agent (envd) starts every command through /bin/sh, then ionice and nice, as absolute paths Go's exec.LookPath finds through envd's own PATH (not the one it hands the command), before the command itself.",
+      "owner": "E2B (envd)",
+      "version": "e2b-dev/infra main, 2026-12-19",
+      "read": "read 2026-12-19 in packages/envd/internal/services/process/handler, spawn_unix.go and handler.go (ioniceNicePrefix); not measured on E2B",
+      "fails": "open",
+      "refusal": "None: an agent that ran another program by name would run it unchecked. The programs on the PATH's own folders are no guest's to change in E2B's base template.",
+      "real_test": "none: the stand-in starts programs itself; the checks of the two names run in sandbox/e2b_session_docker_test.go",
+      "boundary": "none",
+      "number": "none",
+      "finding": "noexec-setting-20",
+      "hosted": true
+    },
+    {
+      "id": "python-cells-fork-default",
+      "file": "sandbox/internal/sessionkit/interp/kernel.py",
+      "symbol": "multiprocessing.context._default_context",
+      "kind": "behavior",
+      "fact": "Python's multiprocessing keeps the start method used when a program sets none in multiprocessing.context._default_context._default_context; since 3.14 it is forkserver on Linux, whose workers cannot find a function a cell defined, and a Pool of them waits for ever.",
+      "owner": "Python (CPython's multiprocessing)",
+      "version": "3.12.3 and 3.14.11",
+      "read": "read and measured 2026-12-20: multiprocessing/context.py's DefaultContext printed from the Python image (3.14.11), where get_start_method() answered forkserver before the assignment and fork after it, and set_start_method still worked; on 3.12.3 the assignment ran",
+      "fails": "open",
+      "refusal": "None: a Python that renames the attribute keeps its own default, and a cell's Pool then waits until the call's deadline.",
+      "real_test": "sandbox/docker_session_test.go::TestDockerSessionConformance",
+      "boundary": "none",
+      "number": "none",
+      "finding": "hunt-quality-400"
     }
   ]
 }

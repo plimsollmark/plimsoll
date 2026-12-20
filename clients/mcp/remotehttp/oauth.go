@@ -397,18 +397,15 @@ func (e *Engine) token(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	if err = e.tools.RegisterGrant(id, digest(f.Get("client_id"))); err != nil {
-		// The tool server refused the grant's workspace (it is stopping, or full). A grant
-		// this request created, by exchanging a code, is revoked: nothing else holds it. A
-		// refresh's grant was the client's before this request and is left as it was: the
-		// client retries with the refresh credential it sent, which the retry window answers
-		// (store.refresh). Revoking it here cost the owner a passkey approval of the app
-		// for a refresh that met a restart (hunt-security-28, 2026-11-20).
-		if f.Get("grant_type") == "authorization_code" {
+	// A refresh readied its grant's workspace before it rotated anything (store.register).
+	// An exchanged code's grant is new: when the tool server refuses its workspace (it is
+	// stopping, or full) the grant is revoked, since nothing else holds it.
+	if f.Get("grant_type") == "authorization_code" {
+		if err = e.tools.RegisterGrant(id, digest(f.Get("client_id"))); err != nil {
 			_, _ = e.state.revokeToken(pair.AccessToken, f.Get("client_id"))
+			unavailable(w)
+			return
 		}
-		unavailable(w)
-		return
 	}
 	e.audit.event("token_issued", id, digest(f.Get("client_id")))
 	jsonReply(w, 200, pair)

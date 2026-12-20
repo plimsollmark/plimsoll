@@ -327,6 +327,8 @@ func (d *DockerSandbox) smokeGuestGuardUnder(ctx context.Context, state dockerEx
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	name := "crsbx-smoke-" + providerkit.RandHex(8)
+	d.leases.Track(name)
+	defer d.leases.Untrack(name)
 	runArgs := d.lockdownArgs(name, d.containerExpiry(ctx), workTmpfs, state.runtime, seccomp)
 	if state.platform != "" {
 		runArgs = append(runArgs, "--platform", state.platform)
@@ -593,6 +595,8 @@ func (d *DockerSandbox) smokeProbe(ctx context.Context, state dockerExecutionSta
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	name := "crsbx-smoke-" + providerkit.RandHex(8)
+	d.leases.Track(name)
+	defer d.leases.Untrack(name)
 	// The probe is plimsoll's own program: it starts under sessionkit.ControlArgv, so nothing the
 	// image's environment declares can change what it reports.
 	runArgs := d.lockdownArgs(name, d.containerExpiry(ctx), workTmpfs, state.runtime, state.seccomp.defaultPath)
@@ -820,6 +824,8 @@ func (d *DockerSandbox) smokeNativeHelper(ctx context.Context, state dockerExecu
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	name := "crsbx-smoke-helper-" + providerkit.RandHex(8)
+	d.leases.Track(name)
+	defer d.leases.Untrack(name)
 	runArgs := d.lockdownArgs(name, d.containerExpiry(ctx), true, state.runtime, state.seccomp.defaultPath)
 	// As root, the file's owner, with no capability: the helper is readable by root alone
 	// (nativehelper.InstalledMode), so the guest could not read its bytes. Nothing but this
@@ -956,6 +962,8 @@ func (d *DockerSandbox) smokeGuard(ctx context.Context, state dockerExecutionSta
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	name := "crsbx-smoke-guard-" + providerkit.RandHex(8)
+	d.leases.Track(name)
+	defer d.leases.Untrack(name)
 	runArgs := d.lockdownArgs(name, d.containerExpiry(ctx), true, state.runtime, state.seccomp.defaultPath)
 	if state.platform != "" {
 		runArgs = append(runArgs, "--platform", state.platform)
@@ -1089,6 +1097,8 @@ func (d *DockerSandbox) proveSandboxPidsLimit(ctx context.Context, state dockerE
 		return strings.TrimSpace(string(out)), nil
 	}
 	name := "crsbx-smoke-pids-" + providerkit.RandHex(8)
+	d.leases.Track(name)
+	defer d.leases.Untrack(name)
 	// lockdownArgs starts with "run", "--rm", "-i"; detach so the container is alive
 	// while its cgroup is read. --rm stays, and forceRemove covers every exit path.
 	runArgs := append([]string{"run", "-d"}, d.lockdownArgs(name, d.containerExpiry(ctx), false, state.runtime, state.seccomp.defaultPath)[1:]...)

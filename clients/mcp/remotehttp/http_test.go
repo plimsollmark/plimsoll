@@ -496,14 +496,9 @@ func TestTokenEndpointAnswersServerFaultsAsUnavailable(t *testing.T) {
 }
 
 // A refresh that meets the tool server stopping is answered 503 and leaves the grant
-// as it was, so the client's retry with the credential it sent can succeed; it once
-// revoked the grant, and the owner had to approve the app again (hunt-security-28).
-// The retry is shown to succeed after the restart too: the engine is closed and a new
-// one opened on the same state, as a restarted process is, and the earlier refresh
-// credential refreshes there, and the credentials it returns work. The store accepts
-// that earlier credential only for refreshGrace after the rotation (store.refresh's
-// retry rule); past it, presenting it is reuse, which
-// TestARefreshRetriedPastTheGraceAfterARestartRevokesTheGrant measures.
+// as it was, so the client's retry with the credential it sent succeeds: the engine is
+// closed and a new one opened on the same state, as a restarted process is, and the
+// credential refreshes there, and the credentials it returns work.
 func TestARefreshThatMeetsAStoppingToolServerKeepsTheGrant(t *testing.T) {
 	f, id, refresh := refreshMeetsAStoppingToolServer(t)
 	activeGrants := func(e *Engine) int {
@@ -538,25 +533,58 @@ func TestARefreshThatMeetsAStoppingToolServerKeepsTheGrant(t *testing.T) {
 	requireStatus(t, request(restarted, "POST", "/oauth/token", next, browser{}), 200)
 }
 
-// The limit of the test above, measured: the store accepts a rotated refresh credential
-// again only for refreshGrace (30 seconds) after its rotation, so a client that retries
-// with it after a restart that took longer presents a used credential, which
-// store.refresh treats as reuse and answers by revoking the grant. The owner then
-// approves the app again. Recorded as part of hunt-security-28.
-func TestARefreshRetriedPastTheGraceAfterARestartRevokesTheGrant(t *testing.T) {
+// The same retry after a restart longer than refreshGrace: the refused refresh rotated
+// nothing, so the credential is still the grant's current one and no reuse at any delay.
+// Presented again after that rotation and past the grace, it is reuse and revokes.
+func TestARefreshRetriedPastTheGraceAfterARestartKeepsTheGrant(t *testing.T) {
 	f, _, refresh := refreshMeetsAStoppingToolServer(t)
 	restarted := restart(t, f)
 	later := time.Now().Add(refreshGrace + time.Second)
 	restarted.state.mu.Lock()
 	restarted.state.now = func() time.Time { return later }
 	restarted.state.mu.Unlock()
-	requireStatus(t, request(restarted, "POST", "/oauth/token", refresh, browser{}), 400)
+	r := request(restarted, "POST", "/oauth/token", refresh, browser{})
+	requireStatus(t, r, 200)
+	var pair tokenPair
+	if err := json.Unmarshal(r.Body.Bytes(), &pair); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.state.access(pair.AccessToken, restarted.resource()); err != nil {
+		t.Fatalf("the access token of the retried refresh: %v", err)
+	}
 	restarted.state.mu.Lock()
-	defer restarted.state.mu.Unlock()
-	for _, g := range restarted.state.data.Grants {
-		if activeGrant(&restarted.state.data, g, later) {
-			t.Fatalf("grant %s is still active after its rotated credential was presented past the grace", g.ID)
-		}
+	later = later.Add(refreshGrace + time.Second)
+	restarted.state.mu.Unlock()
+	requireStatus(t, request(restarted, "POST", "/oauth/token", refresh, browser{}), 400)
+	if _, err := restarted.state.access(pair.AccessToken, restarted.resource()); err == nil {
+		t.Fatal("the rotated credential presented past the grace left the grant active")
+	}
+}
+
+// Reuse is detected while the tool server is stopping too: a credential already rotated,
+// presented past the grace, revokes the grant rather than being answered 503.
+func TestRefreshReuseRevokesWhileTheToolServerStops(t *testing.T) {
+	f := newFixture(t)
+	id := clientID(t, f.e)
+	v := strings.Repeat("x", 43)
+	b := authorizeBrowser(t, f.e, id, v)
+	login(t, f, b)
+	first := exchangeCode(t, f.e, id, approveCode(t, f.e, b), v)
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {first.RefreshToken}}
+	r := request(f.e, "POST", "/oauth/token", refresh, browser{})
+	requireStatus(t, r, 200)
+	var next tokenPair
+	if err := json.Unmarshal(r.Body.Bytes(), &next); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(refreshGrace + time.Second)
+	f.e.state.mu.Lock()
+	f.e.state.now = func() time.Time { return later }
+	f.e.state.mu.Unlock()
+	f.e.tools.Shutdown()
+	requireStatus(t, request(f.e, "POST", "/oauth/token", refresh, browser{}), 400)
+	if _, err := f.e.state.access(next.AccessToken, f.e.resource()); err == nil {
+		t.Fatal("reuse while the tool server stops left the grant active")
 	}
 }
 

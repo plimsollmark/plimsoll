@@ -25,7 +25,7 @@ import (
 
 const (
 	// smokeTimeout bounds the whole smoke test; the first create on a gateway may pull
-	// the image.
+	// the image (within the start allowance at the vm tier, createBox).
 	smokeTimeout = 120 * time.Second
 	// minSwept is the fewest paths the write sweep must have tried. A probe that
 	// swept nothing would report an empty writable set and prove nothing.

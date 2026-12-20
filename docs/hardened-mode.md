@@ -70,11 +70,12 @@ unless all of the following are verifiably in force:
   caller, its `paid_seconds_per_day` in the clients file ([callers.md](callers.md)): a
   rate limit bounds runs per minute, not the seconds of virtual machine the operator
   pays for;
-- the files that decide who may call and what a run may reach (the callers file,
+- every file a setting names for the daemon to read (the callers file,
   `PLIMSOLL_CLIENTS_FILE`; the file of <dfn>*grant*</dfn> profiles, each a permission for
   a run to call listed routes of one outside API, `PLIMSOLL_GRANTS_FILE`, and any
-  `preamble_file` it names; the withheld set, `PLIMSOLL_WITHHELD_FILE`) safe from every
-  other user of the machine ([below](#files-another-user-could-change)).
+  `preamble_file` it names; the withheld set, `PLIMSOLL_WITHHELD_FILE`; and the
+  certificates, keys, token files and others listed
+  [below](#files-another-user-could-change)) safe from every other user of the machine.
 
 Every rule but isolation is checked before the startup smoke test, which on E2B and
 Docker Cloud creates a billed virtual machine; isolation is checked once the smoke test
@@ -94,16 +95,31 @@ inside each of its virtual machines five of the docker provider's controls are m
 The callers file says who may run code, the grants file says which outside services a
 run may call, and the withheld set says what must never enter a sandbox. Another user of
 the same machine who can write one of them, or who can put a file of their own in its
-place, could add a caller for themselves, which takes effect at the next restart. So the
-daemon judges each of these files as it reads it, by the rule OpenSSH applies to a
+place, could add a caller for themselves, which takes effect at the next restart. The same holds
+for the other files a setting names:
+
+| Setting | What another user could do by changing the file |
+|---|---|
+| `PLIMSOLL_WITHHELD_KNOWN_FILE` | hide a withheld file in an image the startup scan reads |
+| `SANDBOX_DOCKER_SECCOMP`, `SANDBOX_DOCKER_SECCOMP_SDK` (when a path) | let runs make more requests of the kernel |
+| `PLIMSOLL_TLS_CERT`, `PLIMSOLL_TLS_KEY` | have the daemon serve with a key they hold |
+| `SANDBOX_AGENTSANDBOX_CA_FILE`, `SANDBOX_AGENTSANDBOX_SANDBOXD_CA_FILE`, `SANDBOX_OPENSHELL_CA_FILE` | have the daemon trust a server of theirs |
+| `SANDBOX_AGENTSANDBOX_TOKEN_FILE`, `SANDBOX_AGENTSANDBOX_SANDBOXD_TOKEN_FILE`, `SANDBOX_OPENSHELL_CERT_FILE`, `SANDBOX_OPENSHELL_KEY_FILE` | choose the identity the daemon presents |
+
+The files of the `agentsandbox` and `openshell` providers are judged when that provider is
+selected, at their default paths too. Not on the list: `SANDBOX_WSLC_RUNSC_PATH`, whose
+content must match `SANDBOX_WSLC_RUNSC_SHA512`, and `SANDBOX_WSLC_PATH`, a Windows program. So the
+daemon judges each file at startup, by the rule OpenSSH applies to a
 user's `authorized_keys` file (the list of keys that may log in as that user) when its
 `StrictModes` setting is on, the default:
 
 - The file is a regular file owned by `root` or by the user the daemon runs as, and its
   mode (the permission bits `ls -l` shows) has neither the group-write bit
-  (`0020`) nor the others-write bit (`0002`). Read bits are not judged: a file readable
-  by its group (`0640`, or `0440`) is accepted. The mode is read from the file the daemon
-  opened, not by looking the name up a second time.
+  (`0020`) nor the others-write bit (`0002`). Read bits are not judged, for a private key
+  or a token either: a file readable by its group (`0640`, or `0440`) is accepted. For the callers, grants and withheld
+  files the mode is read from the file the daemon opened. Every other file is judged by its name, from its mode and
+  owner alone, and is not opened for it. A pipe is not a regular file, so it fails this rule, but the check does not
+  use up a key handed over through one.
 - Every directory on the way to the file, up to `/`, is owned by `root` or by the
   daemon's user and cannot be written by its group or by others, since a user who can
   write a directory can rename the file in it and put another there. One difference from
@@ -114,6 +130,9 @@ user's `authorized_keys` file (the list of keys that may log in as that user) wh
 - A file reached through a symbolic link (a name that points to another
   path) is judged by what the link points to and by the directory the link sits in, so
   both paths must pass.
+
+Every rule is judged from the file's owner and mode alone, so a file that is missing, or a named
+pipe in place of a file, fails too: the daemon cannot say who may change it.
 
 With `PLIMSOLL_HARDENED=1` a file that fails refuses startup, before the smoke test, naming the
 setting, the path and the mode bits; the fix is `chmod go-w` on the file or directory

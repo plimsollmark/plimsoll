@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -58,6 +59,11 @@ type e2bRecorder struct {
 	md      map[string]string
 	network map[string]any
 	bins    map[string]string
+	// env is what the environment read prints, e2bRecEnv when empty; resumedEnv, when
+	// set, replaces it once the sandbox is resumed.
+	env, resumedEnv string
+	// recordFails answers every read of the sandbox's record with a 500.
+	recordFails bool
 	// openExit and openStderr, when openExit is set, are how the open ends instead of
 	// its report: a node that does not know sessionkit.NodeSignalFlag exits 9.
 	openExit   int
@@ -102,6 +108,8 @@ func (r *e2bRecorder) serve(w http.ResponseWriter, req *http.Request) {
 		r.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"sandboxID":"`+e2bRecID+`","envdAccessToken":"access","trafficAccessToken":"traffic"}`)
+	case req.Method == http.MethodGet && req.URL.Path == "/sandboxes/"+e2bRecID && r.recordFails:
+		http.Error(w, "the stand-in's control plane fails", http.StatusInternalServerError)
 	case req.Method == http.MethodGet && req.URL.Path == "/sandboxes/"+e2bRecID:
 		r.mu.Lock()
 		rec := map[string]any{"sandboxID": e2bRecID, "templateID": "base", "state": "running", "metadata": r.md,
@@ -118,6 +126,11 @@ func (r *e2bRecorder) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && req.URL.Path == "/sandboxes/"+e2bRecID+"/pause":
 		w.WriteHeader(http.StatusNoContent)
 	case req.Method == http.MethodPost && req.URL.Path == "/v2/sandboxes/"+e2bRecID+"/connect":
+		r.mu.Lock()
+		if r.resumedEnv != "" {
+			r.env = r.resumedEnv
+		}
+		r.mu.Unlock()
 		_, _ = io.WriteString(w, `{"sandboxID":"`+e2bRecID+`"}`)
 	case req.Method == http.MethodPost && req.URL.Path == "/files":
 		r.mu.Lock()
@@ -180,7 +193,9 @@ func (r *e2bRecorder) start(w http.ResponseWriter, req *http.Request) {
 		}
 		r.mu.Unlock()
 	case "environment read":
-		stdout = e2bRecEnv
+		r.mu.Lock()
+		stdout = cmp.Or(r.env, e2bRecEnv)
+		r.mu.Unlock()
 	case "lister":
 		stdout = `{"ptrace":"1","procs":[{"pid":1,"ppid":0,"state":"S","start":"1","uid":0,"cmd":"init","cmdHex":"696e697400"}]}`
 	case "artifact reader":
@@ -230,6 +245,8 @@ func e2bProgram(s e2bStart) string {
 			return "artifact reader"
 		case "install":
 			return "install"
+		case "start":
+			return "start check"
 		}
 	case has(sessionkit.ListScript) >= 0:
 		return "lister"
@@ -323,7 +340,7 @@ func checkE2BStart(s e2bStart, bins map[string]string) error {
 			return fmt.Errorf("a file call's helper starts %q (%v); want %s files SCOPE - under ControlArgvClosed", guest[len(drop):], err, e2bHelperPath)
 		}
 		return nil
-	case "lister", "sweep", "identity check", "stager", "relay", "install":
+	case "lister", "sweep", "identity check", "stager", "relay", "install", "start check":
 		if prog != bins["node"] {
 			return fmt.Errorf("%s runs %q, not the pinned node %s", name, prog, bins["node"])
 		}
@@ -727,8 +744,7 @@ func TestE2BSessionRefusesAUsrLocalTheOpenCouldNotClose(t *testing.T) {
 
 // An open that exits with a code it does not name (a crash of its own, a machine that
 // killed it) has run none of the caller's code either: the general refusal is marked not
-// dispatched, reason environment, so placement may try the open on another daemon
-// (finding hunt-quality-77).
+// dispatched, reason environment, so placement may try the open on another daemon.
 func TestE2BSessionMarksAnOpensUnnamedExitNotDispatched(t *testing.T) {
 	t.Parallel()
 	e, rec := newE2BRecorder(t)
@@ -739,6 +755,179 @@ func TestE2BSessionMarksAnOpensUnnamedExitNotDispatched(t *testing.T) {
 	}
 	if reason, ok := NotDispatchedReason(err); !ok || reason != RefusalEnvironment || !strings.Contains(err.Error(), "cannot hold a session (exit 7)") {
 		t.Errorf("the refusal %q is marked %v, %v; want not dispatched, environment, the open's general failure", err, reason, ok)
+	}
+}
+
+// Every other way an open fails before its session is handed over ran none of the caller's
+// code either, so it is marked too: a machine whose record cannot be read is reason
+// environment, and an open the caller's own deadline cut short is that deadline's.
+func TestE2BSessionMarksEveryFailedOpenNotDispatched(t *testing.T) {
+	t.Parallel()
+	e, rec := newE2BRecorder(t)
+	rec.recordFails = true
+	_, err := e.OpenSession(context.Background(), SessionOptions{Lifetime: time.Minute})
+	if reason, ok := NotDispatchedReason(err); !ok || reason != RefusalEnvironment {
+		t.Errorf("an open whose record could not be read: %v, marked %v, %v; want not dispatched, environment", err, reason, ok)
+	}
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no", http.StatusForbidden)
+	}))
+	defer refused.Close()
+	e = &E2B{APIKey: "k", APIBase: refused.URL}
+	_, err = e.OpenSession(context.Background(), SessionOptions{Lifetime: time.Minute})
+	if reason, ok := NotDispatchedReason(err); !ok || reason != RefusalEnvironment {
+		t.Errorf("an open whose create was refused: %v, marked %v, %v; want not dispatched, environment", err, reason, ok)
+	}
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "too many sandboxes", http.StatusTooManyRequests)
+	}))
+	defer limited.Close()
+	e = &E2B{APIKey: "k", APIBase: limited.URL}
+	_, err = e.OpenSession(context.Background(), SessionOptions{Lifetime: time.Minute})
+	if reason, _ := NotDispatchedReason(err); reason != RefusalCapacity || CapacityLimitOf(err) != CapacityProvider || !errors.Is(err, ErrAtCapacity) {
+		t.Errorf("an open E2B answered 429: %v, %v, limit %v; want the provider's capacity", err, reason, CapacityLimitOf(err))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = e.OpenSession(ctx, SessionOptions{Lifetime: time.Minute})
+	if CapacityLimitOf(err) != CapacityDeadline || !errors.Is(err, context.Canceled) {
+		t.Errorf("an open whose caller gave up: %v, limit %v; want the caller's own, canceled", err, CapacityLimitOf(err))
+	}
+}
+
+// A template whose environment sets a variable the loader or C library reads at startup
+// refuses the session, as a docker image that does: E2B's agent hands that environment to
+// the programs it starts as root ahead of /usr/bin/env -i. Nothing but the delete follows
+// the read, and the refusal names the variable, never its value.
+func TestE2BSessionRefusesALoaderVariableInTheTemplate(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"LD_LIBRARY_PATH", "LD_PRELOAD", "GLIBC_TUNABLES", "LOCPATH", "LD_odd name"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, rec := newE2BRecorder(t)
+			rec.env = e2bRecEnv + name + "=/work/secret\x00"
+			s, err := e.OpenSession(context.Background(), SessionOptions{Lifetime: time.Minute})
+			if err == nil {
+				_ = s.Close(context.Background())
+				t.Fatal("the session opened")
+			}
+			if reason, ok := NotDispatchedReason(err); !ok || reason != RefusalEnvironment || !errors.Is(err, ErrE2BOpenRefused) {
+				t.Errorf("the refusal %q is marked %v, %v; want the open's refusal, not dispatched, environment", err, reason, ok)
+			}
+			if !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "/work/secret") {
+				t.Errorf("the refusal %q does not name the variable alone", err)
+			}
+			for _, st := range rec.recorded() {
+				if p := e2bProgram(st); p != "open" && p != "install" && p != "environment read" {
+					t.Errorf("the refused open started a %s", p)
+				}
+			}
+		})
+	}
+}
+
+// What E2B's agent starts ahead of every program is checked again after a resume, since
+// E2B can replace its agent there: a loader variable ends the session before the sweep or
+// any call, and the programs it finds through its own PATH are checked.
+func TestE2BSessionChecksTheAgentsEnvironmentAfterAResume(t *testing.T) {
+	t.Parallel()
+	resumed := func(t *testing.T, env string) ([]e2bStart, error) {
+		t.Helper()
+		e, rec := newE2BRecorder(t)
+		rec.resumedEnv = env
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		s, err := e.OpenSession(ctx, SessionOptions{Lifetime: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close(ctx) }()
+		if _, err := s.Suspend(ctx); err != nil {
+			t.Fatal(err)
+		}
+		before := len(rec.recorded())
+		_, err = s.RunJavaScript(ctx, Request{Code: "1", Timeout: 5 * time.Second})
+		return rec.recorded()[before:], err
+	}
+	programs := func(starts []e2bStart) []string {
+		var out []string
+		for _, st := range starts {
+			out = append(out, e2bProgram(st))
+		}
+		return out
+	}
+	starts, err := resumed(t, e2bRecEnv+"LD_PRELOAD=/work/x.so\x00")
+	var ended *SessionEndedError
+	if !errors.As(err, &ended) || !strings.Contains(ended.Detail, "LD_PRELOAD") {
+		t.Errorf("a loader variable after a resume: %v; want the session ended, naming it", err)
+	}
+	if got := programs(starts); !slices.Equal(got, []string{"environment read"}) {
+		t.Errorf("after the resume handed a loader variable, %q started; want the read alone", got)
+	}
+	starts, err = resumed(t, "")
+	if got := programs(starts); err != nil || len(got) < 3 || !slices.Equal(got[:3], []string{"environment read", "start check", "sweep"}) {
+		t.Errorf("a resume started %q (%v); want the read, the check, the sweep", got, err)
+	}
+}
+
+// The loader's cache, as the open reads it (e2b_session.js, cacheLibs), lists the paths
+// the machine's own ldconfig prints, and a cache in another form or cut short is refused.
+func TestE2BSessionReadsTheLoadersCache(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	src := strings.Replace(e2bSessionJS, "switch (mode) {", `if (mode === "plimsoll-test-cache") {
+  process.stdout.write(JSON.stringify(cacheLibs(fs.readFileSync(args[0])))); process.exit(0);
+}
+switch (mode) {`, 1)
+	read := func(file string) (string, string, error) {
+		cmd := exec.Command(node, "-e", src, "plimsoll-test-cache", file)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		return string(out), stderr.String(), err
+	}
+	cache, err := os.ReadFile("/etc/ld.so.cache")
+	if err != nil {
+		t.Skip("this host has no loader cache")
+	}
+	dir := t.TempDir()
+	for name, b := range map[string][]byte{"cut": cache[:len(cache)/4], "other": []byte("ld.so-1.7.0 and no more")} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, stderr, err := read(file); err == nil || !strings.Contains(stderr, "/etc/ld.so.cache") {
+			t.Errorf("a %s cache read as %.80q (%v, %q); want a refusal naming it", name, out, err, stderr)
+		}
+	}
+	printed, err := exec.Command("/sbin/ldconfig", "-p").Output()
+	if err != nil {
+		t.Skipf("ldconfig -p: %v", err)
+	}
+	want := map[string]bool{}
+	for _, line := range strings.Split(string(printed), "\n") {
+		if _, p, ok := strings.Cut(line, " => "); ok {
+			want[p] = true
+		}
+	}
+	out, stderr, err := read("/etc/ld.so.cache")
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	var got []string
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range got {
+		if !want[p] {
+			t.Errorf("read %q, which ldconfig -p does not print", p)
+		}
+		delete(want, p)
+	}
+	if len(want) != 0 || len(got) == 0 {
+		t.Errorf("read %d paths and missed %d that ldconfig -p prints: %v", len(got), len(want), want)
 	}
 }
 

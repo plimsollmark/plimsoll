@@ -130,6 +130,7 @@ func New(cfg Config) (*Engine, error) {
 			_ = audit.close()
 			return fail(err)
 		}
+		s.register = func(id, client string) error { return e.tools.RegisterGrant(id, digest(client)) }
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err = e.checkDaemon(ctx); err != nil {

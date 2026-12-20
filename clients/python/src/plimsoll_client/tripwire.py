@@ -1076,9 +1076,43 @@ def _pointer(k: str, v: Any, pairs: Any) -> Optional[str]:
 # --- a request object before it is sent -------------------------------------------------------------------------------
 
 
+# The field names an error may print. Any other key could be a sealed value, so it is shown as [...].
+_SHOWN_KEYS = frozenset(("content", "contents", "data", "file", "input", "messages", "parts", "source", "system", "text", "tools"))
+
+
+def _not_json(v: Any, place: str) -> Optional[str]:
+    """Where a request object holds something JSON does not write, and its type; None when it holds nothing such."""
+    if isinstance(v, dict):
+        odd = next((k for k in v if not (k is None or isinstance(k, (str, int, float)))), None)
+        if odd is not None:
+            return f"{place} has a key that is {type(odd).__name__}"
+        return next((p for k, x in v.items() if (p := _not_json(x, f"{place}[{repr(k) if k in _SHOWN_KEYS else '...'}]"))), None)
+    if isinstance(v, (list, tuple)):
+        return next((p for i, x in enumerate(v) if (p := _not_json(x, f"{place}[{i}]"))), None)
+    return None if v is None or isinstance(v, (str, int, float)) else f"{place} is {type(v).__name__}"
+
+
+def _as_json(request: Any) -> str:
+    """The request object as the JSON it serializes to; a TypeError naming the place of what JSON does not write. It is
+    raised outside the except blocks, so json's own error, which names the key from Python 3.14 on, is not attached."""
+    try:
+        return json.dumps(request, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    try:
+        place = _not_json(request, "request")
+    except RecursionError:
+        place = None
+    place = place or "it holds itself, is nested too deeply or holds too long a number"
+    raise TypeError(f"find_sealed cannot check this request: {place}, which JSON does not "
+                    "write. Pass the body as it is sent (bytes or a str), an SDK's object as its dictionary (model_dump() on "
+                    "the Anthropic SDK's), or a file's bytes on their own")
+
+
 def find_sealed(request: Any, sealed: Sealed, source: str = "request") -> List[Hit]:
     """Checks one request (as it is about to be sent: a str, bytes, or dicts, lists, strings and numbers, read as the
-    JSON they serialize to) and returns every hit, with ``source`` as the hits' file name. A harness calls it before each
+    JSON they serialize to) and returns every hit, with ``source`` as the hits' file name. A dict or list holding
+    anything JSON does not write (bytes, a file, an object, itself) raises TypeError. A harness calls it before each
     send and refuses to send on any hit. The text is searched as written; when it parses as JSON it is read as a listed
     format is (its strings as read, data URLs, blobs, JSON kept as a string). Unread content gives no sign here: see
     :func:`scan`."""
@@ -1086,7 +1120,7 @@ def find_sealed(request: Any, sealed: Sealed, source: str = "request") -> List[H
     if isinstance(request, bytes):
         text = _text_of(request)[0]
     else:
-        text = request if isinstance(request, str) else json.dumps(request, ensure_ascii=False, default=str)
+        text = request if isinstance(request, str) else _as_json(request)
     if text is not None:
         _text(text, st, "", "if_json")
     return sorted(st.hits(source), key=lambda h: (h.location, h.sealed_id, h.how))
