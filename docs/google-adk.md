@@ -11,7 +11,7 @@ Google's Agent Development Kit (ADK) can run an agent's code in two ways, and
   runs shell commands and reads and writes files, through ADK's own `EnvironmentToolset`.
   `PlimsollEnvironment` keeps one plimsoll [session (INTERNAL · documentation →)](sessions.md)
   (one sandbox kept for many calls) for the agent. It is in `plimsoll-client` from
-  0.28.0. The next release after 0.29.0 is tested with, and its extra installs, exactly
+  0.28.0. From 0.30.0 it is tested with, and its extra installs, exactly
   ADK 2.15.0; 0.28.0 and 0.29.0 install exactly ADK 2.14.1 (2.14.0 made ADK's environment
   interface stable). [Next](#a-kept-sandbox-with-a-shell-and-files).
 

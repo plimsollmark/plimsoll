@@ -84,18 +84,6 @@ Next: [INTERNAL · getting started →](docs/getting-started.md) starts the serv
 it from a program of your own, and moves it to a stronger sandbox without changing that
 program.
 
-## Nemotron on Nebius Token Factory
-
-plimsoll's entry in the Nebius x NVIDIA Global AI Hackathon is
-[`examples/nemotron-agent`](examples/nemotron-agent/). An NVIDIA Nemotron model on
-[Nebius Token Factory](https://tokenfactory.nebius.com/) (EXTERNAL · product page ↗) writes
-code, plimsoll runs it behind <dfn>*gVisor*</dfn>, a separate user-space kernel, and every
-run leaves a signed record anyone can recheck. Four Nemotron models made 120 recorded
-tries for $1.98 at list price, through Token Factory's OpenAI-compatible API, the only
-Nebius service the example uses.
-[INTERNAL · setup and run steps →](examples/nemotron-agent/README.md) ·
-[INTERNAL · live page with every run's signed records →](https://plimsollmark.github.io/plimsoll/examples/nemotron-agent/)
-
 ## What you can do
 
 - **Run code.** A JavaScript snippet, a project (files plus ordered build, test and run
@@ -133,7 +121,7 @@ Nebius service the example uses.
   [INTERNAL · callers →](docs/callers.md) ·
   [INTERNAL · hardened mode →](docs/hardened-mode.md)
 - **Prove which tests ran on a pull request.** A recipe runs a repository's tests under
-  gVisor and signs a <dfn>*receipt*</dfn>, a signed statement of what ran and what came
+  <dfn>*gVisor*</dfn>, a separate user-space kernel, and signs a <dfn>*receipt*</dfn>, a signed statement of what ran and what came
   back, for that code revision.
   [INTERNAL · test receipt and challenge →](examples/pr-receipt/README.md)
 - **Gather a coding agent's runs.** Hooks label each run a coding agent sends through
@@ -191,6 +179,18 @@ More pages built from signed runs:
 - [INTERNAL · all examples and reproduction commands →](docs/example-programs.md),
   the simulation examples included. Timings on these pages describe those runs, not
   provider benchmarks.
+
+### Nemotron on Nebius Token Factory
+
+plimsoll's entry in the Nebius x NVIDIA Global AI Hackathon is
+[`examples/nemotron-agent`](examples/nemotron-agent/). An NVIDIA Nemotron model on
+[Nebius Token Factory](https://tokenfactory.nebius.com/) (EXTERNAL · product page ↗) writes
+code, plimsoll runs it behind gVisor, a separate user-space kernel, and every
+run leaves a signed record anyone can recheck. Four Nemotron models made 120 recorded
+tries for $1.98 at list price, through Token Factory's OpenAI-compatible API, the only
+Nebius service the example uses.
+[INTERNAL · setup and run steps →](examples/nemotron-agent/README.md) ·
+[INTERNAL · live page with every run's signed records →](https://plimsollmark.github.io/plimsoll/examples/nemotron-agent/)
 
 ## Choose a provider
 

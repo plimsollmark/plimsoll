@@ -57,8 +57,8 @@ export type Code =
 export class PlimsollError extends Error {
   readonly code: Code;
   /**
-   * Set when the daemon stated that nothing ran. Undefined means execution may
-   * have occurred, whatever the code.
+   * Set when the daemon stated that nothing ran, or the client never sent the
+   * call. Undefined means execution may have occurred, whatever the code.
    */
   readonly notDispatched: Refusal | undefined;
   /**

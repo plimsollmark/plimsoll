@@ -34,7 +34,7 @@ It speaks Connect's JSON protocol over `fetch` and keeps the promises the Go cli
 - in a **session** it tracks the chain of records, so a call made by anyone else who holds
   the session ID is caught at the next call, and at close;
 - an error says whether anything ran: `notDispatched` is set only when the daemon stated
-  that nothing did, and only then is a retry safe; on a `capacity` refusal,
+  that nothing did, or the client never sent the call, and only then is a retry safe; on a `capacity` refusal,
   `capacityLimit` says which limit shed it (`sessions`, `caller_sessions`, `runs`,
   `caller_runs`, `owner_sessions`, `rate`, `paid_seconds`, `queue`, `provider`, `deadline`
   when the call's own time ran out before any of it was sent, or `unknown` from a daemon
