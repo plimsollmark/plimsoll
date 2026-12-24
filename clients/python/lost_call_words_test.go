@@ -16,13 +16,21 @@ var lostCallWordFiles = []string{
 	"clients/python/src/plimsoll_client/client.py",
 	"clients/python/src/plimsoll_client/errors.py",
 	"clients/python/src/plimsoll_client/pydantic_ai.py",
-	"clients/python/README.md",
+	"docs/python-client.md",
 	"clients/python/pydantic-ai-plimsoll/README.md",
 	"clients/python/examples/pydantic_ai_crash.py",
 	"clients/typescript/src/client.ts",
 	"clients/typescript/src/errors.ts",
 	"clients/typescript/README.md",
 	"docs/sessions.md",
+	"docs/sessions-takeover.md",
+}
+
+// lostCallClaimFiles speak of a lost call and leave what its record shows to a page above:
+// they need not say it, and must not overclaim either.
+var lostCallClaimFiles = []string{
+	"clients/python/README.md",
+	"docs/framework-packages.md",
 }
 
 // lostCallOverclaims are words a sentence about a lost call must not use, each claiming more
@@ -68,20 +76,29 @@ func lostCallWords(t *testing.T, path string) string {
 }
 
 // TestLostCallSentencesClaimNoMoreThanTheRecord holds the clients, the PydanticAI kit and
-// docs/sessions.md to what a lost call's record shows: each says the record tells whether
-// the daemon answered the call, and none uses a word that claims the call finished,
-// started, ran, or can never run again.
+// the sessions pages to what a lost call's record shows: each says the record tells whether
+// the daemon answered the call, and neither they nor the two pages of lostCallClaimFiles use
+// a word that claims the call finished, started, ran, or can never run again.
 func TestLostCallSentencesClaimNoMoreThanTheRecord(t *testing.T) {
 	for _, path := range lostCallWordFiles {
 		text := lostCallWords(t, path)
 		if !strings.Contains(text, "says whether the daemon answered") {
 			t.Errorf("%s does not say that a lost call's record says whether the daemon answered it", path)
 		}
-		for _, claim := range lostCallOverclaims {
-			// A word boundary before each phrase: "for it ran out of time" is not "or it ran".
-			if strings.Contains(" "+text, " "+claim) {
-				t.Errorf("%s says %q about a lost call, more than its record shows", path, claim)
-			}
+		noOverclaim(t, path, text)
+	}
+	for _, path := range lostCallClaimFiles {
+		noOverclaim(t, path, lostCallWords(t, path))
+	}
+}
+
+// noOverclaim fails for each phrase of lostCallOverclaims in text, the words of the file at path.
+func noOverclaim(t *testing.T, path, text string) {
+	t.Helper()
+	for _, claim := range lostCallOverclaims {
+		// A word boundary before each phrase: "for it ran out of time" is not "or it ran".
+		if strings.Contains(" "+text, " "+claim) {
+			t.Errorf("%s says %q about a lost call, more than its record shows", path, claim)
 		}
 	}
 }

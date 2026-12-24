@@ -44,7 +44,8 @@ class PlimsollTools(Toolkit):
     the run cancels the call: if Run has not been sent (the daemon's Describe is
     still answering, say) it never is, and a Run in flight has its connection cut, so
     the worker thread ends at once rather than at the executor's deadline. Whether
-    the daemon then stops the code depends on its provider (see the README).
+    the daemon then stops the code depends on its provider (docs/python-client.md in
+    plimsoll's repository, "Async and canceling").
     """
 
     def __init__(

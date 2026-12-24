@@ -127,6 +127,42 @@ func TestWasmNativeBridgeWithoutGrantFailsClosed(t *testing.T) {
 	}
 }
 
+// A grant's client is plimsoll's JavaScript in the snippet's own module too: it answers the
+// same when the snippet has functions of its own named as every global the engine has,
+// for an answer, a refused route and an answer outside 2xx.
+func TestWasmHostClientIgnoresASnippetsNames(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+	run := func(own string) string {
+		res, err := testWasm().RunJavaScript(context.Background(), Request{
+			Code: own + `host.post("/v1/missions", {a: 1}).then(function (v) { console.log("resolved " + v.ok) });
+host.post("/v1/other", {}).catch(function (e) { console.log(e.message) });
+host.get("/v1/missions").catch(function (e) { console.log(e.status + " " + e.body.ok + " " + e.message) });`,
+			Grant: &HostAPIGrant{BaseURL: upstream.URL, Minter: StaticToken("test-token"),
+				Allow: []HostRoute{{Method: "POST", Path: "/v1/missions"}, {Method: "GET", Path: "/v1/missions"}}},
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("%v, exit %d, stderr %q", err, res.ExitCode, res.Stderr)
+		}
+		return res.Stdout
+	}
+	want := "resolved true\nhost api call not permitted by sandbox capability: POST /v1/other\n404 true host api 404: {\"ok\":true}\n"
+	if got := run(""); got != want {
+		t.Fatalf("a snippet with no names of its own prints %q, want %q", got, want)
+	}
+	// The snippet names console and host, the grant's client.
+	if got := run(snippetFunctions(t, "console", "host")); got != want {
+		t.Errorf("with functions of its own named as the engine's globals, a snippet prints %q, want %q", got, want)
+	}
+}
+
 // An answer outside 2xx rejects with the status and the body as fields, beside the
 // message's "host api STATUS: BODY", so an adapter can branch on e.status instead of
 // parsing the message. Every client variant builds it with the same hostError.

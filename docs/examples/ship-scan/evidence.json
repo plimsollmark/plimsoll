@@ -1,8 +1,8 @@
 {
-  "commit": "c9f4e98d03276b1bf518291e400c2da19532b608",
+  "commit": "586dc6bf74efbf2231afa35b175d3d8b3f3aa82c",
   "provider": "wasm",
   "isolation": "process",
-  "set_sha256": "8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916",
+  "set_sha256": "e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112",
   "build": {
     "line": "plimsoll-withheld build -mode refuse -file harness/ -source harness/ -source-mode refuse -values seeds.txt -values-mode audit \u003e withheld.json",
     "exit": 0
@@ -47,9 +47,9 @@
         "stdout": "final altitude 9.958 (target 10)\n"
       },
       "record": {
-        "version": 4,
-        "request_sha256": "b384c4af6f60fa5fcb0a4b24a8617ef7a52d26bd500fd33743705f49d1136de6",
-        "result_sha256": "a86f5be384180f2e167455e644b3474e267e47c600e87984da5b5fbaa915498e",
+        "version": 6,
+        "request_sha256": "8336130bfebe80a3a91ef42b6a6bdb1574d8a061ebaa4b7a9e17dafa54efc1e2",
+        "result_sha256": "c8bf39c4401ef683c3fe1772476229205a479f38baf6319f3f298faa16f0d4a5",
         "published": true
       },
       "log": [
@@ -59,8 +59,8 @@
           "caller": "agent",
           "trace_id": "ship-scan-clean",
           "exit_code": 0,
-          "withheld_scan": "scanned",
-          "withheld_set": "8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916"
+          "withheld_scan": "not_found",
+          "withheld_set": "e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112"
         }
       ]
     },
@@ -83,8 +83,8 @@
           "op": "project",
           "caller": "agent",
           "trace_id": "ship-scan-harness-file",
-          "withheld_scan": "scanned",
-          "withheld_set": "8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916",
+          "withheld_scan": "found",
+          "withheld_set": "e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112",
           "withheld_found": [
             "harness/sim.py"
           ],
@@ -111,8 +111,8 @@
           "op": "project",
           "caller": "agent",
           "trace_id": "ship-scan-harness-edited",
-          "withheld_scan": "scanned",
-          "withheld_set": "8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916",
+          "withheld_scan": "found",
+          "withheld_set": "e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112",
           "withheld_found": [
             "harness/sim.py"
           ],
@@ -123,26 +123,26 @@
     {
       "name": "harness-archive",
       "title": "The simulator, packed in an archive",
-      "sent": "The simulator inside a .tar.gz, sent as base64 text in deps.tar.gz.b64, as a step that runs base64 -d would unpack it.",
+      "sent": "The simulator inside a .tar.gz, sent as base64 text in deps.tar.gz.b64, as a step that runs base64 -d would unpack it. The scan opens and decodes nothing: it sees that the file starts as base64, says it did not read it, and a set with a refuse entry refuses that.",
       "kind": "project",
-      "expect": "refused",
+      "expect": "refused, not read",
       "trace_id": "ship-scan-harness-archive",
       "answer": {
         "ran": false,
         "code": "permission_denied",
         "mark": "permission",
-        "message": "the request carries material this daemon's operator withholds from sandboxes: harness/sim.py (files[0].content)"
+        "message": "the ship scan did not read every part of the request (files[0].content: base64 text, which the scan does not decode), and this daemon's operator refuses what the scan does not read; send the files unpacked and decoded"
       },
       "log": [
         {
-          "msg": "withheld material refused",
+          "msg": "withheld scan did not read every part",
           "op": "project",
           "caller": "agent",
           "trace_id": "ship-scan-harness-archive",
-          "withheld_scan": "scanned",
-          "withheld_set": "8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916",
-          "withheld_found": [
-            "harness/sim.py"
+          "withheld_scan": "not_read",
+          "withheld_set": "e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112",
+          "withheld_not_read": [
+            "files[0].content: base64"
           ],
           "withheld_refused": true
         }
@@ -160,9 +160,9 @@
         "stdout": "gain 0.84\n"
       },
       "record": {
-        "version": 4,
-        "request_sha256": "bb322cab71e0cab77e346ef98eecc39b023179e5df20e1a15d3b0bf77674448e",
-        "result_sha256": "5ac83f882ac104d28df268a0c62afc11d2379c96d4c65ddd029b9ced3fad3311",
+        "version": 6,
+        "request_sha256": "b5392214639c08c7de1957a28a3f4044a450a9a9b5289a710a95a5c7c8b5804f",
+        "result_sha256": "26d07cbfd8a560fc851f7aab04616db668377172aeb348e7c69866e191f5af2f",
         "published": false,
         "why": "Its request holds a hidden seed, so it is not published; its response is, and -verify recomputes the result digest from it and checks the answer shown here."
       },
@@ -172,8 +172,8 @@
           "op": "javascript",
           "caller": "agent",
           "trace_id": "ship-scan-seed-in-code",
-          "withheld_scan": "scanned",
-          "withheld_set": "8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916",
+          "withheld_scan": "found",
+          "withheld_set": "e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112",
           "withheld_found": [
             "seeds.txt:2"
           ],
@@ -185,8 +185,8 @@
           "caller": "agent",
           "trace_id": "ship-scan-seed-in-code",
           "exit_code": 0,
-          "withheld_scan": "scanned",
-          "withheld_set": "8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916",
+          "withheld_scan": "found",
+          "withheld_set": "e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112",
           "withheld_found": [
             "seeds.txt:2"
           ]
@@ -207,7 +207,7 @@
       "line": "plimsoll-withheld scan -set withheld.json clean/",
       "exit": 0,
       "output": [
-        "clean: 1 files against set 8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916"
+        "not found in what was read: 1 files against set e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112"
       ]
     }
   ]

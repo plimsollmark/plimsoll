@@ -67,14 +67,14 @@ type Run struct {
 	BytesMoved      int       `json:"advice_bytes_moved"`
 	Findings        []Finding `json:"advice_finding_details"`
 	// The ship scan (docs/ship-scan.md), on a daemon with a withheld set: its status
-	// (scanned, exempt, not_scanned, incomplete), the set's SHA-256, the labels of the
-	// entries found, whatever their mode, and each part an archive bound was reached in
-	// or that holds an archive the scan cannot read, and why ("files[2].content:
-	// archive_bytes", "files[0].content: archive_zip_encrypted").
-	WithheldScan       string   `json:"withheld_scan"`
-	WithheldSet        string   `json:"withheld_set"`
-	WithheldFound      []string `json:"withheld_found"`
-	WithheldIncomplete []string `json:"withheld_incomplete"`
+	// (found, not_read or not_found; exempt or not_scanned for a call it did not scan),
+	// the set's SHA-256, the labels of the entries found, whatever their mode, and each
+	// part it did not read, and why ("files[2].content: zip", "files[0].content: base64").
+	// A find and a part not read may both be there: the status is then found.
+	WithheldScan    string   `json:"withheld_scan"`
+	WithheldSet     string   `json:"withheld_set"`
+	WithheldFound   []string `json:"withheld_found"`
+	WithheldNotRead []string `json:"withheld_not_read"`
 	// A file call's, and nothing of its paths or content: the operation (stat, read, write,
 	// list, read_many, make_dir, remove, rename, join), the scope (work, sandbox), how many
 	// paths it named (a join's pieces and the file they make), the bytes of content it carried in (a write's) and returned (a read's, or

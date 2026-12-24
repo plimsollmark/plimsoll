@@ -155,12 +155,12 @@ caller may select via grant_profile`})
 	WithheldFile = sectionDaemon.trimmed(Meta{Name: "PLIMSOLL_WITHHELD_FILE", Doc: `JSON withheld set (built by plimsoll-withheld): digests
 of what must never enter a sandbox, such as a
 harness's source, hidden answers and held-out seeds.
-Every call's payload, and the archives in it, is
-scanned for it before admission; a find refuses the
-call (not dispatched) or is named on the audit line
-alone, by the entry's mode, and a set with a refuse
-entry refuses a call whose archives pass the scan's
-bounds. With the docker provider, each image it runs
+Every call's payload is scanned for it, as the bytes
+it holds, before admission; a find refuses the call
+(not dispatched) or is named on the audit line alone,
+by the entry's mode, and a set with a refuse entry
+refuses a call holding a file the scan does not read
+(an archive, a picture, encoded text). With the docker provider, each image it runs
 is scanned for the set at startup too (about 12 s for
 a 1 GB image), and a refuse-mode entry found in one
 refuses to start. A malformed set refuses to start.
@@ -481,11 +481,11 @@ each container; SANDBOX_PIDS fails startup`})
 
 // WithheldKnown settings.
 var (
-	WithheldKnownFile = sectionWithheldKnown.trimmed(Meta{Name: "PLIMSOLL_WITHHELD_KNOWN_FILE", File: true, Doc: `JSON lists of unreadable image files, keyed by verified
+	WithheldKnownFile = sectionWithheldKnown.trimmed(Meta{Name: "PLIMSOLL_WITHHELD_KNOWN_FILE", File: true, Doc: `JSON lists of image files not read, keyed by verified
 content ID, path, reason and whole size. Create/update:
 plimsoll-withheld known-unreadable -set SET -known FILE IMAGE
-With a withheld set and docker, any unlisted unreadable
-file refuses startup, including with audit-only sets.
+With a withheld set and docker, any unlisted file
+not read refuses startup, including with audit-only sets.
 Unset means none are known; malformed or missing FILE
 refuses startup. Rebuilt images need new lists. Listing
 unread bytes acknowledges a gap, not that they are clean.`})

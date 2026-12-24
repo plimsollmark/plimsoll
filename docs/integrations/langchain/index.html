@@ -150,7 +150,7 @@ from plimsoll_client.langchain import PlimsollCodeTool
 
 executor = CodeExecutor(Client(&quot;https://plimsoll.internal:8746&quot;, token=TOKEN))
 agent = create_agent(model, tools=[PlimsollCodeTool(executor)])</pre>
-<p>Options, limits and errors: <a href="https://github.com/plimsollmark/plimsoll/blob/main/clients/python/README.md#langchain-tool-and-deep-agents-backend">Python client guide, LangChain tool and Deep Agents backend (EXTERNAL · source repo ↗)</a></p>
+<p>Options, limits and errors: <a href="https://github.com/plimsollmark/plimsoll/blob/main/docs/python-client.md#langchain-tool-and-deep-agents-backend">Python client guide, LangChain tool and Deep Agents backend (EXTERNAL · source repo ↗)</a></p>
 
 <h2>Follow one call</h2>
 <p>Replay a recorded scenario. The diagram lights each hop the call passes; a refused call stops where it is refused.

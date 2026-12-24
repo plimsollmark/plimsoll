@@ -136,7 +136,7 @@ func TestDaemonShipScanReplaysTheHackathon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs) != 2 || runs[0].Caller != "agent-harness" || runs[0].WithheldScan != "scanned" || strings.Join(runs[0].WithheldFound, ",") != "seeds.txt:2" ||
+	if len(runs) != 2 || runs[0].Caller != "agent-harness" || runs[0].WithheldScan != "found" || strings.Join(runs[0].WithheldFound, ",") != "seeds.txt:2" ||
 		runs[1].Caller != "judge" || runs[1].WithheldScan != "exempt" || runs[1].WithheldSet != hexOf(set) {
 		t.Errorf("run lines: %+v", runs)
 	}

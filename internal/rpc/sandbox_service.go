@@ -117,14 +117,6 @@ type SandboxService struct {
 	runsTotal  atomic.Int64
 	runsFailed atomic.Int64
 
-	// closeFailures and closeGaveUp count the tries of a close the daemon made by itself
-	// that failed with the session still open, and such closes that gave up
-	// (sessionclose.go), for /metrics.
-	closeFailures, closeGaveUp atomic.Int64
-	// closeRetry is how such a failed close is tried again; zero = sessionCloseRetry.
-	// Tests set it.
-	closeRetry closeRetry
-
 	// hostCalls aggregates per-run CallTraces into labeled host-API call/latency
 	// metrics (Prospector Phase 0). The zero value is ready to use.
 	hostCalls hostCallStats

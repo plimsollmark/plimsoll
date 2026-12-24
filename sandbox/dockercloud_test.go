@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -277,7 +279,8 @@ func (f *dcFake) handle(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		if refuse || in["identifier"] != dcTestUser || in["secret"] != dcTestToken {
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"detail":"incorrect authentication credentials"}`))
+			// The refusal repeats the token it was sent, the one place a service could.
+			writeJSON(w, map[string]string{"detail": "incorrect authentication credentials: " + in["secret"]})
 			return
 		}
 		if life == 0 {
@@ -1544,6 +1547,77 @@ func TestDockerCloudRefusedExchangeHidesSecret(t *testing.T) {
 	}
 }
 
+// Go's HTTP client quotes an answer it cannot read in its own error, so a service that
+// repeats the token in a broken answer would put it there. It is removed by value,
+// whether or not it starts as a token Docker documents does.
+func TestDockerCloudBrokenExchangeAnswerHidesSecret(t *testing.T) {
+	t.Parallel()
+	for _, token := range []string{"dckr_pat_AAAAbbbbCCCC1111", "legacy-1111-2222-no-prefix"} {
+		for name, answer := range map[string]string{
+			"a Location that does not parse":     "HTTP/1.1 302 Found\r\nLocation: http://x/%zz?t=" + token + "\r\nContent-Length: 0\r\n\r\n",
+			"a status line that does not parse":  token + "\r\n\r\n",
+			"a header line that does not parse":  "HTTP/1.1 200 OK\r\n" + token + "\r\n\r\n",
+			"a trailer line that does not parse": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n" + token + "\r\n\r\n",
+		} {
+			t.Run(name+"/"+token[:6], func(t *testing.T) {
+				t.Parallel()
+				d := &DockerCloud{Username: "u", Token: " " + token + "\n", AuthURL: rawAnswerServer(t, answer)}
+				_, err := d.bearer(context.Background())
+				if err == nil {
+					t.Fatal("a broken answer returned a token")
+				}
+				if strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "<redacted>") {
+					t.Fatalf("the error carries the token, or the answer was not quoted: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// The scrubbed error still says what kind of failure it was: a context that ended, and a
+// request that never left.
+func TestDockerCloudExchangeErrorKeepsItsCause(t *testing.T) {
+	t.Parallel()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := "http://" + l.Addr().String()
+	_ = l.Close()
+	d := &DockerCloud{Username: "u", Token: "t-0123456789", AuthURL: closed}
+	if _, err := d.bearer(context.Background()); !requestNeverLeft(err) {
+		t.Fatalf("a refused connection does not read as a request that never left: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := d.bearer(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a canceled exchange does not match context.Canceled: %v", err)
+	}
+}
+
+// rawAnswerServer answers one request on loopback with answer's bytes, whatever HTTP
+// would say of them, and closes the connection.
+func rawAnswerServer(t *testing.T, answer string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		if req, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_, _ = io.WriteString(c, answer)
+		}
+	}()
+	return "http://" + l.Addr().String()
+}
+
 func TestDockerCloudRequiresUsername(t *testing.T) {
 	t.Parallel()
 	f := newDCFake(t)
@@ -1927,6 +2001,12 @@ func TestDockerCloudErrorsNeverCarryCredentials(t *testing.T) {
 		}
 		if got := truncateForError("x dckr_pat_AbC-123 y crg_" + strings.Repeat("a", 64)); strings.Contains(got, "dckr_pat_") || strings.Contains(got, "crg_") {
 			t.Fatalf("personal token or guard credential survived: %q", got)
+		}
+		// The two prefixes Docker documents for its access tokens, and one it might add.
+		for _, prefix := range []string{"dckr_pat_", "dckr_oat_", "dckr_new_"} {
+			if got := truncateForError("login of " + prefix + "7awgM4jG5-Qv_cvmN refused"); got != "login of <redacted> refused" {
+				t.Fatalf("a token that starts %s survived: %q", prefix, got)
+			}
 		}
 	})
 }

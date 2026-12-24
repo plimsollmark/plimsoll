@@ -400,7 +400,7 @@ right for the committed artifact and wrong for anyone else's run, so set it.
 Local execution leaves `PLIMSOLL_REF` unset when testing an unpublished working
 copy. The workflow always supplies and verifies the pin. The output contains the
 signed bundle, public key, request, BOM, `junit.xml`, `states.json`, page and check logs. The signing key is
-not an artifact. Each workflow artifact is labelled `plimsoll-pr-<number>`.
+not an artifact. Each workflow artifact is labeled `plimsoll-pr-<number>`.
 The program limit is 30 seconds, enough for the small demonstration while keeping
 a slow command bounded; longer suites need an explicit timeout extension.
 

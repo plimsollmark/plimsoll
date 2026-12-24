@@ -263,7 +263,7 @@ If the guest held the bearer token, three things would follow:
   than the profile grants: a static API key is often full account access, and the
   built-in JWT does not encode the `Allow` list, so the API sees only a valid subject
   and audience. With the token in hand, the guest sends `DELETE /items` itself and the
-  API honours it, because nothing between them checks routes.
+  API honors it, because nothing between them checks routes.
 - **The credential leaves the run.** Even with no network, the guest has two channels
   out: stdout, which returns to the caller and from there into the model's context,
   transcripts and logs; and the body of any permitted write (`PUT /items/1` with the

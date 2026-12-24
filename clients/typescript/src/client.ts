@@ -119,13 +119,15 @@ export type ClientOptions = {
    * A fetch implementation; defaults to the global one. It must not retry a request: a
    * retried call can run twice. A failure through a fetch given here is never marked
    * not dispatched, since its error describes only the last attempt it made, and an
-   * earlier one may have delivered the code. It must also fail the read of a chunked
-   * body that ends before its last chunk, as Node's own fetch does from Node 22.23.0,
-   * 24.17.0 and 26.2.0 (undici 6.26.0, 7.26.0 and 8.3.0): an answer cut short is believed
-   * in nothing, and fetch shows this client no chunked framing. A stated Content-Length
-   * the client checks itself, on an answer with no content coding. On an earlier Node,
-   * whose own fetch reads such a body as whole, the client refuses to be built without
-   * this option; the undici package's fetch, 6.26.0, 7.26.0, 8.3.0 or later, does.
+   * earlier one may have delivered the code. It must honor init.signal: until the answer's
+   * headers arrive, requestTimeoutMs and a call's signal act only through it. It must also
+   * fail the read of a chunked body that ends before its last chunk, as Node's own fetch
+   * does from Node 22.23.0, 24.17.0 and 26.2.0 (undici 6.26.0, 7.26.0 and 8.3.0): an answer
+   * cut short is believed in nothing, and fetch shows this client no chunked framing. A
+   * stated Content-Length the client checks itself, on an answer with no content coding.
+   * On an earlier Node, whose own fetch reads such a body as whole, the client refuses to
+   * be built without this option; the undici package's fetch, 6.26.0, 7.26.0, 8.3.0 or
+   * later, does.
    */
   fetch?: typeof fetch;
   /**
@@ -167,6 +169,30 @@ const JSON_ERROR_TYPES: readonly string[] = ["application/json", "application/js
 export const DEFAULT_RATE_LIMIT_RETRIES = 2;
 /** The default of ClientOptions.rateLimitMaxWaitMs (Go: client.DefaultRateLimitMaxWait). */
 export const DEFAULT_RATE_LIMIT_MAX_WAIT_MS = 30_000;
+
+/**
+ * @internal The one check of a caller's signal, made before anything is sent and before
+ * any timer or listener is set: undefined and null mean no signal, and a value the
+ * runtime's own kind test refuses is refused, marked not dispatched (false, 0, "" and NaN
+ * too, as the runtime's own fetch refuses them). Both halves of the test are needed on
+ * every Node: an object given the prototype passes instanceof, and the prototype's own
+ * getter takes a signal whose prototype was replaced. The limit: the check is that kind
+ * test, no more. A signal of this runtime that was altered (frozen, its own aborted or
+ * its event methods replaced) and a Proxy that answers for the prototype pass it and are
+ * not checked, and nothing is promised of a call given one: it may end in a raw or unmarked
+ * error, the rate wait's timer may throw where no caller can catch it and end the process,
+ * or the value may be sent and never followed.
+ */
+export function callerSignal(signal: unknown, what: string): AbortSignal | undefined {
+  if (signal === undefined || signal === null) return undefined;
+  try {
+    if (!(signal instanceof AbortSignal)) throw new TypeError("not an instance of AbortSignal");
+    Reflect.get(AbortSignal.prototype, "aborted", signal);
+  } catch (e) {
+    throw new PlimsollError("invalid_argument", `plimsoll: the signal given to ${what} is not an AbortSignal of this runtime`, { notDispatched: "request", cause: e });
+  }
+  return signal;
+}
 
 /**
  * @internal The rate retries' wait: resolves true after ms, false at once when signal
@@ -828,7 +854,8 @@ export class PlimsollClient {
    * rateLimitRetries and rateLimitMaxWaitMs (ClientOptions). An abort during a wait throws
    * a refusal marked not dispatched, reason request: nothing of the next send left.
    */
-  async call<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  async call<T>(method: string, body: unknown, given?: AbortSignal): Promise<T> {
+    const signal = callerSignal(given, method);
     let waited = 0;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -850,6 +877,9 @@ export class PlimsollClient {
 
   // One unary Connect call with the JSON codec: one request, one answer.
   private async send<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    // The signal is call's, checked there (callerSignal), so the join takes it.
+    const deadline = AbortSignal.timeout(this.requestTimeoutMs);
+    const both = signal ? AbortSignal.any([signal, deadline]) : deadline;
     // Aborted before it was sent (a session call waiting its turn, say): nothing left
     // this process, so it is a refusal, not a call that may have run.
     if (signal?.aborted) throw new PlimsollError("canceled", `plimsoll: ${method} was canceled before it was sent`, { notDispatched: "request", cause: signal.reason });
@@ -858,8 +888,6 @@ export class PlimsollClient {
     const requestId = randomBytes(16).toString("hex");
     const headers: Record<string, string> = { "Content-Type": "application/json", "Connect-Protocol-Version": "1", [REQUEST_ID_HEADER]: requestId };
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
-    const deadline = AbortSignal.timeout(this.requestTimeoutMs);
-    const both = signal ? AbortSignal.any([signal, deadline]) : deadline;
     // Neither error is marked not-dispatched: the request may have reached the daemon.
     const cut = (e: unknown): PlimsollError | undefined => {
       if (signal?.aborted) return new PlimsollError("canceled", "plimsoll: the call was canceled", { cause: e });
@@ -1326,6 +1354,8 @@ function finish<T extends Evidence>(
  * it means someone else holding the session ID made a call. A call that ends
  * without an answer this client can check (any error not marked notDispatched)
  * may have run, so the session refuses every later call, marked notDispatched.
+ * A call's signal is read when its turn comes: one aborted while the call waits behind
+ * others refuses it then, marked notDispatched, and not before.
  */
 export class Session {
   /** The SHA-256 of the session ID, as the session's records carry it. */
@@ -1796,10 +1826,12 @@ export class Session {
    * close's promise, so its summary or its error (a count that differs from this
    * client's chain included), without another request: the daemon forgets a session
    * at its first close, and a second CloseSession would be answered NotFound. A close
-   * that ended any other way (lost in transit, timed out, its signal aborted, refused
-   * by the daemon, as with "the session is still ending; close it again") is sent
-   * again by the next call (finding hunt-quality-90). A call made while a close is in
-   * flight shares it, and that close's signal is the one that applies.
+   * that ended any other way (lost in transit, timed out while the daemon deleted the
+   * sandbox, its signal aborted, refused by the daemon) is sent again by the next call
+   * (finding hunt-quality-90). A call made while a close is in
+   * flight shares it, and that close's signal is the one that applies: a later close's
+   * signal is not read, not even for its kind. A close waits its
+   * turn behind the session's calls, and its signal is read when that turn comes.
    */
   close(signal?: AbortSignal): Promise<SessionSummary> {
     return (this.#closing ??= this.#closeOnce(signal));
@@ -1817,8 +1849,8 @@ export class Session {
         m = await this.#client.call<WireCloseSessionResponse>("CloseSession", body, signal);
       } catch (e) {
         if (e instanceof StaleOwnerError) this.#stale = "another worker attached the session";
-        // No count came back, so the next close is sent: the close may never have
-        // reached the daemon, and the daemon may ask for it again.
+        // No count came back, so the next close is sent: this one may never have
+        // reached the daemon, or timed out before the daemon had the count to give.
         this.#closing = undefined;
         throw e;
       }
@@ -1839,7 +1871,8 @@ export class Session {
       if (sum.session !== this.fingerprint || sum.calls !== this.#calls || sum.lastRecordSha256 !== this.#last) {
         throw new PlimsollError(
           "data_loss",
-          `plimsoll: the daemon counts ${sum.calls} calls ending "${sum.lastRecordSha256}", this client saw ${this.#calls} ending "${this.#last}"`,
+          `plimsoll: ${sum.session !== this.fingerprint ? `the close names session "${sum.session}", this session is "${this.fingerprint}"; ` : ""}` +
+            `the daemon counts ${sum.calls} calls ending "${sum.lastRecordSha256}", this client saw ${this.#calls} ending "${this.#last}"`,
           { result: sum },
         );
       }

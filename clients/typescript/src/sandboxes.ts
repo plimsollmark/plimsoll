@@ -37,7 +37,7 @@
 
 import { createHash } from "node:crypto";
 
-import { PlimsollClient, type Info, type Isolation, type Language, type ProjectResult, type Session } from "./client.ts";
+import { callerSignal, PlimsollClient, type Info, type Isolation, type Language, type ProjectResult, type Session } from "./client.ts";
 import { PlimsollError, type Refusal } from "./errors.ts";
 import { GRANTED_CELL, PYTHON_GRANT_PROVIDERS, SNIPPET_CELL } from "./granted.gen.ts";
 import type { RunRecord } from "./record.ts";
@@ -432,6 +432,7 @@ export class CodeSandboxes {
   async grantPlan(signal?: AbortSignal): Promise<GrantPlan> {
     const grant = this.#opts.grant;
     if (!grant) throw new PlimsollError("invalid_argument", "plimsoll: this tool carries no grant", { notDispatched: "request" });
+    signal = callerSignal(signal, "grantPlan");
     return grantPlanOf(grant, await untilAborted(this.#describe(), signal));
   }
 
@@ -500,7 +501,8 @@ export class CodeSandboxes {
    */
   async run(key: SandboxKey | undefined | (() => SandboxKey | undefined), input: ExecuteCodeInput, signal?: AbortSignal): Promise<ExecuteCodeOutput> {
     try {
-      return await this.#run(key, input, signal);
+      // The client's own check first: this entry reads the signal before any call does.
+      return await this.#run(key, input, callerSignal(signal, "run"));
     } catch (e) {
       const err = saysWhetherItRan(e);
       // A granted call that may have run may have called the API too, as often as the

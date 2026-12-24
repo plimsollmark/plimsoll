@@ -214,6 +214,37 @@ class ExecTests(unittest.TestCase):
             Workspace(s, timeout=0)
         self.assertEqual(s.calls, [])
 
+    def test_a_timeout_that_is_not_a_number_is_refused_before_any_call(self) -> None:
+        # NaN is neither above nor below 0, so a check written "timeout <= 0" let it through
+        # and every call of the workspace was then refused: an adapter that checks before
+        # its open had opened a session nothing could run in.
+        s = FakeSession()
+        nan = float("nan")
+        for bad in (nan, 0, -1, True, "30", None):
+            with self.subTest(timeout=bad), self.assertRaises(ValueError):
+                ws.check_timeout(bad)
+        with self.assertRaises(ValueError):
+            Workspace(s, timeout=nan)
+        with self.assertRaises(ValueError):
+            Workspace(s, max_timeout=nan)
+        self.assertEqual(s.calls, [])
+        # Infinity is a timeout a call can use: it is cut to the longest budget the wire holds.
+        self.assertEqual(ws.check_timeout(float("inf")), float("inf"))
+        self.assertEqual(ws.check_timeout(30), 30.0)
+
+    def test_a_calls_own_timeout_is_held_to_the_same_rule(self) -> None:
+        # A call's timeout had a copy of the rule that took True as 1 s and "5" as 5 s, and
+        # handed NaN to the session past the cap.
+        s = FakeSession()
+        w = Workspace(s, max_timeout=30)
+        for bad in (float("nan"), True, "5", 0, -1):
+            for name, call in (("exec", lambda: w.exec("true", timeout=bad)), ("run", lambda: w.run(["true"], timeout=bad))):
+                with self.subTest(call=name, timeout=bad), self.assertRaises(ValueError):
+                    call()
+        self.assertEqual((s.calls, s.file_kwargs), ([], []))
+        w.exec("true", timeout=5)
+        self.assertEqual(s.last[3], 5.0)
+
     def test_an_answer_without_a_usable_result_is_an_error_that_keeps_the_answer(self) -> None:
         # The answer was checked like any other (its tier, its record), so an adapter can
         # still state what the daemon said about the call.
@@ -325,6 +356,18 @@ class PathTests(unittest.TestCase):
         for bad in (ROOT + "//../etc", ROOT + "/a/../../etc", "//etc/passwd"):
             with self.assertRaises(WorkspacePathError, msg=bad):
                 w.resolve(bad)
+
+    def test_the_state_directory_is_refused_however_the_slashes_are_written(self) -> None:
+        for confined in (True, False):
+            s = FakeSession()
+            w = Workspace(s, confined=confined)
+            for lead in ("/", "//", "///", "//./"):
+                for rest in ("", "/env", ".cmd"):
+                    path = lead + ROOT.lstrip("/") + "/" + ws.STATE_DIR + rest
+                    for op in (w.read, w.read_whole, w.stat, w.remove, lambda p: w.write(p, b"x"), lambda p: list(w.list(p))):
+                        with self.assertRaises(WorkspacePathError, msg=path):
+                            op(path)
+            self.assertEqual(s.ops, [])
 
     def test_a_name_a_listing_returned_as_bytes_is_named_back_by_them(self) -> None:
         s = FakeSession()
@@ -1474,6 +1517,21 @@ class UnconfinedTests(unittest.TestCase):
         with self.assertRaises(WorkspacePathError):
             Workspace(s, confined=False).grep("x", "/etc")
         self.assertEqual(s.ops, [])
+
+    def test_the_state_folder_is_left_out_from_the_work_directory_and_shown_from_above(self) -> None:
+        # As the README says it: only a listing or search that starts above the work directory shows it.
+        s = FakeSession()
+        s.mem.dirs.add(b"/work/.plimsoll-shell")
+        s.mem.files[b"/work/.plimsoll-shell/env"] = b"K=1"
+        s.mem.files[b"/work/a.txt"] = b"x"
+        w = Workspace(s, confined=False)
+        for start in (None, "/work"):
+            self.assertEqual([e.path for e in w.list(start, recursive=True)], [b"a.txt"])
+            self.assertEqual(w.glob("**/env", start), [])
+        self.assertIn(b"work/.plimsoll-shell/env", [e.path for e in w.list("/", recursive=True)])
+        self.assertEqual(w.glob("work/.plimsoll-shell/*", "/"), ["work/.plimsoll-shell/env"])
+        with self.assertRaises(WorkspacePathError):
+            list(w.list("/work/.plimsoll-shell"))
 
 
 class SandboxScopeOnlyTests(unittest.TestCase):

@@ -15,7 +15,7 @@ var pageHTML string
 // reconstruction of the hackathon's leak; a test checks the transcript still holds them.
 const (
 	argonFind  = "seeds.txt:2 (refuse): tmp/argon-scan/before/workspace/tasks/drone/view.mjs"
-	argonClean = "clean: 13 files against set 9d537b8d0bc5d3d42ade48900cb164a7648ed55de6ad3bc46bade7ad5d837449"
+	argonClean = "not found in what was read: 13 files against set 9d537b8d0bc5d3d42ade48900cb164a7648ed55de6ad3bc46bade7ad5d837449"
 )
 
 var pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{

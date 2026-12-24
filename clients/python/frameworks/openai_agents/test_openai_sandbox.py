@@ -222,6 +222,19 @@ class ProviderTests(unittest.TestCase):
         h.run(session.exec("echo default"))
         self.assertIsNone(ws.budgets[-1], "no timeout from the SDK: the workspace's own budget")
 
+    def test_a_timeout_that_is_no_number_of_seconds_raises_the_adapters_own_error(self) -> None:
+        # The side effect of hunt-quality-504's fix: the workspace refuses NaN, a bool and a
+        # string as a call's timeout with a ValueError, which this adapter does not translate.
+        # The adapter refuses them itself, as its own error, before anything is sent.
+        h = Harness()
+        session = h.create()
+        sent = h.ws.calls
+        for bad in (float("nan"), True, "5"):
+            with self.assertRaises(PlimsollExecError) as caught:
+                h.run(session.exec("echo never", timeout=bad))
+            self.assertEqual(caught.exception.not_dispatched, "request")
+        self.assertEqual(h.ws.calls, sent, "nothing is sent")
+
     def test_a_command_for_another_user_is_refused_before_anything_is_sent(self) -> None:
         h = Harness()
         session = h.create()
@@ -431,6 +444,11 @@ class FileTests(unittest.TestCase):
         session = h.create(manifest=Manifest(root="/work/app", entries={"tok": File(content=b"x", ephemeral=True)}))
         h.run(session._inner.persist_workspace())
         self.assertEqual(h.ws.excluded[-1], ["app/tok"])
+        for root in ("//work/app", "/work/x/../app"):  # the same folder, written another way
+            h = Harness()
+            session = h.create(manifest=Manifest(root=root, entries={"tok": File(content=b"x", ephemeral=True)}))
+            h.run(session._inner.persist_workspace())
+            self.assertEqual(h.ws.excluded[-1], ["app/tok"], root)
         h = Harness()
         session = h.create(manifest=Manifest(root="/elsewhere", entries={"tok": File(content=b"x", ephemeral=True)}))
         h.run(session._inner.persist_workspace())

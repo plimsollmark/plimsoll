@@ -2896,7 +2896,7 @@ class HuntRefactored1218(unittest.TestCase):
         def write(name, upload=None, size=len(up)):
             top = os.path.join(d, name)
             os.makedirs(top)
-            part = {"head": head, "file": "r.uploads/1.1/a.txt", "size": size, "sha256": hashlib.sha256(up).hexdigest()}
+            part = {"head": head, "file": "r.uploads/1.1", "size": size, "sha256": hashlib.sha256(up).hexdigest()}
             body = {"content_type": "multipart/form-data; boundary=b", "sha256": hashlib.sha256(mp).hexdigest(),
                     "multipart": [part], "boundary": "b"}
             ln = json.dumps({"request": 1, "method": "POST", "url": "https://x.invalid", "headers": {},
@@ -2904,8 +2904,8 @@ class HuntRefactored1218(unittest.TestCase):
             with open(os.path.join(top, "r.jsonl"), "w") as f:
                 f.write(recording(ln))
             if upload is not None:
-                os.makedirs(os.path.join(top, "r.uploads", "1.1"))
-                with open(os.path.join(top, "r.uploads", "1.1", "a.txt"), "wb") as f:
+                os.makedirs(os.path.join(top, "r.uploads"))
+                with open(os.path.join(top, "r.uploads", "1.1"), "wb") as f:
                     f.write(upload)
             return os.path.join(top, "r.jsonl")  # the recording alone, so the upload is met only through its part
 
@@ -3049,13 +3049,12 @@ class RewriteClosesFindings(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d)
         size = 24 << 20
         parts = []
+        os.makedirs(os.path.join(d, "requests.uploads"))
         for i in range(1, 5):
-            folder = os.path.join(d, "requests.uploads", f"1.{i}")
-            os.makedirs(folder)
-            with open(os.path.join(folder, "u.bin"), "wb") as f:
+            with open(os.path.join(d, "requests.uploads", f"1.{i}"), "wb") as f:
                 f.truncate(size)  # sparse: zeros
             parts.append({"head": f'Content-Disposition: form-data; name="f{i}"; filename="u.bin"',
-                          "file": f"requests.uploads/1.{i}/u.bin", "size": size,
+                          "file": f"requests.uploads/1.{i}", "size": size,
                           "sha256": hashlib.sha256(bytes(size)).hexdigest()})
         line = {"request": 1, "method": "POST", "url": "https://api.example.invalid/v1/files", "headers": {},
                 "dropped_headers": [], "dropped_query": [], "body": {"content_type": "multipart/form-data; boundary=b",

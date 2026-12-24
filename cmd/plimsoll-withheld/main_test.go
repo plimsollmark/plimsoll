@@ -5,10 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -80,7 +78,7 @@ func TestBuildThenScanFindsTheHackathonLeaks(t *testing.T) {
 	clean := filepath.Join(dir, "clean")
 	write(t, filepath.Join(clean, "agent.py"), "print('hello')\n")
 	out.Reset()
-	if code, err := run([]string{"scan", "-set", setPath, clean}, &out, io.Discard); err != nil || code != 0 || !strings.HasPrefix(out.String(), "clean: 1 files") {
+	if code, err := run([]string{"scan", "-set", setPath, clean}, &out, io.Discard); err != nil || code != 0 || !strings.HasPrefix(out.String(), "not found in what was read: 1 files") {
 		t.Fatalf("clean scan: %d, %v, %s", code, err, out.String())
 	}
 }
@@ -152,11 +150,12 @@ func TestBuildLabelsAndSkips(t *testing.T) {
 	}
 }
 
-// A value is found where an encoding put it, by the set the builder writes: after an
-// escaped character in a URL, in another letter case inside a wrapped base64 file, and
-// form-encoded with + for its spaces, which the builder withholds as a second form under
-// the value's label. Each find names the label once.
-func TestBuildThenScanFindsEncodedValues(t *testing.T) {
+// A value is found as it is written, by the set the builder writes: in a URL, in another
+// letter case, and with + for its spaces, which the builder withholds as a second form
+// under the value's label. Each find names the label once. Written another way it is not:
+// joined to an escape code's letters it is part of a longer run, and a file that starts as
+// base64 is stated not read.
+func TestBuildThenScanFindsValuesAsWritten(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "seeds.txt"), "731904\nKestrel-42\nfly north 7\nABC12345\nabc12345\n")
 	var set, errs bytes.Buffer
@@ -185,10 +184,12 @@ func TestBuildThenScanFindsEncodedValues(t *testing.T) {
 	write(t, setPath, set.String())
 
 	task := filepath.Join(dir, "task")
-	write(t, filepath.Join(task, "link.txt"), "next=viewer.html%3Fseed%3D731904%26case%3D2\n")
+	write(t, filepath.Join(task, "link.txt"), "viewer.html?seed=731904&case=2\n")
+	write(t, filepath.Join(task, "nested.txt"), "next=viewer.html%3Fseed%3D731904%26case%3D2\n")
+	write(t, filepath.Join(task, "name.txt"), "name: KESTREL-42\n")
 	encoded := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("# config\n", 8) + "name: KESTREL-42\n"))
 	write(t, filepath.Join(task, "config.b64"), wrapAt(encoded, 76))
-	write(t, filepath.Join(task, "form.txt"), "q=fly+north+7&again=fly%20north%207")
+	write(t, filepath.Join(task, "form.txt"), "q=fly+north+7")
 	write(t, filepath.Join(task, "notes.txt"), "seed 1731904 and kestrel-420 are other strings")
 	var out bytes.Buffer
 	code, err := run([]string{"scan", "-set", setPath, task}, &out, io.Discard)
@@ -197,8 +198,9 @@ func TestBuildThenScanFindsEncodedValues(t *testing.T) {
 	}
 	at := func(name string) string { return filepath.ToSlash(filepath.Join(task, name)) }
 	want := "seeds.txt:1 (audit): " + at("link.txt") + "\n" +
-		"seeds.txt:2 (audit): " + at("config.b64") + "\n" +
-		"seeds.txt:3 (audit): " + at("form.txt") + "\n"
+		"seeds.txt:2 (audit): " + at("name.txt") + "\n" +
+		"seeds.txt:3 (audit): " + at("form.txt") + "\n" +
+		"not read: " + at("config.b64") + ": base64 text, which the scan does not decode\n"
 	if out.String() != want {
 		t.Errorf("scan output:\n%s\nwant:\n%s", out.String(), want)
 	}
@@ -249,9 +251,10 @@ func TestBuildSkipsAnEmptyFile(t *testing.T) {
 	}
 }
 
-// The offline scan reads inside archives as the daemon does: the harness packed in a
-// .tar.gz on disk is found, and an archive past a bound is said and fails the scan.
-func TestScanReadsArchives(t *testing.T) {
+// The offline scan opens nothing, as the daemon opens nothing: the harness packed in a
+// .tar.gz is not found, the file is stated not read and the scan does not pass; unpacked,
+// it is found.
+func TestScanStatesAnArchiveNotRead(t *testing.T) {
 	dir := t.TempDir()
 	sim := "import numpy as np\n\ndef step(state, u, dt):\n    return state + dt * (u - 0.3 * state)\n"
 	write(t, filepath.Join(dir, "harness", "sim.py"), sim)
@@ -275,20 +278,15 @@ func TestScanReadsArchives(t *testing.T) {
 	write(t, filepath.Join(task, "deps.tgz"), tgz.String())
 	var out bytes.Buffer
 	code, err := run([]string{"scan", "-set", setPath, task}, &out, io.Discard)
-	if want := "harness/sim.py (refuse): " + filepath.ToSlash(filepath.Join(task, "deps.tgz")); err != nil || code != 1 || !strings.Contains(out.String(), want) {
-		t.Fatalf("scan: %d, %v; want %q in:\n%s", code, err, want, out.String())
+	if want := "not read: " + filepath.ToSlash(filepath.Join(task, "deps.tgz")) + ": gzip data, which the scan does not open\n"; err != nil || code != 3 || !strings.HasPrefix(out.String(), want) {
+		t.Fatalf("scan: %d, %v; want %q first in:\n%s", code, err, want, out.String())
 	}
 
-	var bomb bytes.Buffer
-	gz = gzip.NewWriter(&bomb)
-	gz.Write(make([]byte, withheld.MaxArchiveBytes+1))
-	gz.Close()
-	big := filepath.Join(dir, "big")
-	write(t, filepath.Join(big, "zeros.gz"), bomb.String())
+	write(t, filepath.Join(task, "vendor", "model.py"), sim)
 	out.Reset()
-	code, err = run([]string{"scan", "-set", setPath, big}, &out, io.Discard)
-	if want := "incomplete: " + filepath.ToSlash(filepath.Join(big, "zeros.gz")) + ": " + withheld.BoundArchiveBytes.Text(); err != nil || code != 3 || !strings.Contains(out.String(), want) {
-		t.Fatalf("scan: %d, %v; want %q in:\n%s", code, err, want, out.String())
+	code, err = run([]string{"scan", "-set", setPath, task}, &out, io.Discard)
+	if want := "harness/sim.py (refuse): " + filepath.ToSlash(filepath.Join(task, "vendor", "model.py")); err != nil || code != 1 || !strings.Contains(out.String(), want) {
+		t.Fatalf("scan of the unpacked file: %d, %v; want %q in:\n%s", code, err, want, out.String())
 	}
 }
 
@@ -342,8 +340,10 @@ def score(trajectory, target):
 	}
 }
 
+const testManifest = `[{"Config":"blobs/sha256/config","RepoTags":["img:1"],"Layers":["blobs/sha256/layer"]}]`
+
 // imageArchive is an image as docker save writes it: one layer holding files, then the
-// configuration.
+// configuration and the manifest.
 func imageArchive(t *testing.T, path string, files map[string]string, config string) {
 	t.Helper()
 	var layer bytes.Buffer
@@ -363,9 +363,16 @@ func imageArchive(t *testing.T, path string, files map[string]string, config str
 	if err := lw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	imageArchiveOf(t, path, layer.String(), config)
+}
+
+// imageArchiveOf is an image of one layer, as it is, with its configuration and the
+// manifest that lists the layer.
+func imageArchiveOf(t *testing.T, path, layer, config string) {
+	t.Helper()
 	var out bytes.Buffer
 	ow := tar.NewWriter(&out)
-	for _, m := range [][2]string{{"blobs/sha256/layer", layer.String()}, {"blobs/sha256/config", config}} {
+	for _, m := range [][2]string{{"blobs/sha256/layer", layer}, {"blobs/sha256/config", config}, {"manifest.json", testManifest}} {
 		if err := ow.WriteHeader(&tar.Header{Name: m[0], Mode: 0o644, Size: int64(len(m[1])), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}
@@ -380,8 +387,8 @@ func imageArchive(t *testing.T, path string, files map[string]string, config str
 }
 
 // scan-image over a saved archive: the harness baked into an image is found in its layer,
-// a seed in the image's environment too; an image holding neither is clean, and one
-// holding only an xz stream it cannot read exits 3 and says which file.
+// a seed in the image's environment too; an image holding neither exits 0, and one
+// holding an xz stream exits 3 and says which file was not read.
 func TestScanImageFindsWhatAnImageCarries(t *testing.T) {
 	dir := t.TempDir()
 	sim := "import numpy as np\n\ndef step(state, u, dt):\n    return state + dt * (u - 0.3 * state)\n"
@@ -411,21 +418,88 @@ func TestScanImageFindsWhatAnImageCarries(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	code, out = scanOf(map[string]string{"app/main.py": "print(1)\n"}, `{"config":{"Env":["PATH=/usr/bin"]}}`)
-	if code != 0 || !strings.Contains(out, "clean: 2 files in 1 layers of archive ") {
+	if code != 0 || !strings.Contains(out, "not found in what was read; read 3 files and 1 of the 1 layers the manifest lists, of archive ") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	// An xz stream header: the magic, the stream flags and their CRC-32.
-	flags := []byte{0x00, 0x04}
-	xz := append([]byte("\xfd7zXZ\x00"), flags...)
-	xz = binary.LittleEndian.AppendUint32(xz, crc32.ChecksumIEEE(flags))
-	code, out = scanOf(map[string]string{"opt/data.xz": string(xz) + "the rest of the stream"}, `{}`)
-	if code != 3 || !strings.Contains(out, "incomplete: blobs/sha256/layer:opt/data.xz: an xz stream") {
+	code, out = scanOf(map[string]string{"opt/data.xz": "\xfd7zXZ\x00the rest of the stream"}, `{}`)
+	if code != 3 || !strings.Contains(out, "not read: blobs/sha256/layer:opt/data.xz: xz data, which the scan does not open") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 
 	for _, args := range [][]string{{"scan-image", "-set", setPath}, {"scan-image", "-archive", "x"}, {"scan-image", "-set", setPath, "-archive", "x", "img"}} {
 		if code, err := run(args, io.Discard, io.Discard); code != 2 || err == nil {
 			t.Fatalf("%v: exit %d, %v; want a usage error", args, code, err)
+		}
+	}
+}
+
+// scan-image never says an image is read when a layer its manifest lists was not opened:
+// here one pzstd wrote (it starts with a skippable frame) and one in the V7 tar form, each
+// holding the withheld harness file. The layer is named, the count differs, the exit is 3,
+// and the SARIF report names it too.
+func TestScanImageNamesALayerItCannotOpen(t *testing.T) {
+	const harness = "import random\n\ndef hidden_case(seed):\n    random.seed(seed)\n    return [random.random() for _ in range(8)]\n"
+	pzstd, err := base64.StdEncoding.DecodeString("UCpNGAQAAACTAAAAKLUv/QRoNQQAooYWGJDrARg2LQJAoJbeL/+v6fdXT3j09T0rKZuUdah3oOOFZ2x4qYThhOoDnJDl/1Q9bcwC39093Lyn9KLDNrnOKJ/b7p2tUmi3eRljxg6F0L0EwXojCTxHAylbESDgbMYOkYUy18lc4xCU7QP0A+Vw5hAeePNS52/eWjBLReGgAMymMAc5rupn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v7 bytes.Buffer
+	w := tar.NewWriter(&v7)
+	if err := w.WriteHeader(&tar.Header{Name: "app/sim.py", Mode: 0o644, Size: int64(len(harness)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(harness)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	head := v7.Bytes()[:512]
+	clear(head[257:265]) // no mark, then the checksum put right
+	copy(head[148:156], "        ")
+	sum := 0
+	for _, c := range head {
+		sum += int(c)
+	}
+	copy(head[148:156], fmt.Sprintf("%06o\x00 ", sum))
+
+	emptyTar := strings.Repeat("\x00", 1024)
+
+	// A tar whose first file's name is the mark a zstd stream may begin with: Docker unpacks
+	// it as zstd.
+	var two bytes.Buffer
+	w = tar.NewWriter(&two)
+	if err := w.WriteHeader(&tar.Header{Name: "P*M\x18", Mode: 0o644, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "harness", "sim.py"), harness)
+	var set bytes.Buffer
+	if code, err := run([]string{"build", "-mode", "refuse", "-file", filepath.Join(dir, "harness")}, &set, io.Discard); err != nil || code != 0 {
+		t.Fatalf("build: %d, %v", code, err)
+	}
+	setPath, img := filepath.Join(dir, "set.json"), filepath.Join(dir, "image.tar")
+	write(t, setPath, set.String())
+	for name, tc := range map[string]struct{ layer, why, read, said string }{
+		"pzstd":                         {string(pzstd), "zstd data", "0 of the 1", "was not read: "},
+		"a tar that begins as zstd":     {two.String(), "zstd data", "0 of the 1", "was not read: "},
+		"V7 tar":                        {v7.String(), "a member of the image that is neither JSON nor a layer the scan opens", "0 of the 1", "was not read: "},
+		"a tar with more after its end": {emptyTar + v7.String(), "a layer with data after its tar's end mark", "1 of the 1", "was not read whole: "},
+	} {
+		imageArchiveOf(t, img, tc.layer, `{}`)
+		var out bytes.Buffer
+		code, err := run([]string{"scan-image", "-set", setPath, "-archive", img}, &out, io.Discard)
+		if err != nil || code != 3 || !strings.Contains(out.String(), "not read: blobs/sha256/layer: "+tc.why) || !strings.Contains(out.String(), "and "+tc.read+" layers the manifest lists, of ") {
+			t.Errorf("%s: exit %d, %v:\n%s", name, code, err, out.String())
+		}
+		out.Reset()
+		code, err = run([]string{"scan-image", "-set", setPath, "-format", "sarif", "-archive", img}, &out, io.Discard)
+		if err != nil || code != 3 || !strings.Contains(out.String(), "blobs/sha256/layer") || !strings.Contains(out.String(), tc.said+tc.why) {
+			t.Errorf("%s, SARIF: exit %d, %v:\n%s", name, code, err, out.String())
 		}
 	}
 }

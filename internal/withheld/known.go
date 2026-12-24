@@ -14,7 +14,7 @@ import (
 	"github.com/plimsollmark/plimsoll/internal/strictjson"
 )
 
-// The known-unreadable list: for each image, the files its scan could not read whole,
+// The known-unreadable list: for each image, the files its scan did not read, or not whole,
 // each with why and its whole size. The startup scan of a provider's images refuses to
 // serve while an image holds an unreadable file that is not on its image's list
 // (cmd/plimsolld), because withheld material inside such a file would not be found.
@@ -23,8 +23,10 @@ import (
 // image (a new ID) needs a new list, and a file whose reason or size differs from its
 // entry is not known.
 
-// KnownVersion is the known-unreadable list's format version.
-const KnownVersion = 1
+// KnownVersion is the known-unreadable list's format version. Version 2 has the reasons
+// of a scan that opens nothing (unread.go); a version 1 list, whose reasons were an older
+// scan's, is refused.
+const KnownVersion = 2
 
 // MaxKnownFileBytes bounds the list file the daemon and the command read.
 const MaxKnownFileBytes = 16 << 20
@@ -32,15 +34,15 @@ const MaxKnownFileBytes = 16 << 20
 // maxKnownPathBytes bounds one entry's path.
 const maxKnownPathBytes = 64 << 10
 
-// Unreadable is a file of an image the scan could not read whole.
+// Unreadable is a file of an image the scan did not read, or did not read whole.
 type Unreadable struct {
 	// Key names the file unambiguously: the layer's name in the image archive and the
 	// file's path in it, each escaped (KnownPath), joined by ":".
 	Key string
 	// Where is the file in the scan's own display form (CleanWhere), for messages.
 	Where string
-	// Reason is the bound the scan reached or the format it does not read.
-	Reason Bound
+	// Reason is why the scan did not read it, or not whole.
+	Reason Reason
 	// Size is the whole file's size in bytes, from its header, also when the scan read
 	// only part of it.
 	Size int64
@@ -48,7 +50,7 @@ type Unreadable struct {
 
 type unreadableID struct {
 	key    string
-	reason Bound
+	reason Reason
 }
 
 // KnownPath escapes one name (a layer's, a file's path) so that two different names never
@@ -146,7 +148,7 @@ func (k *Known) Set(id string, found []Unreadable) error {
 	return nil
 }
 
-func checkKnownEntry(path string, reason Bound, size int64) error {
+func checkKnownEntry(path string, reason Reason, size int64) error {
 	switch {
 	case path == "":
 		return errors.New("an entry has an empty path")
@@ -155,7 +157,7 @@ func checkKnownEntry(path string, reason Bound, size int64) error {
 	case !utf8.ValidString(path) || strings.ContainsFunc(path, needsEscape):
 		return fmt.Errorf("path %q holds a control or bidirectional character or invalid UTF-8; the list writes them as escapes", CleanWhere(path))
 	}
-	if _, ok := boundText[reason]; !ok {
+	if _, ok := reasonText[reason]; !ok {
 		return fmt.Errorf("%s: unknown reason %q", CleanWhere(path), CleanWhere(string(reason)))
 	}
 	if size < 0 {
@@ -166,7 +168,7 @@ func checkKnownEntry(path string, reason Bound, size int64) error {
 
 type knownFileJSON struct {
 	Path   string `json:"path"`
-	Reason Bound  `json:"reason"`
+	Reason Reason `json:"reason"`
 	Size   int64  `json:"size"`
 }
 
@@ -301,10 +303,10 @@ func ParseKnown(raw []byte) (*Known, error) {
 					return nil, fmt.Errorf("%s: %w", at, step)
 				}
 			}
-			if err := checkKnownEntry(path, Bound(reason), size); err != nil {
+			if err := checkKnownEntry(path, Reason(reason), size); err != nil {
 				return nil, fmt.Errorf("%s: %w", at, err)
 			}
-			e := unreadableID{path, Bound(reason)}
+			e := unreadableID{path, Reason(reason)}
 			if _, dup := list[e]; dup {
 				return nil, fmt.Errorf("%s: %s is listed twice for %s", at, CleanWhere(path), reason)
 			}

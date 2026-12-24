@@ -4,6 +4,33 @@ An <dfn>*isolation tier*</dfn> is how strong the wall around a run is, reported 
 
 Part of the [plimsoll README](../README.md).
 
+## In short
+
+- **The tier is the kind of wall around a run.** plimsoll reports it for every run and refuses a run
+  that would get less than the request asked for.
+- **For hostile code in production,** use a backend that gives each run a virtual machine (`e2b` or
+  `dockercloud`), or `docker` with `SANDBOX_DOCKER_RUNTIME=runsc`.
+- **For development only:** `wasm`. It runs inside the daemon, so a bug that lets code out of its engine
+  lands in the daemon itself.
+
+| Tier | What it means here | Settings of `SANDBOX_PROVIDER` that can report it |
+|---|---|---|
+| `process` | inside the daemon's own process | `wasm` |
+| `container` | a container that shares the host's kernel, or a wall plimsoll cannot place higher | `docker` under `runc`, `openshell` on its docker driver, `agentsandbox`, `wslc` |
+| `kernel` | a container whose requests are answered by a layer in front of the host's kernel | `docker` with `SANDBOX_DOCKER_RUNTIME=runsc`, `agentsandbox` |
+| `vm` | a small virtual machine | `e2b`, `dockercloud`, `openshell` with `SANDBOX_OPENSHELL_RUNTIME_CLASS` set, `agentsandbox`, `wslc` when the operator accepts Microsoft's statement about it |
+
+`agentsandbox` appears three times because its tier is read from the cluster it runs on
+([agentsandbox.md](agentsandbox.md)).
+
+- **How to ask for a minimum.** Set the request's `MinimumIsolation`, or `SANDBOX_MIN_ISOLATION` for the
+  whole daemon. A run below it is refused before any code runs.
+- **What it rests on.** Which backend it is, its configuration and, on every one but `wasm`, a
+  test at startup that must pass before the daemon serves anything.
+- **What it is not.** It is not cryptographic proof of what is running, and a claim marked "not checked"
+  below was not tested at startup.
+- **With nothing configured, nothing runs.** Unset, `SANDBOX_PROVIDER` is Disabled.
+
 ## The problem
 
 AI agent frameworks increasingly need to run code a model wrote. A vendor with one kind
@@ -43,6 +70,8 @@ open-source virtual machine monitor), which are better at building them.
 
 ## Isolation tiers
 
+### The providers, and the tier each reports
+
 Pick the <dfn>*provider*</dfn>, the backend that runs the code, with `SANDBOX_PROVIDER`.
 **The default is Disabled**, so nothing runs unless you opt in.
 
@@ -71,8 +100,10 @@ reports `vm` with that statement attached. By default, then, a request that requ
 or `kernel` is refused before anything runs
 ([wslc.md](wslc.md#the-tier-and-why-hardened-mode-refuses-it)).
 
+### The startup test
+
 Every provider whose walls depend on the host or on a remote service runs a startup
-**`SmokeTest`** that checks behaviour, not just configuration, and the daemon serves
+**`SmokeTest`** that checks behavior, not just configuration, and the daemon serves
 nothing if it fails. The `wasm` provider has none: its walls are library code built into
 plimsolld, the same on every host, so the project's own tests prove its memory cap and its
 lack of any network API, and its startup check reads only its settings.
@@ -81,7 +112,7 @@ lack of any network API, and its startup check reads only its settings.
 
 Each provider declares, for every claim below, the steps of its startup test that prove it, or why its test does not check it ([internal/boundary](../internal/boundary/boundary.go) holds the list of claims). The test records each claim as its check passes, and the provider serves nothing when the record differs from the declaration, so this comparison says what the code proves, no more and no less. "Not checked" says nothing about whether the property holds, only that the startup test does not check it; each provider's list below says why.
 
-**The wall around a run**
+### The wall around a run
 
 | Claim | `wasm` | `docker` | `e2b` | `dockercloud` | `openshell` | `agentsandbox` | `wslc` |
 |---|---|---|---|---|---|---|---|
@@ -102,7 +133,7 @@ Each provider declares, for every claim below, the steps of its startup test tha
 | No device or folder of the host machine reaches the code (`no-host-share`) | not checked | not checked | not checked | not checked | not checked | not checked | proved |
 | From inside, the code sees the kernel the stated tier rests on (`tier-inside`) | not checked | not checked | not checked | not checked | proved, at the vm tier (a Kata runtime class on the kubernetes driver); on the docker driver the container tier rests on the gateway's own report that it creates sandboxes with docker, which does not say which runtime its docker uses, so plimsoll reports container even where that is gVisor | proved, at the kernel and vm tiers | proved |
 
-**The path every run takes**
+### The path every run takes
 
 | Claim | `wasm` | `docker` | `e2b` | `dockercloud` | `openshell` | `agentsandbox` | `wslc` |
 |---|---|---|---|---|---|---|---|
@@ -114,7 +145,9 @@ Each provider declares, for every claim below, the steps of its startup test tha
 | The languages stated for runs are the ones that answered at startup (`languages`) | not checked | proved | proved | proved | proved | not checked | not checked |
 | A run's sandbox is gone after the run (`teardown`) | not checked | not checked | not checked | not checked | not checked | not checked | proved, in the per-run mode |
 
-**`wasm`**, [wasm.go](../sandbox/wasm.go). It has no startup test: its walls are library code built into plimsolld, the same on every host, so the project's own tests prove them, and its startup check reads only its settings. Its tier is process: an escape from the engine lands inside plimsolld.
+### `wasm`, claim by claim
+
+Source: [wasm.go](../sandbox/wasm.go). It has no startup test: its walls are library code built into plimsolld, the same on every host, so the project's own tests prove them, and its startup check reads only its settings. Its tier is process: an escape from the engine lands inside plimsolld.
 
 - `writable-places`, not checked: no filesystem is opened to the engine, so there is no place to write (`TestWasmDefaultCannotReachHostResources`, `TestWasmHasNoNetworkOrFS`).
 - `writable-bounds`, not checked: there is no place to write; the engine's memory is capped instead (see `memory-limit`).
@@ -140,7 +173,9 @@ Each provider declares, for every claim below, the steps of its startup test tha
 - `languages`, not checked: the engine runs JavaScript alone, and states nothing else.
 - `teardown`, not checked: the engine's instance is closed when the run returns, inside plimsolld's process.
 
-**`docker`**, [docker_smoke.go](../sandbox/docker_smoke.go). It starts throwaway containers under the exact lockdown a run gets, one for each configured image, and checks from inside what each can do; then it runs a snippet and a project's runner as runs do.
+### `docker`, claim by claim
+
+Source: [docker_smoke.go](../sandbox/docker_smoke.go). It starts throwaway containers under the exact lockdown a run gets, one for each configured image, and checks from inside what each can do; then it runs a snippet and a project's runner as runs do.
 
 - `writable-places`, proved: a write to the root filesystem must fail, and a write is tried at every mount point: only the promised <dfn>*tmpfs*</dfn> mounts (filesystems held in memory) may accept one, `/tmp` and `/dev/shm`, and `/work` in a project image. That is what exists when code starts, and the code cannot add a place of its own later, under `runc` or gVisor: making one needs a user namespace of its own (a private view of the system in which it acts as administrator) and a mount in it, and the guest guard refuses both (see `guest-guard`, whose check is also this claim's); under `runc` the shipped seccomp profile refuses them too. (`smokeProbe`, `smokeGuestGuard`)
 - `writable-bounds`, proved: in the container's own list of mounted filesystems, each promised mount must be a tmpfs of exactly its configured size, marked `noexec` (a file written there cannot be started or loaded as a program by its path; code a run places in memory is not stopped by it, so `noexec` is a second layer, not the wall; and since the guest guard refuses the code a folder of its own, under `runc` and gVisor alike, there is no unmarked folder for it to copy a program into) and `nosuid`. (`smokeProbe`)
@@ -166,7 +201,9 @@ Each provider declares, for every claim below, the steps of its startup test tha
 - `languages`, proved: each interpreter is run once in the project image; node must answer, since a session's programs and the granted-run forwarder are node, and only the languages that answer are stated. (`probeLanguages`)
 - `teardown`, not checked: every container is started with `--rm` and a label with its expiry, which the orphan sweep removes when a container outlives its run.
 
-**`e2b`**, [e2b.go](../sandbox/e2b.go). It creates one real (billed) microVM, a small virtual machine made for one run, as a run does, stages files into it, runs a test program through exactly the path a project step takes, and checks live that <dfn>*egress*</dfn> (traffic leaving the VM) is blocked. It also keeps the template's node version: a session's own programs start with `--disable-sigusr1`, which node accepts from v22.14.0 (v23.7.0 in the 23 line, every release from 24), so on an older node a session is refused at its open while single runs, which start none of plimsoll's own node programs, are served. E2B's `base` template carried node v20.9.0 when a live check read it on 2026-11-20, and E2B removed that template's published recipe on 2026-10-13; plimsoll's recipe in `e2b/` builds one that serves sessions.
+### `e2b`, claim by claim
+
+Source: [e2b.go](../sandbox/e2b.go). It creates one real (billed) microVM, a small virtual machine made for one run, as a run does, stages files into it, runs a test program through exactly the path a project step takes, and checks live that <dfn>*egress*</dfn> (traffic leaving the VM) is blocked. It also keeps the template's node version: a session's own programs start with `--disable-sigusr1`, which node accepts from v22.14.0 (v23.7.0 in the 23 line, every release from 24), so on an older node a session is refused at its open while single runs, which start none of plimsoll's own node programs, are served. E2B's `base` template carried node v20.9.0 when a live check read it on 2026-11-20, and E2B removed that template's published recipe on 2026-10-13; plimsoll's recipe in `e2b/` builds one that serves sessions.
 
 - `writable-places`, not checked: the wall is the microVM itself, not a read-only filesystem inside it.
 - `writable-bounds`, proved: E2B's control plane must report the microVM's disk at or under the configured size: read back, not filled. Only when `SANDBOX_DISK_MB` is set. (`SmokeTest`)
@@ -192,7 +229,9 @@ Each provider declares, for every claim below, the steps of its startup test tha
 - `languages`, proved: JavaScript is stated because node ran the test program; each other language only when its interpreter answers a probe. (`SmokeTest`)
 - `teardown`, not checked: the test's microVM is killed when the test ends, and the orphan sweep removes what a crashed daemon left.
 
-**`dockercloud`**, [dockercloud_lifecycle.go](../sandbox/dockercloud_lifecycle.go). It checks the token's permissions, then creates one throwaway (billed) sandbox from Docker Cloud Sandboxes as a run does, reads its network policy back, and runs a test program, a hung command and a flood of output through the exact path a project step takes ([dockercloud.md](dockercloud.md#startup-smoke-test)).
+### `dockercloud`, claim by claim
+
+Source: [dockercloud_lifecycle.go](../sandbox/dockercloud_lifecycle.go). It checks the token's permissions, then creates one throwaway (billed) sandbox from Docker Cloud Sandboxes as a run does, reads its network policy back, and runs a test program, a hung command and a flood of output through the exact path a project step takes ([dockercloud.md](dockercloud.md#startup-smoke-test)).
 
 - `writable-places`, not checked: the wall is the microVM itself, not a read-only filesystem inside it.
 - `writable-bounds`, not checked: the service has no disk control, so `SANDBOX_DISK_MB` is refused.
@@ -218,7 +257,9 @@ Each provider declares, for every claim below, the steps of its startup test tha
 - `languages`, proved: JavaScript is stated because node ran the test program; each other language only when its interpreter answers a probe. (`SmokeTest`)
 - `teardown`, not checked: the test's sandbox is destroyed when the test ends, and the orphan sweep removes what a crashed daemon left.
 
-**`openshell`**, [smoke.go](../sandbox/openshell/smoke.go). It creates one throwaway sandbox as a run does and checks from inside it the writes, the network and the limits; then it round-trips a project at the size ceiling through the runner and kills a hung command.
+### `openshell`, claim by claim
+
+Source: [smoke.go](../sandbox/openshell/smoke.go). It creates one throwaway sandbox as a run does and checks from inside it the writes, the network and the limits; then it round-trips a project at the size ceiling through the runner and kills a hung command.
 
 - `writable-places`, proved: a write is tried at every path the code can reach (each mount point, the standard top-level directories and every directory beneath them that can be listed, at least 100 paths): only `/tmp` and what lies beneath it may accept one, which shows Landlock (the kernel's path rules for a process) enforcing the policy. (`smokeProbe`)
 - `writable-bounds`, proved: `/tmp` must be a tmpfs (a filesystem held in memory) of exactly the configured size, marked `noexec`, `nosuid` and `nodev`. Only when `SANDBOX_DISK_MB` is set. (`smokeProbe`)
@@ -244,7 +285,9 @@ Each provider declares, for every claim below, the steps of its startup test tha
 - `languages`, proved: each interpreter is run once; node must answer, since snippets, the relays and a session's programs are node, and only the languages that answer are stated. (`smokeLanguages`)
 - `teardown`, not checked: the test's sandbox is deleted when the test ends, and every sandbox carries a label with its lifetime, by which the orphan sweep removes one that outlives its run.
 
-**`agentsandbox`**, [smoke.go](../sandbox/agentsandbox/smoke.go). It claims three sandboxes from the warm pool as every run claims them: in the first a snippet tests the wall from inside, and dials the second, which runs none of a caller's code and then holds the image's project runner and guest guard to plimsolld's copies and runs the guard check; in the third a project step tests the channels of the runner and of sandboxd (the agent in the pod that starts its processes); the pool, template, policies and runtime class must read the same before and after.
+### `agentsandbox`, claim by claim
+
+Source: [smoke.go](../sandbox/agentsandbox/smoke.go). It claims three sandboxes from the warm pool as every run claims them: in the first a snippet tests the wall from inside, and dials the second, which runs none of a caller's code and then holds the image's project runner and guest guard to plimsolld's copies and runs the guard check; in the third a project step tests the channels of the runner and of sandboxd (the agent in the pod that starts its processes); the pool, template, policies and runtime class must read the same before and after.
 
 - `writable-places`, proved: a write is tried at every path the code can reach (at least 100 paths): it may succeed only beneath the template's emptyDir mounts and `/dev/shm`, nowhere else may it even create a file (message queues in `/dev/mqueue` excepted, while the guest's allowance for them is small and finite), no file outside them may open for append, and `/work` must accept writes. The code cannot add a writable place of its own: the guard check below proves the user namespace and the mount it would need are refused. (`smokeBoundary`, `smokeGuestGuard`)
 - `writable-bounds`, proved: below the vm tier each volume is filled until it refuses a write (ENOSPC) at its size limit; at the vm tier, where Kata keeps no size limit, each writable root must be a tmpfs (a filesystem held in memory) of the VM's own kernel, so it fills the VM's memory, never the node's disk; at every tier no mount may sit beneath a writable root, where the root's limit would not cover it. (`smokeBoundary`)
@@ -270,7 +313,9 @@ Each provider declares, for every claim below, the steps of its startup test tha
 - `languages`, not checked: the provider states no languages of its own, and the image's node, which the runner needs, runs both tests above.
 - `teardown`, not checked: each sandbox is deleted after its run, and every claim carries this instance's label, by which the orphan sweep finds what a crashed daemon left.
 
-**`wslc`**, [smoke.go](../sandbox/wslc/smoke.go). It inspects the image, then runs a boundary test as a runner step through exactly the path a run takes and checks what the container it got can do; in the per-run mode it does that in two fresh virtual machines, each torn down after ([wslc.md](wslc.md#startup-smoke-test-and-readiness)).
+### `wslc`, claim by claim
+
+Source: [smoke.go](../sandbox/wslc/smoke.go). It inspects the image, then runs a boundary test as a runner step through exactly the path a run takes and checks what the container it got can do; in the per-run mode it does that in two fresh virtual machines, each torn down after ([wslc.md](wslc.md#startup-smoke-test-and-readiness)).
 
 - `writable-places`, proved: a write is tried at every mount point and, walking the whole filesystem, at every folder and file the guest user looks able to write: only the four tmpfs mounts (`/tmp`, `/var/tmp`, `/dev/shm` and `/work`) may accept one, and the walk must not stop short. WSL containers cannot mount the root read-only, so this walk is what shows the guest user cannot write to it; a folder the guest user cannot list is not entered (the startup log counts them). (`checkBoundary`)
 - `writable-bounds`, proved: each of the four must be a tmpfs (a filesystem held in memory) of its configured size, marked `noexec`, `nosuid` and `nodev`. (`checkBoundary`)
@@ -298,8 +343,10 @@ Each provider declares, for every claim below, the steps of its startup test tha
 
 <!-- End of the generated section. -->
 
-**Exactly what the kernel and vm tiers rest on**, because a security claim nobody could
-prove wrong is not worth reading.
+### What the kernel and vm tiers rest on
+
+A security claim nobody could prove wrong is not worth reading, so here is exactly what
+each one rests on.
 
 - For `docker`, the kernel tier requires that the docker daemon this provider is actually
   connected to has the configured <dfn>*OCI runtime*</dfn> (the program docker calls to
@@ -329,7 +376,9 @@ prove wrong is not worth reading.
 All four are stronger than a sentence in a datasheet and weaker than
 <dfn>*attestation*</dfn>, cryptographic proof from the hardware of what software is
 running. If your <dfn>*threat model*</dfn> (the attacks you must hold out against) needs
-attestation, neither tier here supplies it.
+attestation, no tier here supplies it.
+
+### Tiers read from a report or a setting
 
 For `openshell`, the container tier follows from the gateway's own report:
 `GetGatewayInfo` must say it creates sandboxes with docker (its docker compute driver), and
@@ -342,7 +391,7 @@ after the sandbox was asked for, and two boot IDs that differ; every run's and s
 sandbox is then held to the same three reads before any code, since a node can be remapped
 after startup. Its startup test proves
 from inside a sandbox that only `/tmp` accepts writes, that egress is refused, that the
-requested limits are in the sandbox's cgroup, and that cancelling a command kills it
+requested limits are in the sandbox's cgroup, and that canceling a command kills it
 ([openshell.md](openshell.md)).
 
 A provider may also state a sentence that must stand beside its tier wherever the tier is

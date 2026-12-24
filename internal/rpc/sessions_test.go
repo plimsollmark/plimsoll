@@ -633,27 +633,11 @@ func TestARateRefusedCallGivesBackTheSlotItTook(t *testing.T) {
 	}
 }
 
-// slowCloseProvider opens sessions whose Close returns at once but whose end comes
-// only when the test ends them, a timing the session contract allows.
-type slowCloseProvider struct{ *sandboxtest.Sessions }
-
-type slowCloseSession struct{ *sandboxtest.FakeSession }
-
-func (slowCloseSession) Close(context.Context) error { return nil }
-
-func (p slowCloseProvider) OpenSession(ctx context.Context, opts sandbox.SessionOptions) (sandbox.Session, error) {
-	s, err := p.Sessions.OpenSession(ctx, opts)
-	if err != nil {
-		return nil, err
-	}
-	return slowCloseSession{s.(*sandboxtest.FakeSession)}, nil
-}
-
-// TestCloseSessionHonoursItsContext: CloseSession's wait for the session to end is
-// bounded by the caller's context, and a later close collects the session once it
-// has ended (external review of v0.10.0, finding 11, 2026-09-28).
+// TestCloseSessionHonoursItsContext: a close ends the session at once, CloseSession's wait
+// for its sandbox's delete is bounded by the caller's context, and a close sent again once
+// the delete is done collects the count (external review of v0.10.0, finding 11, 2026-09-28).
 func TestCloseSessionHonoursItsContext(t *testing.T) {
-	p := slowCloseProvider{&sandboxtest.Sessions{}}
+	p := &sandboxtest.Sessions{HoldDeletes: true}
 	svc := NewSandboxService(p)
 	svc.Sessions = SessionConfig{MaxSessions: 4, Lifetime: time.Minute, IdleTimeout: time.Minute, DiskBytes: 1 << 20}
 	ctx := authenticatedContext("alice")
@@ -662,7 +646,9 @@ func TestCloseSessionHonoursItsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := p.Opened()[0]
-	t.Cleanup(func() { fake.End(sandbox.SessionClosed) })
+	if _, err := headRun(svc, ctx, callReq(open.Msg.GetSessionId(), "1")); err != nil {
+		t.Fatal(err)
+	}
 	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
@@ -679,12 +665,20 @@ func TestCloseSessionHonoursItsContext(t *testing.T) {
 			t.Fatal("a close that has begun was marked not dispatched")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("CloseSession ignored its context while the session was still ending")
+		t.Fatal("CloseSession ignored its context while the sandbox was still being deleted")
 	}
-	fake.End(sandbox.SessionClosed)
+	if fake.Err() == nil {
+		t.Fatal("the session is open after its provider's Close")
+	}
+	_, err = headRun(svc, ctx, callReq(open.Msg.GetSessionId(), "2"))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || fake.Calls() != 1 {
+		t.Fatalf("a call between the two closes: %v, and the session ran %d calls; want it refused as ended", err, fake.Calls())
+	}
+	wantNotDispatched(t, "a call between the two closes", err, plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_REQUEST)
+	fake.FinishDelete()
 	closed, err := svc.CloseSession(ctx, closeReq(open.Msg.GetSessionId()))
-	if err != nil || closed.Msg.GetSession() == "" {
-		t.Fatalf("closing again once the session ended: %v", err)
+	if err != nil || closed.Msg.GetSession() == "" || closed.Msg.GetCalls() != 1 || closed.Msg.GetEnded() != plimsollv1.SessionEnd_SESSION_END_CLOSED {
+		t.Fatalf("closing again once the sandbox was deleted: %+v, %v", closed, err)
 	}
 }
 
@@ -819,9 +813,9 @@ func (s *hangingClose) Close(ctx context.Context) error {
 // A session that finishes opening after its caller gave up is closed, and a close
 // that hangs must not hold the handler (and its slot and place) without end.
 func TestOrphanSessionCloseIsBounded(t *testing.T) {
-	old := sessionOrphanCloseBudget
-	sessionOrphanCloseBudget = 50 * time.Millisecond
-	t.Cleanup(func() { sessionOrphanCloseBudget = old })
+	old := sessionCloseBudget
+	sessionCloseBudget = 50 * time.Millisecond
+	t.Cleanup(func() { sessionCloseBudget = old })
 	ctx, cancel := context.WithCancel(authenticatedContext("alice"))
 	defer cancel()
 	p := &hangingCloseSessions{Sessions: &sandboxtest.Sessions{}, cancelCaller: cancel, closed: make(chan bool, 1)}
@@ -1510,63 +1504,6 @@ func TestSessionsPerOwnerARefusedOpenClosesNothing(t *testing.T) {
 	})
 }
 
-// closeFailing opens fake sessions whose Close fails and leaves them open, as a provider
-// whose delete the docker daemon did not answer does.
-type closeFailing struct{ *sandboxtest.Sessions }
-
-func (p *closeFailing) OpenSession(ctx context.Context, o sandbox.SessionOptions) (sandbox.Session, error) {
-	s, err := p.Sessions.OpenSession(ctx, o)
-	if err != nil {
-		return nil, err
-	}
-	return &closeFailingSession{Session: s}, nil
-}
-
-type closeFailingSession struct{ sandbox.Session }
-
-func (*closeFailingSession) Close(context.Context) error {
-	return errors.New("the delete was not answered")
-}
-
-// A victim whose close fails stays the owner's, open, counted and holding its slot, and
-// the open is refused: before, it was left out of every cap
-// and refused other callers' opens for a slot nobody counted.
-func TestSessionsPerOwnerAFailedCloseKeepsTheVictim(t *testing.T) {
-	svc, p := sessionService()
-	svc.Sandbox = &closeFailing{p}
-	svc.Sessions.MaxSessions = 4
-	svc.Sessions.MaxPerOwner = 1
-	svc.Limiter = NewCodeLimiter(2, 2, Rate{}, Rate{})
-	alice, bob := authenticatedContext("alice"), authenticatedContext("bob")
-	a, err := svc.OpenSession(alice, ownerOpen("u1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Bounded, so an open that waits for a victim that never goes fails here, not by hanging.
-	bounded, cancel := context.WithTimeout(alice, 5*time.Second)
-	defer cancel()
-	_, err = svc.OpenSession(bounded, ownerOpen("u1"))
-	if reason, marked := notDispatchedOf(err); !marked || reason != plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_CAPACITY {
-		t.Fatalf("an open whose victim would not close: %v; want refused, capacity", err)
-	}
-	e, _ := svc.sessions.get(a.Msg.GetSessionId(), "alice")
-	e.mu.Lock()
-	replaced, slot := e.replaced, e.release != nil
-	e.mu.Unlock()
-	if replaced || !slot {
-		t.Fatalf("the victim: replaced=%v, holds its slot=%v; want it the owner's again", replaced, slot)
-	}
-	if _, err := headRun(svc, alice, callReq(a.Msg.GetSessionId(), "1")); err != nil {
-		t.Fatalf("a call on the session that stayed open: %v", err)
-	}
-	if _, err := svc.OpenSession(bob, openReq()); err != nil {
-		t.Fatalf("another caller with a slot free: %v", err)
-	}
-	if svc.Limiter.Stats().InFlight != 2 {
-		t.Fatalf("slots in flight: %d; want the two sessions'", svc.Limiter.Stats().InFlight)
-	}
-}
-
 // A victim the provider had ended by itself reports that end, not a replacement, and is no victim at all once ended.
 func TestSessionsPerOwnerAnEndedSessionIsNoVictim(t *testing.T) {
 	svc, p := sessionService()
@@ -1957,43 +1894,6 @@ func TestASessionThatNeverSuspendsHasAClaimWindow(t *testing.T) {
 		if s.Err() != nil || s.Suspends() != 0 {
 			t.Fatalf("claimed session %d: ended %v, %d suspends; want it open and never suspended", i+1, s.Err(), s.Suspends())
 		}
-	}
-}
-
-// A close that fails without ending the unclaimed session is tried again by closeOwn,
-// with backoff, until its tries run out; meanwhile the session stays unclaimed, so a call
-// naming it is refused as one naming a closed unclaimed session is, and nothing runs in
-// it. The log never says it was closed.
-func TestAFailedUnclaimedCloseIsTriedAgain(t *testing.T) {
-	svc, p := sessionService()
-	svc.closeRetry = closeRetry{first: 10 * time.Millisecond, attempts: 3}
-	var log lockedLog
-	svc.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	svc.Sandbox = &closeFailing{p}
-	svc.Sessions.IdleTimeout = time.Hour // nothing fires by itself
-	ctx := authenticatedContext("alice")
-	open, err := svc.OpenSession(ctx, openReq())
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, _ := svc.sessions.get(open.Msg.GetSessionId(), "alice")
-	fireIdle(t, svc, e) // the first idle timeout
-	waitLog(t, &log, "session close gave up")
-	if n := strings.Count(log.String(), `"why":"unclaimed"`); n < 4 { // three failed tries and the give-up
-		t.Fatalf("%d lines name the unclaimed close; want each try's and the give-up:\n%s", n, log.String())
-	}
-	if failed, gaveUp := svc.SessionCloseCounts(); failed != 3 || gaveUp != 1 {
-		t.Fatalf("close counts %d failed, %d gave up; want 3 and 1", failed, gaveUp)
-	}
-	_, err = headRun(svc, ctx, callReq(open.Msg.GetSessionId(), "1"))
-	if end, ok := endedAs(err); !ok || end != plimsollv1.SessionEnd_SESSION_END_UNCLAIMED {
-		t.Fatalf("a call on the session whose close failed: %v; want the end unclaimed", err)
-	}
-	if _, marked := notDispatchedOf(err); !marked || p.Opened()[0].Calls() != 0 {
-		t.Fatalf("a call on the session whose close failed: marked %v, %d ran; want not dispatched, none", marked, p.Opened()[0].Calls())
-	}
-	if strings.Contains(log.String(), "session closed unclaimed") || p.Opened()[0].Err() != nil {
-		t.Fatalf("a close that failed was logged as done, or the fake ended:\n%s", log.String())
 	}
 }
 

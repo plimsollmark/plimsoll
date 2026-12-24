@@ -44,7 +44,9 @@ rather than reported afterwards.
 in production**, and it would be dishonest to imply otherwise:
 
 - The engines differ. `wasm` runs QuickJS; `docker` and `e2b` run Node. `fetch` is
-  undefined under QuickJS and a global under Node 22, and there is no npm. A snippet
+  undefined under QuickJS and a global under Node 22, and there is no npm. Formatting a
+  number by language or currency (`toLocaleString`, `Intl.NumberFormat`) stops with an error
+  on `wasm` and works on Node ([limitations](limitations.md)). A snippet
   passing locally is not evidence it passes on a production provider.
 - `RunProject` is unsupported on `wasm` and always returns `ErrUnsupported`, so
   multi-file projects cannot be tried inside the daemon at all. `RunModule` is unsupported

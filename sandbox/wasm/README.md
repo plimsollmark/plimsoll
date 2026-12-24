@@ -16,6 +16,10 @@ and response buffers cross that ABI. The grant, route policy, bearer credential,
 upstream HTTP client, quotas, and metadata trace remain in Go's shared broker
 core; the credential is never copied into WASM memory or the QuickJS heap.
 
+QuickJS has no number formatting by language or currency: `toLocaleString` on a number and
+`Intl.NumberFormat` stop with an error that names the `wasm` provider, which one line in
+[wasm.go](../wasm.go), put before every snippet, sees to.
+
 ## Provenance (pinned)
 
 | Input | Version / SHA-256 |

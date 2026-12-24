@@ -136,7 +136,7 @@ func TestKnownUnreadableCommandFailurePreservesList(t *testing.T) {
 			case "bad id":
 				t.Setenv("KNOWN_TEST_ID", "--output=elsewhere")
 			case "bad list":
-				write(t, path, `{"version":1,"images":null}`)
+				write(t, path, `{"version":2,"images":null}`)
 				defer write(t, path, string(before))
 			}
 			original, err := os.ReadFile(path)

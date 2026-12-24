@@ -52,26 +52,6 @@ func gzipped(t *testing.T, b []byte) string {
 	return out.String()
 }
 
-// A dataset's parts are each scanned as a call of their own: three gzip parts that each
-// decompress to well inside the per-call archive bound, and together pass it, still have
-// the seed in the last one found. Scanned as one call (before 2026-12-13) the bound was
-// reached in the second part and the seed in the third was never read.
-func TestScanReadsEachFileAsItsOwnCall(t *testing.T) {
-	dir := t.TempDir()
-	setPath, _ := uploadSet(t, dir)
-	part := bytes.Repeat([]byte("17,0.25,row\n"), (withheld.MaxArchiveBytes/2)/12)
-	ds := filepath.Join(dir, "dataset")
-	write(t, filepath.Join(ds, "part0.csv.gz"), gzipped(t, part))
-	write(t, filepath.Join(ds, "part1.csv.gz"), gzipped(t, part))
-	write(t, filepath.Join(ds, "part2.csv.gz"), gzipped(t, append(append([]byte{}, part...), "99,0.5,731904\n"...)))
-	var out bytes.Buffer
-	code, err := run([]string{"scan", "-set", setPath, ds}, &out, io.Discard)
-	if want := "seeds.txt:1 (refuse): " + filepath.ToSlash(filepath.Join(ds, "part2.csv.gz")); err != nil || code != 1 ||
-		!strings.Contains(out.String(), want) || strings.Contains(out.String(), "incomplete") {
-		t.Fatalf("scan: %d, %v; want %q and no incomplete part in:\n%s", code, err, want, out.String())
-	}
-}
-
 // Uploaders send a linked file's bytes (Hugging Face's upload_folder, the Kaggle CLI,
 // Modal's mounts), so the scan follows symbolic links: a link to the harness outside the
 // folder, a link to a directory, a link's own target text; a loop ends, a link to nothing
@@ -140,8 +120,8 @@ func TestScanSkipsALinkToANamedPipe(t *testing.T) {
 }
 
 // scan's exit status is scan-image's: 1 on a find, 3 when nothing was found but a file
-// was not read whole (before 2026-12-13, 1), 0 when clean; the last line of the two
-// without a find names the set.
+// was not read, 0 when every file was; the last line of the two without a find names the
+// set.
 func TestScanExitStatusIsScanImages(t *testing.T) {
 	dir := t.TempDir()
 	setPath, _ := uploadSet(t, dir)
@@ -152,12 +132,12 @@ func TestScanExitStatusIsScanImages(t *testing.T) {
 		}
 		return set.Digest()
 	}()
-	bomb := filepath.Join(dir, "bomb")
-	write(t, filepath.Join(bomb, "zeros.gz"), gzipped(t, make([]byte, withheld.MaxArchiveBytes+1)))
-	write(t, filepath.Join(bomb, "ok.txt"), "nothing here\n")
+	packed := filepath.Join(dir, "packed")
+	write(t, filepath.Join(packed, "rows.gz"), gzipped(t, []byte("1,2,3\n")))
+	write(t, filepath.Join(packed, "ok.txt"), "nothing here\n")
 	var out bytes.Buffer
-	code, err := run([]string{"scan", "-set", setPath, bomb}, &out, io.Discard)
-	if want := "nothing found, 1 of 2 files not read whole, against set " + digest + "\n"; err != nil || code != 3 || !strings.HasSuffix(out.String(), want) {
+	code, err := run([]string{"scan", "-set", setPath, packed}, &out, io.Discard)
+	if want := "not found in what was read; not read: 1 of 2 files, against set " + digest + "\n"; err != nil || code != 3 || !strings.HasSuffix(out.String(), want) {
 		t.Fatalf("scan: %d, %v; want the last line %q in:\n%s", code, err, want, out.String())
 	}
 	found := filepath.Join(dir, "found")
@@ -170,7 +150,7 @@ func TestScanExitStatusIsScanImages(t *testing.T) {
 	}
 	out.Reset()
 	code, err = run([]string{"scan", "-set", setPath, filepath.Join(found, "b.txt")}, &out, io.Discard)
-	if want := "clean: 1 files against set " + digest + "\n"; err != nil || code != 0 || out.String() != want {
+	if want := "not found in what was read: 1 files against set " + digest + "\n"; err != nil || code != 0 || out.String() != want {
 		t.Fatalf("scan: %d, %v; want %q, got:\n%s", code, err, want, out.String())
 	}
 }
@@ -187,7 +167,7 @@ func TestScanStatesAFileOverTheBound(t *testing.T) {
 	write(t, filepath.Join(big, "rows.csv"), strings.Repeat("17,0.25,row\n", 200)+"seed 731904\n")
 	var out bytes.Buffer
 	code, err := run([]string{"scan", "-set", setPath, big}, &out, io.Discard)
-	if want := "incomplete: " + filepath.ToSlash(filepath.Join(big, "rows.csv")) + ": " + withheld.BoundFileBytes.Text(); err != nil || code != 3 || !strings.Contains(out.String(), want) {
+	if want := "not read: " + filepath.ToSlash(filepath.Join(big, "rows.csv")) + ": " + withheld.ReasonFileBytes.Text(); err != nil || code != 3 || !strings.Contains(out.String(), want) {
 		t.Fatalf("scan: %d, %v; want %q in:\n%s", code, err, want, out.String())
 	}
 	write(t, filepath.Join(big, "rows.csv"), "seed 731904\n"+strings.Repeat("17,0.25,row\n", 200))

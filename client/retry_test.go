@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -276,6 +277,65 @@ func TestDeadlineAndBudgetBoundTheWaits(t *testing.T) {
 	}
 	if wait, ok := sandbox.RetryAfterOf(err); !ok || wait != time.Second {
 		t.Fatalf("the refusal given up on states %v, %v; want 1 s", wait, ok)
+	}
+}
+
+// A stated wait too long to hold once its random extra is added (a Duration holds about
+// 292 years; protobuf lets a daemon state up to 10,000) is refused like any wait past the
+// budget: the request is sent once and nothing is waited. The sum used to wrap to a
+// negative wait, which passed the budget check and sent the request again at once. With
+// the largest budget a caller can set, a wait that still fits is waited in full and one
+// that does not is given up on; no wait is ever shorter than the one stated, and the waits
+// of one call never sum past the budget. 7,686,143,363 s is a stated wait that
+// fits that budget whatever its random extra: two of them in turn sum past what a Duration
+// holds, so a check that adds them wraps and waits both.
+func TestAWaitTooLongToHoldIsNotWaited(t *testing.T) {
+	const fits = 7_686_143_363
+	for _, seconds := range []int64{fits, 9_000_000_000, 300_000_000_000} {
+		stated := &durationpb.Duration{Seconds: seconds}
+		refuse := func() *connect.Error {
+			ce := connect.NewError(connect.CodeResourceExhausted, errors.New("rate limit"))
+			nd, _ := connect.NewErrorDetail(&plimsollv1.NotDispatched{Reason: plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_CAPACITY, Limit: plimsollv1.CapacityLimit_CAPACITY_LIMIT_RATE})
+			ce.AddDetail(nd)
+			b, err := proto.Marshal(stated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), b)
+			d, _ := connect.NewErrorDetail(&anypb.Any{TypeUrl: "type.googleapis.com/google.rpc.RetryInfo", Value: v})
+			ce.AddDetail(d)
+			return ce
+		}
+		backend := &scriptedRefuser{refuse: refuse}
+		mux := http.NewServeMux()
+		mux.Handle(rpc.NewHandler(backend))
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+
+		var waits []time.Duration
+		_, err := newRemote(t, srv.URL, withSleep(&waits)).RunJavaScript(context.Background(), sandbox.Request{Code: "1"})
+		if !errors.Is(err, sandbox.ErrAtCapacity) || backend.count() != 1 || len(waits) != 0 {
+			t.Fatalf("a stated wait of %d s: err %v, sent %d, waited %v; want the refusal, sent once, no wait", seconds, err, backend.count(), waits)
+		}
+
+		waits = nil
+		_, err = newRemote(t, srv.URL, withSleep(&waits), WithRateLimitRetries(2, math.MaxInt64)).RunJavaScript(context.Background(), sandbox.Request{Code: "1"})
+		if !errors.Is(err, sandbox.ErrAtCapacity) {
+			t.Fatalf("a stated wait of %d s under the largest budget: err %v; want the refusal", seconds, err)
+		}
+		if seconds == fits && len(waits) != 1 {
+			t.Errorf("a stated wait of %d s under the largest budget: waited %v; want one wait, since two pass the budget", seconds, waits)
+		}
+		left := time.Duration(math.MaxInt64)
+		for _, w := range waits {
+			if w < stated.AsDuration() {
+				t.Fatalf("a stated wait of %d s under the largest budget: waited %v, less than the wait stated", seconds, w)
+			}
+			if w > left {
+				t.Fatalf("a stated wait of %d s under the largest budget: waited %v, which sum past the budget", seconds, waits)
+			}
+			left -= w
+		}
 	}
 }
 

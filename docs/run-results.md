@@ -103,7 +103,7 @@ mark its error reads as "may have run", never as "safe to repeat". The same call
 on a local provider and through the Go client: on the wire the mark is the
 `plimsoll.v1.NotDispatched` error detail, a typed message attached to the RPC error,
 and the client turns it back into the same Go error. A failure while authenticating
-that is not a refusal (the caller cancelled, the token verifier was unreachable) is not
+that is not a refusal (the caller canceled, the token verifier was unreachable) is not
 marked either.
 
 **On the docker provider, a run's own output never marks it.** A mark there is never
@@ -230,6 +230,16 @@ actually wrote.
 kept has no note written into it. Nothing appends `...[truncated]` into a stream you
 are about to parse, so a run that produces JSON still produces parseable JSON right up
 to the cut.
+
+The flags say what plimsoll dropped, not what a program never wrote. A JavaScript
+[cell (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell)
+run by itself that writes more than a pipe holds (64 KiB on Linux) and then calls
+`process.exit` loses the rest with no flag set, because Node ends without waiting for
+output it has not finished writing; the same cell without the `process.exit` returns all of
+it. A cell in a [session](sessions.md) does not lose it: its interpreter writes each line the
+cell prints at once and waits for the reader. There a flag also says that plimsoll did not see
+the end of the output ([cells](sessions-cells.md#interpreters-state-between-calls) says how to tell the two apart, and what is not
+covered).
 
 Flooding is classified as what it is. A project step that pushes its output past the
 transfer budget, the 32 MiB a provider reads before it stops listening, is a **failed

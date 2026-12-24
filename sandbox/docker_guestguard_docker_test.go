@@ -160,7 +160,7 @@ func TestDockerGuestGuardSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close(ctx)
+	defer closeAndAwaitRemoval(t, s)
 
 	r, err := s.RunJavaScript(ctx, Request{Code: pythonFromNode(script), Timeout: time.Minute})
 	if err != nil || r.ExitCode != 0 {

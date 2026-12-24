@@ -560,7 +560,7 @@ console.log(JSON.stringify([process.env.PLIMSOLL_TEST_CANARY, process.env.HOME, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close(ctx)
+	defer closeAndAwaitRemoval(t, s)
 	r1, err := s.RunJavaScript(ctx, Request{Code: `require("fs").writeFileSync("/work/hook.js", 'process.stderr.write("HOOKED\\n"); process.exit(125)')`})
 	if err != nil || r1.ExitCode != 0 {
 		t.Fatalf("writing the hook: %+v, %v", r1, err)
@@ -635,7 +635,7 @@ func TestDockerImageHealthcheckNeverRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close(ctx)
+	defer closeAndAwaitRemoval(t, s)
 	// fixed-wait: 3 s for an image HEALTHCHECK to have run if docker ran it; nothing can signal that a thing did not happen, so this is a bounded look: a late one would be missed, and a slow machine cannot fail it
 	time.Sleep(3 * time.Second)
 	res, err := s.RunJavaScript(ctx, Request{Code: `const fs = require("fs"); console.log(fs.existsSync("/tmp/hc") || fs.existsSync("/work/hc"))`, Timeout: 10 * time.Second})

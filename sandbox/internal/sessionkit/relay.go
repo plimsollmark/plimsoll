@@ -64,6 +64,12 @@ type frame struct {
 	Done     *int   `json:"done"`
 	OT       bool   `json:"ot"`
 	ET       bool   `json:"et"`
+	// Held, when sent, names the streams ("o", "e", "oe" or "") whose latest bytes the relay
+	// holds back, since they may be the first part of the end marker.
+	Held *string `json:"held"`
+	// Cut names a stream ("o" or "e") that has passed its cap: the relay drops the rest,
+	// and says so at once, since a cell that runs to its deadline gets no done.
+	Cut string `json:"cut"`
 	// On a done of cellFilesFailed: the failing file's index in the request and the
 	// system's error code. On OpenShell the session's own code can forge them.
 	File  *int   `json:"file"`
@@ -244,35 +250,68 @@ func (r *relay) run(ctx context.Context, nonce, code string, outCap, errCap int)
 		}
 		return append(dst, b...)
 	}
+	held := ""
+	// cutOff is the result of a call that ended before the relay's done: what the relay
+	// still held is lost, so its stream is one that was cut.
+	cutOff := func() ExecResult {
+		res.Stdout, res.Stderr = string(out), string(errb)
+		res.StdoutTruncated = res.StdoutTruncated || strings.Contains(held, "o")
+		res.StderrTruncated = res.StderrTruncated || strings.Contains(held, "e")
+		return res
+	}
+	// take applies one frame, and reports whether it ends the cell: the relay's done, or
+	// a frame of another nonce.
+	take := func(f frame) bool {
+		switch {
+		case f.N != nonce, f.Done != nil:
+			return true
+		case f.Held != nil:
+			held = *f.Held
+		case f.Cut != "":
+			res.StdoutTruncated = res.StdoutTruncated || f.Cut == "o"
+			res.StderrTruncated = res.StderrTruncated || f.Cut == "e"
+		case f.O != "":
+			out = add(out, outCap, f.O, &res.StdoutTruncated)
+		case f.E != "":
+			errb = add(errb, errCap, f.E, &res.StderrTruncated)
+		}
+		return false
+	}
+	ended := func(f frame) (ExecResult, frame, error) {
+		if f.N != nonce {
+			return cutOff(), frame{}, errOutOfTurn
+		}
+		res.Stdout, res.Stderr = string(out), string(errb)
+		res.StdoutTruncated = res.StdoutTruncated || f.OT
+		res.StderrTruncated = res.StderrTruncated || f.ET
+		return res, f, nil
+	}
 	for {
 		select {
 		case err := <-wrote:
 			if err != nil {
-				return res, frame{}, fmt.Errorf("%w: %v", errRelayLost, err)
+				return cutOff(), frame{}, fmt.Errorf("%w: %v", errRelayLost, err)
 			}
 			wrote = nil
 		case f := <-r.frames:
-			switch {
-			case f.N != nonce:
-				res.Stdout, res.Stderr = string(out), string(errb)
-				return res, frame{}, errOutOfTurn
-			case f.Done != nil:
-				res.Stdout, res.Stderr = string(out), string(errb)
-				res.StdoutTruncated = res.StdoutTruncated || f.OT
-				res.StderrTruncated = res.StderrTruncated || f.ET
-				return res, f, nil
-			case f.O != "":
-				out = add(out, outCap, f.O, &res.StdoutTruncated)
-			case f.E != "":
-				errb = add(errb, errCap, f.E, &res.StderrTruncated)
+			if take(f) {
+				return ended(f)
 			}
 		case err := <-r.errc:
-			res.Stdout, res.Stderr = string(out), string(errb)
-			return res, frame{}, fmt.Errorf("%w: %v", errRelayLost, err)
+			return cutOff(), frame{}, fmt.Errorf("%w: %v", errRelayLost, err)
 		case <-ctx.Done():
+			// A select takes any one of the cases that are ready, so frames the reader
+			// queued before the deadline are taken before it is answered: a cut frame
+			// among them is the only word that the cell's output passed its limit. Only
+			// what the queue holds now is taken, so code of the session that keeps writing
+			// frames cannot hold the deadline off.
+			for n := len(r.frames); n > 0; n-- {
+				if f := <-r.frames; take(f) {
+					return ended(f)
+				}
+			}
 			r.close()
-			res.Stdout, res.Stderr = string(out), string(errb)
-			return res, frame{}, ctx.Err()
+			return cutOff(), frame{}, ctx.Err()
 		}
 	}
 }

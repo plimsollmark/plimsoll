@@ -650,7 +650,10 @@ func VerifyEntry(v *Verifier, e Entry) (sandbox.RunRecord, Link, error) {
 	if err := matchStored(e, rec); err != nil {
 		return sandbox.RunRecord{}, Link{}, err
 	}
-	// What one line shows of the chain rules, it is held to, as VerifyBundle holds it.
+	// Of the chain rules one line shows, the single run's is held here, as VerifyBundle
+	// holds it. A session call's own number and predecessor (a call numbered 0, a first
+	// call that names a previous record) are not checked on one line: VerifyBundle
+	// refuses those when it follows the session's chain.
 	if rec.Session == "" && (rec.Unanswered != "" || rec.Sequence != 0 || rec.PreviousSHA256 != "") {
 		return sandbox.RunRecord{}, Link{}, fmt.Errorf("%w: a single run's record that is unanswered or carries chain fields", ErrChain)
 	}
@@ -659,9 +662,13 @@ func VerifyEntry(v *Verifier, e Entry) (sandbox.RunRecord, Link, error) {
 
 // VerifyCall verifies a call line's statement and its record against the stored request
 // and response alone, with no link and no bundle around it: what VerifyEntry proves of a
-// linked line before its link. It authenticates the recorded exchange, not where the line
-// stands: a holder can drop or reorder lines with no link unseen, which is why ReadBundle
-// refuses a bundle of them whole. plimsoll-attest verify-record is its command (review,
+// linked line before its link. It authenticates the recorded exchange as far as the
+// record's digests cover it, not where the line stands: a holder can drop or reorder
+// lines with no link unseen, which is why ReadBundle refuses a bundle of them whole. And
+// what the digests leave out of the stored messages (the trace id, prefer_warm, the
+// durations, advice, unknown fields; under a version 4 record also the response's warm,
+// daemon_version and isolation_qualification, signed from version 5) a holder can change
+// unseen, where a link, which signs the stored bytes, would show it. plimsoll-attest verify-record is its command (review,
 // 2026-10-26). The lines from before links (v0.10.0 to v0.17.x) hold records of versions 1
 // and 2, retired by the decision of 2026-12-10, so it refuses them as retired.
 func VerifyCall(v *Verifier, e Entry) (sandbox.RunRecord, error) {

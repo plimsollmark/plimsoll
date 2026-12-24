@@ -82,7 +82,7 @@ What the workspace needs and does:
   command started: it may have done none, part or all of its work), and the call's answer when the daemon kept it
   (it keeps the last answer in memory unless the session was opened to keep none).
   The session is then recovering, and what the model is told first is the next point. The store is an object with `load` and an atomic `compare_and_set`, kept where only your application can write
-  ([checkpoint store (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions.md#carrying-a-session-on-from-another-worker)),
+  ([checkpoint store (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions-takeover.md)),
   and the client needs `daemon_name` equal to the capability's `daemon` and a token: plimsoll refuses the takeover in
   open development mode. Without a store, another process, or this one after a restart, gets
   `PlimsollWorkspaceGoneError`. Either way the backend never opens a fresh sandbox in place of the one a ref names,
@@ -101,22 +101,20 @@ What the workspace needs and does:
   before it has been told; once told, the model may send it again on purpose, and then it runs.
   - *Outside a tool call, reads are answered and changes are refused.* `FileSystem` asks for the working directory and
     `RepoContext` reads `AGENTS.md` when a run starts, `ReportStaleFiles` reads files before a model request, and your
-    own code may use the backend. None of these tells the model, so none of them uses up the telling: a read is
-    answered with the session still recovering, in the store too, and a change raises `PlimsollLostCallError` until the
-    model has been told, or until you read `backend.session.lost_call` and call `backend.session.resolve_lost_call()`.
-    Those reads go through plimsoll's file calls (stat, read, list), and the session itself sends nothing else while
-    it recovers, so plimsoll starts nothing of the code in the sandbox before the model is told: a command starts a
-    shell, which could run something that code left behind for it (on E2B and OpenShell a fixed shell line that
-    sources nothing of the guest's starts plimsoll's file helper, and OpenShell's makes the work folder again if it is
-    gone). That is a rule about what is sent, not a pause: a Python cell interpreter the session keeps can still change
-    files from a thread or a timer, and the rule is the Python client's, which the daemon does not enforce. The reads
-    answer as they do at any other time, but for three cases: `realpath` of a path that passes through a symbolic link
-    (a shortcut to another path) raises `PlimsollLostCallError`, since no file call can read where a link points;
-    `stat` of a link to a file the guest may not read gives the file no size (`None`), since only a read could learn
-    it; and a path with a backslash or a control character other than a line break is refused with `ValueError`
+    own code may use the backend. None of these tells the model, so none of them uses up the telling: a read is answered
+    with the session still recovering, in the store too, and a change raises `PlimsollLostCallError` until the model has
+    been told, or until you read `backend.session.lost_call` and call `backend.session.resolve_lost_call()`. Those reads
+    go through plimsoll's file calls (stat, read, list), and plimsoll starts nothing of the code in the sandbox before
+    the model is told. That is a rule about what is sent, not a pause: an interpreter the session keeps can still change
+    files meanwhile
+    ([why, and what it leaves open (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#what-is-read-before-the-model-hears-of-a-lost-call)).
+    The reads answer as they do at any other time, but for three cases: `realpath` of a path that passes through a
+    symbolic link (a shortcut to another path) raises `PlimsollLostCallError`, since no file call can read where a link
+    points; `stat` of a link to a file the guest may not read gives the file no size (`None`), since only a read could
+    learn it; and a path with a backslash or a control character other than a line break is refused with `ValueError`
     (plimsoll's file calls refuse such a path; a line break is refused at any time). Plimsoll's own state directory
-    (`.plimsoll-shell`), and every name beside it that begins `.plimsoll-shell.`, is refused with `PermissionError`
-    by every operation, `exists` and `realpath` included, and left out of a listing, at any time.
+    (`.plimsoll-shell`), and every name beside it that begins `.plimsoll-shell.`, is refused with `PermissionError` by
+    every operation, `exists` and `realpath` included, and left out of a listing, at any time.
   - *What it does not cover.* The run needs `PlimsollWorkspace` among its agent's capabilities: an agent given a backend
     alone has its reads answered and its changes refused until you resolve the session. If a sub-agent that has the
     capability makes the first tool call, the sub-agent's model is told and the session is resolved for both. If a
@@ -205,28 +203,23 @@ from pydantic_ai_plimsoll import Client, CodeExecutor, plimsoll_code_tool
 agent = Agent(model, tools=[plimsoll_code_tool(CodeExecutor(Client("https://plimsoll.internal:8746", token=TOKEN)))])
 ```
 
-The model gets back JSON saying whether the code ran, the output, the exit code, whether anything was cut short or timed
-out, the isolation tier the code ran behind, and the SHA-256 of the run's record. The `ran` field is `true` (the code
-ran), `false` (none of it did) or `"unknown"` (an error, or a run that ended without its report, after which the code may
-have run; it was not retried). With `false`, a `refused` field gives the reason when plimsoll refused the call before
-handing it to a sandbox; with no `refused` field, `outcome` is `setup_failed`: the daemon took the run and the code's
-step never began, so a sandbox may have started on the daemon's machine. The tool never raises: a refusal is information for the model. Its answer's `metadata`, which PydanticAI keeps
-for your application and does not send to the model, carries plimsoll's labels (`plimsoll_dispatched`,
-`plimsoll_refused`, `plimsoll_outcome`, `plimsoll_isolation`, `plimsoll_record_sha256`), as does `plimsoll_shell`'s.
-`CodeExecutor` requires the `kernel` tier by default. The tool's default language is Python, which on docker needs a
-project image with `python3` in it (`SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`): on the default
-image every Python call comes back refused, and `plimsoll_code_tool(..., languages=("javascript",))` offers
-JavaScript instead.
+The model gets back JSON with the output, the exit code, the isolation tier and the SHA-256 of the run's record. `ran`
+is `true` (the code ran), `false` (none of it did) or `"unknown"` (the code may have run; it was not retried). Every
+field:
+[what the code tool answers (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#what-the-code-tool-answers).
+The tool never raises: a refusal is information for the model. Its answer's `metadata`, which PydanticAI keeps for your
+application and does not send to the model, carries plimsoll's labels (`plimsoll_dispatched`, `plimsoll_refused`,
+`plimsoll_outcome`, `plimsoll_isolation`, `plimsoll_record_sha256`), as does `plimsoll_shell`'s. `CodeExecutor` requires
+the `kernel` tier by default. The tool's default language is Python, which on docker needs a project image with
+`python3` in it (`SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`): on the default image every Python call
+comes back refused, and `plimsoll_code_tool(..., languages=("javascript",))` offers JavaScript instead.
 
-**One web API, if you grant one.** `CodeExecutor(client, grant_profile="lights", api_description=...)`, with a profile
-the operator configured on the daemon and the description `plimsoll-specgen` wrote for it, lets the code tool's code call
-that profile's routes, and nothing else, through plimsoll's broker, which adds the API's key outside the sandbox.
-JavaScript works on every provider that gives a project run a grant; Python too on docker and openshell, through
-`import plimsoll_host` (pass `languages=("javascript",)` for a daemon elsewhere: the default, Python, is refused there
-when the tool is built). The tool reads the daemon's answer when it is built, offers only the languages that can call
-the API there, and tells the model the routes; the model never names a profile. The code can do whatever an allowed
-route permits and read whatever it returns
-([capability grants (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/capability-grants.md#from-an-agent-kits-code-tool)).
+**One web API, if you grant one.** `CodeExecutor(client, grant_profile="lights", api_description=...)` lets the code
+tool's code call the routes your operator listed for that profile, and nothing else, with the API's key added outside
+the sandbox. Pass `languages=("javascript",)` as well unless the daemon's provider is docker or openshell: elsewhere the
+default, Python, is refused when the tool is built. The code can do whatever an allowed route permits and read whatever
+it returns
+([how a grant works (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#one-web-api-if-you-grant-one)).
 The workspace and `plimsoll_shell` take no grant.
 
 ## How it was tested
@@ -247,23 +240,21 @@ any test.
 
 ## What it is not
 
-- **Not a hosted service.** You run `plimsolld` on your own machine or cluster, with a provider you pick
-  ([isolation tiers (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/isolation-tiers.md)).
-- **Not attestation.** A reported tier is the daemon's configuration and provider evidence plus a startup check, not
-  hardware proof.
+- **Not a hosted service, and not attestation.** You run `plimsolld` yourself, with a provider you pick. A reported tier
+  is the daemon's configuration and provider evidence plus a startup check, not hardware proof
+  ([what the packages are not (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#what-the-packages-are-not)).
 - **Not supported:** PydanticAI's `Coder` and `Shell` (above); durable execution (above); a session reached from
   another process without a checkpoint store; background jobs that outlive their command.
 
 ## Versions
 
-This package's version moves with plimsoll's releases, and each version requires the `plimsoll-client` release of the
-same number, which holds the code (`plimsoll_client.pydantic_ai`). The names here are plimsoll-client's own, gathered
-so an agent imports from one place. It pins `pydantic-ai-slim` at exactly 2.77.0: PydanticAI's guide says new or
-stricter rules for backends may come in minor releases, so each new release is tested against the conformance suite
-before the pin moves. The durable-execution check reads one private name of PydanticAI's
-(`pydantic_ai.durable_exec._operation_backend.in_durable_unit`) and the run context's `in_durable_context`; it names
-the durability capability in its refusal through a second private name (`pydantic_ai.durable_exec._base`), and a
-test checks both are there at the pinned release.
+Each version requires the `plimsoll-client` release of the same number, which holds the code
+(`plimsoll_client.pydantic_ai`). It pins `pydantic-ai-slim` at exactly 2.77.0: PydanticAI's guide says new or stricter
+rules for backends may come in minor releases, so each new release is tested against the conformance suite before the
+pin moves. The durable-execution check reads one private name of PydanticAI's
+(`pydantic_ai.durable_exec._operation_backend.in_durable_unit`) and the run context's `in_durable_context`; it names the
+durability capability in its refusal through a second private name (`pydantic_ai.durable_exec._base`), and a test checks
+both are there at the pinned release.
 
 Licensed under the Apache License 2.0. Source:
 [plimsoll on GitHub (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/tree/main/clients/python/pydantic-ai-plimsoll).

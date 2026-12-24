@@ -35,7 +35,7 @@ never a wrong 0. It holds by structure: nothing is ever taken out of the search.
    kept as a string is read the same way, up to :data:`JSON_LEVELS` levels; a string that starts
    with the base64 of an image, a PDF or packed data is unread. A document or line of a listed
    format that does not parse is unread.
-4. A request recording (``plimsoll.requests`` version 1, :mod:`plimsoll_client.recorder`) is also
+4. A request recording (``plimsoll.requests`` version 2, :mod:`plimsoll_client.recorder`) is also
    checked for completeness: every request numbered with no gap, each body's bytes against their
    recorded SHA-256, each upload beside it read and checked. A recording that fails the check is
    unread.
@@ -1232,6 +1232,9 @@ def _scan_file(path: str, shown: str, sealed: Sealed, report: Report) -> bool:
     return read and not problems
 
 
+_UPLOAD_NAME = re.compile(r"[0-9]+\.[0-9]+")  # what the recorder names an upload in <name>.uploads: <request>.<part>
+
+
 def _entries(paths: Iterable[str], sealed: Sealed, report: Report) -> Iterator[Tuple[str, str, Optional[str]]]:
     """Every entry under ``paths`` that is not a directory walked into: ``(its path, the name the report shows it by, the
     real path of the directory given that it was found in, or None for a path given itself)``. A recorded file's name is
@@ -1239,8 +1242,10 @@ def _entries(paths: Iterable[str], sealed: Sealed, report: Report) -> Iterator[T
     given, is searched too, as written and in NFC: a name holding a sealed value is a hit at ``(file name)`` or
     ``(directory name)``, and is shown as ``<name N>`` from then on, so no line of the report repeats it. The names
     given on the command line, a directory's own or a file's directories, are the caller's and are not searched. Every
-    shown name goes through :func:`shown_name`. A directory that cannot be listed goes into ``report.unread``."""
+    shown name goes through :func:`shown_name`. A directory that cannot be listed goes into ``report.unread``, and so does
+    a recorder's uploads folder given without its recording: what an upload was sent as is known there alone."""
     aliases = 0
+    paths = list(paths)
 
     def name(n: str, parent: str, kind: str) -> str:
         nonlocal aliases
@@ -1282,6 +1287,10 @@ def _entries(paths: Iterable[str], sealed: Sealed, report: Report) -> Iterator[T
         for root, dirs, names in os.walk(p, onerror=cannot_list):
             dirs.sort()
             here = shown_as[os.path.abspath(root)]
+            if os.path.abspath(root) == top and real_top.endswith(".uploads") and any(_UPLOAD_NAME.fullmatch(n) for n in names) \
+                    and not any(os.path.splitext(os.path.realpath(q))[0] + ".uploads" == real_top for q in paths if not os.path.isdir(q)):
+                report.unread.append(Unread(here, "not_as_declared", "a recorder's uploads given without their recording, which "
+                                            "says under what name each was sent: scan the folder that holds both"))
             for d in list(dirs):
                 full = os.path.join(root, d)
                 shown_as[os.path.abspath(full)] = f"{here}/{name(d, here, 'directory')}"
@@ -1577,7 +1586,7 @@ def main(argv: Optional[Sequence[str]] = None, out: Optional[TextIO] = None) -> 
 
 # --- a request recording: searched as text, and checked for completeness -----------------------------------------------
 #
-# plimsoll_client.recorder writes every request a model SDK sends in one format, "plimsoll.requests" version 1. Each line
+# plimsoll_client.recorder writes every request a model SDK sends in one format, "plimsoll.requests" version 2. Each line
 # is searched as written and read as JSON (a body kept as text is a JSON string, read one level down when it parses). A
 # body kept as base64 is decoded and read the same way when it is text; any other body (gzip, an image, another charset)
 # is unread. The check here only adds unread marks: every request numbered from 1 with no gap and in the format's shape,
@@ -1585,7 +1594,7 @@ def main(argv: Optional[Sequence[str]] = None, out: Optional[TextIO] = None) -> 
 # held to its recorded size and SHA-256.
 
 RECORDING_FORMAT = "plimsoll.requests"
-RECORDING_VERSION = 1
+RECORDING_VERSION = 2
 _RECORDING_KEYS = frozenset({"request", "method", "url", "headers", "dropped_headers", "dropped_query", "body"})
 _BODY_KINDS = ("text", "multipart", "base64")
 _SHA = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -1608,6 +1617,24 @@ def recording_multipart(boundary: bytes, parts: Sequence[Tuple[bytes, bytes]]) -
     content). The recorder keeps a body as parts only when this rebuilds it byte for byte, and the tripwire checks a
     recording's multipart body by the same layout, one part at a time."""
     return b"".join(_multipart_chunks(boundary, parts))
+
+
+_FILENAME = re.compile(r'(?:^|;)\s*filename="((?:[^"\\]|\\.)*)"', re.I)
+
+
+def sent_file_name(head: str) -> Optional[str]:
+    """The file name a multipart part's head gives, decoded from the HTML form encoding httpx writes (``"`` as
+    ``%22``, a backslash doubled, a control character as ``%XX``), or None when the part carries none. The recorder
+    keeps a part with one as an upload, and the tripwire reads the upload as a file of that name."""
+    for line in head.split("\r\n"):
+        name, _, value = line.partition(":")
+        if name.strip().lower() != "content-disposition":
+            continue
+        m = _FILENAME.search(value)
+        if m is None:
+            return None
+        return re.sub(r"%([01][0-9A-Fa-f]|22)", lambda c: chr(int(c.group(1), 16)), m.group(1).replace("\\\\", "\\"))
+    return None
 
 
 _FIRST_LINE = len(_BOM) + 65536  # how much of a file's start is read to tell a request recording by its first line
@@ -1680,8 +1707,9 @@ def _recording_lines(src: Any, digest: Any) -> Iterator[Tuple[int, bytes, bool]]
 def _scan_recording(path: str, src: Any, st: _State, digest: Any, where: str) -> None:
     """Reads a file that claims to be a request recording (:func:`_claims_recording`), line by line: each line searched as
     written and as JSON (:func:`_text`; the line is level 0, so its body is level 1), then held to the format. The first
-    line names the format and version 1 and nothing else; each later line is one request numbered from 1 with no gap
-    (:func:`_check_request`). A line not as declared, and a recording with no request, are unread (``not_as_declared``).
+    line names the format and the version (:data:`RECORDING_VERSION`) and nothing else; each later line is one request
+    numbered from 1 with no gap (:func:`_check_request`). A line not as declared, and a recording with no request, are
+    unread (``not_as_declared``).
     The budget of what may be read from beside it (its uploads) is the file's, not each line's (hunt-security-76)."""
     declared, expected, requests, dropped, n = True, 1, 0, [0, 0], 0
     for n, raw, cut in _recording_lines(src, digest):
@@ -1804,7 +1832,7 @@ def _parts(path: str, k: int, parts: List[Any], st: _State, at: str) -> Iterator
                 where = f"{at} part {i} upload: "
                 st.digest(data, where + "(whole content)")
                 st.left -= len(data)
-                _unit(data, st, where, p["file"].rsplit("/", 1)[-1])
+                _unit(data, st, where, sent_file_name(p["head"]) or "")
             _expect(not why, f"part {i}: {why}")
             assert data is not None
             content = data
@@ -1822,17 +1850,15 @@ def _b64(s: str) -> Optional[bytes]:
 def _upload(path: str, k: int, i: int, part: Dict[str, Any], st: _State) -> Tuple[Optional[bytes], str]:
     """The bytes of request ``k``'s part ``i``, an upload kept beside the recording at ``path``, and why it does not
     match its record ("" when it does; never its recorded name). Its name must be ``<recording's name less its
-    extension>.uploads/<k>.<i>/<one name>``, every folder on the way a real folder and the file a regular file, not a
-    link; its size and SHA-256 must be the part's; its bytes come out of the file's budget. Bytes that were read are
-    returned even when they do not match, to be searched."""
+    extension>.uploads/<k>.<i>``, the folder a real folder and the file a regular file, not a link; its size and
+    SHA-256 must be the part's; its bytes come out of the file's budget. Bytes that were read are returned even when
+    they do not match, to be searched."""
     folder, name = os.path.split(path)
     uploads = os.path.splitext(name)[0] + ".uploads"
-    pieces = part["file"].split("/")
-    if len(pieces) != 3 or pieces[0] != uploads or pieces[1] != f"{k}.{i}" or pieces[2] in ("", ".", "..") \
-            or "\\" in pieces[2] or "\0" in pieces[2]:
-        return None, f"the upload's name is not <the recording's name>.uploads/{k}.{i}/<its name>"
+    if part["file"] != f"{uploads}/{k}.{i}":
+        return None, f"the upload's name is not <the recording's name>.uploads/{k}.{i}"
     where = folder
-    for piece, want in ((pieces[0], stat.S_ISDIR), (pieces[1], stat.S_ISDIR), (pieces[2], stat.S_ISREG)):
+    for piece, want in ((uploads, stat.S_ISDIR), (f"{k}.{i}", stat.S_ISREG)):
         where = os.path.join(where, piece)
         try:
             mode = os.lstat(where).st_mode

@@ -153,7 +153,7 @@ token stops and the per-run downstream credential begins.
 
 The caller id is also the one gate on taking a <dfn>*session*</dfn>, one sandbox kept
 open for many calls, over from another process
-([sessions.md](sessions.md#carrying-a-session-on-from-another-worker)): a session belongs to
+([sessions.md](sessions-takeover.md)): a session belongs to
 the caller that opened it, and any holder of that caller's token who has the session's
 <dfn>*run records*</dfn>, the daemon's statements of each call, which name the session and
 its latest call, can take it over. Give each customer a
@@ -202,7 +202,7 @@ removes the entry.
 **Every change is a file edit, and a running daemon holds a snapshot.** The file is
 read at startup and never re-read. Until you deploy the new file and restart every
 daemon that loads it, the old token keeps working and the new one does not. A run
-the daemon has already accepted is never cancelled by editing the file. The command
+the daemon has already accepted is never canceled by editing the file. The command
 prints this after every change because it is the step people forget.
 
 **Rotation is a cutover, not an overlap.** One id has one fingerprint, so there is no
@@ -253,8 +253,8 @@ reject unknown fields, a key given twice in one object, a key in another letter 
 (`"Scopes"` is not `scopes`), trailing data, a missing or duplicate id, a `token_sha256`
 that is not 64 hex characters, two callers sharing a fingerprint, and a scope that
 is empty, repeated, or contains whitespace. Ids and fingerprints are trimmed and
-fingerprints lower-cased on load, so a hand-edited file is normalised the same way
-the daemon normalises it.
+fingerprints lower-cased on load, so a hand-edited file is normalized the same way
+the daemon normalizes it.
 
 The command edits safely. It refuses a path that is a symlink or anything but a
 regular file, takes an exclusive lock by creating `clients.json.lock` next to the

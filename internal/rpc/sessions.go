@@ -76,7 +76,7 @@ const tombstoneTTL = 10 * time.Minute
 // declared, and this budget is computed from it, so the two cannot part (until
 // 2026-11-20 this was 90 s typed beside a comment naming openshell's 60 s,
 // hunt-quality-58). The margin beyond the bound is a judgment, not a measurement. A
-// variable for tests; a close's budget is its own (sessionOrphanCloseBudget), so a pause
+// variable for tests; a close's budget is its own (sessionCloseBudget), so a pause
 // that spends this one leaves the close after it a whole budget.
 var sessionSuspendBudget = sandbox.SuspendBound + sessionSuspendMargin
 
@@ -98,10 +98,11 @@ const sessionOpenCharge = 2 * time.Minute
 // for tests.
 var sessionClaimWindow, _ = settings.SessionIdle.Get(settings.Unset) // unset: the default, which parses
 
-// sessionOrphanCloseBudget bounds closing a session opened for a caller that gave up:
-// nobody waits for that close, but its handler, slot and place do, so it gets the
-// suspend's bound, which covers a provider's stop.
-var sessionOrphanCloseBudget = sessionSuspendBudget
+// sessionCloseBudget bounds the daemon's close of a session (closeSession). A provider's
+// Close does not wait for the sandbox's delete, so this is for one that hangs: its
+// handler, slot and place wait for it. It is the suspend's bound, which covers a
+// provider's stop.
+var sessionCloseBudget = sessionSuspendBudget
 
 // sessionEntry is one session in the registry. calls, last and the slot change only
 // with turn held, so the chain numbers calls in the order they executed.
@@ -172,9 +173,8 @@ type sessionEntry struct {
 	// client looks exactly like that, and nobody can use or close it.
 	claimed   bool
 	unclaimed bool
-	// unpaid: the daemon is closing it because it could not be suspended and its caller's
-	// paid allowance cannot cover another idle period. Like unclaimed, it stays set while
-	// a failed close is tried again (closeOwn), so no call runs in the meantime.
+	// unpaid: the daemon closed it because it could not be suspended and its caller's
+	// paid allowance cannot cover another idle period; its end says so (endErr).
 	unpaid bool
 	used   uint64        // the registry's clock at open and at the end of each call
 	gone   chan struct{} // closed once the session has ended and given back its slot
@@ -680,11 +680,10 @@ func (s *SandboxService) OpenSession(ctx context.Context, req *connect.Request[p
 		return nil, err
 	}
 	// A session closed before it is handed over is charged until its sandbox is gone:
-	// the daemon closes it by itself (closeOwn: on a budget of its own, tried again when
-	// it fails, its paid time held meanwhile), its slot comes back once its sandbox is
-	// gone, and its meter settles then. why is the close's word for the log.
+	// the daemon closes it by itself (closeSession), its slot comes back once its sandbox
+	// is gone, and its meter settles then. why is the close's word for the log.
 	abandon := func(sess sandbox.Session, why string) {
-		s.closeOwn(ctx, sess, ownClose{why: why, caller: principal, paid: paid})
+		s.closeSession(ctx, sess, why, principal, "")
 		go releaseOnDone(sess, release)
 		if paid != nil {
 			go func() {
@@ -884,29 +883,16 @@ func oneSoftwareIdentity(software sandbox.Environments) error {
 	return sandbox.NotDispatched(sandbox.RefusalEnvironment, fmt.Errorf("%w: the provider states two software identities for one session (one for snippets, one for projects and cells); a session's open answer states one", sandbox.ErrUnsupported))
 }
 
-// replace closes a session reserve took for a newer session of its owner, holding
-// its turn (taken by reserve), and reports whether it held a concurrency slot, which
-// comes back only once its sandbox is gone. Its later calls are refused as replaced.
-func (s *SandboxService) replace(ctx context.Context, e *sessionEntry) (took bool) {
+// replace closes a session reserve took for a newer session of its owner, holding its
+// turn (taken by reserve). Its later calls are refused as replaced.
+func (s *SandboxService) replace(ctx context.Context, e *sessionEntry) {
 	e.mu.Lock()
 	e.stopIdle()
 	e.mu.Unlock()
-	// One try, on its own budget (tryClose, which also takes a provider's panic as a
-	// failed close): a failure gives the session back below rather than leave it half
-	// replaced, so there is nothing to try again.
-	err := s.tryClose(ctx, e.sess, sessionOrphanCloseBudget)
-	if !closeTook(err, e.sess) {
-		s.logger().Warn("replaced session close failed; it stays open", "session", e.fingerprint, "sandbox", s.Sandbox.Name(), "error", err.Error())
-		s.sessions.restore([]*sessionEntry{e})
-		e.mu.Lock()
-		e.armIdle(s)
-		e.mu.Unlock()
-		return false
-	}
+	s.closeSession(ctx, e.sess, "replaced", e.principal, e.fingerprint)
 	e.giveTurn()
 	s.logger().LogAttrs(ctx, slog.LevelInfo, "session replaced",
 		slog.String("caller", e.principal), slog.String("session", e.fingerprint))
-	return true
 }
 
 // admitOpen admits an open, and only then closes the sessions reserve took for it
@@ -914,8 +900,7 @@ func (s *SandboxService) replace(ctx context.Context, e *sessionEntry) (took boo
 // nothing. The open's concurrency slot is the first victim's that holds one, taken
 // over rather than freed and taken again, so a full daemon cannot refuse it, and the
 // open then waits, within the request's bound, for that victim's sandbox to be gone,
-// since the slot stands for its memory. A victim whose close fails stays open and
-// counted, and the open is refused.
+// since the slot stands for its memory.
 func (s *SandboxService) admitOpen(ctx context.Context, principal string, victims []*sessionEntry) (func(), error) {
 	if ctx.Err() != nil {
 		s.sessions.restore(victims)
@@ -926,15 +911,13 @@ func (s *SandboxService) admitOpen(ctx context.Context, principal string, victim
 	}
 	var src *sessionEntry
 	var release func()
-	for i, v := range victims {
+	for _, v := range victims {
 		v.mu.Lock()
 		if v.release != nil {
 			src, release, v.release = v, v.release, nil // watch will not give it back now
 		}
 		v.mu.Unlock()
 		if src != nil {
-			// Closed first, so a later victim's failed close finds it closed already.
-			victims = append([]*sessionEntry{src}, append(victims[:i:i], victims[i+1:]...)...)
 			break
 		}
 	}
@@ -960,21 +943,8 @@ func (s *SandboxService) admitOpen(ctx context.Context, principal string, victim
 		s.sessions.restore(victims)
 		return nil, err
 	}
-	for i, v := range victims {
-		if !s.replace(ctx, v) {
-			// v is open and counted again; the victims after it were not touched.
-			s.sessions.restore(victims[i+1:])
-			switch {
-			case v == src:
-				giveBack()
-			case src != nil:
-				go releaseOnDone(src.sess, release) // src, first, is closing: its slot comes back when it is gone
-			default:
-				release()
-			}
-			return nil, refuseCapacity(sandbox.CapacityOwnerSessions,
-				fmt.Errorf("%w: the owner's least recently used session could not be closed to make room", sandbox.ErrAtCapacity))
-		}
+	for _, v := range victims {
+		s.replace(ctx, v)
 	}
 	if src != nil {
 		select {
@@ -1061,8 +1031,7 @@ func (e *sessionEntry) armIdle(s *SandboxService) {
 // armIdleAt starts the idle timer to fire at at, at once when at has passed; e.mu is
 // held.
 func (e *sessionEntry) armIdleAt(s *SandboxService, at time.Time) {
-	// A session the daemon is closing by itself has no idle timer: its close is tried
-	// again by closeOwn.
+	// A session the daemon has closed by itself has no idle timer.
 	if e.idleWait() <= 0 || e.ended || e.replaced || e.unclaimed || e.unpaid {
 		return
 	}
@@ -1141,17 +1110,14 @@ func (s *SandboxService) suspend(e *sessionEntry, gen uint64) {
 			// Still running and still billing: another idle period is reserved, or, when
 			// the allowance cannot cover it, the session is closed rather than run unpaid,
 			// on a budget of its own: a pause that hung for its whole budget has spent ctx.
-			// A close that fails is tried again and its time held (closeOwn), and the log
-			// says closed only of a close that took.
 			if e.paid != nil {
 				if perr := e.paid.cover(e.idleTimeout + s.meteredTeardown()); perr != nil {
 					e.mu.Lock()
 					e.unpaid = true
 					e.mu.Unlock()
-					if s.closeOwn(context.Background(), e.sess, e.ownClose("unpaid")) {
-						s.logger().Warn("session closed: it could not be suspended and its paid allowance cannot cover another idle period",
-							"session", e.fingerprint, "error", perr.Error())
-					}
+					s.closeSession(context.Background(), e.sess, "unpaid", e.principal, e.fingerprint)
+					s.logger().Warn("session closed: it could not be suspended and its paid allowance cannot cover another idle period",
+						"session", e.fingerprint, "error", perr.Error())
 					return
 				}
 			}
@@ -1182,16 +1148,9 @@ func (s *SandboxService) suspend(e *sessionEntry, gen uint64) {
 // that crashed after sending), and then nobody can use or close it, or opened it ahead of
 // calls that have not come; the daemon cannot tell which. Kept, it would hold its place,
 // and until a suspend its slot and any paid time, for its whole lifetime; nothing ran in
-// it, so closing it loses nothing. A close that fails without ending the session is
-// tried again, and its paid time held, by closeOwn; the session stays unclaimed
-// meanwhile, so a request naming it is answered as one naming a closed unclaimed session
-// is, whether or not the provider's close has taken yet. (Before 2026-11-20 a failed
-// close made it claimable again and armed another idle period, while its paid time,
-// when the allowance could not cover that period, ran unmetered.)
+// it, so closing it loses nothing.
 func (s *SandboxService) closeUnclaimed(e *sessionEntry) {
-	if !s.closeOwn(context.Background(), e.sess, e.ownClose("unclaimed")) {
-		return
-	}
+	s.closeSession(context.Background(), e.sess, "unclaimed", e.principal, e.fingerprint)
 	e.mu.Lock()
 	wait := e.idleWait()
 	e.mu.Unlock()
@@ -1489,16 +1448,16 @@ func (s *SandboxService) CloseSession(ctx context.Context, req *connect.Request[
 	// The RPC edge's ceiling bounds a close as it bounds an open (review, 2026-10-26).
 	closeCtx, cancelClose := runContext(ctx, s.EdgeCeiling())
 	defer cancelClose()
-	_ = e.sess.Close(closeCtx)
-	// Close starts the end and Done says the sandbox is gone, which takes the
+	s.closeSession(ctx, e.sess, "caller", e.principal, e.fingerprint)
+	// The session has ended, and Done says its sandbox is gone, which takes the
 	// provider's delete. The wait is bounded by the caller and by the ceiling: a
-	// provider slow to finish must not hold the session's turn past it. The entry stays
-	// until Done, so closing again collects the count. Unmarked, because the close has
-	// begun.
+	// provider slow to finish must not hold the session's turn past it. The entry stays,
+	// so a close sent again after this one timed out collects the count (docs/sessions.md
+	// states it). Unmarked, because the close has begun.
 	select {
 	case <-e.sess.Done():
 	case <-closeCtx.Done():
-		return nil, mapSandboxErr(fmt.Errorf("the session is still ending; close it again to collect its count: %w", closeCtx.Err()))
+		return nil, mapSandboxErr(closeCtx.Err())
 	}
 	s.sessions.remove(e.id)
 	end := sandbox.SessionClosed

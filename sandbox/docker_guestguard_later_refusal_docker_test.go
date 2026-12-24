@@ -62,7 +62,7 @@ func TestDockerGuestGuardRefusesASessionsMainProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("an open after it: %v", err)
 	}
-	defer s.Close(ctx)
+	defer closeAndAwaitRemoval(t, s)
 	r, err := s.RunJavaScript(ctx, Request{Code: `console.log("ran")`, Timeout: 20 * time.Second})
 	if err != nil || strings.TrimSpace(r.Stdout) != "ran" {
 		t.Fatalf("a call in the next session: %q, %v", r.Stdout, err)
@@ -127,7 +127,7 @@ func TestDockerGuestGuardRefusesALaterSessionCall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer s.Close(ctx)
+			defer closeAndAwaitRemoval(t, s)
 			if out, err := c.call(s); err != nil || out != "ran" {
 				t.Fatalf("the session's first call: %q, %v", out, err)
 			}
@@ -207,7 +207,7 @@ func TestDockerSessionMarksOnlyItsOwnRefusedCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { s.Close(ctx) })
+		t.Cleanup(func() { closeAndAwaitRemoval(t, s) })
 		return s
 	}
 	unmarked := func(t *testing.T, what string, err error) {

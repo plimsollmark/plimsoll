@@ -64,7 +64,7 @@ from anthropic.types.beta import (
 from ._transport import to_thread
 from .client import Client
 from .errors import PlimsollError, SessionEndedError
-from .workspace import MAX_READ_BYTES, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError
+from .workspace import MAX_READ_BYTES, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError, check_timeout
 from .workspace import close_quietly as _close_quietly
 
 __all__ = ["PlimsollTools", "TOOL_NAMES", "BASH_DEFAULT_TIMEOUT", "BASH_OUTPUT_LIMIT", "MAX_FILE_BYTES", "session_key"]
@@ -118,8 +118,7 @@ class PlimsollTools:
     ) -> None:
         if client is None and workspace_factory is None:
             raise ValueError("a plimsoll Client is required (a workspace_factory stands in for it in tests)")
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
-            raise ValueError("timeout must be a positive number of seconds")
+        check_timeout(timeout)
         if isinstance(max_file_bytes, bool) or not isinstance(max_file_bytes, int) or not 0 < max_file_bytes <= MAX_READ_BYTES:
             raise ValueError(f"max_file_bytes must be between 1 and {MAX_READ_BYTES}")
         self._client = client

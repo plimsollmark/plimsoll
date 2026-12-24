@@ -36,6 +36,9 @@ var guestScriptTests = map[string]string{
 	"e2b.go:vmSmokeProbe":                       "TestDockerRunsTheE2BSmokeScript",
 	"e2b.go:e2bSessionNodeScript":               "TestE2BSessionDockerSmokeTest",
 	"sessiontest/files.go:stopHelpers":          "TestDockerSessionConformance",
+	"sessiontest/sessiontest.go:cellCode":       "TestDockerSessionConformance",
+	"sessiontest/sessiontest.go:childCode":      "TestDockerSessionConformance",
+	"sessiontest/sessiontest.go:closeOwn":       "TestDockerSessionConformance",
 }
 
 // targetGuestScripts are the Node programs of a provider whose sandboxes no docker-suite run

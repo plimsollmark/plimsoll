@@ -308,12 +308,12 @@ file in the image root, named by a step.
   the controller, so a controller can neither read a hidden scenario parameter nor touch
   the plant or the record. The sources are under
   [docker/sim/models](../docker/sim/models):
-  - `shower.wasm` ([replay page, INTERNAL · plimsoll site →](https://plimsollmark.github.io/plimsoll/examples/envs/shower/index.html)): a mixing valve, a pipe modelled as a transport delay (water takes a fixed time
+  - `shower.wasm` ([replay page, INTERNAL · plimsoll site →](https://plimsollmark.github.io/plimsoll/examples/envs/shower/index.html)): a mixing valve, a pipe modeled as a transport delay (water takes a fixed time
     to travel it), and a shower head; a toilet flush drops the cold pressure mid-run. The
     controller sets the hot fraction and must not scald.
   - `buck.wasm` ([replay page, INTERNAL · plimsoll site →](https://plimsollmark.github.io/plimsoll/examples/envs/buck-converter/index.html)): a synchronous <dfn>*buck converter*</dfn> (a power-supply circuit that turns a
     higher DC voltage into a lower one by switching it on and off many times a second),
-    modelled by its average over each switching cycle. The controller sets the duty cycle
+    modeled by its average over each switching cycle. The controller sets the duty cycle
     (the fraction of each cycle the switch is on) and must hold the output voltage through
     a load step, a sudden change in the current drawn.
   - `ship.wasm` ([replay page, INTERNAL · plimsoll site →](https://plimsollmark.github.io/plimsoll/examples/envs/ship-heading/index.html)): a ship turning by the first-order Nomoto model (the standard simplest model
@@ -365,7 +365,7 @@ and `out.bin` comes back as an artifact. Three things in that file matter:
   run from memory, inside the same container (see NumPy above).
 - **Bit-identity is the test, not a tolerance.** The test compares the SHA-256 of
   each sweep's artifact with a native C run of the same adapter code: 100 parameter
-  sets of each Reference FMU, state events (the moments a model switches behaviour,
+  sets of each Reference FMU, state events (the moments a model switches behavior,
   such as the ball bouncing) included, and 50 Lorenz rows of 60 s match to the
   byte. WebAssembly's floating-point rules (one rounding per operation, and no fused
   multiply-add, which would skip the rounding between a multiply and an add, outside the

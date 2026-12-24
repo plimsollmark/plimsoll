@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -78,6 +79,74 @@ func TestDockerSessionConformance(t *testing.T) {
 	defer dcancel()
 	if err := d.Drain(dctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A Python cell run by itself starts tasks and awaits them on its last line, as in a session
+// (sessiontest's PythonTasksStartedBeforeAnAwaitRun).
+func TestDockerFreshPythonCellRunsItsTasks(t *testing.T) {
+	t.Parallel()
+	d := pythonSessionDocker(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	code := "import asyncio\nasync def fetch(n):\n    await asyncio.sleep(0)\n    return n\na = asyncio.create_task(fetch(1))\nb = asyncio.create_task(fetch(2))\nawait asyncio.gather(a, b)"
+	got, err := sandbox.RunCellFresh(ctx, d, sandbox.CellRequest{Language: sandbox.LanguagePython, Code: code, Timeout: 30 * time.Second})
+	if err != nil || got.ExitCode != 0 || got.Stdout != "[1, 2]\n" {
+		t.Fatalf("a cell run by itself: %+v, %v; want [1, 2]", got, err)
+	}
+}
+
+// docs/sessions.md: a JavaScript cell loads a package published only as an ES module with
+// require(), run by itself and in a session, unless the module uses top-level await.
+func TestDockerCellRequiresAnESModule(t *testing.T) {
+	t.Parallel()
+	d := sessionDocker(t)
+	s := openDockerSession(t, d)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	manifest := func(name string) sandbox.File {
+		return sandbox.File{Path: "node_modules/" + name + "/package.json", Content: `{"name":"` + name + `","version":"1.0.0","type":"module","exports":"./index.js"}`}
+	}
+	req := func(code string) sandbox.CellRequest {
+		return sandbox.CellRequest{Language: sandbox.LanguageJavaScript, Code: code, Timeout: 30 * time.Second, Files: []sandbox.File{
+			manifest("only-esm"), {Path: "node_modules/only-esm/index.js", Content: "export const answer = 42;\n"},
+			manifest("awaits"), {Path: "node_modules/awaits/index.js", Content: "export const answer = await 42;\n"},
+		}}
+	}
+	fresh := func(ctx context.Context, r sandbox.CellRequest) (sandbox.CellResult, error) {
+		return sandbox.RunCellFresh(ctx, d, r)
+	}
+	for how, run := range map[string]func(context.Context, sandbox.CellRequest) (sandbox.CellResult, error){"by itself": fresh, "in a session": s.RunCell} {
+		if got, err := run(ctx, req("require('only-esm').answer")); err != nil || got.ExitCode != 0 || got.Stdout != "42\n" {
+			t.Errorf("a cell run %s that requires an ES module: %+v, %v; want 42", how, got, err)
+		}
+		if got, err := run(ctx, req("require('awaits').answer")); err != nil || got.ExitCode != 1 || !strings.Contains(got.Stderr, "ERR_REQUIRE_ASYNC_MODULE") {
+			t.Errorf("a cell run %s that requires an ES module with a top-level await: %+v, %v; want ERR_REQUIRE_ASYNC_MODULE", how, got, err)
+		}
+	}
+}
+
+// A cell that ends its interpreter is answered once docker's own report of the container's
+// end has been waited for (dockerEndGrace, 2 s), with no second wait for end markers a dead
+// interpreter cannot write. The quickest of a few tries, since a loaded machine only adds.
+func TestDockerCellThatExitsIsAnsweredWithoutASecondWait(t *testing.T) {
+	t.Parallel()
+	s := openDockerSession(t, sessionDocker(t))
+	const limit = 2500 * time.Millisecond
+	quickest := time.Hour
+	for try := 0; try < 5 && quickest >= limit; try++ {
+		if _, err := s.RunCell(context.Background(), sandbox.CellRequest{Language: sandbox.LanguageJavaScript, Code: "1", Timeout: 30 * time.Second}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		got, err := s.RunCell(context.Background(), sandbox.CellRequest{Language: sandbox.LanguageJavaScript, Code: "process.exit(3)", Timeout: 30 * time.Second})
+		if err != nil || !got.InterpreterEnded {
+			t.Fatalf("a cell that exits: %+v, %v", got, err)
+		}
+		quickest = min(quickest, time.Since(start))
+	}
+	if quickest >= limit {
+		t.Errorf("a cell that ended its interpreter took %v at best; want under %v", quickest, limit)
 	}
 }
 
@@ -599,6 +668,104 @@ console.log("found=" + fs.readdirSync("/proc").filter((d) => /^[0-9]+$/.test(d) 
 	}
 }
 
+// wholeOutputSession is a session of the Python image whose cells return up to 32 MiB of
+// output, so a test can compare every byte a cell printed.
+func wholeOutputSession(t *testing.T) func(code string, timeout time.Duration) sandbox.CellResult {
+	t.Helper()
+	d := pythonSessionDocker(t)
+	d.MaxOutputBytes = 32 << 20
+	s := openDockerSession(t, d)
+	return func(code string, timeout time.Duration) sandbox.CellResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Minute)
+		defer cancel()
+		got, err := s.RunCell(ctx, sandbox.CellRequest{Language: sandbox.LanguagePython, Code: code, Timeout: timeout})
+		if err != nil {
+			t.Fatalf("cell %.60q: %v", code, err)
+		}
+		return got
+	}
+}
+
+// Eight threads of a Python cell print at once, records of 40 and of 6,000 two-byte
+// characters: every record arrives whole, none cut into by another's. A pipe takes only a
+// write of at most 4,096 bytes in one piece, so the longer ones need the interpreter's lock.
+// A record's line end may follow another thread's record, as in plain Python.
+func TestDockerSessionThreadsPrintWholeRecords(t *testing.T) {
+	t.Parallel()
+	cell := wholeOutputSession(t)
+	for _, tc := range []struct{ chars, each int }{{40, 300}, {6000, 100}} {
+		got := cell(fmt.Sprintf(`import threading
+def go(k):
+    for i in range(%d):
+        print("<%%d:%%d:%%s>" %% (k, i, "é" * %d))
+threads = [threading.Thread(target=go, args=(k,)) for k in range(8)]
+for thread in threads: thread.start()
+for thread in threads: thread.join()`, tc.each, tc.chars), 2*time.Minute)
+		seen := map[string]int{}
+		for _, record := range strings.SplitAfter(strings.ReplaceAll(got.Stdout, "\n", ""), ">") {
+			seen[record]++
+		}
+		missing := 0
+		for k := range 8 {
+			for i := range tc.each {
+				if seen[fmt.Sprintf("<%d:%d:%s>", k, i, strings.Repeat("é", tc.chars))] != 1 {
+					missing++
+				}
+			}
+		}
+		if ends := strings.Count(got.Stdout, "\n"); got.ExitCode != 0 || got.StdoutTruncated || missing != 0 || ends != 8*tc.each {
+			t.Errorf("records of %d characters: exit %d, cut %v, %d of %d not there whole once, %d line ends, stderr %.200q", tc.chars, got.ExitCode, got.StdoutTruncated, missing, 8*tc.each, ends, got.Stderr)
+		}
+	}
+}
+
+// A signal handler that prints while a long print of the same Python cell waits for the pipe's
+// reader raises nothing and costs no byte. A buffered writer raises "reentrant call" there,
+// and python -u drops what the interrupted write had left. The timer runs through ten
+// prints, so signals land inside a write.
+func TestDockerSessionSignalHandlerPrintsDuringALongPrint(t *testing.T) {
+	t.Parallel()
+	const size, prints = 300000, 10
+	got := wholeOutputSession(t)(fmt.Sprintf(`import signal, sys
+ticks = 0
+def tick(*_):
+    global ticks
+    ticks += 1
+    print("tick")
+signal.signal(signal.SIGALRM, tick)
+signal.setitimer(signal.ITIMER_REAL, 0.0005, 0.0005)
+for i in range(%d):
+    print("z" * %d)
+signal.setitimer(signal.ITIMER_REAL, 0)
+print(ticks, file=sys.stderr)`, prints, size), time.Minute)
+	ticks, err := strconv.Atoi(strings.TrimSpace(got.Stderr))
+	if got.ExitCode != 0 || got.StdoutTruncated || err != nil || ticks == 0 {
+		t.Fatalf("exit %d, cut %v, stderr %.300q; want no error and at least one signal", got.ExitCode, got.StdoutTruncated, got.Stderr)
+	}
+	if z, k := strings.Count(got.Stdout, "z"), strings.Count(got.Stdout, "tick"); z != size*prints || k != ticks {
+		t.Errorf("%d of %d bytes of the long prints and %d of %d of the handler's lines arrived", z, size*prints, k, ticks)
+	}
+}
+
+// What a Python cell that prints many lines costs: a write each. The times are logged, and a
+// cell of 100,000 lines ends well inside a two-minute deadline, whole up to the limit.
+// docs/sessions.md states the figures, and one of 1,000,000 lines, which a suite run is too
+// short for (private/hunts/measure keeps the program).
+func TestDockerSessionPrintCostAgainstTheDeadline(t *testing.T) {
+	t.Parallel()
+	s := openDockerSession(t, pythonSessionDocker(t))
+	for _, lines := range []int{100, 3000, 100000} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		got, err := s.RunCell(ctx, sandbox.CellRequest{Language: sandbox.LanguagePython, Code: fmt.Sprintf("for i in range(%d): print('line', i)", lines), Timeout: 2 * time.Minute})
+		cancel()
+		if err != nil || got.ExitCode != 0 || !strings.HasPrefix(got.Stdout, "line 0\nline 1\n") || got.StdoutTruncated != (lines == 100000) {
+			t.Fatalf("a cell printing %d lines: %v, exit %d, timed out %v, %d bytes, cut %v", lines, err, got.ExitCode, got.TimedOut, len(got.Stdout), got.StdoutTruncated)
+		}
+		t.Logf("%d lines: %v", lines, got.Duration.Round(time.Millisecond))
+	}
+}
+
 // What keeps a docker session's interpreter and what ends it, as docs/sessions.md lists it
 // ("What ends an interpreter", and under Docker, "A project call in a session starts with
 // nothing of the session's running"): a file call and a snippet call leave the interpreter
@@ -681,7 +848,7 @@ process.pid + ":" + st.slice(st.lastIndexOf(")") + 2).split(" ")[19]`)
 	// timer.
 	after := cell(`typeof globalThis.kept + ":" + typeof globalThis.ticks`)
 	if !after.InterpreterStarted || strings.TrimSpace(after.Stdout) != "'undefined:undefined'" {
-		t.Fatalf("after the project call: %+v; want a fresh interpreter with nothing kept (if an interpreter now survives a project call, docs/sessions.md says otherwise in two places: revise them with this test)", after)
+		t.Fatalf("after the project call: %+v; want a fresh interpreter with nothing kept (if an interpreter now survives a project call, docs/sessions-cells.md and docs/sessions-docker.md say otherwise: revise them with this test)", after)
 	}
 	gone, err := sessionJS(t, s, `let st = ""; try { st = require("fs").readFileSync("/proc/`+pid+`/stat", "latin1") } catch {}
 const f = st.slice(st.lastIndexOf(")") + 2).split(" ");
@@ -695,26 +862,26 @@ console.log(st !== "" && f[19] === "`+start+`" && f[0] !== "Z" && f[0] !== "X" ?
 	}
 }
 
-// docs/sessions.md lists what ends an interpreter where a reader of cells looks for it
+// docs/sessions-cells.md lists what ends an interpreter where a reader of cells looks for it
 // ("What ends an interpreter"). A docker project call belongs on that list: it was stated
-// only under Docker, far below, so a session that mixed cells and commands lost its cell
+// only in the Docker part, far from it, so a session that mixed cells and commands lost its cell
 // state with nothing in the list to say why. The behavior itself is measured by
 // TestDockerSessionProjectCallEndsTheInterpreters.
 func TestSessionsDocSaysWhatEndsAnInterpreter(t *testing.T) {
 	t.Parallel()
-	doc, err := os.ReadFile("../docs/sessions.md")
+	doc, err := os.ReadFile("../docs/sessions-cells.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, rest, ok := strings.Cut(string(doc), "\n- **What ends an interpreter.**")
 	if !ok {
-		t.Fatal(`docs/sessions.md has no "What ends an interpreter" entry`)
+		t.Fatal(`docs/sessions-cells.md has no "What ends an interpreter" entry`)
 	}
 	entry, _, _ := strings.Cut(rest, "\n- **")
 	entry = strings.Join(strings.Fields(entry), " ")
-	for _, want := range []string{"On `docker`, a project call", "`Workspace`", "(#docker)"} {
+	for _, want := range []string{"On `docker`, a project call", "`Workspace`", "(sessions-docker.md#a-project-call)"} {
 		if !strings.Contains(entry, want) {
-			t.Errorf("the entry does not hold %q: it must say that a docker project call ends the interpreters, that a workspace command is one, and link the reason under Docker\n%s", want, entry)
+			t.Errorf("the entry does not hold %q: it must say that a docker project call ends the interpreters, that a workspace command is one, and link the reason on the Docker page\n%s", want, entry)
 		}
 	}
 }

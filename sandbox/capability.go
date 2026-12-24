@@ -1268,7 +1268,7 @@ func withWasmHostSDK(code string, grant *HostAPIGrant) string {
 	if grant == nil {
 		return code
 	}
-	preamble := hostWasmPreamble(grant.globalName(), grant.Allow)
+	preamble := wasmOwnJS(hostWasmPreamble(grant.globalName(), grant.Allow))
 	if grant.Preamble != "" {
 		preamble += "\n" + grant.Preamble
 	}

@@ -17,6 +17,8 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/plimsollmark/plimsoll/attest"
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
@@ -1041,6 +1043,132 @@ func TestVerifyRecordReadsALineWithNoLink(t *testing.T) {
 	if err := verifyEntry([]string{"-pub", dir + "harness.pub", "-line", "1", bundle}, &out); err == nil {
 		t.Fatal("verify-entry must refuse a line with no link")
 	}
+}
+
+// verify-record reads no link, so what the record's digests leave out of the stored
+// request and response can be changed after signing and the line still passes. The
+// report names each such field: this changes every one of them in a published line and
+// requires the check to pass with the field's name in its words, and a changed stdout,
+// which a digest does cover, to be refused.
+func TestVerifyRecordNamesWhatItDoesNotCover(t *testing.T) {
+	const dir = "../../attest/testdata/published/v0.29.0-wasm/"
+	unknown := protowire.AppendVarint(protowire.AppendTag(nil, 19999, protowire.VarintType), 7)
+	check := func(t *testing.T, change func(req *plimsollv1.RunRequest, resp *plimsollv1.RunResponse)) (string, error) {
+		t.Helper()
+		return verifyChangedLine(t, dir, change)
+	}
+	for _, c := range []struct {
+		named  string
+		change func(req *plimsollv1.RunRequest, resp *plimsollv1.RunResponse)
+	}{
+		{"trace id", func(req *plimsollv1.RunRequest, _ *plimsollv1.RunResponse) { req.TraceId += "changed" }},
+		{"prefer_warm", func(req *plimsollv1.RunRequest, _ *plimsollv1.RunResponse) { req.PreferWarm = !req.PreferWarm }},
+		{"durations", func(_ *plimsollv1.RunRequest, resp *plimsollv1.RunResponse) { resp.DurationMs += 1000 }},
+		{"advice", func(_ *plimsollv1.RunRequest, resp *plimsollv1.RunResponse) {
+			js := resp.GetJavascript()
+			if js == nil {
+				t.Fatal("the published first line is not a JavaScript run")
+			}
+			js.Advice = append(js.Advice, &plimsollv1.AdviceFinding{})
+		}},
+		{"any field this plimsoll-attest does not know", func(req *plimsollv1.RunRequest, resp *plimsollv1.RunResponse) {
+			req.ProtoReflect().SetUnknown(unknown)
+			resp.ProtoReflect().SetUnknown(unknown)
+		}},
+	} {
+		t.Run(c.named, func(t *testing.T) {
+			out, err := check(t, c.change)
+			if err != nil {
+				t.Fatalf("a changed %s was refused (%v): a digest covers it now, so take it out of the report's list", c.named, err)
+			}
+			if !strings.Contains(out, "Not covered by this check") || !strings.Contains(out, c.named) {
+				t.Fatalf("a changed %s passes, and the report does not name it: %q", c.named, out)
+			}
+		})
+	}
+	if out, err := check(t, func(_ *plimsollv1.RunRequest, resp *plimsollv1.RunResponse) {
+		resp.GetJavascript().Stdout = append(resp.GetJavascript().Stdout, 'x')
+	}); err == nil {
+		t.Fatalf("a changed stdout passed: %q", out)
+	}
+}
+
+// A version 4 record does not sign the response's warm, daemon_version and
+// isolation_qualification (docs/run-records.md: signed from version 5), so on a version 4
+// line a change to any of them passes and the report names it. On a version 5 line the
+// same change is refused, and the report names none of them.
+func TestVerifyRecordNamesWhatAVersion4RecordLeavesUnsigned(t *testing.T) {
+	const version4 = "../../attest/testdata/published/v0.27.1-sessions/"
+	const version5 = "../../attest/testdata/published/v0.29.0-wasm/"
+	unchanged, err := verifyChangedLine(t, version5, func(*plimsollv1.RunRequest, *plimsollv1.RunResponse) {})
+	if err != nil || !strings.Contains(unchanged, "a version 5 record") {
+		t.Fatalf("the published version 5 line, unchanged: %v, %q", err, unchanged)
+	}
+	for _, c := range []struct {
+		named  string
+		change func(req *plimsollv1.RunRequest, resp *plimsollv1.RunResponse)
+	}{
+		{"warm", func(_ *plimsollv1.RunRequest, resp *plimsollv1.RunResponse) { resp.Warm = !resp.Warm }},
+		{"daemon_version", func(_ *plimsollv1.RunRequest, resp *plimsollv1.RunResponse) { resp.DaemonVersion += "v9.9.9" }},
+		{"isolation_qualification", func(_ *plimsollv1.RunRequest, resp *plimsollv1.RunResponse) {
+			resp.IsolationQualification += "changed"
+		}},
+	} {
+		t.Run(c.named, func(t *testing.T) {
+			// The leading space keeps "warm" from being found in "prefer_warm".
+			out, err := verifyChangedLine(t, version4, c.change)
+			if err != nil || !strings.Contains(out, "a version 4 record") {
+				t.Fatalf("a changed %s on a version 4 line: %v, %q; want it to pass", c.named, err, out)
+			}
+			_, list, found := strings.Cut(out, "Not covered by this check")
+			if !found || !strings.Contains(list, " "+c.named) {
+				t.Fatalf("a changed %s passes, and the report does not name it: %q", c.named, out)
+			}
+			if out, err := verifyChangedLine(t, version5, c.change); err == nil {
+				t.Fatalf("a changed %s on a version 5 line passed: %q", c.named, out)
+			}
+			if strings.Contains(unchanged, " "+c.named) {
+				t.Fatalf("the report on a version 5 line names %s, which its record signs: %q", c.named, unchanged)
+			}
+		})
+	}
+}
+
+// verifyChangedLine takes the first line of the published bundle in dir with its link off,
+// changes its stored request and response, and returns what verify-record says of it.
+func verifyChangedLine(t *testing.T, dir string, change func(req *plimsollv1.RunRequest, resp *plimsollv1.RunResponse)) (string, error) {
+	t.Helper()
+	data, err := os.ReadFile(dir + "bundle.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e attest.Entry
+	if err := json.Unmarshal(bytes.SplitN(data, []byte("\n"), 2)[0], &e); err != nil {
+		t.Fatal(err)
+	}
+	e.Link = nil
+	req, resp, err := e.Messages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(req, resp)
+	if e.Request, err = proto.Marshal(req); err != nil {
+		t.Fatal(err)
+	}
+	if e.Response, err = proto.Marshal(resp); err != nil {
+		t.Fatal(err)
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "unlinked.jsonl")
+	if err := os.WriteFile(bundle, append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err = verifyRecord([]string{"-pub", dir + "harness.pub", "-line", "1", bundle}, &out)
+	return out.String(), err
 }
 
 // Every kind of result a Run answer can carry gets a line of its own, never "no result":

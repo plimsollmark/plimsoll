@@ -38,13 +38,10 @@ agent = Agent(
 )
 ```
 
-The tool is named `plimsoll_run_code`. The agent passes it code (Python or JavaScript) and optional input files, and gets
-back whether the code ran, the output, the exit code, whether anything was cut short or timed out, the isolation tier the
-code ran behind, and the SHA-256 of the run's record. The `ran` field is `true` (the code ran), `false` (none of it did) or
-`"unknown"` (an error, or a run that ended without its report, after which the code may have run; it was not retried).
-With `false`, a `refused` field gives the reason when plimsoll refused the call before handing it to a sandbox; with no
-`refused` field, `outcome` is `setup_failed`: the daemon took the run and the code's step never began, so a sandbox may have
-started on the daemon's machine.
+The tool is named `plimsoll_run_code`. The agent passes it code (Python or JavaScript) and optional input files, and
+gets back JSON with the output, the exit code, the isolation tier and the SHA-256 of the run's record. `ran` is `true`
+(the code ran), `false` (none of it did) or `"unknown"` (the code may have run; it was not retried). Every field:
+[what the code tool answers (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#what-the-code-tool-answers).
 
 ### What the model sees of a long output
 
@@ -76,46 +73,38 @@ part left out. So the tool sizes its whole answer to stay under that quarter, an
 ## What it does, and what it refuses to do
 
 - **Every call runs in a fresh sandbox.** Nothing a call writes or starts is there for the next one.
-- **One web API, if you grant one.** `CodeExecutor(client, grant_profile="lights", api_description=...)`, with a profile
-  the operator configured on the daemon and the description `plimsoll-specgen` wrote for it, lets the tool's code call
-  that profile's routes, and nothing else, through plimsoll's broker, which adds the API's key outside the sandbox.
-  JavaScript works on every provider that gives a project run a grant; Python too on docker and openshell, through
-  `import plimsoll_host`. The tool reads the daemon's answer when it is built, offers only the languages that can call
-  the API there, and tells the model the routes; the model never names a profile. The code can do whatever an allowed
-  route permits and read whatever it returns
-  ([capability grants (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/capability-grants.md#from-an-agent-kits-code-tool)).
+- **One web API, if you grant one.** `CodeExecutor(client, grant_profile="lights", api_description=...)` lets the tool's
+  code call the routes your operator listed for that profile, and nothing else, with the API's key added outside the
+  sandbox. The code can do whatever an allowed route permits and read whatever it returns
+  ([how a grant works (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#one-web-api-if-you-grant-one)).
 - **No fallback.** `CodeExecutor` requires the `kernel` isolation tier by default (gVisor, a user-space kernel, or a
   virtual machine). Against a daemon that states less, it refuses before any code is sent, and the refusal says nothing
-  ran. Lowering the floor is a choice you make in code: `CodeExecutor(client, minimum_isolation="container")`.
-  A test makes refused calls (the daemon down, below the floor and three other refusals) on Linux and fails if it sees the
-  crew's process start another, change a file or run the call's code itself.
-- **A checked record of every run.** Each answer carries a run record, the daemon's statement of what was sent, what came
-  back and where it ran, and the client recomputes its digests before handing the result to the crew.
+  ran. `minimum_isolation="container"` lowers the floor. A test makes refused calls (the daemon down, below the floor
+  and three other refusals) on Linux and fails if it sees the crew's process start another, change a file or run the
+  call's code itself.
+- **A checked record of every run.** The client recomputes the digests of the daemon's record before handing the result
+  to the crew
+  ([what a record says (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#a-checked-record-of-every-run)).
 - **CrewAI's tool cache never answers for it.** A cached answer would carry no checked record, so the tool makes the cache
   miss for its name. A cache handler of your own that overrides `read` is not covered: keep `cache=False` for such a
   crew.
 
 ## What it is not
 
-- **Not a hosted service.** You run `plimsolld` on your own machine or cluster, with a provider you pick: docker under
-  gVisor, an E2B or Docker Cloud microVM, a Kubernetes agent-sandbox pod, and others
-  ([isolation tiers (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/isolation-tiers.md)).
-- **Not attestation.** A reported tier is the daemon's configuration and provider evidence plus a startup check, not
-  hardware proof.
+- **Not a hosted service, and not attestation.** You run `plimsolld` yourself, with a provider you pick. A reported tier
+  is the daemon's configuration and provider evidence plus a startup check, not hardware proof
+  ([what the packages are not (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#what-the-packages-are-not)).
 
 ## Versions
 
-This package's version moves with plimsoll's releases, and each version requires the `plimsoll-client` release of the same
-number, which holds the tool's code (`plimsoll_client.crewai`). `Client`, `CodeExecutor` and `PlimsollCodeTool` here are
-plimsoll-client's own classes, gathered so a crew imports from one place.
+Each version requires the `plimsoll-client` release of the same number, which holds the tool's code
+(`plimsoll_client.crewai`).
 
-It accepts crewai from 1.15.47 up to, not including, 1.16, and was tested at 1.15.47 before it was released. pip installs
-the newest release in that range, which may be newer than 1.15.47 and may not have been tested with this package yet: once
-a week, a run installs the newest one and runs the package's tests on it
-([the workflow (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/.github/workflows/newest-frameworks.yml)),
-and a failure is fixed in the next plimsoll release, not before it. The range stops at 1.16 because the guard that keeps
-CrewAI's tool cache from answering for this tool was checked on 1.15. To install the version the tests ran on before the
-release: `pip install crewai-plimsoll crewai==1.15.47`.
+It accepts crewai from 1.15.47 up to, not including, 1.16, and was tested at 1.15.47 before it was released. pip
+installs the newest release in that range, which may not have been tested with this package yet; a weekly run tests it
+([how, and when a failure is fixed (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#versions)).
+The range stops at 1.16 because the guard that keeps CrewAI's tool cache from answering for this tool was checked on
+1.15. To install the version the tests ran on before the release: `pip install crewai-plimsoll crewai==1.15.47`.
 
 Licensed under the Apache License 2.0. Source:
 [plimsoll on GitHub (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/tree/main/clients/python/crewai-plimsoll).

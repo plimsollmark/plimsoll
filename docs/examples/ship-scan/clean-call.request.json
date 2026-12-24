@@ -1,5 +1,5 @@
 {
-  "protocol":  5,
+  "protocol":  9,
   "traceId":  "ship-scan-clean",
   "timeoutMs":  10000,
   "javascript":  {

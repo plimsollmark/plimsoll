@@ -153,7 +153,7 @@ func TestShipScanRefusesBeforeAdmission(t *testing.T) {
 	if _, err := snippet(svc, authenticatedContext("agent-harness"), "console.log(1)"); err != nil {
 		t.Fatalf("the clean call after a refusal: %v", err)
 	}
-	if runs := runLines(t, logs); len(runs) != 1 || runs[0].WithheldScan != withheldScanned || runs[0].WithheldSet != set.Digest() || runs[0].WithheldFound != nil {
+	if runs := runLines(t, logs); len(runs) != 1 || runs[0].WithheldScan != "not_found" || runs[0].WithheldSet != set.Digest() || runs[0].WithheldFound != nil {
 		t.Fatalf("a clean call's audit line: %+v", runs)
 	}
 }
@@ -193,7 +193,7 @@ func TestShipScanAuditsForTheOperatorAlone(t *testing.T) {
 		t.Fatal("the call did not run")
 	}
 	runs := runLines(t, logs)
-	if len(runs) != 1 || runs[0].WithheldScan != withheldScanned || !reflect.DeepEqual(runs[0].WithheldFound, []string{"seeds.txt:3", "answers.txt:1"}) {
+	if len(runs) != 1 || runs[0].WithheldScan != "found" || !reflect.DeepEqual(runs[0].WithheldFound, []string{"seeds.txt:3", "answers.txt:1"}) {
 		t.Fatalf("audit line: %+v", runs)
 	}
 	wire, err := protojson.Marshal(resp)
@@ -577,48 +577,54 @@ func projectWith(svc *SandboxService, ctx context.Context, content string) (*pli
 	return resp.Msg, nil
 }
 
-// A harness file inside an archive the call carries is found and refused like one
-// shipped as itself, named by the part that holds the archive, never by the member.
-func TestShipScanFindsAHarnessFileInAnArchive(t *testing.T) {
-	set := withheldSetOf(t, withheld.ModeRefuse, nil, withheldFile(harnessSource, "harness/sim.py", ""))
-	svc, fake, _ := scanService(set)
-	_, err := projectWith(svc, authenticatedContext("agent-harness"), archiveFile(gzipped(t, tarred(t, "helpers/model.py", harnessSource))))
-	if reason, marked := notDispatchedOf(err); connect.CodeOf(err) != connect.CodePermissionDenied || !marked ||
-		reason != plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_PERMISSION || !strings.Contains(err.Error(), "harness/sim.py (files[0].content)") {
-		t.Fatalf("got %v (marked %v, %v); want the refusal naming harness/sim.py in files[0].content", err, marked, reason)
+// notReadOf is the detail a refusal states the parts not read by, nil without one.
+func notReadOf(err error) *plimsollv1.ShipScanNotRead {
+	var ce *connect.Error
+	if !errors.As(err, &ce) {
+		return nil
 	}
-	if strings.Contains(err.Error(), "helpers/model.py") || fake.lastProj.Files != nil {
-		t.Fatalf("the refusal names the member, or the provider saw the call: %v", err)
+	for _, d := range ce.Details() {
+		if v, derr := d.Value(); derr == nil {
+			if nr, ok := v.(*plimsollv1.ShipScanNotRead); ok {
+				return nr
+			}
+		}
 	}
+	return nil
 }
 
-// An archive past a bound leaves the scan incomplete. A set with a refuse-mode entry
-// refuses the call, saying which part and which bound and nothing of the set; an
-// audit-only set lets it run and states the scan incomplete to the operator alone.
-func TestShipScanRefusesWhatItCouldNotRead(t *testing.T) {
-	bomb := archiveFile(gzipped(t, make([]byte, withheld.MaxArchiveBytes+1)))
+// A part the scan does not read, here the harness packed in a .tar.gz written as base64. A
+// set with a refuse-mode entry refuses the call, saying which part and what it is, in the
+// text and as an error detail, and nothing of the set; an audit-only set lets it run and
+// states the part not read to the operator alone.
+func TestShipScanRefusesWhatItDidNotRead(t *testing.T) {
+	packed := archiveFile(gzipped(t, tarred(t, "helpers/model.py", harnessSource)))
 	set := withheldSetOf(t, withheld.ModeRefuse, nil,
 		withheldFile(harnessSource, "harness/sim.py", ""), withheldValue(heldOutSeed, "seeds.txt:3", withheld.ModeAudit))
 	svc, fake, logs := scanService(set)
-	_, err := projectWith(svc, authenticatedContext("agent-harness"), bomb)
+	_, err := projectWith(svc, authenticatedContext("agent-harness"), packed)
 	reason, marked := notDispatchedOf(err)
 	if connect.CodeOf(err) != connect.CodePermissionDenied || !marked || reason != plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_PERMISSION {
 		t.Fatalf("got %v (marked %v, %v); want PermissionDenied, not dispatched, permission", err, marked, reason)
 	}
-	if !strings.Contains(err.Error(), "files[0].content: "+withheld.BoundArchiveBytes.Text()) ||
+	if !strings.Contains(err.Error(), "files[0].content: "+withheld.ReasonBase64.Text()) ||
 		strings.Contains(err.Error(), "harness/sim.py") || strings.Contains(err.Error(), "seeds.txt") || fake.lastProj.Files != nil {
 		t.Fatalf("the refusal: %v", err)
 	}
+	if d := notReadOf(err); len(d.GetParts()) != 1 || d.Parts[0].Where != "files[0].content" || d.Parts[0].Reason != "base64" || d.More != 0 {
+		t.Fatalf("the refusal's detail: %v", d)
+	}
 	line := logs.String()
-	if !strings.Contains(line, `"msg":"withheld scan incomplete"`) || !strings.Contains(line, `"withheld_scan":"incomplete"`) ||
-		!strings.Contains(line, `"withheld_incomplete":["files[0].content: archive_bytes"]`) || !strings.Contains(line, `"withheld_refused":true`) {
+	if !strings.Contains(line, `"msg":"withheld scan did not read every part"`) || !strings.Contains(line, `"withheld_scan":"not_read"`) ||
+		!strings.Contains(line, `"withheld_not_read":["files[0].content: base64"]`) || !strings.Contains(line, `"withheld_refused":true`) {
 		t.Fatalf("the refusal's audit line: %s", line)
 	}
 
-	// Many parts past the bound: the refusal names the first eight, the audit line all.
+	// Many such parts: the refusal names the first eight and counts the rest, in its text and
+	// its detail; the audit line names all.
 	var files []*plimsollv1.ProjectFile
 	for i := range 12 {
-		files = append(files, &plimsollv1.ProjectFile{Path: fmt.Sprintf("d%d.b64", i), Content: bomb})
+		files = append(files, &plimsollv1.ProjectFile{Path: fmt.Sprintf("d%d.b64", i), Content: packed})
 	}
 	logs.Reset()
 	_, err = svc.Run(authenticatedContext("agent-harness"), connect.NewRequest(&plimsollv1.RunRequest{Protocol: protocol.Number,
@@ -626,64 +632,52 @@ func TestShipScanRefusesWhatItCouldNotRead(t *testing.T) {
 	if msg := err.Error(); !strings.Contains(msg, "files[7].content") || strings.Contains(msg, "files[8].content") || !strings.Contains(msg, "and 4 more") {
 		t.Fatalf("the refusal of twelve parts: %v", err)
 	}
-	if line := logs.String(); !strings.Contains(line, `"files[11].content: archive_bytes"`) {
+	if d := notReadOf(err); len(d.GetParts()) != 8 || d.Parts[7].Where != "files[7].content" || d.More != 4 {
+		t.Fatalf("the detail of twelve parts: %v", d)
+	}
+	if line := logs.String(); !strings.Contains(line, `"files[11].content: base64"`) {
 		t.Fatalf("the audit line does not name every part: %s", line)
 	}
 
 	audit := withheldSetOf(t, withheld.ModeAudit, nil, withheldValue(heldOutSeed, "seeds.txt:3", ""))
 	svc, fake, logs = scanService(audit)
-	resp, err := projectWith(svc, authenticatedContext("agent-harness"), bomb)
+	resp, err := projectWith(svc, authenticatedContext("agent-harness"), packed)
 	if err != nil || fake.lastProj.Files == nil {
-		t.Fatalf("an audit-only set refused an incomplete scan: %v", err)
+		t.Fatalf("an audit-only set refused a part not read: %v", err)
 	}
 	runs := runLines(t, logs)
-	if len(runs) != 1 || runs[0].WithheldScan != withheldIncomplete || !reflect.DeepEqual(runs[0].WithheldIncomplete, []string{"files[0].content: archive_bytes"}) {
+	if len(runs) != 1 || runs[0].WithheldScan != "not_read" || !reflect.DeepEqual(runs[0].WithheldNotRead, []string{"files[0].content: base64"}) {
 		t.Fatalf("the run's audit line: %+v", runs)
 	}
 	wire, err := protojson.Marshal(resp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(wire), "withheld") || strings.Contains(string(wire), "incomplete") {
+	if strings.Contains(string(wire), "withheld") || strings.Contains(string(wire), "not_read") {
 		t.Fatalf("the response states the scan: %s", wire)
 	}
 }
 
-// encryptedSeeds is a zip whose members, harness/sim.py and seeds.txt (the held-out seed
-// on its third line), are encrypted with the traditional PKWARE cipher: the fixture
-// internal/withheld/archive_test.go describes as encryptedZip.
-const encryptedSeeds = "UEsDBBQAAQAIAAAAAAD0klEZVwAAAFYAAAAOAAAAaGFybmVzcy9zaW0ucHnj3qUVUttClf71HaLLfmgwFfMjrYlYQKn/T5Ie9c7pUgczxjepqoyqnCXsyvro2NBInH6lgU9BV/XjM+i7DBIFrreqD9MWkrJbdxaLs/vsThmq8mCAn91QSwMEFAABAAgAAAAAAF1xg+QgAAAAFAAAAAkAAABzZWVkcy50eHTy7tQQqmElhcItSuhK2x321W06TsPw6MY2xiZvd1+7CFBLAQIUABQAAQAIAAAAAAD0klEZVwAAAFYAAAAOAAAAAAAAAAAAAAAAAAAAAABoYXJuZXNzL3NpbS5weVBLAQIUABQAAQAIAAAAAABdcYPkIAAAABQAAAAJAAAAAAAAAAAAAAAAAIMAAABzZWVkcy50eHRQSwUGAAAAAAIAAgBzAAAAygAAAAAA\n"
-
-// An archive the scan recognizes and cannot read, here an encrypted zip holding the
-// held-out seed, leaves the scan incomplete as a bound does: a set with a refuse-mode
-// entry refuses the call, naming the part and why, since the seed could be inside; an
-// audit-only set lets it run and states the scan incomplete to the operator alone.
-func TestShipScanRefusesAnArchiveItCannotRead(t *testing.T) {
-	refuse := withheldSetOf(t, withheld.ModeRefuse, nil, withheldValue(heldOutSeed, "seeds.txt:3", ""))
-	svc, fake, logs := scanService(refuse)
-	_, err := projectWith(svc, authenticatedContext("agent-harness"), encryptedSeeds)
-	reason, marked := notDispatchedOf(err)
-	if connect.CodeOf(err) != connect.CodePermissionDenied || !marked || reason != plimsollv1.NotDispatchedReason_NOT_DISPATCHED_REASON_PERMISSION {
-		t.Fatalf("got %v (marked %v, %v); want PermissionDenied, not dispatched, permission", err, marked, reason)
+// A call with both a find and a part not read is stated as a find, with the part beside it,
+// and a refusal for the find alone carries no list of parts.
+func TestShipScanStatesAFindAndAPartNotRead(t *testing.T) {
+	set := withheldSetOf(t, withheld.ModeRefuse, nil, withheldFile(harnessSource, "harness/sim.py", ""))
+	run := func(files ...*plimsollv1.ProjectFile) (error, string) {
+		svc, _, logs := scanService(set)
+		_, err := svc.Run(authenticatedContext("agent-harness"), connect.NewRequest(&plimsollv1.RunRequest{Protocol: protocol.Number,
+			Payload: &plimsollv1.RunRequest_Project{Project: &plimsollv1.ProjectRun{Files: files, Steps: []string{"true"}}}}))
+		return err, logs.String()
 	}
-	if !strings.Contains(err.Error(), "files[0].content: "+withheld.BoundZipEncrypted.Text()) || strings.Contains(err.Error(), "seeds.txt") ||
-		fake.lastProj.Files != nil {
-		t.Fatalf("the refusal: %v", err)
+	harness := &plimsollv1.ProjectFile{Path: "a.py", Content: harnessSource}
+	err, line := run(harness, &plimsollv1.ProjectFile{Path: "b.b64", Content: archiveFile(gzipped(t, []byte("notes\n")))})
+	if err == nil || !strings.Contains(err.Error(), "harness/sim.py (files[0].content)") || len(notReadOf(err).GetParts()) != 1 {
+		t.Fatalf("the refusal: %v, detail %v", err, notReadOf(err))
 	}
-	if line := logs.String(); !strings.Contains(line, `"withheld_incomplete":["files[0].content: archive_zip_encrypted"]`) ||
-		!strings.Contains(line, `"withheld_refused":true`) {
-		t.Fatalf("the refusal's audit line: %s", line)
+	if !strings.Contains(line, `"withheld_scan":"found"`) || !strings.Contains(line, `"withheld_not_read":["files[1].content: base64"]`) {
+		t.Fatalf("the audit line: %s", line)
 	}
-
-	audit := withheldSetOf(t, withheld.ModeAudit, nil, withheldValue(heldOutSeed, "seeds.txt:3", ""))
-	svc, fake, logs = scanService(audit)
-	if _, err := projectWith(svc, authenticatedContext("agent-harness"), encryptedSeeds); err != nil || fake.lastProj.Files == nil {
-		t.Fatalf("an audit-only set refused a call it could not read whole: %v", err)
-	}
-	runs := runLines(t, logs)
-	if len(runs) != 1 || runs[0].WithheldScan != withheldIncomplete ||
-		!reflect.DeepEqual(runs[0].WithheldIncomplete, []string{"files[0].content: archive_zip_encrypted"}) {
-		t.Fatalf("the run's audit line: %+v", runs)
+	if err, _ := run(harness); err == nil || notReadOf(err) != nil {
+		t.Fatalf("a find alone: %v, detail %v", err, notReadOf(err))
 	}
 }
 

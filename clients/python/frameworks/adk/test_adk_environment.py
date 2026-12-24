@@ -539,7 +539,15 @@ class EnvironmentContractTests(unittest.TestCase):
             with self.subTest(floor=bad), self.assertRaises((ValueError, PlimsollError)):
                 PlimsollEnvironment(FakeClient(), minimum_isolation=bad)  # type: ignore[arg-type]
 
-    def test_execute_is_a_new_shell_in_the_work_directory(self) -> None:
+    def test_a_timeout_that_is_not_a_number_is_refused_before_any_open(self) -> None:
+        # NaN is neither above nor below 0; every call would refuse it, so the environment
+        # is not built, and no session is opened for it.
+        client = FakeClient()
+        for bad in (float("nan"), 0, -1, True, "30"):
+            with self.subTest(timeout=bad), self.assertRaises(ValueError):
+                PlimsollEnvironment(client, timeout=bad)  # type: ignore[arg-type]
+        self.assertEqual(client.opened, [])
+
         async def go() -> None:
             env, s = await opened(env_vars={"GREETING": "it's here"})
             out = await env.execute("cd sub && echo hi")
@@ -951,6 +959,19 @@ class EnvironmentContractTests(unittest.TestCase):
             await env.write_file("a", "x", ctx=SimpleNamespace(function_call_id="adk-124"))
             self.assertEqual([c.function_call_id for c in env.calls], ["adk-123", "adk-124"])
             self.assertEqual([e["trace_id"] for e in s.log], ["adk-123", "adk-124"])
+        run(go())
+
+    def test_the_environment_keeps_the_last_4096_calls(self) -> None:
+        # One environment can serve every user of a program that runs for months; it kept a
+        # note of every call for as long as it lived.
+        async def go() -> None:
+            env, s = await opened()
+            for i in range(4100):
+                await env.execute("echo", ctx=SimpleNamespace(function_call_id=f"adk-{i}"))
+            self.assertEqual(len(s.log), 4100)
+            self.assertEqual([c.function_call_id for c in env.calls], [f"adk-{i}" for i in range(4, 4100)])
+            await env.close()
+            self.assertEqual(len(env.calls), 4096)
         run(go())
 
 

@@ -157,15 +157,50 @@ func (w *WasmSandbox) Preflight(context.Context) error { return w.configErr }
 // stderr separation. Kept to one line so it shifts user error line numbers by one.
 const wasmConsoleShim = `(function(){var c=globalThis.console||(globalThis.console={});if(typeof c.log!=="function"){c.log=function(){}}["error","warn","info","debug","trace"].forEach(function(m){if(typeof c[m]!=="function"){c[m]=c.log}})})();`
 
-// wasmNumberFormatShim polyfills Number.prototype.toLocaleString and
-// Intl.NumberFormat for the common cases (en-US grouping + currency). qjs ships
-// no Intl and a degenerate toLocaleString that returns the bare number, so
-// payroll/HR code formatting money would silently emit "95000" instead of
-// "$95,000.00". This covers grouping, currency symbols for common codes, and
-// min/max fraction digits; it is NOT full ICU (en-US grouping only, JPY-style
-// 0-fraction currencies still get 2). Guarded so it only activates when the
-// engine lacks real Intl. One line, to keep the error-line shift at one.
-const wasmNumberFormatShim = `(function(g){function f(v,o){o=o||{};var st=o.style||"decimal",cu=o.currency,ic=st==="currency",mx=o.maximumFractionDigits,mn=o.minimumFractionDigits;if(ic){if(mn==null)mn=2;if(mx==null)mx=mn>2?mn:2}if(mn==null)mn=0;if(mx==null)mx=3;var n=Number(v);if(!isFinite(n))return String(v);var ng=n<0;n=Math.abs(n);var s=n.toFixed(mx);if(mx>mn){s=s.replace(/0+$/,"");var d=s.indexOf(".");if(d<0){s+=".";d=s.length-1}var fl=s.length-d-1;while(fl<mn){s+="0";fl++}if(s.charAt(s.length-1)===".")s=s.slice(0,-1)}var p=s.split(".");p[0]=p[0].replace(/\B(?=(\d{3})+(?!\d))/g,",");var b=p.join("."),sy="";if(ic){var sm={USD:"$",CAD:"$",AUD:"$",EUR:"€",GBP:"£",JPY:"¥",CNY:"¥",INR:"₹"};sy=sm[cu]||(cu?cu+" ":"")}return(ng?"-":"")+sy+b}if(!g.Intl)g.Intl={};if(typeof g.Intl.NumberFormat!=="function"){g.Intl.NumberFormat=function(l,o){this.format=function(v){return f(v,o)};this.resolvedOptions=function(){return Object.assign({locale:"en-US"},o||{})}}}if((1234).toLocaleString()==="1234"){Number.prototype.toLocaleString=function(l,o){return f(this,o)}}})(globalThis);`
+// wasmNumberStop stops each call that formats a number by language or currency, with one
+// error that names the provider and says what to do; nothing here formats
+// (docs/limitations.md). QuickJS has no Intl, and its toLocaleString reads no language and
+// no option: (1234.5).toLocaleString() is 1234.5 there and 1,234.5 in Node, and a percentage
+// of 0.256 stays 0.256, with no error. A small whole number stops too, though its text is the
+// same, or a snippet would work until its first figure of 1,000. An array or a typed array
+// (their one shared method) stops at its first number, and before that when it is given a
+// language or options, which QuickJS does not hand to its elements: a formatter of the
+// snippet's own on the number type would print the wrong language's figure.
+const wasmNumberStop = `function stop(){throw new Error("plimsoll's wasm provider does not format numbers by language or currency ` +
+	`(toLocaleString, Intl.NumberFormat): format the number by hand, or use the docker provider, where Node formats it")}` +
+	`function put(on,name,value){Object.defineProperty(on,name,{value:value,writable:true,configurable:true})}` +
+	`function NumberFormat(){stop()}put(NumberFormat,"supportedLocalesOf",stop);put(globalThis,"Intl",{NumberFormat:NumberFormat});` +
+	`put(Number.prototype,"toLocaleString",stop);put(BigInt.prototype,"toLocaleString",stop);` +
+	`[Array.prototype,Object.getPrototypeOf(Int8Array.prototype)].forEach(function(on){var list=on.toLocaleString;` +
+	`put(on,"toLocaleString",function(l,o){if(l!==undefined||o!==undefined)stop();return list.call(this)})});`
+
+// wasmFirstLine is plimsoll's own JavaScript before a snippet: the console methods and the
+// calls it stops, on one line to keep the error-line shift at one.
+var wasmFirstLine = wasmOwnJS(wasmConsoleShim + wasmNumberStop)
+
+// wasmBuiltins are the built-ins plimsoll's own JavaScript on this provider calls by name:
+// the console methods, the calls it stops and a grant's client.
+var wasmBuiltins = []string{
+	"Array", "BigInt", "Error", "Int8Array", "JSON", "Number", "Object", "Promise", "String", "decodeURIComponent", "encodeURI",
+}
+
+// wasmOwnJS wraps JavaScript of plimsoll's own that runs before a snippet. The engine runs
+// both as one module, and a function or class a snippet declares at its top exists before
+// the module's first line runs: a snippet's own "function Number(text)" would be the Number
+// this code changes, and a percentage came out as the engine's bare 0.256 where an error was
+// due. So the wrapper takes the global object without a name a snippet can declare, and
+// from it every built-in the code names, into names of its own, before any of it runs. A
+// built-in used here and missing from wasmBuiltins fails
+// TestWasmSnippetNamesDoNotReachPlimsollsJavaScript.
+func wasmOwnJS(body string) string {
+	var b strings.Builder
+	b.WriteString(`(function(){var globalThis=(function(){}).constructor("return this")(),undefined`)
+	for _, name := range wasmBuiltins {
+		b.WriteString("," + name + "=globalThis." + name)
+	}
+	b.WriteString(";" + body + "})();")
+	return b.String()
+}
 
 func (w *WasmSandbox) RunJavaScript(ctx context.Context, req Request) (Result, error) {
 	if err := ValidateRequest(req); err != nil {
@@ -198,7 +233,7 @@ func (w *WasmSandbox) RunJavaScript(ctx context.Context, req Request) (Result, e
 	// Alias the console methods qjs lacks (console.error/warn/info/...) so agent
 	// code using them does not throw and abort. Prepended last so it runs first,
 	// ahead of any control preamble.
-	code = wasmConsoleShim + wasmNumberFormatShim + "\n" + code
+	code = wasmFirstLine + "\n" + code
 	args = append(args, "-e", code)
 
 	// A fresh runtime per call gives clean isolation between runs; the compilation

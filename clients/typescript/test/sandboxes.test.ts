@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { CodeSandboxes, PlimsollClient, PlimsollError } from "../src/index.ts";
 import { ownerDigest } from "../src/client.ts";
 import { keyDigest } from "../src/sandboxes.ts";
+import { files as validFiles } from "../src/validate.ts";
 
 // The rewritten answer keeps the daemon's echo of the request ID, as a proxy that edits
 // a body would; without it the client refuses the answer as another request's.
@@ -52,6 +53,25 @@ test("idleCloseMs is a whole number of milliseconds a timer can hold", () => {
     assert.throws(() => new CodeSandboxes({ minimumIsolation: "container", client, idleCloseMs: bad }), /idleCloseMs/, String(bad));
   }
   for (const good of [0, 1, 2 ** 31 - 1]) new CodeSandboxes({ minimumIsolation: "container", client, idleCloseMs: good });
+});
+
+// The add-ons' entry makes the client's own check of a caller's signal first: the same
+// code, reason and text as a client call's, and no Describe sent (hunt-quality-550).
+test("a signal of the wrong kind is refused at the entry, before the Describe", { skip }, async () => {
+  const { client, calls } = counting(sessionsUrl!);
+  const s = new CodeSandboxes({ minimumIsolation: "container", client });
+  for (const signal of [{ aborted: false }, {}, Object.create(AbortSignal.prototype), false, 0, "", Number.NaN]) {
+    const e = await s.run("k", { code: "1" }, signal as AbortSignal).catch((e) => e);
+    assert.ok(e instanceof PlimsollError, String(e));
+    assert.deepEqual([e.code, e.notDispatched], ["invalid_argument", "request"], String(e));
+    assert.equal(e.message, "Nothing ran (request): plimsoll: the signal given to run is not an AbortSignal of this runtime");
+  }
+  const granted = new CodeSandboxes({ minimumIsolation: "container", client, grant: { profile: "p", apiDescription: "d" } });
+  for (const signal of [{ aborted: false }, false]) {
+    await assert.rejects(granted.grantPlan(signal as AbortSignal), { code: "invalid_argument", notDispatched: "request" });
+    await assert.rejects(granted.run(undefined, { code: "1" }, signal as AbortSignal), { code: "invalid_argument", notDispatched: "request" });
+  }
+  assert.deepEqual(calls, []);
 });
 
 test("on a daemon with sessions, a key keeps one interpreter", { skip }, async () => {
@@ -701,6 +721,10 @@ test("of calls made at once, only the first to answer finds the sandbox new", { 
 test("the .plimsoll/ directory is reserved", async () => {
   const s = new CodeSandboxes({ minimumIsolation: "container", client: new PlimsollClient({ baseUrl: "http://127.0.0.1:1" }), sessions: "never" });
   await assert.rejects(s.run(undefined, { code: "1", files: [{ path: ".plimsoll/run.py", content: "x" }] }), (e: unknown) => e instanceof PlimsollError && e.notDispatched === "request");
+  // Another way to write a name under it is no path a call's files may have: the client refuses it before it sends them.
+  for (const path of ["./.plimsoll/run.py", ".//.plimsoll/run.py", "x/../.plimsoll/run.py", "/work/.plimsoll/run.py", "//work/.plimsoll/run.py"]) {
+    assert.throws(() => validFiles([{ path, content: "x" }]), (e: unknown) => e instanceof PlimsollError && e.notDispatched === "request", path);
+  }
 });
 
 // A daemon slot per kept sandbox, shared by every user of the app's token: one user's

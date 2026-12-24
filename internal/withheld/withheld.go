@@ -48,7 +48,7 @@ const (
 	// KindValue matches a string where it occupies whole runs of ASCII letters and
 	// digits (Runs): its first byte starts a run and its last byte ends one. It is
 	// matched in any ASCII letter case, so its digest is of the value lowercased
-	// (ValueDigest), and in each of a part's views (views.go).
+	// (ValueDigest).
 	KindValue Kind = "value"
 	// KindSource matches a file holding enough of a file's distinctive lines
 	// (source.go): a harness file shipped edited, reformatted or bundled.
@@ -346,8 +346,8 @@ func (s *Set) Entries() []Entry {
 	return out
 }
 
-// Refuses reports whether any entry is in refuse mode. Such a set refuses a call whose
-// scan is incomplete, since what the scan could not read may hold a refuse-mode entry.
+// Refuses reports whether any entry is in refuse mode. Such a set refuses a call holding a
+// part the scan did not read, since that part may hold a refuse-mode entry.
 func (s *Set) Refuses() bool { return s.refuses }
 
 // ExemptCount is the number of exempt callers.
@@ -376,8 +376,9 @@ type Part struct {
 	// "files[2].path", "steps[0]", "artifacts[1]". Never the caller's text.
 	Where string
 	Data  []byte
-	// Whole: the part is a whole file (a file's content, a snippet's or cell's code),
-	// so file entries are checked against it too.
+	// Whole: the part is a whole file (a file's content, a snippet's or cell's code), so
+	// file and source entries are checked against it, and it is stated not read when it is
+	// an archive or encoded (unread.go).
 	Whole bool
 }
 
@@ -388,33 +389,53 @@ type Finding struct {
 	Where []string // in the order the parts were given, each once
 }
 
-// Result is what a scan found.
+// Verdict is a scan's answer in one word: one of three, since "nothing found" says
+// nothing of what was not read.
+type Verdict string
+
+const (
+	// VerdictFound: an entry was found. Parts may not have been read as well (Result.NotRead).
+	VerdictFound Verdict = "found"
+	// VerdictNotRead: nothing was found, and a part was not read, or not read whole.
+	VerdictNotRead Verdict = "not_read"
+	// VerdictNotFound: nothing was found in what was read, and no part was one the scan
+	// knows it does not read.
+	VerdictNotFound Verdict = "not_found"
+)
+
+// Result is what a scan found, and what it did not read.
 type Result struct {
 	// Found holds the entries found, in the set's order, each with where it was found.
 	Found []Finding
-	// Incomplete holds the parts whose archives the scan could not read whole, each
-	// with the bound it reached or what it could not read, in the parts' order. What it read before the bound is
-	// scanned, so a find there is in Found.
-	Incomplete []Incomplete
+	// NotRead holds the parts the scan did not read, or did not read whole, each with why,
+	// in the parts' order. Such a part is still searched as the bytes it holds, so a
+	// withheld archive shipped as it is, or a value written plainly in one, is in Found.
+	NotRead []NotRead
 }
 
-// Scan looks for every entry in parts, and in the archives they hold (archive.go). It
-// stops with ctx's error when ctx ends, checked between parts and between archives and
-// their members; the scan is bounded by bytes and counts, never by time, so a call is
-// scanned the same on a loaded machine as on an idle one.
+// Verdict is the result in one word.
+func (r Result) Verdict() Verdict {
+	switch {
+	case len(r.Found) > 0:
+		return VerdictFound
+	case len(r.NotRead) > 0:
+		return VerdictNotRead
+	}
+	return VerdictNotFound
+}
+
+// Scan looks for every entry in parts, as the bytes they hold: nothing is opened or
+// decoded, and a whole file that is an archive or encoded is stated not read (unread.go).
+// It costs one pass over the parts for each kind of entry, whatever they hold. It stops
+// with ctx's error when ctx ends, checked between parts and, inside one, every checkEvery
+// bytes of the search for values, the costly pass.
 func (s *Set) Scan(ctx context.Context, parts []Part) (Result, error) {
-	res, _, err := s.scan(ctx, parts)
-	return res, err
-}
-
-// scan is Scan, and the scanner it used, whose counts a test reads.
-func (s *Set) scan(ctx context.Context, parts []Part) (Result, *scanner, error) {
 	where := make([][]string, len(s.entries))
-	sc := &scanner{set: s, ctx: ctx}
+	sc := &scanner{set: s}
 	var res Result
 	for _, p := range parts {
 		if err := ctx.Err(); err != nil {
-			return Result{}, sc, err
+			return Result{}, err
 		}
 		at := CleanWhere(p.Where)
 		sc.found = func(i int) {
@@ -422,20 +443,14 @@ func (s *Set) scan(ctx context.Context, parts []Part) (Result, *scanner, error) 
 				where[i] = append(where[i], at)
 			}
 		}
-		sc.hit = func(b Bound) {
-			for k := len(res.Incomplete) - 1; k >= 0 && res.Incomplete[k].Where == at; k-- {
-				if res.Incomplete[k].Bound == b {
-					return
-				}
-			}
-			res.Incomplete = append(res.Incomplete, Incomplete{Where: at, Bound: b})
-		}
 		if p.Whole {
 			sc.file(p.Data)
+			if r := notRead(p.Data); r != "" {
+				res.NotRead = append(res.NotRead, NotRead{Where: at, Reason: r})
+			}
 		}
-		sc.views(p.Data, 0)
-		if sc.stopped {
-			return Result{}, sc, ctx.Err()
+		if _, err := s.scanValues(ctx, p.Data, sc.found); err != nil {
+			return Result{}, err
 		}
 	}
 	for i, ats := range where {
@@ -443,70 +458,56 @@ func (s *Set) scan(ctx context.Context, parts []Part) (Result, *scanner, error) 
 			res.Found = append(res.Found, Finding{Label: s.entries[i].label, Mode: s.entries[i].mode, Where: ats})
 		}
 	}
-	return res, sc, nil
+	return res, nil
 }
 
-// viewKind is which of a part's views a slice is.
-type viewKind int
-
-const (
-	viewWritten viewKind = iota
-	viewEscapes
-	viewBase64
-)
-
-// scanViews scans data in its views (views.go): values as written and with its
-// escapes decoded, and values and whole files in each base64 blob decoded. It calls
-// view, when not nil, with each view (and, for the escapes view, the bytes an escape
-// produced), so archives are looked for in every one. It returns the hashes it
-// computed for values and blobs: at most MaxValueRuns per run of letters and digits in
-// each view, and one per blob for the file entries.
-func (s *Set) scanViews(data []byte, found func(int), view func(v []byte, k viewKind, escaped bitset)) (hashes int) {
-	values := len(s.values) > 0
-	if values {
-		hashes += s.scanValues(data, found)
-	}
-	if view != nil {
-		view(data, viewWritten, nil)
-	}
-	if values || view != nil {
-		if u, escaped, ok := unescape(data); ok {
-			if values {
-				hashes += s.scanValues(u, found)
-			}
-			if view != nil {
-				view(u, viewEscapes, escaped)
-			}
-		}
-	}
-	base64Blobs(data, func(blob []byte) {
-		if len(s.files) > 0 {
-			i, ok, n := s.fileEntry(blob)
-			hashes += n
-			if ok {
-				found(i)
-			}
-		}
-		if values {
-			hashes += s.scanValues(blob, found)
-		}
-		if view != nil {
-			view(blob, viewBase64, nil)
-		}
-	})
-	return hashes
+// scanner is one call's scan.
+type scanner struct {
+	set   *Set
+	found func(int) // an entry found, in the current part
+	// Source entries (source.go): the whole file being checked (stamp), the stamp each
+	// set line was last counted in, each source entry's count and the stamp it is of,
+	// and a line normalized, reused.
+	stamp              int
+	lineSeen           []int
+	srcCount, srcStamp []int
+	norm               []byte
 }
+
+// file checks content, a whole file, against the file entries and the source entries.
+func (sc *scanner) file(content []byte) {
+	if len(sc.set.files) > 0 {
+		if i, ok, _ := sc.set.fileEntry(content); ok {
+			sc.found(i)
+		}
+	}
+	sc.source(content)
+}
+
+// checkEvery is how many bytes the search for values reads between looks at the context,
+// so a caller that has gone gives its scan's place back inside one long file: 64 KiB is
+// about 0.02 s of the costliest text.
+const checkEvery = 64 << 10
 
 // scanValues hashes every span of 1 to MaxValueRuns whole runs of letters and digits
 // whose length is a declared value length, lowercased, and reports each value found.
 // It keeps the starts of the last MaxValueRuns runs and, at each run's end, tries the
 // spans ending there: at most MaxValueRuns hashes per run, whatever the set holds. It
-// returns the hashes it computed.
-func (s *Set) scanValues(data []byte, found func(int)) (hashes int) {
+// returns the hashes it computed, and ctx's error when ctx ended.
+func (s *Set) scanValues(ctx context.Context, data []byte, found func(int)) (hashes int, err error) {
+	if len(s.values) == 0 {
+		return 0, nil
+	}
 	var starts [MaxValueRuns]int
 	var span [MaxValueBytes]byte
-	runs := 0
+	runs, check := 0, checkEvery
 	for i := 0; i < len(data); {
+		if i >= check {
+			if err := ctx.Err(); err != nil {
+				return hashes, err
+			}
+			check = i + checkEvery
+		}
 		if !word(data[i]) {
 			i++
 			continue
@@ -531,7 +532,7 @@ func (s *Set) scanValues(data []byte, found func(int)) (hashes int) {
 			}
 		}
 	}
-	return hashes
+	return hashes, nil
 }
 
 // lower writes src into dst (as long as src) with its ASCII letters lowercased.

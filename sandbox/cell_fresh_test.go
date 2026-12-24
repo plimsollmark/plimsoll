@@ -211,6 +211,9 @@ func TestFreshRunnersRunWhatACellRuns(t *testing.T) {
 		{LanguageJavaScript, "const helper = require('./helper.js');\nawait new Promise((r) => setTimeout(r, 1));\nhelper.x + 1",
 			map[string]string{"helper.js": "module.exports = { x: 5 };\n"}, "6\n"},
 		{LanguagePython, "import asyncio\nasync def f():\n    return 41\nif __name__ == '__main__':\n    x = asyncio.run(f())\nx + 1", nil, "42\n"},
+		{LanguagePython, "import asyncio\nasync def fetch(n):\n    await asyncio.sleep(0)\n    return n\na = asyncio.create_task(fetch(1))\nb = asyncio.create_task(fetch(2))\nawait asyncio.gather(a, b)", nil, "[1, 2]\n"},
+		{LanguagePython, "import asyncio\nawait asyncio.sleep(0)\nprint('no value')\nx = 1", nil, "no value\n"},
+		{LanguagePython, "x = 1", nil, ""},
 		{LanguageJavaScript, "[typeof module, typeof exports, typeof require, __dirname, __filename].join(' ')", nil, "'object object function . [eval]'\n"},
 	} {
 		if got := runRunner(t, tc.lang, tc.code, tc.extra); got != tc.want {

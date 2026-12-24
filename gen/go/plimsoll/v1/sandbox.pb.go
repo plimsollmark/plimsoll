@@ -5583,6 +5583,66 @@ func (x *NotDispatched) GetLimit() CapacityLimit {
 	return CapacityLimit_CAPACITY_LIMIT_UNSPECIFIED
 }
 
+// ShipScanNotRead is attached as an error detail, beside NotDispatched (reason
+// permission), to a call refused because it carries parts the daemon's ship scan did
+// not read (docs/ship-scan.md, "What it does not read"): a file that is an archive,
+// compressed, a picture or encoded text. The refusal's text says the same for people.
+// It tells the caller what to unpack or decode before it asks again; it says nothing of
+// what the operator withholds.
+type ShipScanNotRead struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The first parts not read, in the request's order, at most 8.
+	Parts []*ShipScanNotRead_Part `protobuf:"bytes,1,rep,name=parts,proto3" json:"parts,omitempty"`
+	// How many more parts were not read.
+	More          uint32 `protobuf:"varint,2,opt,name=more,proto3" json:"more,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ShipScanNotRead) Reset() {
+	*x = ShipScanNotRead{}
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ShipScanNotRead) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ShipScanNotRead) ProtoMessage() {}
+
+func (x *ShipScanNotRead) ProtoReflect() protoreflect.Message {
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ShipScanNotRead.ProtoReflect.Descriptor instead.
+func (*ShipScanNotRead) Descriptor() ([]byte, []int) {
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *ShipScanNotRead) GetParts() []*ShipScanNotRead_Part {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
+}
+
+func (x *ShipScanNotRead) GetMore() uint32 {
+	if x != nil {
+		return x.More
+	}
+	return 0
+}
+
 // UnansweredCall is the error detail of a session call that may have run but ended
 // in an error (an error without NotDispatched): its run record (the current version), which the
 // session's chain counts, so a call that ran is never missing from the chain.
@@ -5595,7 +5655,7 @@ type UnansweredCall struct {
 
 func (x *UnansweredCall) Reset() {
 	*x = UnansweredCall{}
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[54]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5607,7 +5667,7 @@ func (x *UnansweredCall) String() string {
 func (*UnansweredCall) ProtoMessage() {}
 
 func (x *UnansweredCall) ProtoReflect() protoreflect.Message {
-	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[54]
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5620,7 +5680,7 @@ func (x *UnansweredCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnansweredCall.ProtoReflect.Descriptor instead.
 func (*UnansweredCall) Descriptor() ([]byte, []int) {
-	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{54}
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *UnansweredCall) GetRecord() *RunRecord {
@@ -5628,6 +5688,62 @@ func (x *UnansweredCall) GetRecord() *RunRecord {
 		return x.Record
 	}
 	return nil
+}
+
+type ShipScanNotRead_Part struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The part by its place in the request's own lists ("files[2].content"), never a
+	// path or a name of the caller's.
+	Where string `protobuf:"bytes,1,opt,name=where,proto3" json:"where,omitempty"`
+	// What it is, by its first bytes: "zip", "gzip", "tar", "base64" and the rest of the
+	// page's list. A daemon may add one, so read an unknown word as "not read".
+	Reason        string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ShipScanNotRead_Part) Reset() {
+	*x = ShipScanNotRead_Part{}
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ShipScanNotRead_Part) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ShipScanNotRead_Part) ProtoMessage() {}
+
+func (x *ShipScanNotRead_Part) ProtoReflect() protoreflect.Message {
+	mi := &file_plimsoll_v1_sandbox_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ShipScanNotRead_Part.ProtoReflect.Descriptor instead.
+func (*ShipScanNotRead_Part) Descriptor() ([]byte, []int) {
+	return file_plimsoll_v1_sandbox_proto_rawDescGZIP(), []int{54, 0}
+}
+
+func (x *ShipScanNotRead_Part) GetWhere() string {
+	if x != nil {
+		return x.Where
+	}
+	return ""
+}
+
+func (x *ShipScanNotRead_Part) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
 }
 
 var File_plimsoll_v1_sandbox_proto protoreflect.FileDescriptor
@@ -6029,7 +6145,13 @@ const file_plimsoll_v1_sandbox_proto_rawDesc = "" +
 	"\x06detail\x18\x02 \x01(\tR\x06detail\"\x81\x01\n" +
 	"\rNotDispatched\x128\n" +
 	"\x06reason\x18\x01 \x01(\x0e2 .plimsoll.v1.NotDispatchedReasonR\x06reason\x120\n" +
-	"\x05limit\x18\x03 \x01(\x0e2\x1a.plimsoll.v1.CapacityLimitR\x05limitJ\x04\b\x02\x10\x03\"@\n" +
+	"\x05limit\x18\x03 \x01(\x0e2\x1a.plimsoll.v1.CapacityLimitR\x05limitJ\x04\b\x02\x10\x03\"\x94\x01\n" +
+	"\x0fShipScanNotRead\x127\n" +
+	"\x05parts\x18\x01 \x03(\v2!.plimsoll.v1.ShipScanNotRead.PartR\x05parts\x12\x12\n" +
+	"\x04more\x18\x02 \x01(\rR\x04more\x1a4\n" +
+	"\x04Part\x12\x14\n" +
+	"\x05where\x18\x01 \x01(\tR\x05where\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"@\n" +
 	"\x0eUnansweredCall\x12.\n" +
 	"\x06record\x18\x01 \x01(\v2\x16.plimsoll.v1.RunRecordR\x06record*\xd8\x01\n" +
 	"\x0eProjectOutcome\x12\x1f\n" +
@@ -6132,7 +6254,7 @@ func file_plimsoll_v1_sandbox_proto_rawDescGZIP() []byte {
 }
 
 var file_plimsoll_v1_sandbox_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_plimsoll_v1_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
+var file_plimsoll_v1_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
 var file_plimsoll_v1_sandbox_proto_goTypes = []any{
 	(ProjectOutcome)(0),           // 0: plimsoll.v1.ProjectOutcome
 	(FilesScope)(0),               // 1: plimsoll.v1.FilesScope
@@ -6196,7 +6318,9 @@ var file_plimsoll_v1_sandbox_proto_goTypes = []any{
 	(*CloseSessionResponse)(nil),  // 59: plimsoll.v1.CloseSessionResponse
 	(*SessionEnded)(nil),          // 60: plimsoll.v1.SessionEnded
 	(*NotDispatched)(nil),         // 61: plimsoll.v1.NotDispatched
-	(*UnansweredCall)(nil),        // 62: plimsoll.v1.UnansweredCall
+	(*ShipScanNotRead)(nil),       // 62: plimsoll.v1.ShipScanNotRead
+	(*UnansweredCall)(nil),        // 63: plimsoll.v1.UnansweredCall
+	(*ShipScanNotRead_Part)(nil),  // 64: plimsoll.v1.ShipScanNotRead.Part
 }
 var file_plimsoll_v1_sandbox_proto_depIdxs = []int32{
 	10, // 0: plimsoll.v1.DescribeResponse.javascript_environment:type_name -> plimsoll.v1.PayloadEnvironment
@@ -6277,24 +6401,25 @@ var file_plimsoll_v1_sandbox_proto_depIdxs = []int32{
 	5,  // 75: plimsoll.v1.SessionEnded.reason:type_name -> plimsoll.v1.SessionEnd
 	7,  // 76: plimsoll.v1.NotDispatched.reason:type_name -> plimsoll.v1.NotDispatchedReason
 	6,  // 77: plimsoll.v1.NotDispatched.limit:type_name -> plimsoll.v1.CapacityLimit
-	17, // 78: plimsoll.v1.UnansweredCall.record:type_name -> plimsoll.v1.RunRecord
-	14, // 79: plimsoll.v1.SandboxService.Run:input_type -> plimsoll.v1.RunRequest
-	8,  // 80: plimsoll.v1.SandboxService.Describe:input_type -> plimsoll.v1.DescribeRequest
-	28, // 81: plimsoll.v1.SandboxService.OpenSession:input_type -> plimsoll.v1.OpenSessionRequest
-	31, // 82: plimsoll.v1.SandboxService.AttachSession:input_type -> plimsoll.v1.AttachSessionRequest
-	34, // 83: plimsoll.v1.SandboxService.SessionRun:input_type -> plimsoll.v1.SessionRunRequest
-	58, // 84: plimsoll.v1.SandboxService.CloseSession:input_type -> plimsoll.v1.CloseSessionRequest
-	16, // 85: plimsoll.v1.SandboxService.Run:output_type -> plimsoll.v1.RunResponse
-	9,  // 86: plimsoll.v1.SandboxService.Describe:output_type -> plimsoll.v1.DescribeResponse
-	29, // 87: plimsoll.v1.SandboxService.OpenSession:output_type -> plimsoll.v1.OpenSessionResponse
-	32, // 88: plimsoll.v1.SandboxService.AttachSession:output_type -> plimsoll.v1.AttachSessionResponse
-	56, // 89: plimsoll.v1.SandboxService.SessionRun:output_type -> plimsoll.v1.SessionRunResponse
-	59, // 90: plimsoll.v1.SandboxService.CloseSession:output_type -> plimsoll.v1.CloseSessionResponse
-	85, // [85:91] is the sub-list for method output_type
-	79, // [79:85] is the sub-list for method input_type
-	79, // [79:79] is the sub-list for extension type_name
-	79, // [79:79] is the sub-list for extension extendee
-	0,  // [0:79] is the sub-list for field type_name
+	64, // 78: plimsoll.v1.ShipScanNotRead.parts:type_name -> plimsoll.v1.ShipScanNotRead.Part
+	17, // 79: plimsoll.v1.UnansweredCall.record:type_name -> plimsoll.v1.RunRecord
+	14, // 80: plimsoll.v1.SandboxService.Run:input_type -> plimsoll.v1.RunRequest
+	8,  // 81: plimsoll.v1.SandboxService.Describe:input_type -> plimsoll.v1.DescribeRequest
+	28, // 82: plimsoll.v1.SandboxService.OpenSession:input_type -> plimsoll.v1.OpenSessionRequest
+	31, // 83: plimsoll.v1.SandboxService.AttachSession:input_type -> plimsoll.v1.AttachSessionRequest
+	34, // 84: plimsoll.v1.SandboxService.SessionRun:input_type -> plimsoll.v1.SessionRunRequest
+	58, // 85: plimsoll.v1.SandboxService.CloseSession:input_type -> plimsoll.v1.CloseSessionRequest
+	16, // 86: plimsoll.v1.SandboxService.Run:output_type -> plimsoll.v1.RunResponse
+	9,  // 87: plimsoll.v1.SandboxService.Describe:output_type -> plimsoll.v1.DescribeResponse
+	29, // 88: plimsoll.v1.SandboxService.OpenSession:output_type -> plimsoll.v1.OpenSessionResponse
+	32, // 89: plimsoll.v1.SandboxService.AttachSession:output_type -> plimsoll.v1.AttachSessionResponse
+	56, // 90: plimsoll.v1.SandboxService.SessionRun:output_type -> plimsoll.v1.SessionRunResponse
+	59, // 91: plimsoll.v1.SandboxService.CloseSession:output_type -> plimsoll.v1.CloseSessionResponse
+	86, // [86:92] is the sub-list for method output_type
+	80, // [80:86] is the sub-list for method input_type
+	80, // [80:80] is the sub-list for extension type_name
+	80, // [80:80] is the sub-list for extension extendee
+	0,  // [0:80] is the sub-list for field type_name
 }
 
 func init() { file_plimsoll_v1_sandbox_proto_init() }
@@ -6350,7 +6475,7 @@ func file_plimsoll_v1_sandbox_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_plimsoll_v1_sandbox_proto_rawDesc), len(file_plimsoll_v1_sandbox_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   55,
+			NumMessages:   57,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

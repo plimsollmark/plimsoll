@@ -360,7 +360,9 @@ func (in *Interpreters) launch(ctx context.Context, exec ExecFunc, lang, work st
 		return err
 	}
 	if !out.Exited || out.ExitCode != 0 {
-		return fmt.Errorf("%w (%s, exit %d)", ErrLaunch, lang, out.ExitCode)
+		// The launcher's sentence and what the interpreter wrote before it ended, quoted: the
+		// session's other interpreters can write there too. At most the 4,096 bytes above.
+		return fmt.Errorf("%w (%s, exit %d): %q", ErrLaunch, lang, out.ExitCode, strings.TrimSpace(out.Stderr))
 	}
 	if !identityPattern.MatchString(out.Stdout) {
 		return fmt.Errorf("%w: the launcher printed no identity", ErrLaunch)

@@ -75,14 +75,21 @@ const usage = `usage:
                                                 check one call line's signature and its stored
                                                 request and response alone, reading no link: for
                                                 a line held apart from its bundle; it
-                                                proves the exchange, not the line's place
+                                                proves the exchange, not the line's place, and
+                                                not the stored fields no digest covers (the trace
+                                                id, prefer_warm, durations, advice, unknown fields;
+                                                on a version 4 record also warm, daemon_version
+                                                and isolation_qualification)
   plimsoll-attest replay -daemon URL -pub FILE [-with-grants] BUNDLE
                                                 verify the bundle as verify does, then run each
                                                 single run again and each session in a fresh
                                                 session, compare results; a request recorded
                                                 with a grant profile, or under another protocol
                                                 number, is reported and not sent (-with-grants
-                                                sends the former)
+                                                sends the former); the fresh session is opened
+                                                with the daemon's own settings, each call with
+                                                its recorded floor; a replay that fails counts
+                                                as a different result
   plimsoll-attest sign-statement -key FILE -type URI -out FILE STATEMENT.json
                                                 sign an in-toto statement the harness makes
                                                 about evidence it checked; STATEMENT.json holds
@@ -1000,10 +1007,24 @@ func verifyRecord(args []string, stdout io.Writer) error {
 		linked = "The line carries a link this check did not read (plimsoll-attest verify-entry reads it)"
 	}
 	fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("record verified: line %d, signed by key %s: a version %d record %s, %s; it states provider %s and isolation %q. "+
-		"It authenticates the recorded request and response, not that what the guest printed is true. %s. "+
+		"It authenticates what the record's digests cover of the stored request and response, not that what the guest printed is true. %s. "+
+		"Not covered by this check, so a holder could have changed them since signing: %s. "+
 		"Not established by this check: the line's place in any bundle, so a holder could have dropped or reordered such lines unseen",
-		*line, attest.KeyID(pub), rec.Version, rec.SHA256, what, rec.Provider, rec.Isolation, linked)))
+		*line, attest.KeyID(pub), rec.Version, rec.SHA256, what, rec.Provider, rec.Isolation, linked, notCoveredWithoutLink(rec.Version))))
 	return nil
+}
+
+// notCoveredWithoutLink names what a call line's stored request and response hold that
+// no digest of the record covers (docs/run-records.md, "Left out on purpose"). A line's
+// link signs the stored bytes whole, so verify and verify-entry cover these too;
+// verify-record reads no link, and says so in these words. A record signs the response's
+// warm, daemon_version and isolation_qualification from version 5 on.
+func notCoveredWithoutLink(version int) string {
+	unsigned := ""
+	if version < 5 {
+		unsigned = fmt.Sprintf("the response's warm, daemon_version and isolation_qualification (a version %d record does not sign them), ", version)
+	}
+	return "the request's trace id and prefer_warm, the response's durations and advice, " + unsigned + "and any field this plimsoll-attest does not know"
 }
 
 func replay(args []string, stdout io.Writer) error {
@@ -1049,6 +1070,10 @@ func replay(args []string, stdout io.Writer) error {
 		return err
 	}
 	sessions, err := attest.ReplaySessions(context.Background(), entries, v, opts, func(ctx context.Context) (attest.SessionSender, error) {
+		// The fresh session is opened with the daemon's own settings: a bundle holds a
+		// session's calls and not its open, so no floor, software rule, lifetime or
+		// languages are named here. Each call still carries the floor and the software
+		// rule its recorded request states (client.Session.Exchange).
 		s, err := r.OpenSession(ctx, client.SessionOptions{})
 		if err != nil {
 			return nil, err
@@ -1066,11 +1091,15 @@ func replay(args []string, stdout io.Writer) error {
 			skipped++
 			fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("entry %d: not replayed: %v", res.Entry, res.Err)))
 		case res.Err != nil:
+			// A replay that failed is counted with the different results, whatever was
+			// recorded: a recorded call that ended without a result, and whose replay
+			// fails too, is counted here and not below.
 			differ++
 			fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("entry %d: the replay failed: %v", res.Entry, res.Err)))
 		case res.Unanswered != "":
-			// The recorded call ended without a result, so there is nothing to compare;
-			// it used to print as a different result (review, 2026-10-26).
+			// The recorded call ended without a result and its replay gave one, so there
+			// is nothing to compare; it used to print as a different result (review,
+			// 2026-10-26).
 			skipped++
 			fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("entry %d: the recorded call ended without a result (%s), nothing to compare; the replay gave %s", res.Entry, res.Unanswered, prefix(res.Replayed, 16))))
 		case res.Match() && res.Session != "":
@@ -1086,7 +1115,7 @@ func replay(args []string, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "%d of %d recorded calls were not compared\n", skipped, len(results))
 	}
 	if differ > 0 {
-		return fmt.Errorf("%d of %d replays did not reproduce the recorded result", differ, len(results))
+		return fmt.Errorf("%d of %d replays failed or gave a different result", differ, len(results))
 	}
 	return nil
 }

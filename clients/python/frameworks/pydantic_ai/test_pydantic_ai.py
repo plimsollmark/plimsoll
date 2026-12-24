@@ -476,6 +476,19 @@ class ContractTests(unittest.TestCase):
             with self.assertRaises(PermissionError, msg=path):
                 run(ws.write_bytes(path, b"export X=1"))
 
+    def test_every_operation_refuses_the_state_directory_however_the_slashes_are_written(self) -> None:
+        b = backend()
+        ops = [(n, getattr(b, n)) for n in ("read_bytes", "stat", "list_dir", "make_dir", "remove", "exists", "realpath")]
+        ops.append(("write_bytes", lambda p: b.write_bytes(p, b"export X=1")))
+        for lead in ("/", "//", "///", "//./", "//x/../"):
+            for rest in ("", "/env", ".cmd"):
+                path = lead + STATE.lstrip("/") + rest
+                for name, op in ops:
+                    with self.subTest(name, path=path), self.assertRaises(PermissionError):
+                        run(op(path))
+        run(b.write_bytes("/" + ROOT + "/seen", b"x"))  # the same file as ROOT/seen
+        self.assertEqual([e.path for e in run(b.list_dir("/" + ROOT))], [ROOT + "/seen"])
+
     def test_remove_refuses_the_working_directory_and_its_ancestors(self) -> None:
         ws = Workspace(backend())
         for path in (".", ROOT, "/"):

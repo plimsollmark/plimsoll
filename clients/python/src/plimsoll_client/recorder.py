@@ -17,10 +17,10 @@ cover in full is refused. (Do not build the client with your own ``transport=``:
 proxy environment variables, ``HTTPS_PROXY`` and the rest, so the run would take another network path.) A request that
 cannot be written is not sent: :class:`RecordingError` is raised instead, and nothing of its line stays in the file.
 
-The file is UTF-8 JSON Lines in one format, ``plimsoll.requests`` version 1, which the tripwire reads field by field
+The file is UTF-8 JSON Lines in one format, ``plimsoll.requests`` version 2, which the tripwire reads field by field
 instead of guessing (``docs/answer-key-tripwire.md`` in the plimsoll repository describes it):
 
-- the first line names the format: ``{"format":"plimsoll.requests","version":1}``;
+- the first line names the format: ``{"format":"plimsoll.requests","version":2}``;
 - each later line is one request, numbered from 1: its method, its URL (with no user name or password, and with the
   value of every query parameter whose name is a credential's removed), the content headers (``content-type``,
   ``content-encoding``, ``content-disposition``, and any named in ``keep_headers``), the names of the other headers,
@@ -28,8 +28,9 @@ instead of guessing (``docs/answer-key-tripwire.md`` in the plimsoll repository 
 - a body is kept as its exact text when it is UTF-8 and not compressed or multipart, as its parts when it is a
   multipart form whose parts rebuild it byte for byte, and as base64 otherwise; the tripwire reads each the same way,
   as the bytes sent under the declared content type;
-- each part of a multipart form that carries a file name (an upload) is written as a file of its own, under the file
-  name it was sent with (made safe for a file system), in ``<name>.uploads/<request>.<part>/`` beside the recording.
+- each part of a multipart form that carries a file name (an upload) is written as a file of its own beside the
+  recording, ``<name>.uploads/<request>.<part>``: named by its number, never by the file name it was sent with, which
+  stays as sent in the part's ``head``.
 
 The recording is made readable by its owner only (0o600), and the uploads folder (0o700) when the recorder is made.
 
@@ -56,7 +57,7 @@ import threading
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlsplit
 
-from .tripwire import RECORDING_FORMAT, RECORDING_VERSION, recording_multipart
+from .tripwire import RECORDING_FORMAT, RECORDING_VERSION, recording_multipart, sent_file_name
 
 __all__ = ["Recorder", "RecordingError", "CONTENT_HEADERS"]
 
@@ -73,14 +74,6 @@ _CREDENTIAL_WORDS = frozenset((
     "session", "sessionid", "signature", "sig", "credential", "credentials", "password", "passwd", "passphrase", "pass",
     "pwd", "jwt"))
 
-_FILENAME = re.compile(r'(?:^|;)\s*filename="((?:[^"\\]|\\.)*)"', re.I)
-# Windows refuses these in a name, and reads a ':' as a drive or a stream.
-_UNSAFE_NAME = re.compile(r'[/\\\x00-\x1f\x7f:*?"<>|]')
-# A device name on Windows, with or without an extension: CON.txt still opens the console. Windows reads the
-# superscript digits as digits here too (COM¹ is a device; Microsoft's "Naming Files, Paths, and Namespaces").
-_RESERVED_NAME = re.compile(r"(?i)(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)")
-_MAX_NAME_BYTES = 200
-
 
 class RecordingError(RuntimeError):
     """A request could not be recorded, so it was not sent."""
@@ -90,32 +83,6 @@ def is_credential_name(name: str) -> bool:
     """Whether a header or query parameter named ``name`` may carry a credential, and so is never recorded."""
     words = re.split(r"[^a-z]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name).lower())
     return not _CREDENTIAL_WORDS.isdisjoint(words)
-
-
-def _safe_name(name: str) -> str:
-    """``name`` as one file name on any system: no separator, control character, character Windows refuses, dot name
-    or trailing dot or space (Windows drops them), no Windows device name, at most 200 bytes of UTF-8."""
-    def cut(n: str) -> str:
-        return n.encode("utf-8")[:_MAX_NAME_BYTES].decode("utf-8", "ignore").rstrip(". ")
-
-    name = cut(_UNSAFE_NAME.sub("_", name).strip())
-    if _RESERVED_NAME.match(name):  # on the final name: "aux ." is "aux" once its trailing dot goes (hunt-security-99)
-        name = cut("_" + name)
-    return name or "upload"
-
-
-def _upload_name(head: str) -> Optional[str]:
-    """The file name a multipart part's head gives, decoded from the HTML form encoding httpx writes (``"`` as
-    ``%22``, a backslash doubled, a control character as ``%XX``), or None when the part carries none."""
-    for line in head.split("\r\n"):
-        name, _, value = line.partition(":")
-        if name.strip().lower() != "content-disposition":
-            continue
-        m = _FILENAME.search(value)
-        if m is None:
-            return None
-        return re.sub(r"%([01][0-9A-Fa-f]|22)", lambda c: chr(int(c.group(1), 16)), m.group(1).replace("\\\\", "\\"))
-    return None
 
 
 def _split_multipart(body: bytes, boundary: bytes) -> Optional[List[Tuple[bytes, bytes]]]:
@@ -203,7 +170,7 @@ class Recorder:
         self._dir = os.open(self._uploads, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW) if _DIR_FD else None
         self._lock = threading.Lock()
         self._count = 0
-        self._next = 1  # a request that failed to record keeps its number, so no later one reuses its uploads folder
+        self._next = 1  # a request that failed to record keeps its number, so no later upload takes the name of one of its
         self._closed = False
         self._size = 0
         self._broken: Optional[str] = None
@@ -259,7 +226,7 @@ class Recorder:
                 return n
         except RecordingError:
             raise
-        except Exception as e:  # a full disk, a name the file system refuses: the request is not sent
+        except Exception as e:  # a full disk, say: the request is not sent
             raise RecordingError(f"request not recorded, so not sent: {type(e).__name__}: {e}") from e
 
     def _doc(self, n: int, method: str, url: str, headers: Sequence[Tuple[str, str]], body: bytes) -> Dict[str, Any]:
@@ -309,37 +276,31 @@ class Recorder:
                 return None
         out: List[Dict[str, Any]] = []
         for i, ((_, content), head) in enumerate(zip(parts, heads), 1):
-            name = _upload_name(head)
-            if name is None:
+            if sent_file_name(head) is None:
                 try:
                     out.append({"head": head, "text": content.decode("utf-8")})
                     continue
                 except UnicodeDecodeError:
-                    name = "part"
-            out.append({"head": head, **self._upload(n, i, _safe_name(name), content)})
+                    pass
+            out.append({"head": head, **self._upload(f"{n}.{i}", content)})
         return out
 
-    def _upload(self, n: int, i: int, name: str, content: bytes) -> Dict[str, Any]:
-        """Writes one upload under the folder made with the recorder, through its open descriptor where the system has
-        them, and only while the path still names that folder: one put in its place (a link) is refused, not followed."""
+    def _upload(self, name: str, content: bytes) -> Dict[str, Any]:
+        """Writes one upload as ``name`` in the folder made with the recorder, through its open descriptor where the
+        system has them, and only while the path still names that folder: one put in its place (a link) is refused, not
+        followed."""
         st = os.lstat(self._uploads)
         if stat.S_ISLNK(st.st_mode) or (st.st_dev, st.st_ino) != self._uploads_id:
             raise RecordingError(f"request not recorded, so not sent: {self._uploads} is no longer the folder the "
                                  "recorder made")
-        sub, flags = f"{n}.{i}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
         if self._dir is not None:
-            os.mkdir(sub, 0o700, dir_fd=self._dir)
-            folder = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW, dir_fd=self._dir)
-            try:
-                fd = os.open(name, flags, 0o600, dir_fd=folder)
-            finally:
-                os.close(folder)
+            fd = os.open(name, flags, 0o600, dir_fd=self._dir)
         else:
-            os.mkdir(os.path.join(self._uploads, sub), 0o700)
-            fd = os.open(os.path.join(self._uploads, sub, name), flags, 0o600)
+            fd = os.open(os.path.join(self._uploads, name), flags, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(content)
-        return {"file": f"{self._uploads_name}/{n}.{i}/{name}", "size": len(content),
+        return {"file": f"{self._uploads_name}/{name}", "size": len(content),
                 "sha256": hashlib.sha256(content).hexdigest()}
 
     # --- the httpx2 / httpx clients ------------------------------------------------------------------
@@ -387,7 +348,7 @@ def _header_text(raw: bytes) -> str:
 
 _LIBRARIES = ("httpx2", "httpx")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_DIR_FD = hasattr(os, "O_DIRECTORY") and {os.open, os.mkdir} <= os.supports_dir_fd
+_DIR_FD = hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd
 
 
 def _no_progress() -> int:

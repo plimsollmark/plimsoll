@@ -153,7 +153,7 @@ await t.runCell({ language: "python", code: "x" }); // the same interpreter
   development mode refuses every takeover.
 
 The rules in full:
-[carrying a session on from another worker](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions.md#carrying-a-session-on-from-another-worker).
+[carrying a session on from another worker](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions-takeover.md).
 
 Cleartext HTTP is accepted only to a loopback address unless you pass `insecureHttp: true`:
 `localhost`, `127.0.0.0/8` written as four decimal numbers, `::1`, or `127.0.0.0/8` mapped

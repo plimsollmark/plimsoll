@@ -97,7 +97,7 @@ entry is not checked against the list at all: it kills the thread that made it.
 
 - **`mknod` and `mknodat` are allowed for FIFOs only.** A <dfn>*session*</dfn>, one
   sandbox kept for many calls, can keep an interpreter alive between calls to run
-  notebook-style code ([sessions.md](sessions.md#interpreters-state-between-calls)), and
+  notebook-style code ([sessions.md](sessions-cells.md#interpreters-state-between-calls)), and
   the interpreter writes its output to two FIFOs, named pipes that `mkfifo` creates through `mknodat`. A masked-equal check on the
   mode argument allows the call only when its file-type bits are those of a FIFO, so a
   device node and a regular file through `mknod` stay denied (a device node also needs
@@ -240,7 +240,7 @@ alike, starts with it: the guest guard puts its filter on itself, checks that th
 only then becomes the real program. Every program started after it keeps the filter, and no
 program can take a filter off or loosen it (a filter the code adds can only refuse more).
 
-In a [session](sessions.md#docker) the container's first process is the guest guard too. A
+In a [session](sessions-docker.md) the container's first process is the guest guard too. A
 container's first process (process 1) has a job of its own: a process whose parent has ended is
 handed to it, and it must collect each one that ends, or the ended processes pile up against the
 container's process limit. Docker's own program for that job (`--init`) was started by docker,
@@ -254,7 +254,8 @@ takes. That is not a promise that code of the session cannot end or stall its ow
 through process 1; it could always end it by ending the main process. Code of the session can
 cause a signal recorded as from outside (the I/O signal of a descriptor it makes process 1 the
 owner of, or the signal that follows a CPU limit it sets on process 1), which ends the session;
-under gVisor it can stop process 1, which then collects nothing, or end it; and while it keeps
+under gVisor, which does not give process 1 the protection from its own container's signals that
+Linux gives it, it can stop process 1, which then collects nothing, or end it; and while it keeps
 sending process 1 a stop signal, an outside `docker stop` waits its whole timeout (ten seconds
 by default) before docker kills the container. plimsoll's own close removes the container
 (`docker rm -f`), which does not wait. A session refuses to open unless its process 1 has

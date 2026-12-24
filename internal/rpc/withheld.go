@@ -11,6 +11,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/internal/settings"
 	"github.com/plimsollmark/plimsoll/internal/withheld"
 	"github.com/plimsollmark/plimsoll/sandbox"
@@ -22,34 +23,28 @@ import (
 // session turn or paid time; audit lets it run and names the entry on the operator's
 // audit line alone. A call the scan reads takes its rate token before the scan, since
 // the scan is work the rate must bound, so a refused call has spent it (and admission
-// takes no second one). The scan reads inside the archives a call carries
-// (withheld/archive.go) within bounds per call; a call whose archives pass one is
-// incomplete, and a set with any refuse-mode entry refuses it, since what the scan
-// could not read may hold one. Every scanned call's audit line states the scan; the
-// response and the record do not yet.
+// takes no second one). The scan reads each part as the bytes it holds and opens nothing:
+// a file that is an archive or encoded is stated not read (withheld/unread.go), and a set
+// with any refuse-mode entry refuses the call, since what was not read may hold one. Every
+// scanned call's audit line states the scan's verdict; a refusal states the parts not read
+// as an error detail too; the response of a call that ran and its record state nothing of
+// the scan.
 
-// The scan's statuses, on the audit line.
+// The statuses, on the audit line, of a call that was not scanned; a scanned call's is its
+// verdict (withheld.Verdict: found, not_read, not_found).
 const (
-	withheldScanned    = "scanned"
 	withheldExempt     = "exempt"
 	withheldNotScanned = "not_scanned"
-	// withheldIncomplete: scanned, but an archive bound was reached or the call carries
-	// an archive the scan cannot read, so part of what the call carries was not read.
-	withheldIncomplete = "incomplete"
 )
 
-// maxUnreadNamed bounds the parts an incomplete scan's refusal names.
+// maxUnreadNamed bounds the parts not read a refusal names.
 const maxUnreadNamed = 8
 
 // scans bounds the scans running at once: half the daemon's cores in all, and a
 // quarter of those for any one caller. A scan runs before admission, so no slot has
 // applied yet, and only the rate token it takes first (shipScan, from the bucket of the
-// call's kind); its work is bounded
-// by the request and by the archive
-// bounds (at most withheld.MaxValueRuns hashes per run of letters and digits in each
-// of a part's views, as written, escapes decoded and base64 decoded, and the same in
-// each of the streams its archives decompress to, at most withheld.MaxArchiveBytes of
-// them: docs/ship-scan.md states the measured worst cases).
+// call's kind); its work is bounded by the request's size (at most withheld.MaxValueRuns
+// hashes per run of letters and digits: docs/ship-scan.md states the measured worst case).
 // The total bounds how much of the machine such requests hold at once; the per-caller
 // share keeps one caller's stream of them from making every other caller's calls wait
 // behind it.
@@ -172,10 +167,10 @@ func (t *scanTurn) wait(ctx context.Context) (release func(), err error) {
 
 // shipScanResult is one call's scan; nil when the daemon has no set.
 type shipScanResult struct {
-	set        *withheld.Set
-	status     string
-	found      []withheld.Finding
-	incomplete []withheld.Incomplete
+	set     *withheld.Set
+	status  string
+	found   []withheld.Finding
+	notRead []withheld.NotRead
 	// charged: the call's rate token was taken for the scan, so admission takes none.
 	charged bool
 }
@@ -192,15 +187,15 @@ func shipScanFrom(ctx context.Context) *shipScanResult {
 }
 
 // shipScan scans what k carries into its sandbox and returns the context carrying the
-// result. Any find, and an incomplete scan, writes a line naming every entry found, by
-// label, and each part a bound was reached in. A find in refuse mode, or an incomplete
-// scan under a set with a refuse-mode entry, is then a refusal, marked not dispatched,
-// that names the refuse-mode entries and where they sit, and the parts not read whole.
+// result. Any find, and any part not read, writes a line naming every entry found, by
+// label, and each part not read, with why. A find in refuse mode, or a part not read under
+// a set with a refuse-mode entry, is then a refusal, marked not dispatched, that names the
+// refuse-mode entries and where they sit, and the parts not read.
 func (s *SandboxService) shipScan(ctx context.Context, env envelope, k kind, t target) (context.Context, error) {
 	if s.Withheld == nil {
 		return ctx, nil
 	}
-	r := &shipScanResult{set: s.Withheld, status: withheldScanned}
+	r := &shipScanResult{set: s.Withheld}
 	if caller, authenticated := mintingSubject(ctx); authenticated && s.Withheld.Exempt(caller) {
 		r.status = withheldExempt
 		return context.WithValue(ctx, shipScanKey{}, r), nil
@@ -215,8 +210,8 @@ func (s *SandboxService) shipScan(ctx context.Context, env envelope, k kind, t t
 	if err != nil {
 		return ctx, err
 	}
-	// The rate token pays for the scan, taken before it: the scan costs up to a few
-	// seconds of a core whatever happens next, and a token taken only at admission would
+	// The rate token pays for the scan, taken before it: the scan costs up to about
+	// a second of a core whatever happens next, and a token taken only at admission would
 	// leave SANDBOX_RATE_PER_MIN unable to bound it, since a call the scan refuses never
 	// reaches admission and one admission refuses has been scanned already. So a caller
 	// whose rate is spent is refused here at constant cost, and a call the scan refuses
@@ -247,17 +242,14 @@ func (s *SandboxService) shipScan(ctx context.Context, env envelope, k kind, t t
 		// the memory they take is bounded by the slots, not by the calls waiting.
 		var res withheld.Result
 		res, scanErr = s.Withheld.Scan(ctx, shipped())
-		r.found, r.incomplete = res.Found, res.Incomplete
+		r.status, r.found, r.notRead = string(res.Verdict()), res.Found, res.NotRead
 	}()
 	if scanErr != nil {
 		// The call's context ended during the scan: the caller went away.
 		return ctx, mapSandboxErr(sandbox.RefuseGaveUp(ctx))
 	}
-	if len(r.incomplete) > 0 {
-		r.status = withheldIncomplete
-	}
 	ctx = context.WithValue(ctx, shipScanKey{}, r)
-	if len(r.found) == 0 && len(r.incomplete) == 0 {
+	if len(r.found) == 0 && len(r.notRead) == 0 {
 		return ctx, nil
 	}
 	var refused, unread []string
@@ -267,15 +259,14 @@ func (s *SandboxService) shipScan(ctx context.Context, env envelope, k kind, t t
 		}
 	}
 	if s.Withheld.Refuses() {
-		// The refusal names the first parts not read whole; the audit line names every
-		// one. A call of hundreds of parts, each past a bound once the first spent it,
-		// would otherwise make an error of tens of kilobytes.
-		for i, in := range r.incomplete {
+		// The refusal names the first parts not read; the audit line names every one. A
+		// call of hundreds of such files would otherwise make an error of tens of kilobytes.
+		for i, in := range r.notRead {
 			if i == maxUnreadNamed {
-				unread = append(unread, fmt.Sprintf("and %d more", len(r.incomplete)-i))
+				unread = append(unread, fmt.Sprintf("and %d more", len(r.notRead)-i))
 				break
 			}
-			unread = append(unread, in.Where+": "+in.Bound.Text())
+			unread = append(unread, in.Where+": "+in.Reason.Text())
 		}
 	}
 	// Every find gets a line of its own now, whatever happens to the call next: an
@@ -290,8 +281,8 @@ func (s *SandboxService) shipScan(ctx context.Context, env envelope, k kind, t t
 	switch {
 	case len(refused) > 0:
 		msg = "withheld material refused"
-	case len(r.incomplete) > 0:
-		msg = "withheld scan incomplete"
+	case len(r.found) == 0:
+		msg = "withheld scan did not read every part"
 	}
 	s.logger().LogAttrs(ctx, slog.LevelWarn, msg, attrs...)
 	if len(refused) == 0 && len(unread) == 0 {
@@ -303,16 +294,35 @@ func (s *SandboxService) shipScan(ctx context.Context, env envelope, k kind, t t
 		why = append(why, "the request carries material this daemon's operator withholds from sandboxes: "+strings.Join(refused, "; "))
 	}
 	if len(unread) > 0 {
-		// Whether a bound is reached depends on the request alone, and whether the set
-		// refuses is the same for every call, so this tells the caller nothing of the set.
-		why = append(why, "the ship scan could not read every archive in the request ("+strings.Join(unread, "; ")+
-			"), and this daemon's operator refuses what the scan cannot read")
+		// Whether a part is one the scan does not read depends on the request alone, and
+		// whether the set refuses is the same for every call, so this tells the caller
+		// nothing of the set.
+		why = append(why, "the ship scan did not read every part of the request ("+strings.Join(unread, "; ")+
+			"), and this daemon's operator refuses what the scan does not read; send the files unpacked and decoded")
 	}
-	return ctx, refuse(connect.CodePermissionDenied, sandbox.RefusalPermission, errors.New(strings.Join(why, "; and ")))
+	refusal := refuse(connect.CodePermissionDenied, sandbox.RefusalPermission, errors.New(strings.Join(why, "; and ")))
+	if len(unread) > 0 {
+		if detail, err := connect.NewErrorDetail(notReadDetail(r.notRead)); err == nil {
+			refusal.AddDetail(detail)
+		}
+	}
+	return ctx, refusal
+}
+
+// notReadDetail states the parts not read as the refusal's text does: the first
+// maxUnreadNamed, and how many more.
+func notReadDetail(parts []withheld.NotRead) *plimsollv1.ShipScanNotRead {
+	d := &plimsollv1.ShipScanNotRead{}
+	named := parts[:min(len(parts), maxUnreadNamed)]
+	for _, p := range named {
+		d.Parts = append(d.Parts, &plimsollv1.ShipScanNotRead_Part{Where: p.Where, Reason: string(p.Reason)})
+	}
+	d.More = uint32(len(parts) - len(named))
+	return d
 }
 
 // attrs state the scan on the audit line: its status, the set, every entry found by
-// label, whatever its mode, and each part a bound was reached in, with the bound.
+// label, whatever its mode, and each part not read, with why.
 // Labels are the operator's and places are built from indexes; nothing of the
 // request's.
 func (r *shipScanResult) attrs() []slog.Attr {
@@ -327,12 +337,12 @@ func (r *shipScanResult) attrs() []slog.Attr {
 		}
 		attrs = append(attrs, slog.Any("withheld_found", labels))
 	}
-	if len(r.incomplete) > 0 {
-		unread := make([]string, len(r.incomplete))
-		for i, in := range r.incomplete {
-			unread[i] = in.Where + ": " + string(in.Bound)
+	if len(r.notRead) > 0 {
+		unread := make([]string, len(r.notRead))
+		for i, in := range r.notRead {
+			unread[i] = in.Where + ": " + string(in.Reason)
 		}
-		attrs = append(attrs, slog.Any("withheld_incomplete", unread))
+		attrs = append(attrs, slog.Any("withheld_not_read", unread))
 	}
 	return attrs
 }

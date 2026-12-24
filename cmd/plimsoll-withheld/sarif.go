@@ -9,15 +9,16 @@ package main
 // of a scanned file but its path. A path in which the scan finds a withheld value (a file
 // named after a seed) is not named either: its results point at the nearest directory
 // above it whose path holds none. Before the file is written, the whole of it is scanned
-// against the set, and a find there (a label, an image's layer name or a path given on
-// the command line holding a value) refuses to write it. The set's digest is not stated:
+// against the set, and so is every name in it as it was before the file's own encodings
+// (a path percent-encoded in a URI, a control character as a JSON escape); a find there (a
+// label, an image's layer name or a path given on the command line holding a value)
+// refuses to write it. The set's digest is not stated:
 // for a set of a few short values it can be brute-forced as the values can.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"runtime/debug"
@@ -47,19 +48,19 @@ var sarifRules = []sarifRule{
 		ShortDescription: sarifText{"Withheld material is in what ships."},
 		FullDescription: sarifText{"An entry of the operator's withheld set (a harness file, a hidden answer, a held-out seed) " +
 			"was found in a file, as the ship scan finds it in a call: a file whole, a value as whole runs of letters and " +
-			"digits in any letter case, as written, escaped or in base64, or a source file's distinctive lines."},
+			"digits in any letter case, or a source file's distinctive lines, each as written."},
 		Help: sarifText{"Remove the material from what ships, or rebuild the image without it. The result names the entry by " +
 			"its label, never by its value. docs/ship-scan.md describes the scan."},
 		DefaultConfiguration: sarifConfig{"error"},
 	},
 	ruleUnreadable: {
 		ID:               "unreadable",
-		Name:             "NotReadWhole",
-		ShortDescription: sarifText{"A file was not read whole."},
-		FullDescription: sarifText{"The scan could not read all of a file: an archive past the scan's bounds or in a format " +
-			"it does not read (xz, zstd, 7z, rar, an encrypted zip member), or a file of an image larger than 64 MiB. " +
+		Name:             "NotRead",
+		ShortDescription: sarifText{"A file was not read, or not read whole."},
+		FullDescription: sarifText{"The scan opens and decodes nothing: it did not read a file that is an archive, compressed, " +
+			"a picture, a PDF or encoded text, or read only the first part of one past its size limit. " +
 			"Withheld material in the unread part would not be found."},
-		Help: sarifText{"Review the file. For an image, record reviewed files with plimsoll-withheld known-unreadable; that " +
+		Help: sarifText{"Unpack or decode the file and scan what it holds. For an image, record reviewed files with plimsoll-withheld known-unreadable; that " +
 			"acknowledges the unread bytes, it does not prove they hold no withheld material."},
 		DefaultConfiguration: sarifConfig{"warning"},
 	},
@@ -143,7 +144,7 @@ type sarifRegion struct {
 // sarifPlace is where one find or unreadable part is, as the scan read it.
 type sarifPlace struct {
 	layer string // the layer's member name in an image archive; "" for a directory scan
-	path  string // the file's path (in the layer, for an image); "" for a layer not read
+	path  string // the file's path (in the layer, for an image); "" for the layer itself
 	part  string // withheld.PartContent, PartPath or PartLinkTarget
 	line  int    // the first line the entry is found on, 0 when none is known
 }
@@ -155,6 +156,7 @@ type sarifWriter struct {
 	image     int            // the image's artifact index, -1 for a directory scan
 	artifacts map[string]int // "layer\x00path" -> artifact index
 	hidden    map[string]string
+	names     []string // every name placed in the file, as it was before any encoding
 }
 
 func newSARIF(set *withheld.Set) *sarifWriter {
@@ -174,6 +176,7 @@ func newSARIF(set *withheld.Set) *sarifWriter {
 
 // forImage makes the run's root artifact the image read, which the operator named.
 func (w *sarifWriter) forImage(what string) {
+	w.names = append(w.names, what)
 	w.image = len(w.run.Artifacts)
 	w.run.Artifacts = append(w.run.Artifacts, sarifArtifact{Description: &sarifText{what}, Roles: []string{"analysisTarget"}})
 }
@@ -201,7 +204,7 @@ func (w *sarifWriter) hide(ctx context.Context, layer, p string) error {
 		if err != nil {
 			return err
 		}
-		if len(res.Found) == 0 && len(res.Incomplete) == 0 {
+		if len(res.Found) == 0 && len(res.NotRead) == 0 {
 			break
 		}
 	}
@@ -218,6 +221,7 @@ func (w *sarifWriter) location(pl sarifPlace) (sarifLocation, bool) {
 	} else if pl.line > 0 {
 		region = &sarifRegion{StartLine: pl.line}
 	}
+	w.names = append(w.names, pl.layer, p)
 	loc := sarifArtifactLocation{URI: sarifURI(p)}
 	if w.image >= 0 {
 		idx := w.artifact(pl.layer, p)
@@ -280,8 +284,8 @@ func (w *sarifWriter) find(f withheld.Finding, pl sarifPlace) {
 	})
 }
 
-// unreadable adds one result for a part not read whole.
-func (w *sarifWriter) unreadable(in withheld.Incomplete, pl sarifPlace) {
+// unreadable adds one result for a part not read, or not read whole.
+func (w *sarifWriter) unreadable(in withheld.NotRead, pl sarifPlace) {
 	loc, hidden := w.location(pl)
 	what := "This file" + w.inLayer(pl)
 	switch {
@@ -290,11 +294,15 @@ func (w *sarifWriter) unreadable(in withheld.Incomplete, pl sarifPlace) {
 	case hidden:
 		what = "A file under this directory" + w.inLayer(pl) + ", whose path holds a withheld value and is not named here,"
 	}
+	said := " was not read: "
+	if in.Reason == withheld.ReasonFileBytes || in.Reason == withheld.ReasonImageFileBytes || in.Reason == withheld.ReasonLayerTail {
+		said = " was not read whole: "
+	}
 	w.run.Results = append(w.run.Results, sarifResult{
 		RuleID: sarifRules[ruleUnreadable].ID, RuleIndex: ruleUnreadable, Level: "warning",
-		Message:    sarifText{what + " was not read whole: " + in.Bound.Text() + "."},
+		Message:    sarifText{what + said + in.Reason.Text() + "."},
 		Locations:  []sarifLocation{loc},
-		Properties: map[string]string{"reason": string(in.Bound)},
+		Properties: map[string]string{"reason": string(in.Reason)},
 	})
 }
 
@@ -311,7 +319,11 @@ func (w *sarifWriter) bytes(ctx context.Context) ([]byte, error) {
 	// A name's characters that could rewrite a terminal are written as JSON escapes (the
 	// same value to a reader) before the scan, so what is scanned is what is written.
 	data := printable.JSON(buf.Bytes())
-	res, err := w.set.Scan(ctx, []withheld.Part{{Where: "the SARIF report", Data: data}})
+	parts := []withheld.Part{{Where: "the SARIF report", Data: data}}
+	for _, n := range w.names {
+		parts = append(parts, withheld.Part{Where: "a name in it", Data: []byte(n)})
+	}
+	res, err := w.set.Scan(ctx, parts)
 	if err != nil {
 		return nil, err
 	}
@@ -322,9 +334,6 @@ func (w *sarifWriter) bytes(ctx context.Context) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("the SARIF report would hold withheld %s (a label, a layer's name or a path given on "+
 			"the command line holds it); nothing written", strings.Join(labels, ", "))
-	}
-	if len(res.Incomplete) > 0 {
-		return nil, errors.New("the SARIF report could not be scanned whole against the set; nothing written")
 	}
 	return data, nil
 }
@@ -354,9 +363,8 @@ func sarifURI(p string) string {
 
 // firstLines is, for each entry found in a line of content on its own, the first such
 // line, keyed by label and mode. A value occupies whole runs of letters and digits, which
-// no line break is part of, so a value written in a line, or escaped there, is found in
-// it, and so is one in a line of wrapped base64 (each line holds whole groups of four);
-// one found only across lines (base64 split mid-value, an archive) has no line.
+// no line break is part of, and the builder takes one value per line, so a value it wrote
+// is found in one line; a value entry written by hand with a line break in it has none.
 func firstLines(ctx context.Context, set *withheld.Set, content []byte) (map[string]int, error) {
 	lines := bytes.Split(content, []byte("\n"))
 	parts := make([]withheld.Part, len(lines))

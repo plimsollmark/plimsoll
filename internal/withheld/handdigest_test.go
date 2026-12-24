@@ -1,8 +1,6 @@
 package withheld
 
 import (
-	"archive/zip"
-	"encoding/base64"
 	"math/rand/v2"
 	"testing"
 )
@@ -22,11 +20,6 @@ func TestHandWrittenRawDigestIsFound(t *testing.T) {
 	}{
 		{"a call's file", []Part{{Where: "files[0].content", Data: raw, Whole: true}}},
 		{"a snippet's code", []Part{{Where: "code", Data: raw, Whole: true}}},
-		{"inside base64", []Part{{Where: "files[0].content", Data: []byte(base64.StdEncoding.EncodeToString(raw)), Whole: true}}},
-		{"a tar member", []Part{{Where: "files[0].content", Data: tarOf(member{"sim.py", string(raw)}), Whole: true}}},
-		{"a gzip member", []Part{{Where: "files[0].content", Data: gzipOf(raw), Whole: true}}},
-		{"a stored zip member", []Part{{Where: "files[0].content", Data: zipOf(zip.Store, member{"sim.py", string(raw)}), Whole: true}}},
-		{"a deflated zip member", []Part{{Where: "files[0].content", Data: zipOf(zip.Deflate, member{"sim.py", string(raw)}), Whole: true}}},
 	} {
 		found := foundIn(set, tc.parts)
 		if len(found) != 1 || found[0].Label != "harness/sim.py" {
@@ -88,7 +81,7 @@ func TestParseRefusesARawDigestOfBlankContent(t *testing.T) {
 
 // The cost of the second match, per megabyte of ordinary source ending in a newline (the
 // case that takes both hashes): BenchmarkFileEntry against BenchmarkFileDigest, the
-// normalized match alone. docs/ship-scan.md's archive bound states the two.
+// normalized match alone.
 func benchSource() []byte {
 	line := []byte("    return state + dt * (u - 0.3 * state)  # one line of a simulator\n")
 	b := make([]byte, 0, 1<<20+len(line))

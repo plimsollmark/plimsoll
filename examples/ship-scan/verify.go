@@ -41,9 +41,14 @@ const (
 const (
 	msgRefused = "withheld material refused"
 	msgFound   = "withheld material found"
+	msgNotRead = "withheld scan did not read every part"
 	// wantRefusal is the refusal each harness call must get, word for word: the label
 	// and the place, nothing more.
 	wantRefusal = "the request carries material this daemon's operator withholds from sandboxes: " + labelHarness + " (files[0].content)"
+	// wantNotReadRefusal is the refusal of the packed simulator, word for word: the part and
+	// what it is, nothing of the set.
+	wantNotReadRefusal = "the ship scan did not read every part of the request (files[0].content: base64 text, which the scan does not decode), " +
+		"and this daemon's operator refuses what the scan does not read; send the files unpacked and decoded"
 )
 
 // callOrder is the five calls, in the order the page tells them.
@@ -90,11 +95,11 @@ func checkEvidence(ev *Evidence, ex *exchange) error {
 			if l.TraceID != c.TraceID {
 				fail("%s: a log line of trace %q", c.Name, l.TraceID)
 			}
-			if l.WithheldScan != "scanned" || l.WithheldSet != ev.SetSHA256 || len(l.WithheldIncomplete) != 0 {
-				fail("%s: a log line states scan %q of set %q (incomplete %v), want a complete scan of the published set", c.Name, l.WithheldScan, l.WithheldSet, l.WithheldIncomplete)
+			if verdict, notRead := wantScan(c.Expect); l.WithheldScan != verdict || l.WithheldSet != ev.SetSHA256 || !slices.Equal(l.WithheldNotRead, notRead) {
+				fail("%s: a log line states scan %q of set %q (not read %v), want %q of the published set (not read %v)", c.Name, l.WithheldScan, l.WithheldSet, l.WithheldNotRead, verdict, notRead)
 			}
 		}
-		runLine, scanLine := lineOf(c.Log, auditline.IsRun), lineOf(c.Log, func(m string) bool { return m == msgFound || m == msgRefused })
+		runLine, scanLine := lineOf(c.Log, auditline.IsRun), lineOf(c.Log, func(m string) bool { return m == msgFound || m == msgRefused || m == msgNotRead })
 		switch c.Expect {
 		case expectRuns:
 			if !c.Answer.Ran || c.Answer.ExitCode != 0 || c.Answer.Code != "" {
@@ -106,10 +111,14 @@ func checkEvidence(ev *Evidence, ex *exchange) error {
 			if scanLine != nil {
 				fail("%s: a clean call has a %q line", c.Name, scanLine.Msg)
 			}
-		case expectRefused:
-			if c.Answer.Ran || c.Answer.Code != "permission_denied" || c.Answer.Mark != "permission" || c.Answer.Message != wantRefusal ||
+		case expectRefused, expectRefusedNotRead:
+			refusal, msg, found := wantRefusal, msgRefused, []string{labelHarness}
+			if c.Expect == expectRefusedNotRead {
+				refusal, msg, found = wantNotReadRefusal, msgNotRead, nil
+			}
+			if c.Answer.Ran || c.Answer.Code != "permission_denied" || c.Answer.Mark != "permission" || c.Answer.Message != refusal ||
 				c.Answer.Stdout != "" || c.Answer.ExitCode != 0 {
-				fail("%s: want permission_denied, the permission mark and %q, got %+v", c.Name, wantRefusal, c.Answer)
+				fail("%s: want permission_denied, the permission mark and %q, got %+v", c.Name, refusal, c.Answer)
 			}
 			if c.Record != nil {
 				fail("%s: a refused call has a run record", c.Name)
@@ -117,9 +126,9 @@ func checkEvidence(ev *Evidence, ex *exchange) error {
 			if runLine != nil {
 				fail("%s: a refused call has a run line", c.Name)
 			}
-			if len(c.Log) != 1 || scanLine == nil || scanLine.Msg != msgRefused || scanLine.WithheldRefused == nil || !*scanLine.WithheldRefused ||
-				!slices.Equal(scanLine.WithheldFound, []string{labelHarness}) {
-				fail("%s: want a %q line naming %s, got %+v", c.Name, msgRefused, labelHarness, scanLine)
+			if len(c.Log) != 1 || scanLine == nil || scanLine.Msg != msg || scanLine.WithheldRefused == nil || !*scanLine.WithheldRefused ||
+				!slices.Equal(scanLine.WithheldFound, found) {
+				fail("%s: want a %q line finding %v, got %+v", c.Name, msg, found, scanLine)
 			}
 		case expectRunsLogged:
 			if !c.Answer.Ran || c.Answer.ExitCode != 0 || c.Answer.Code != "" || c.Answer.Message != "" ||
@@ -139,9 +148,6 @@ func checkEvidence(ev *Evidence, ex *exchange) error {
 		if c.Answer.Ran && (c.Record == nil || len(c.Record.RequestSHA256) != 64 || len(c.Record.ResultSHA256) != 64) {
 			fail("%s: a run without its record's digests", c.Name)
 		}
-		if c.Name == "harness-archive" && strings.Contains(c.Answer.Message, "vendor/plant.py") {
-			fail("%s: the refusal names the archive member", c.Name)
-		}
 	}
 	if err := checkCleanRecord(ev, ex); err != nil {
 		errs = append(errs, err)
@@ -157,11 +163,23 @@ func checkEvidence(ev *Evidence, ex *exchange) error {
 		if out.Exit != 1 || !strings.Contains(joined, labelHarness) || !strings.Contains(joined, labelSeed) {
 			fail("the outbox scan: want exit 1 naming %s and %s, got exit %d: %q", labelHarness, labelSeed, out.Exit, joined)
 		}
-		if clean.Exit != 0 || len(clean.Output) == 0 || !strings.HasPrefix(clean.Output[0], "clean:") {
-			fail("the clean scan: want exit 0 and clean, got exit %d: %q", clean.Exit, clean.Output)
+		if clean.Exit != 0 || len(clean.Output) == 0 || !strings.HasPrefix(clean.Output[0], "not found in what was read:") {
+			fail("the clean scan: want exit 0 and nothing found, got exit %d: %q", clean.Exit, clean.Output)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// wantScan is what every log line of a call must state of the scan: its verdict, and the
+// parts not read.
+func wantScan(expect string) (verdict string, notRead []string) {
+	switch expect {
+	case expectRuns:
+		return "not_found", nil
+	case expectRefusedNotRead:
+		return "not_read", []string{"files[0].content: base64"}
+	}
+	return "found", nil
 }
 
 // checkCleanRecord recomputes the clean call's run record from its exchange.

@@ -13,12 +13,12 @@ import (
 const knownTestID = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func TestKnownParserAndMatching(t *testing.T) {
-	good := fmt.Sprintf(`{"version":1,"images":[{"image_id":%q,"files":[{"path":"layer:file","reason":"archive_zstd","size":8}]}]}`, knownTestID)
+	good := fmt.Sprintf(`{"version":2,"images":[{"image_id":%q,"files":[{"path":"layer:file","reason":"zstd","size":8}]}]}`, knownTestID)
 	k, err := ParseKnown([]byte(good))
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := Unreadable{Key: "layer:file", Where: "layer:file", Reason: BoundZstd, Size: 8}
+	u := Unreadable{Key: "layer:file", Where: "layer:file", Reason: ReasonZstd, Size: 8}
 	if got := k.Unknown(knownTestID, []Unreadable{u}); len(got) != 0 {
 		t.Fatalf("known file unknown: %v", got)
 	}
@@ -30,7 +30,7 @@ func TestKnownParserAndMatching(t *testing.T) {
 		case "path":
 			v.Key = "other"
 		case "reason":
-			v.Reason = BoundXZ
+			v.Reason = ReasonXZ
 		case "size":
 			v.Size++
 		}
@@ -59,13 +59,13 @@ func TestKnownParserAndMatching(t *testing.T) {
 		"negative size":   strings.Replace(good, `"size":8`, `"size":-1`, 1),
 		"fraction":        strings.Replace(good, `"size":8`, `"size":8.5`, 1),
 		"overflow":        strings.Replace(good, `"size":8`, `"size":9223372036854775808`, 1),
-		"unknown reason":  strings.Replace(good, "archive_zstd", "nonsense", 1),
+		"unknown reason":  strings.Replace(good, "zstd", "nonsense", 1),
 		"invalid id":      strings.Replace(good, knownTestID, "tag:latest", 1),
-		"null images":     `{"version":1,"images":null}`,
-		"null files":      fmt.Sprintf(`{"version":1,"images":[{"image_id":%q,"files":null}]}`, knownTestID),
+		"null images":     `{"version":2,"images":null}`,
+		"null files":      fmt.Sprintf(`{"version":2,"images":[{"image_id":%q,"files":null}]}`, knownTestID),
 		"trailing data":   good + " {}",
-		"duplicate file":  strings.Replace(good, `"size":8}`, `"size":8},{"path":"layer:file","reason":"archive_zstd","size":8}`, 1),
-		"duplicate image": fmt.Sprintf(`{"version":1,"images":[{"image_id":%q,"files":[]},{"image_id":%q,"files":[]}]}`, knownTestID, knownTestID),
+		"duplicate file":  strings.Replace(good, `"size":8}`, `"size":8},{"path":"layer:file","reason":"zstd","size":8}`, 1),
+		"duplicate image": fmt.Sprintf(`{"version":2,"images":[{"image_id":%q,"files":[]},{"image_id":%q,"files":[]}]}`, knownTestID, knownTestID),
 		"control path":    strings.Replace(good, "layer:file", `layer:bad\nfile`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,15 +87,15 @@ func TestKnownParserAndMatching(t *testing.T) {
 func TestImageUnreadableEvidence(t *testing.T) {
 	s := setOf(t, ModeRefuse, nil, value(harnessSeed, "seed", ""))
 	zstd := string(unb64(simPyZst))
-	archive := layerTarOf(t, [2]string{"blobs/z", zstd}, [2]string{"blobs/l", string(layerTarOf(t, [2]string{"lib/opaque", zstd}, [2]string{"lib/big", strings.Repeat("\x00", MaxImageFileBytes+1)}))})
+	archive := imageOf(t, [2]string{"blobs/z", zstd}, [2]string{"blobs/l", string(layerTarOf(t, [2]string{"lib/opaque", zstd}, [2]string{"lib/big", strings.Repeat("\x00", MaxImageFileBytes+1)}))})
 	res := scanImage(t, s, archive)
 	if len(res.Unreadable) != 3 {
 		t.Fatalf("unreadable %+v", res.Unreadable)
 	}
 	for i, want := range []Unreadable{
-		{Key: "blobs/z", Where: "blobs/z", Reason: BoundZstd, Size: int64(len(zstd))},
-		{Key: "blobs/l:lib/opaque", Where: "blobs/l:lib/opaque", Reason: BoundZstd, Size: int64(len(zstd))},
-		{Key: "blobs/l:lib/big", Where: "blobs/l:lib/big", Reason: BoundImageFileBytes, Size: MaxImageFileBytes + 1},
+		{Key: "blobs/z", Where: "blobs/z", Reason: ReasonZstd, Size: int64(len(zstd))},
+		{Key: "blobs/l:lib/opaque", Where: "blobs/l:lib/opaque", Reason: ReasonZstd, Size: int64(len(zstd))},
+		{Key: "blobs/l:lib/big", Where: "blobs/l:lib/big", Reason: ReasonImageFileBytes, Size: MaxImageFileBytes + 1},
 	} {
 		if res.Unreadable[i] != want {
 			t.Errorf("got %+v, want %+v", res.Unreadable[i], want)
@@ -106,7 +106,7 @@ func TestImageUnreadableEvidence(t *testing.T) {
 	if CleanWhere(a) != CleanWhere(b) || KnownPath(a) == KnownPath(b) {
 		t.Fatal("unsafe name key collision")
 	}
-	res = scanImage(t, s, layerTarOf(t, [2]string{a, zstd}, [2]string{b, zstd}))
+	res = scanImage(t, s, imageOf(t, [2]string{a, zstd}, [2]string{b, zstd}))
 	k := NewKnown()
 	if err := k.Set(knownTestID, res.Unreadable[:1]); err != nil {
 		t.Fatal(err)

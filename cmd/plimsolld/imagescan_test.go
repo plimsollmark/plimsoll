@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -39,30 +40,39 @@ func (f fakeImages) ImageArchives(_ context.Context, fn func(ref, id string, arc
 	return nil
 }
 
+func tarOf(t *testing.T, members [][2]string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	for _, m := range members {
+		if err := w.WriteHeader(&tar.Header{Name: m[0], Mode: 0o644, Size: int64(len(m[1])), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(m[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
 // savedImage is an image archive with one layer holding the given files.
 func savedImage(t *testing.T, files map[string]string) []byte {
 	t.Helper()
-	tarOf := func(members [][2]string) []byte {
-		var b bytes.Buffer
-		w := tar.NewWriter(&b)
-		for _, m := range members {
-			if err := w.WriteHeader(&tar.Header{Name: m[0], Mode: 0o644, Size: int64(len(m[1])), Typeflag: tar.TypeReg}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := w.Write([]byte(m[1])); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return b.Bytes()
-	}
 	var layer [][2]string
 	for name, content := range files {
 		layer = append(layer, [2]string{name, content})
 	}
-	return tarOf([][2]string{{"blobs/sha256/layer", string(tarOf(layer))}, {"blobs/sha256/config", `{"config":{}}`}})
+	return imageOfLayer(t, tarOf(t, layer))
+}
+
+// imageOfLayer is an image archive with one layer, as it is.
+func imageOfLayer(t *testing.T, layer []byte) []byte {
+	t.Helper()
+	return tarOf(t, [][2]string{{"blobs/sha256/layer", string(layer)}, {"blobs/sha256/config", `{"config":{}}`},
+		{"manifest.json", `[{"Config":"blobs/sha256/config","RepoTags":["img:1"],"Layers":["blobs/sha256/layer"]}]`}})
 }
 
 // testSet withholds the harness file (refuse) and a seed (audit).
@@ -91,6 +101,47 @@ func TestScanImagesRefusesAnImageHoldingARefuseEntry(t *testing.T) {
 	err := scanImages(context.Background(), fakeImages{images: [][]byte{clean, baked}}, set)
 	if err == nil || !strings.Contains(err.Error(), "harness/sim.py") {
 		t.Fatalf("an image holding the harness: %v; want a refusal naming it", err)
+	}
+}
+
+// harnessPzstd is a tar holding harness as app/sim.py, compressed by pzstd, which starts its
+// output with a skippable frame; Docker unpacks such a layer.
+const harnessPzstd = "UCpNGAQAAACTAAAAKLUv/QRoNQQAooYWGJDrARg2LQJAoJbeL/+v6fdXT3j09T0rKZuUdah3oOOFZ2x4qYThhOoDnJDl/1Q9bcwC39093Lyn9KLDNrnOKJ/b7p2tUmi3eRljxg6F0L0EwXojCTxHAylbESDgbMYOkYUy18lc4xCU7QP0A+Vw5hAeePNS52/eWjBLReGgAMymMAc5rupn"
+
+// v7Tar is a tar holding harness as app/sim.py, as Unix V7's tar wrote it: no mark, and the
+// checksum put right. Docker unpacks such a layer too.
+func v7Tar(t *testing.T) []byte {
+	b := tarOf(t, [][2]string{{"app/sim.py", harness}})
+	clear(b[257:265])
+	copy(b[148:156], "        ")
+	sum := 0
+	for _, c := range b[:512] {
+		sum += int(c)
+	}
+	copy(b[148:156], fmt.Sprintf("%06o\x00 ", sum))
+	return b
+}
+
+// The daemon refuses to serve an image with a layer the scan did not open, whatever the
+// layer's form: both hold the withheld harness, and neither is read.
+func TestScanImagesRefusesALayerItCannotOpen(t *testing.T) {
+	pzstd, err := base64.StdEncoding.DecodeString(harnessPzstd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		layer []byte
+		why   string
+	}{"pzstd": {pzstd, "zstd data"}, "tar that begins as zstd": {tarOf(t, [][2]string{{"P*M\x18", ""}}), "zstd data"}, "V7 tar": {v7Tar(t), "neither JSON nor a layer the scan opens"}} {
+		err := scanImages(context.Background(), fakeImages{images: [][]byte{imageOfLayer(t, tc.layer)}}, testSet(t))
+		if err == nil || !strings.Contains(err.Error(), "blobs/sha256/layer") || !strings.Contains(err.Error(), tc.why) {
+			t.Errorf("a %s layer: %v; want a refusal naming it and %q", name, err, tc.why)
+		}
+	}
+	// And an archive that lists no layers to count.
+	bare := tarOf(t, [][2]string{{"blobs/sha256/layer", string(tarOf(t, [][2]string{{"app/main.py", "print(1)\n"}}))}})
+	if err := scanImages(context.Background(), fakeImages{images: [][]byte{bare}}, testSet(t)); err == nil || !strings.Contains(err.Error(), "no manifest.json") {
+		t.Errorf("an image with no manifest: %v; want a refusal", err)
 	}
 }
 
@@ -125,12 +176,12 @@ func TestScanImagesKnownUnreadable(t *testing.T) {
 	}{
 		{name: "unconfigured"},
 		{name: "unlisted", configured: true},
-		{name: "listed", configured: true, listID: id, reason: "archive_zstd", size: 18, allow: true},
-		{name: "changed size", configured: true, listID: id, reason: "archive_zstd", size: 19},
-		{name: "changed reason", configured: true, listID: id, reason: "archive_xz", size: 18},
-		{name: "another image", configured: true, listID: "sha256:" + strings.Repeat("b", 64), reason: "archive_zstd", size: 18},
+		{name: "listed", configured: true, listID: id, reason: "zstd", size: 18, allow: true},
+		{name: "changed size", configured: true, listID: id, reason: "zstd", size: 19},
+		{name: "changed reason", configured: true, listID: id, reason: "xz", size: 18},
+		{name: "another image", configured: true, listID: "sha256:" + strings.Repeat("b", 64), reason: "zstd", size: 18},
 		{name: "audit only unlisted", configured: true, audit: true},
-		{name: "audit only listed", configured: true, listID: id, reason: "archive_zstd", size: 18, allow: true, audit: true},
+		{name: "audit only listed", configured: true, listID: id, reason: "zstd", size: 18, allow: true, audit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PLIMSOLL_WITHHELD_KNOWN_FILE", "")
@@ -139,7 +190,7 @@ func TestScanImagesKnownUnreadable(t *testing.T) {
 				if tc.listID != "" {
 					images = append(images, map[string]any{"image_id": tc.listID, "files": []any{map[string]any{"path": "blobs/sha256/layer:lib/opaque.bin", "reason": tc.reason, "size": tc.size}}})
 				}
-				raw, err := json.Marshal(map[string]any{"version": 1, "images": images})
+				raw, err := json.Marshal(map[string]any{"version": withheld.KnownVersion, "images": images})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -191,7 +242,7 @@ func TestScanImagesUnknownNameIsEscaped(t *testing.T) {
 }
 
 func TestScanImagesBadKnownListRefusesStartup(t *testing.T) {
-	for _, bad := range []string{"missing", `{"version":1,"images":null}`} {
+	for _, bad := range []string{"missing", `{"version":2,"images":null}`} {
 		path := filepath.Join(t.TempDir(), "known.json")
 		if bad != "missing" {
 			if err := os.WriteFile(path, []byte(bad), 0600); err != nil {

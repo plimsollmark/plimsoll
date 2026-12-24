@@ -339,10 +339,9 @@ func TestSessionMeterChargesOnlyRunningTime(t *testing.T) {
 	}
 }
 
-// A bill (a close of the daemon's own failed) holds its span past the allowance, since
-// those seconds bill anyway; the end settles it to what ran; and after the end neither a
-// bill nor a cover holds anything, so nothing is left unsettled for a sandbox that is gone.
-func TestSessionMeterBillHoldsPastTheAllowanceAndTheEndSettlesIt(t *testing.T) {
+// Once the session has ended a cover holds nothing, so nothing is left unsettled for a
+// sandbox that is gone.
+func TestSessionMeterCoverAfterTheEndHoldsNothing(t *testing.T) {
 	now := fixedSpendTestTime()
 	c := NewSpendCap(0)
 	c.now = func() time.Time { return now }
@@ -351,16 +350,9 @@ func TestSessionMeterBillHoldsPastTheAllowanceAndTheEndSettlesIt(t *testing.T) {
 	if err := m.cover(100 * time.Second); err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(40 * time.Second)
-	if held := m.bill(600 * time.Second); held != 600 || spent() != 640 {
-		t.Fatalf("bill: %v held, %v spent; want 600 held past the 100 s allowance, 640 counted", held, spent())
-	}
-	now = now.Add(20 * time.Second)
+	now = now.Add(60 * time.Second)
 	if got := m.end(); got != 60 || spent() != 60 || m.running() {
 		t.Fatalf("end: charged %v, %v spent, running %v; want the 60 s that ran", got, spent(), m.running())
-	}
-	if held := m.bill(600 * time.Second); held != 0 || spent() != 60 {
-		t.Fatalf("a bill after the end: %v held, %v spent; want nothing", held, spent())
 	}
 	if err := m.cover(10 * time.Second); err != nil || spent() != 60 || m.running() {
 		t.Fatalf("a cover after the end: %v, %v spent, running %v; want nothing held", err, spent(), m.running())

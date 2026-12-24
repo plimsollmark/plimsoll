@@ -165,7 +165,7 @@ from .errors import (
 )
 from .execution import CodeExecutor
 from .types import LostCall, ProjectResult, RunRecord, SessionSummary, meets
-from .workspace import MAX_WHOLE_BYTES, STATE_DIR, Workspace, WorkspaceCallError, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError, _check_text
+from .workspace import MAX_WHOLE_BYTES, STATE_DIR, Workspace, WorkspaceCallError, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError, _check_text, _normal_abs
 from .workspace import close_quietly as _close_quietly
 
 __all__ = [
@@ -646,7 +646,7 @@ def _check_abs(path: Any) -> str:
         raise ValueError("path must not contain NUL")
     if not path.startswith("/"):
         raise ValueError(f"path must be an absolute POSIX path, not {path!r}")
-    return posixpath.normpath(path) if path != "/" else "/"
+    return _normal_abs(path)
 
 
 def _in_state_dirs(states: Set[str], path: str) -> bool:

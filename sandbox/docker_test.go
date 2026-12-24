@@ -95,6 +95,19 @@ func requireDocker(t *testing.T) {
 	}
 }
 
+// closeAndAwaitRemoval closes a session and waits until its sandbox is deleted. Close does
+// not wait for the delete (Done does), so a test that only closes leaves the delete running
+// into the tests after it.
+func closeAndAwaitRemoval(t testing.TB, s Session) {
+	t.Helper()
+	_ = s.Close(context.Background())
+	select {
+	case <-s.Done():
+	case <-time.After(DockerRemoveBudget + 5*time.Second):
+		t.Errorf("a session's sandbox was not removed within the removal budget after Close")
+	}
+}
+
 // testDocker builds a DockerSandbox for tests, honoring SANDBOX_DOCKER_RUNTIME so
 // the whole docker suite can be exercised under gVisor:
 //

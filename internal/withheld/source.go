@@ -96,10 +96,9 @@ func SourceDigests(content []byte) [][sha256.Size]byte {
 	return out
 }
 
-// source checks content, a whole file, against the source entries: each distinctive
-// line it holds, as written and with its escapes decoded (a file embedded in a string),
-// counted once, and an entry found when its count reaches the entry's min_lines. It
-// costs one pass over the content (two with escapes) and one SHA-256 per distinctive
+// source checks content, a whole file, against the source entries: each distinctive line
+// it holds, as written, counted once, and an entry found when its count reaches the
+// entry's min_lines. It costs one pass over the content and one SHA-256 per distinctive
 // line.
 func (sc *scanner) source(content []byte) {
 	s := sc.set
@@ -112,28 +111,22 @@ func (sc *scanner) source(content []byte) {
 		sc.srcStamp = make([]int, len(s.sources))
 	}
 	sc.stamp++ // counts of an earlier content are stale from here
-	each := func(data []byte) {
-		for line := range bytes.Lines(data) {
-			if sc.norm = SourceLine(sc.norm[:0], line); !Distinctive(sc.norm) {
-				continue
+	for line := range bytes.Lines(content) {
+		if sc.norm = SourceLine(sc.norm[:0], line); !Distinctive(sc.norm) {
+			continue
+		}
+		at, ok := s.sourceLines[sha256.Sum256(sc.norm)]
+		if !ok || sc.lineSeen[at] == sc.stamp {
+			continue
+		}
+		sc.lineSeen[at] = sc.stamp
+		for _, e := range s.lineEntries[at] {
+			if sc.srcStamp[e] != sc.stamp {
+				sc.srcStamp[e], sc.srcCount[e] = sc.stamp, 0
 			}
-			at, ok := s.sourceLines[sha256.Sum256(sc.norm)]
-			if !ok || sc.lineSeen[at] == sc.stamp {
-				continue
-			}
-			sc.lineSeen[at] = sc.stamp
-			for _, e := range s.lineEntries[at] {
-				if sc.srcStamp[e] != sc.stamp {
-					sc.srcStamp[e], sc.srcCount[e] = sc.stamp, 0
-				}
-				if sc.srcCount[e]++; sc.srcCount[e] == s.sources[e].minLines {
-					sc.found(s.sources[e].report)
-				}
+			if sc.srcCount[e]++; sc.srcCount[e] == s.sources[e].minLines {
+				sc.found(s.sources[e].report)
 			}
 		}
-	}
-	each(content)
-	if u, _, ok := unescape(content); ok {
-		each(u)
 	}
 }

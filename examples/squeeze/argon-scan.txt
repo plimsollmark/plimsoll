@@ -13,7 +13,7 @@ $ go run ./cmd/plimsoll-withheld scan -set tmp/argon-scan/withheld.json tmp/argo
 seeds.txt:2 (refuse): tmp/argon-scan/before/workspace/tasks/drone/view.mjs
 (exit 1)
 $ go run ./cmd/plimsoll-withheld scan -set tmp/argon-scan/withheld.json tmp/argon-scan/after/workspace
-clean: 13 files against set 9d537b8d0bc5d3d42ade48900cb164a7648ed55de6ad3bc46bade7ad5d837449
+not found in what was read: 13 files against set 9d537b8d0bc5d3d42ade48900cb164a7648ed55de6ad3bc46bade7ad5d837449
 (exit 0)
 # What the find points at:
 $ sed -n 2p tmp/argon-scan/seeds.txt

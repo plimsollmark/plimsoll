@@ -76,7 +76,7 @@ sequence of read records is no snapshot of a file at one moment; [session-files.
 states per operation what a successful, a failed and an unanswered call may have done. The
 call's scope (the work folder, or the whole sandbox) is part of the request digest, so a record
 states which confinement its call had, and no record of a sandbox-scope call, the only scope an
-`openshell` session takes, can be read as one confined to the work folder ([sessions.md](sessions.md#files)).
+`openshell` session takes, can be read as one confined to the work folder ([sessions.md](sessions-api.md#files)).
 
 ## Fields
 
@@ -108,7 +108,7 @@ same on every attempt), **durations** (they differ on every run, so a replay cou
 **advice** (analysis of the run's host-API calls, not its output), and for a
 [cell (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell)
 `Run` runs by itself (code for a Python or JavaScript interpreter, its last value printed), **`prefer_warm`** on the request
-(whether a waiting pool sandbox may run it, [sessions.md](sessions.md), "A cell for one
+(whether a waiting pool sandbox may run it, [sessions-cells.md](sessions-cells.md#a-cell-for-one-call), "A cell for one
 call"): it chooses which sandbox runs the cell, not what runs. The answer's `warm`, which
 states which did, is signed from record version 5 on. Such a cell's record is a single
 run's on either path, with no session fields.
@@ -161,7 +161,7 @@ kind:
   `file_content`; `steps` (count), then per step `step_command`; `artifacts`
   (count), then per path `artifact_path`
 - module: `model`, `end_time`, `step`, `rows` (count), then per row `row_values`
-- [cell (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell) (a session call to the session's interpreter, [sessions.md](sessions.md)):
+- [cell (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell) (a session call to the session's interpreter, [sessions-cells.md](sessions-cells.md)):
   `language`, `code`; `files` (count), then per file `file_path`, `file_content`
 - files (one operation on a session's files, `FilesRun`): `scope` (the `FilesScope`
   number: 1 the work folder, 2 the whole sandbox), then `op`, the operation's word, then
@@ -610,9 +610,14 @@ daemon's.
 
 `verify-record` checks one call line with no link at all (`attest.VerifyCall`): its
 signature, and its stored request and response against the signed record. It is for a
-line held apart from its bundle. It proves the recorded exchange, not the line's place:
-a holder could have dropped or reordered such lines unseen, which is what links were
-added to prevent.
+line held apart from its bundle. It proves the recorded exchange as far as the record's
+digests cover it, not the line's place: a holder could have dropped or reordered such
+lines unseen, which is what links were added to prevent. And what the digests leave out
+of the stored request and response (the trace id, `prefer_warm`, durations, advice, any
+field this `plimsoll-attest` does not know and, under a version 4 record, the response's
+`warm`, `daemon_version` and `isolation_qualification`, which records sign from version 5)
+a holder could have changed since signing, and the line still passes; the command's output
+names them. A line's link signs the stored bytes whole, so `verify` and `verify-entry` cover those too.
 
 ```sh
 go run ./cmd/plimsoll-attest sign-statement -key harness.key \

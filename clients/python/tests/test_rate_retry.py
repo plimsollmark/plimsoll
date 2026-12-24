@@ -113,6 +113,16 @@ class TheLoop(unittest.TestCase):
             t.call("Run", {}, "RunResponse")
         self.assertEqual(t.sent, 1)
 
+    def test_a_wait_of_centuries_is_not_waited(self) -> None:
+        # Seconds as a float cannot wrap as an integer count of nanoseconds can: the wait is
+        # past the budget, so the call is sent once.
+        for seconds in (9_000_000_000.0, 300_000_000_000.0):
+            with self.subTest(seconds=seconds):
+                t = Scripted(AtCapacityError("rate limit", not_dispatched="capacity", capacity_limit="rate", retry_after=seconds))
+                with self.assertRaises(AtCapacityError):
+                    t.call("Run", {}, "RunResponse")
+                self.assertEqual((t.sent, t.waits), (1, []))
+
     def test_a_cancel_during_the_wait_is_marked_not_dispatched(self) -> None:
         t = Scripted(refusal("a rate refusal whose wait has a field a newer daemon added"))
         t._wait = lambda seconds, cancel: False

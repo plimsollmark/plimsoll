@@ -52,8 +52,14 @@ func TestAlteredEvidenceFailsToVerify(t *testing.T) {
 		{"a refused call with a record", func(ev *Evidence, _ *exchange) {
 			call(ev, "harness-archive").Record = call(ev, "clean").Record
 		}},
-		{"the archive's member named to the caller", func(ev *Evidence, _ *exchange) {
-			call(ev, "harness-archive").Answer.Message += " vendor/plant.py"
+		{"the packed simulator's refusal naming the entry", func(ev *Evidence, _ *exchange) {
+			call(ev, "harness-archive").Answer.Message += " " + labelHarness
+		}},
+		{"the packed simulator's log line stating a find", func(ev *Evidence, _ *exchange) {
+			call(ev, "harness-archive").Log[0].WithheldScan = "found"
+		}},
+		{"the packed simulator's part not named", func(ev *Evidence, _ *exchange) {
+			call(ev, "harness-archive").Log[0].WithheldNotRead = nil
 		}},
 		{"the audited call telling the caller", func(ev *Evidence, _ *exchange) {
 			call(ev, "seed-in-code").Answer.Message = labelSeed
@@ -130,8 +136,8 @@ func TestAlteredEvidenceFailsToVerify(t *testing.T) {
 			l.WithheldFound = append(l.WithheldFound, "seeds.txt:3")
 		}},
 		{"a log line with no set", func(ev *Evidence, _ *exchange) { call(ev, "harness-archive").Log[0].WithheldSet = "" }},
-		{"a log line with an incomplete scan", func(ev *Evidence, _ *exchange) {
-			call(ev, "clean").Log[0].WithheldIncomplete = []string{"code: archive_bytes"}
+		{"a clean call with a part not read", func(ev *Evidence, _ *exchange) {
+			call(ev, "clean").Log[0].WithheldNotRead = []string{"code: gzip"}
 		}},
 		{"the offline scan of the outbox clean", func(ev *Evidence, _ *exchange) { ev.Offline[0].Exit = 0 }},
 	} {

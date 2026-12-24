@@ -123,7 +123,7 @@ from .client import Client
 from .errors import InvalidRequestError, PlimsollError, retry_on
 from .types import ProjectResult, RunRecord
 from .workspace import ExecOutcome, Workspace, WorkspaceCallError, WorkspaceChangedError, WorkspaceTooLargeError
-from .workspace import check_timeout
+from .workspace import _normal_abs, check_timeout
 from .workspace import close_quietly as _close_quietly
 
 __all__ = [
@@ -456,6 +456,13 @@ class PlimsollSandboxSession(BaseSandboxSession):
         :class:`PlimsollExecTimeoutError` past the budget and :class:`PlimsollExecError`
         on a refusal or an error after which the command may have run. Cancelling the
         await cancels the call."""
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout != timeout):
+            # The workspace refuses these with a ValueError (its check_timeout), which is not
+            # one of the SDK's errors; the same refusal, as this adapter's own. NaN is the one
+            # number that is not itself.
+            raise PlimsollExecError(
+                command, InvalidRequestError("plimsoll: a timeout is a positive number of seconds; nothing was sent", not_dispatched="request")
+            )
         if timeout is not None and timeout <= 0:
             # A budget of zero expires before anything could run, as the SDK's own local
             # client's asyncio.wait_for does (unix_local.py:410); nothing is sent.
@@ -546,7 +553,7 @@ class PlimsollSandboxSession(BaseSandboxSession):
         work = PurePosixPath(self._workspace.root)
         out: List[str] = []
         for rel in skip:
-            target = manifest_root / PurePosixPath(rel.as_posix())
+            target = PurePosixPath(_normal_abs(str(manifest_root / PurePosixPath(rel.as_posix()))))
             try:
                 out.append(target.relative_to(work).as_posix())
             except ValueError:

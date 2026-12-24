@@ -96,8 +96,13 @@ type CellRequest struct {
 
 // CellResult is a cell's outcome.
 type CellResult struct {
-	Stdout          string
-	Stderr          string
+	Stdout string
+	Stderr string
+	// StdoutTruncated and StderrTruncated: part of what the cell printed is not here. Cut at
+	// the limit on a stream's output means the limit dropped the rest; cut and shorter than
+	// the limit means that plimsoll did not see the end of the stream though the interpreter
+	// answered. An interpreter that ended and a deadline have their own fields below, and set
+	// neither by themselves.
 	StdoutTruncated bool
 	StderrTruncated bool
 	// ExitCode is 0 when the code ran without raising, 1 when it raised (the error

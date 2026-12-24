@@ -394,7 +394,7 @@ so an operator who changes the class restarts the daemon, as for a changed templ
    caller's `minimum_isolation`, raised in hardened mode to the daemon's own floor of
    `kernel` ([hardened mode](hardened-mode.md#isolation-is-a-floor-on-every-run-not-only-a-startup-check)),
    so a weaker tier is refused, reason `isolation`, before anything is claimed.
-2. Creates a claim on the pool, labelled with this daemon instance, `plimsoll.run=1` and
+2. Creates a claim on the pool, labeled with this daemon instance, `plimsoll.run=1` and
    the run's lifetime, and with a shutdown time five minutes past the run's end, at which
    agent-sandbox deletes it even if plimsolld is gone. A claim is refused when the API
    server's clock is more than a minute from plimsolld's.

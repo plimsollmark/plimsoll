@@ -72,6 +72,8 @@ const (
 	expectRuns       = "runs"
 	expectRefused    = "refused"
 	expectRunsLogged = "runs, logged"
+	// expectRefusedNotRead: refused because the scan did not read a part, nothing found.
+	expectRefusedNotRead = "refused, not read"
 )
 
 // Answer is what the caller was told: a run's exit code and output, or a refusal's
@@ -99,16 +101,16 @@ type Record struct {
 // LogLine is a daemon log line reduced to these fields: decoding into it is the
 // allowlist, so a field the daemon adds later never reaches the evidence unread.
 type LogLine struct {
-	Msg                string   `json:"msg"`
-	Op                 string   `json:"op"`
-	Caller             string   `json:"caller"`
-	TraceID            string   `json:"trace_id"`
-	ExitCode           *int     `json:"exit_code,omitempty"`
-	WithheldScan       string   `json:"withheld_scan,omitempty"`
-	WithheldSet        string   `json:"withheld_set,omitempty"`
-	WithheldFound      []string `json:"withheld_found,omitempty"`
-	WithheldIncomplete []string `json:"withheld_incomplete,omitempty"`
-	WithheldRefused    *bool    `json:"withheld_refused,omitempty"`
+	Msg             string   `json:"msg"`
+	Op              string   `json:"op"`
+	Caller          string   `json:"caller"`
+	TraceID         string   `json:"trace_id"`
+	ExitCode        *int     `json:"exit_code,omitempty"`
+	WithheldScan    string   `json:"withheld_scan,omitempty"`
+	WithheldSet     string   `json:"withheld_set,omitempty"`
+	WithheldFound   []string `json:"withheld_found,omitempty"`
+	WithheldNotRead []string `json:"withheld_not_read,omitempty"`
+	WithheldRefused *bool    `json:"withheld_refused,omitempty"`
 }
 
 func marshalEvidence(ev *Evidence) ([]byte, error) {

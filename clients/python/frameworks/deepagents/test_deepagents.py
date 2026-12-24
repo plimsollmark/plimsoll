@@ -290,6 +290,13 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(listed, scripted)
         self.assertEqual(b.ws.lists, ["/work"])
 
+    def test_ls_leaves_the_state_directory_out_however_the_slashes_are_written(self) -> None:
+        for folder in ("//work", "///work", "//./work"):  # the script names each entry under the folder as asked
+            b = Backend()
+            lines = [{"path": folder + "/.plimsoll-shell", "is_dir": True}, {"path": folder + "/a", "is_dir": True}]
+            b.ws.answers.append(outcome(stdout="\n".join(json.dumps(x) for x in lines).encode() + b"\n"))
+            self.assertEqual(b.backend.ls(folder).entries, [{"path": folder + "/a", "is_dir": True}])
+
     def test_grep_takes_the_python_route_unless_the_sandbox_has_gnu_grep(self) -> None:
         # deepagents' grep route sends GNU options with its errors discarded, which BusyBox
         # grep refuses: every search would answer "no matches".

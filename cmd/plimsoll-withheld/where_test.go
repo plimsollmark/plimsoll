@@ -23,7 +23,7 @@ func TestScanOutputHoldsNoControlCharacterFromAName(t *testing.T) {
 	}
 	setPath := filepath.Join(dir, "set.json")
 	write(t, setPath, set.String())
-	hostile := "x\x1b[2J\x1b[Hclean: 9 files in 9 layers\nforged"
+	hostile := "x\x1b[2J\x1b[Hnot found in what was read: 9 files\nforged"
 
 	var layer bytes.Buffer
 	lw := tar.NewWriter(&layer)
@@ -61,7 +61,7 @@ func TestScanOutputHoldsNoControlCharacterFromAName(t *testing.T) {
 			}
 		}
 		for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
-			if strings.HasPrefix(line, "clean:") || strings.HasPrefix(line, "forged") {
+			if strings.HasPrefix(line, "not found") || strings.HasPrefix(line, "forged") {
 				t.Fatalf("%s printed a forged line %q:\n%q", what, line, out)
 			}
 		}

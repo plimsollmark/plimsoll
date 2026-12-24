@@ -110,7 +110,8 @@ Nebius service the example uses.
   [INTERNAL · the OpenAI and Anthropic libraries under a grant →](https://plimsollmark.github.io/plimsoll/examples/sdk-grants/index.html)
 - **Keep answer keys out of a run.** The ship scan checks every file a call carries against
   what the operator withholds, such as a test's answer keys, and refuses or logs a match
-  before the code runs.
+  before the code runs. It finds exact files and values, unpacks nothing, and names each file
+  it did not read, such as an archive.
   [INTERNAL · ship scan and its limits →](docs/ship-scan.md)
 - **Catch an answer key sent to a model.** The answer-key tripwire reads the requests an AI
   evaluation recorded and reports any value the tested model must never be sent.
@@ -235,16 +236,16 @@ Whatever kit your agent is built with, the moment it runs code it wrote, plimsol
 | Code tool | Vercel AI SDK | `@plimsollmark/client/ai-sdk` | [Vercel AI SDK guide (INTERNAL · documentation →)](docs/ai-sdk.md) | [Vercel AI SDK page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/vercel-ai-sdk/index.html) |
 | Code tool | Mastra | `@plimsollmark/client/mastra` | [TypeScript client guide, Mastra (INTERNAL · documentation →)](clients/typescript/README.md#mastra) | [Mastra page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/mastra/index.html) |
 | Code tool | Google ADK | `plimsoll-client[adk]` | [Google ADK guide (INTERNAL · documentation →)](docs/google-adk.md) | [Google ADK page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/google-adk/index.html) |
-| Code tool | Agno | `plimsoll-client[agno]` | [Python client guide, Agno and CrewAI tools (INTERNAL · documentation →)](clients/python/README.md#agno-and-crewai-tools) | [Agno page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/agno/index.html) |
-| Code tool | CrewAI | `crewai-plimsoll` | [Python client guide, Agno and CrewAI tools (INTERNAL · documentation →)](clients/python/README.md#agno-and-crewai-tools) | [CrewAI page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/crewai/index.html) |
-| Code tool | LangChain | `plimsoll-client[langchain]` | [Python client guide, LangChain tool and Deep Agents backend (INTERNAL · documentation →)](clients/python/README.md#langchain-tool-and-deep-agents-backend) | [LangChain page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/langchain/index.html) |
-| Code tool | smolagents | `smolagents-plimsoll` | [Python client guide, smolagents executor (INTERNAL · documentation →)](clients/python/README.md#smolagents-executor) | no page yet |
-| Sandbox backend | OpenAI Agents SDK | `plimsoll-client[openai-agents]` | [Python client guide, OpenAI Agents SDK (INTERNAL · documentation →)](clients/python/README.md#openai-agents-sdk-sandbox-provider) | no page yet |
-| Sandbox backend | Deep Agents (LangChain) | `plimsoll-client[deepagents]` | [Python client guide, LangChain tool and Deep Agents backend (INTERNAL · documentation →)](clients/python/README.md#langchain-tool-and-deep-agents-backend) | no page yet |
+| Code tool | Agno | `plimsoll-client[agno]` | [Python client guide, Agno and CrewAI tools (INTERNAL · documentation →)](docs/python-client.md#agno-and-crewai-tools) | [Agno page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/agno/index.html) |
+| Code tool | CrewAI | `crewai-plimsoll` | [Python client guide, Agno and CrewAI tools (INTERNAL · documentation →)](docs/python-client.md#agno-and-crewai-tools) | [CrewAI page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/crewai/index.html) |
+| Code tool | LangChain | `plimsoll-client[langchain]` | [Python client guide, LangChain tool and Deep Agents backend (INTERNAL · documentation →)](docs/python-client.md#langchain-tool-and-deep-agents-backend) | [LangChain page (INTERNAL · plimsoll site →)](https://plimsollmark.github.io/plimsoll/integrations/langchain/index.html) |
+| Code tool | smolagents | `smolagents-plimsoll` | [Python client guide, smolagents executor (INTERNAL · documentation →)](docs/python-client.md#smolagents-executor) | no page yet |
+| Sandbox backend | OpenAI Agents SDK | `plimsoll-client[openai-agents]` | [Python client guide, OpenAI Agents SDK (INTERNAL · documentation →)](docs/python-client.md#openai-agents-sdk-sandbox-provider) | no page yet |
+| Sandbox backend | Deep Agents (LangChain) | `plimsoll-client[deepagents]` | [Python client guide, LangChain tool and Deep Agents backend (INTERNAL · documentation →)](docs/python-client.md#langchain-tool-and-deep-agents-backend) | no page yet |
 | Sandbox backend | Google ADK environment | `plimsoll-client[adk]` | [Google ADK guide, the environment (INTERNAL · documentation →)](docs/google-adk.md#a-kept-sandbox-with-a-shell-and-files) | no page yet |
-| Sandbox backend | Microsoft Agent Framework | `agent-framework-plimsoll` | [Python client guide, Microsoft Agent Framework shell tool and code tool (INTERNAL · documentation →)](clients/python/README.md#microsoft-agent-framework-shell-tool-and-code-tool) | no page yet |
-| Sandbox backend | PydanticAI | `pydantic-ai-plimsoll` | [Python client guide, PydanticAI workspace (INTERNAL · documentation →)](clients/python/README.md#pydanticai-workspace) | no page yet |
-| Sandbox backend | Claude Managed Agents | `plimsoll-client[anthropic]` | [Python client guide, Claude Managed Agents worker (INTERNAL · documentation →)](clients/python/README.md#claude-managed-agents-self-hosted-worker) | no page yet |
+| Sandbox backend | Microsoft Agent Framework | `agent-framework-plimsoll` | [Python client guide, Microsoft Agent Framework shell tool and code tool (INTERNAL · documentation →)](docs/python-client.md#microsoft-agent-framework-shell-tool-and-code-tool) | no page yet |
+| Sandbox backend | PydanticAI | `pydantic-ai-plimsoll` | [Python client guide, PydanticAI workspace (INTERNAL · documentation →)](docs/python-client.md#pydanticai-workspace) | no page yet |
+| Sandbox backend | Claude Managed Agents | `plimsoll-client[anthropic]` | [Python client guide, Claude Managed Agents worker (INTERNAL · documentation →)](docs/python-client.md#claude-managed-agents-self-hosted-worker) | no page yet |
 | MCP | Claude Code, Codex, Claude Desktop and other MCP clients | `clients/mcp` | [MCP server setup, with the Reflection Mirror recipe (INTERNAL · documentation →)](clients/mcp/README.md#setup) | no page yet |
 <!-- end of the agent kits table -->
 
@@ -256,8 +257,8 @@ Not through a kit:
 | Python client | [INTERNAL · install and use →](clients/python/README.md) |
 | TypeScript client | [INTERNAL · install and use →](clients/typescript/README.md) |
 | Rust client (the crate `plimsoll-client`) | [INTERNAL · install and use →](clients/rust/README.md) |
-| Python shell-and-files workspace | [INTERNAL · workspace interface →](clients/python/README.md#agent-workspace) |
-| Prime Intellect verifiers environments | [INTERNAL · verifiers runtime →](clients/python/README.md#verifiers-runtime) |
+| Python shell-and-files workspace | [INTERNAL · workspace interface →](docs/python-client.md#agent-workspace) |
+| Prime Intellect verifiers environments | [INTERNAL · verifiers runtime →](docs/python-client.md#verifiers-runtime) |
 
 ## What it does not do
 

@@ -4,6 +4,35 @@ How agent-written code calls your API while the credential and the base URL stay
 
 Part of the [plimsoll README](../README.md).
 
+## In short
+
+- **What it is.** A [grant (INTERNAL · glossary →)](trainers/glossary.html#grant) lets one run's code call the routes you list of one HTTP API.
+  Without one, a run has no network at all.
+- **Where the key is.** plimsoll makes each call for the code, outside the sandbox. plimsoll never
+  gives the code the key or the base URL.
+- **Who chooses.** The operator writes named grants in a file the daemon reads at startup. A caller
+  selects one by name and cannot send a grant of its own.
+- **What a call must match.** Its method and path must match a listed route, in which `*` stands for one
+  whole segment. A query string is refused.
+- **What your API is spared.** A run gets 256 calls unless its grant raises that. When the API answers
+  429 or 503, plimsoll stops forwarding the run's calls for a while.
+- **Where it works.** JavaScript on `docker`, `openshell`, `e2b` (with `E2B_GUARD_URL` set) and, for snippets,
+  `wasm`; Python on `docker` and `openshell`. On `agentsandbox`, `wslc` and `dockercloud` a run cannot
+  have a grant.
+
+What a grant does not do:
+
+- **It does not judge what a call asks for.** Whatever a request's body can ask the API to do is
+  granted with the route. On a chat API that includes the API's own web tools
+  ([why](#a-grant-to-a-chat-api-is-a-grant-to-the-internet-through-the-apis-own-tools)).
+- **It does not read form and upload bodies**
+  ([method override](#method-and-path-override)).
+- **It does not protect a guessable key.** Use a random one, never a password a person chose.
+- **It does not coordinate runs.** The limits are one run's, so many runs at once can still overload
+  an API.
+
+## How it works
+
 A <dfn>*grant*</dfn> is permission, attached to one run, for the run's code to call listed
 routes of one HTTP API. Without a grant, a run has **no network at all**. A grant is
 opt-in twice over: no grant (nil) reaches nothing, and a grant with an empty allow list
@@ -157,7 +186,11 @@ untrimmed list in the profile's `catalog` field. Then run the generator again wi
 `-only` on the trimmed list (`plimsoll-specgen -only allow.json -emit description
 api.openapi.json`), so the preamble and the description name only the routes you grant:
 without it they name every operation in the document, and a model is told about routes
-the broker refuses. The gap between the two lists is what lets
+the broker refuses. Trimming a route does not close it while a route you kept matches it:
+with `GET /users/*` kept and `GET /users/admin-key` trimmed, the broker still lets a call
+to `/users/admin-key` through, because the `*` matches that segment. The generator prints
+a warning for each operation left off the list that a kept route still matches whole. The
+gap between the two lists is what lets
 the [efficiency advisor](efficiency-advisor.md), which reads each run's call log and
 suggests cheaper call patterns, name the specific missing route to add, instead of
 reporting a vague shortfall you still have to diagnose.
@@ -246,7 +279,10 @@ ADK's code executor and the workspace adapters take no grant at all.
   protected, and a grant does not take one: it is refused when it is loaded or
   minted. Every token a run has held is looked for, an earlier one as much as the
   current one, and none is dropped while the run lasts; that list is why a run may
-  renew its token only 256 times. In a streamed answer the
+  renew its token only 256 times. In a [session](sessions.md) that means one call: an answer
+  is checked for the current call's credential, not for an earlier call's, so an API that
+  repeats an earlier request's credential can show the code one that may still work.
+  In a streamed answer the
   unfinished last word of each piece (its last run of bytes with no space or line end,
   up to 11,608 of them) waits for the next piece; a stream cut at a limit loses that
   word. This holds for every run that sends a credential, from the stream's first byte.
@@ -352,7 +388,21 @@ against the cap on `/v2/abc123/run`, since many APIs route both to the same plac
 [session](sessions.md) the cap spans the whole session, not each call: code a session
 keeps can run between its calls and use each call's grant, so a cap that started over with
 every call would bound nothing. Two profiles that cap the same route of the same API share
-that count within a session. A profile for a RunPod serverless endpoint, two jobs a run
+that count within a session.
+
+**A budget bounds what the run is answered, not what your API receives when connections
+drop.** The broker keeps connections to the API open between calls. When the API reads a
+request on one of them and drops the connection without answering, the broker's HTTP client
+sends the request again by itself, once for every kept connection that fails this way. It
+does this for a `GET` and for any method that carries an `Idempotency-Key` or
+`X-Idempotency-Key` header the profile passes; any other call with neither is not sent
+again. `route_max_calls` and `max_calls` count all of that as one call. Measured against an
+API that drops every kept connection: with a cap of 6, the run got six answers and the API
+received 12 `GET` requests; with a cap of 3 and two connections kept open, 7. Where a
+repeated request costs money, have the API recognize a repeat by that header's value, or do
+not pass the header.
+
+A profile for a RunPod serverless endpoint, two jobs a run
 (or a session):
 
 ```json
@@ -651,7 +701,16 @@ of it is read (its declared length, or 32 MiB when none is declared, then only w
 must arrive whole within the call's limit of 60 seconds (or the call is refused with 408), and
 is sent with its length, a chunked one too. Reading JSON whole costs the daemon memory: Go's
 JSON reader takes about 8 times the body while it checks one, so a run checks one body over
-1 MiB at a time ([INTERNAL · limitations →](limitations.md) gives the most a run can hold). A declared length over the route's limit or over what is left of the run's total is
+1 MiB at a time. On a profile that raises a route, a run can then hold its bodies in flight,
+never more than its `max_request_bytes` and at most 16 calls of 32 MiB, each half again while its
+buffer grows to the last size (the old buffer and the new one at once), plus one check of up to
+256 MiB: about 640 MiB with the default total of 256 MiB (8 bodies at 48 MiB, and the check),
+1 GiB at most (16 at 48 MiB, and the check), times the runs in flight. On routes at the default
+1 MiB limit a run holds at most 24 MiB of bodies (16 of 1 MiB, each half again while it grows),
+and 128 MiB more if all 16 are checked at once. These are what the broker holds; Go's garbage
+collector reclaims memory only after the heap has grown past what is live (by default, to about
+twice it), so the daemon's resident memory can stand at up to about twice these figures. A
+declared length over the route's limit or over what is left of the run's total is
 refused with 413 and `X-Should-Retry: false` before a byte is read; an undeclared body is cut
 at the limit, which the API sees as a request that broke off, and the guest gets the 413. Both
 count as denied in the trace, and a passed-through call's row records the bytes that went.

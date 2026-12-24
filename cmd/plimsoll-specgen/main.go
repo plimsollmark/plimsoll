@@ -23,11 +23,15 @@
 //	-outdir  write allow.json, preamble.js, description.txt (+ health_check.txt, batch_of.json) into this dir
 //	-only    the profile's trimmed allow list (FILE, a JSON array as -emit allow writes it): the
 //	         preamble, the description and allow name only its routes; a route the document
-//	         has no operation for fails
+//	         has no operation for fails, and a route left off that a kept * route still
+//	         matches is warned about
 //
 // An operator who trims allow, as a profile should, runs specgen again with -only on the
-// trimmed list, so the description an agent kit's code tool shows its model names exactly
-// the routes the broker lets through.
+// trimmed list, so the description an agent kit's code tool shows its model names only
+// the routes on that list. Trimming a route does not close it while a kept route with a
+// "*" matches it: GET /users/* still lets a call to /users/admin-key through. Each
+// generated operation left off the list that a kept route matches whole is named in a
+// warning on stderr; one a kept route matches only for some calls is not.
 //
 // The `catalog` emit is the full route list for a profile's `catalog` field, which
 // Prospector reads to name an ungranted batch route worth adding; `allow` is the same
@@ -78,7 +82,7 @@ func run() error {
 	global := flag.String("global", "host", "JS global the typed SDK attaches to")
 	emit := flag.String("emit", "all", "all | allow | catalog | preamble | description | health | batch | json")
 	outdir := flag.String("outdir", "", "write generated profile artifacts into this dir")
-	onlyFile := flag.String("only", "", "the profile's trimmed allow list (a JSON array of \"METHOD /path\", as -emit allow writes it): the preamble, the description and allow then name only its routes")
+	onlyFile := flag.String("only", "", "the profile's trimmed allow list (a JSON array of \"METHOD /path\", as -emit allow writes it): the preamble, the description and allow then name only its routes; a kept route with a * still opens a trimmed route it matches, and a warning names each")
 	flag.Parse()
 
 	var keep []sandbox.HostRoute
@@ -117,7 +121,8 @@ func run() error {
 	for _, s := range res.Skipped {
 		fmt.Fprintf(os.Stderr, "plimsoll-specgen: skipped %s %s (%s)\n", s.Method, s.Path, s.Reason)
 	}
-	// Operations that WERE generated but whose emitted method is narrower than the spec.
+	// Operations that WERE generated but whose emitted method is narrower than the spec,
+	// and operations left off the -only list that a kept wildcard route still opens.
 	for _, w := range res.Warnings {
 		fmt.Fprintf(os.Stderr, "plimsoll-specgen: warning: %s\n", w)
 	}

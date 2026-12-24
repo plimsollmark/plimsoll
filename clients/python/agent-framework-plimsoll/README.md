@@ -171,7 +171,7 @@ What the file store does and refuses:
   operation is one or a few of the session's file calls, carried out inside the sandbox by plimsoll's own helper as
   the sandbox's user, with typed answers; no operation sends shell text. The session must take file calls: docker,
   E2B and OpenShell sessions do
-  ([which providers and scopes (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions.md#files)),
+  ([which providers and scopes (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions-api.md#files)),
   and on one that does not (a daemon from before file calls) every operation raises plimsoll's `UnsupportedError`
   with nothing sent.
 - **Errors are the framework's kind.** `FileExistsError` (`overwrite=False` on a file there), `IsADirectoryError`,
@@ -201,23 +201,21 @@ tool = plimsoll_code_tool(CodeExecutor(Client("https://plimsoll.internal:8746", 
 agent = Agent(client=chat_client, tools=[tool])
 ```
 
-The model gets back JSON saying whether the code ran (`ran`: `true`, `false` or `"unknown"`), the output, the exit code,
-whether anything was cut short or timed out, the isolation tier the code ran behind, and the SHA-256 of the run's
-record. A `false` carries the reason in `refused` when plimsoll refused the call before handing it to a sandbox; with no
-`refused` field, `outcome` is `setup_failed`: the daemon took the run and the code's step never began. The tool never raises: a refusal is information for the model, and Agent Framework ends a request after three
-tool errors in a row. `CodeExecutor` requires the `kernel` tier by default. The tool's default language is Python,
-which on docker needs a project image with `python3` in it (`SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`):
-on the default image every Python call comes back refused.
+The model gets back JSON with the output, the exit code, the isolation tier and the SHA-256 of the run's record. `ran`
+is `true` (the code ran), `false` (none of it did) or `"unknown"` (the code may have run; it was not retried). Every
+field:
+[what the code tool answers (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#what-the-code-tool-answers).
+The tool never raises: a refusal is information for the model, and Agent Framework ends a request after three tool
+errors in a row. `CodeExecutor` requires the `kernel` tier by default. The tool's default language is Python, which on
+docker needs a project image with `python3` in it (`SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`): on
+the default image every Python call comes back refused.
 
-**One web API, if you grant one.** `CodeExecutor(client, grant_profile="lights", api_description=...)`, with a profile
-the operator configured on the daemon and the description `plimsoll-specgen` wrote for it, lets the code tool's code call
-that profile's routes, and nothing else, through plimsoll's broker, which adds the API's key outside the sandbox.
-JavaScript works on every provider that gives a project run a grant; Python too on docker and openshell, through
-`import plimsoll_host` (pass `languages=("javascript",)` for a daemon elsewhere: the default, Python, is refused there
-when the tool is built). The tool reads the daemon's answer when it is built, offers only the languages that can call
-the API there, and tells the model the routes; the model never names a profile. The code can do whatever an allowed
-route permits and read whatever it returns
-([capability grants (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/capability-grants.md#from-an-agent-kits-code-tool)).
+**One web API, if you grant one.** `CodeExecutor(client, grant_profile="lights", api_description=...)` lets the code
+tool's code call the routes your operator listed for that profile, and nothing else, with the API's key added outside
+the sandbox. Pass `languages=("javascript",)` as well unless the daemon's provider is docker or openshell: elsewhere the
+default, Python, is refused when the tool is built. The code can do whatever an allowed route permits and read whatever
+it returns
+([how a grant works (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#one-web-api-if-you-grant-one)).
 The shell tool's session takes no grant.
 
 ## What reaches your application
@@ -233,7 +231,8 @@ Each command's answer carries what plimsoll states about the call, and nothing o
   `truncated`, `timed_out`) and plimsoll's labels: `plimsoll_dispatched` (`yes`, `no`, or `unknown` when an error left
   it open), `plimsoll_refused` (the reason, when nothing ran), `plimsoll_outcome`, `plimsoll_isolation`,
   `plimsoll_isolation_qualification` and `plimsoll_record_sha256`. The code tool's function result carries the same
-  labels. Each value is checked against the values plimsoll can state and left out if it does not match.
+  labels. Each value is checked against the values plimsoll can state and left out if it does not match
+  ([each label (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#the-labels-plimsoll-puts-on-a-call)).
 - **A refusal**, which the shell tool raises, reaches a function middleware of yours as the exception itself, with its
   reason in `not_dispatched`; `call_labels(exception)` gives the same labels.
 
@@ -257,10 +256,10 @@ agent = create_harness_agent(chat_client, shell_executor=shell, middleware=[reco
 
 Agent Framework does not run a failed tool call again by itself: a tool's exception becomes one error result for the
 model, and three in a row end the request. After a refusal the model may ask for the same command again, which is safe,
-since nothing ran; after a command that may have run, the run has already stopped. If you add a retry of your own,
-ask `plimsoll_client.retry_on(exception)` first: it says yes only to a refusal plimsoll marked as having run nothing,
-when another try may pass (the daemon was at capacity, or could not be reached before anything was sent). Every other
-error may have followed the command running, and a second run could repeat what it did.
+since nothing ran; after a command that may have run, the run has already stopped. If you add a retry of your own, ask
+`plimsoll_client.retry_on(exception)` first: it says yes only to a refusal plimsoll marked as having run nothing, when
+another try may pass. Every other error may have followed the command running, and a second run could repeat what it did
+([each reason, and why (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#which-errors-may-be-retried)).
 
 ## Tracing
 
@@ -273,27 +272,23 @@ framework's own sensitive-data setting, not this package's.
 
 ## What it is not
 
-- **Not a hosted service.** You run `plimsolld` on your own machine or cluster, with a provider you pick
-  ([isolation tiers (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/isolation-tiers.md)).
-- **Not attestation.** A reported tier is the daemon's configuration and provider evidence plus a startup check, not
-  hardware proof.
+- **Not a hosted service, and not attestation.** You run `plimsolld` yourself, with a provider you pick. A reported tier
+  is the daemon's configuration and provider evidence plus a startup check, not hardware proof
+  ([what the packages are not (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/blob/main/docs/framework-packages.md#what-the-packages-are-not)).
 - **Not supported:** an interactive terminal; a session reattached from another process (the tool holds its session in
   the process that opened it); a CodeAct provider (Agent Framework's other way to run code, as Microsoft's Hyperlight
   and Monty packages do).
 
 ## Versions
 
-This package's version moves with plimsoll's releases, and each version requires the `plimsoll-client` release of the
-same number, which holds the code (`plimsoll_client.agent_framework`). `Client`, `CodeExecutor`, `PlimsollShellTool`,
-`PlimsollShellResult`, `PlimsollFileStore`, `harness_options`, `plimsoll_code_tool` and `call_labels` here are
-plimsoll-client's own names, gathered so an agent
-imports from one place. It is tested with, and installs with, exactly `agent-framework-core` 1.26.0 and exactly
-`agent-framework-tools` 1.0.0b261112, the framework's shell tools, a beta released about weekly: pip installs those
-versions beside it and refuses others, and each new release of either is tested before its pin moves. The tool marks itself as the agent's shell with a constant from a private module of Agent
-Framework (`agent_framework._tools.SHELL_TOOL_KIND_VALUE`), as Microsoft's own `DockerShellTool` does, and the file
-store's search uses the framework's own pattern compiler and time bound from another
-(`agent_framework._harness._file_access`); a framework release that moves either breaks the import with a message
-saying so.
+Each version requires the `plimsoll-client` release of the same number, which holds the code
+(`plimsoll_client.agent_framework`). It is tested with, and installs with, exactly `agent-framework-core` 1.26.0 and
+exactly `agent-framework-tools` 1.0.0b261112, the framework's shell tools, a beta released about weekly: pip installs
+those versions beside it and refuses others, and each new release of either is tested before its pin moves. The tool
+marks itself as the agent's shell with a constant from a private module of Agent Framework
+(`agent_framework._tools.SHELL_TOOL_KIND_VALUE`), as Microsoft's own `DockerShellTool` does, and the file store's search
+uses the framework's own pattern compiler and time bound from another (`agent_framework._harness._file_access`); a
+framework release that moves either breaks the import with a message saying so.
 
 Licensed under the Apache License 2.0. Source:
 [plimsoll on GitHub (EXTERNAL · source repo ↗)](https://github.com/plimsollmark/plimsoll/tree/main/clients/python/agent-framework-plimsoll).

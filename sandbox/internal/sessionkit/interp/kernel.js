@@ -17,19 +17,80 @@
 // so a cell may declare their names ("let process;").
 (() => {
 "use strict";
-const { Buffer, Error, JSON, Promise, String, globalThis, process } = global;
+const { Buffer, Error, JSON, Object, Promise, String, globalThis, process } = global;
 const fs = require("node:fs");
 const net = require("node:net");
+const { Writable } = require("node:stream");
 const util = require("node:util");
 const vm = require("node:vm");
 
 const dir = process.argv[1];
+
+// What this interpreter prints never goes through a descriptor that a program a cell starts
+// also holds. Such a program inherits descriptors 1 and 2, and whether a write on them waits
+// for the reader is a setting of the opened pipe that every holder shares: a Node program
+// turns waiting off, and one that is killed leaves it off. Node itself writes to a pipe
+// without waiting, and what the pipe has no room for stays in a queue in the process, lost
+// by a cell that returned, exited or ran to its deadline first, with nothing to say so. So
+// each of the launcher's FIFOs is opened a second time, which gives a descriptor with a
+// setting of its own (it waits) that no started program inherits, and process.stdout and
+// process.stderr become streams that write there at once, before write returns. Both
+// openings are one pipe, so a program's output and the interpreter's still arrive in the
+// order they were written. Opening read-write never waits for a reader, as in launch.sh.
+// A FIFO that cannot be opened again ends the interpreter here, before any cell.
+function own(fd) {
+  if (!fs.fstatSync(fd).isFIFO()) return fd; // a file takes each write whole as it is
+  return fs.openSync("/proc/self/fd/" + fd, fs.constants.O_RDWR);
+}
+const ownFd = { 1: own(1), 2: own(2) };
+let lost = ""; // the streams ("o", "e") a write of this cell failed on
+
+function writeAll(fd, buf) {
+  try {
+    for (let off = 0; off < buf.length;) off += fs.writeSync(ownFd[fd], buf, off);
+  } catch (e) {
+    lost += fd === 1 ? "o" : "e";
+    throw e;
+  }
+}
+
+// As Node's own stream for a stdout that is a file: fd says 1 or 2 (what a program
+// started with this stream is handed), a failed write reaches the write's callback, and
+// neither that nor a call to destroy ends the stream.
+for (const [fd, name] of [[1, "stdout"], [2, "stderr"]]) {
+  const s = new Writable({
+    write(chunk, _, done) {
+      try { writeAll(fd, chunk); } catch (e) { return done(e); }
+      done();
+    },
+    destroy(err, done) {
+      done(err);
+      this._undestroy();
+    },
+  });
+  s.fd = fd;
+  s._isStdio = true;
+  s.on("error", () => {});
+  Object.defineProperty(process, name, { get: () => s, enumerable: true, configurable: true });
+}
 let acorn = null;
 let topLevelAwait = null;
 try {
   acorn = require("internal/deps/acorn/acorn/dist/acorn");
   topLevelAwait = require("internal/repl/await").processTopLevelAwait;
 } catch {}
+
+// _ is the last value a cell printed, until a cell gives the name a value of its own.
+let last;
+Object.defineProperty(globalThis, "_", { get: () => last, configurable: true });
+// A global with a getter and no setter (Node's crypto and navigator, and _) drops an
+// assignment without a word, and a cell's const is one (rewrite). So each gets a setter
+// that makes the name the cell's own, as Node's REPL gives the built-in modules' names.
+for (const [name, d] of Object.entries(Object.getOwnPropertyDescriptors(globalThis))) {
+  if (!d.configurable || !d.get || d.set) continue;
+  const set = (value) => Object.defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(globalThis, name, { set });
+}
 
 // Errors outside a cell (a timer, a rejected promise nobody awaited) are printed,
 // never fatal: the interpreter's state belongs to the session.
@@ -103,17 +164,13 @@ async function runCell(code) {
     if (value instanceof Promise) value = await value;
   }
   if (value !== undefined) {
-    globalThis._ = value;
+    last = value;
     process.stdout.write(util.inspect(value, { depth: 4, maxArrayLength: 100, maxStringLength: 10000 }) + "\n");
   }
 }
 
 function marker(kind, nonce) {
   return Buffer.from("\0plimsoll-cell-" + kind + "-" + nonce + "\0");
-}
-
-function writeAll(fd, buf) {
-  for (let off = 0; off < buf.length;) off += fs.writeSync(fd, buf, off);
 }
 
 let queue = Promise.resolve();
@@ -129,8 +186,15 @@ const server = net.createServer((conn) => {
     taken = true;
     const req = JSON.parse(input.slice(0, nl));
     queue = queue.then(async () => {
-      writeAll(1, marker("start", req.nonce));
-      writeAll(2, marker("start", req.nonce));
+      // An output a cell closed leaves nothing to answer on: the connection ends with no
+      // reply, which the relay reads as an interpreter that ended.
+      try {
+        writeAll(1, marker("start", req.nonce));
+        writeAll(2, marker("start", req.nonce));
+      } catch {
+        return conn.destroy();
+      }
+      lost = "";
       let status = "ok";
       try {
         await runCell(req.code);
@@ -140,7 +204,7 @@ const server = net.createServer((conn) => {
       }
       try { writeAll(1, marker("end", req.nonce)); } catch {}
       try { writeAll(2, marker("end", req.nonce)); } catch {}
-      conn.end(JSON.stringify({ status }) + "\n");
+      conn.end(JSON.stringify({ status, lost }) + "\n");
     });
   });
   conn.on("error", () => {});

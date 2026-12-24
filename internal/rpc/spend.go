@@ -343,34 +343,11 @@ func (m *sessionMeter) cover(want time.Duration) error {
 	return nil
 }
 
-// bill holds span from now without a check: a session the daemon could not close may run,
-// and bill, that long (to its lifetime's end and its delete), whether or not an allowance
-// has room, as owe charges a sandbox whose delete gave up. Unlike owe's debt, the hold
-// settles to what ran when the session ends (end), since a close tried again may still
-// take. What ran since the last cover is charged first. It returns the seconds held, 0
-// once the session has ended.
-func (m *sessionMeter) bill(span time.Duration) float64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.ended || span <= 0 {
-		return 0
-	}
-	c := m.c
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	if m.h != nil {
-		m.charged += c.give(m.h, now.Sub(m.since))
-	}
-	m.h, m.since = c.book(m.principal, span.Seconds(), c.today()), now
-	return span.Seconds()
-}
-
 // stop charges what ran since the last cover and holds nothing more: the session was
 // suspended. It returns the session's seconds charged so far.
 func (m *sessionMeter) stop() float64 { return m.settle(false) }
 
-// end is stop for a session whose sandbox is gone: a later bill holds nothing.
+// end is stop for a session whose sandbox is gone: a later cover holds nothing.
 func (m *sessionMeter) end() float64 { return m.settle(true) }
 
 func (m *sessionMeter) settle(final bool) float64 {

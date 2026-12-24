@@ -16,7 +16,13 @@
 //     markers as {"o":b64} and {"e":b64} lines (at most outCap and errCap bytes, in
 //     pieces of at most 48 KiB), and ends with {"done":status,"ot":bool,"et":bool}:
 //     status 0 the code ran, 1 it raised, 76 the interpreter ended during the cell;
-//     ot and et whether output was cut.
+//     ot and et whether output was cut. A stream of an interpreter that answered (0 or 1)
+//     is also cut when its end marker never came, or when the interpreter says a write on
+//     it failed: the end of that output was not seen. Output is sent as it arrives, but for an ending
+//     that may be the first part of the end marker: {"held":"o"}, "e", "oe" or "" says
+//     which streams have one, so a call cut off here can say it lost something. For the
+//     same reason {"cut":"o"} or "e" goes out when a stream first passes its cap: a cell
+//     that then runs to its deadline never gets a done.
 //
 // The split is what lets the provider trust a refusal: code of the session can write
 // frames into this relay's stdout, but a frame that says nothing ran can only arrive
@@ -63,10 +69,20 @@ function identity() {
 let cell = null; // the cell in progress: markers, caps, counts, completion
 let prepared = null; // {nonce, conn}: a prepared cell's connection, waiting for its code
 
+// beginning is how many bytes at the end of buf are also a beginning of mark: a marker
+// split between two reads. A marker starts with a zero byte, so text has none.
+function beginning(buf, mark) {
+  for (let n = Math.min(buf.length, mark.length - 1); n > 0; n--) {
+    if (buf.subarray(buf.length - n).equals(mark.subarray(0, n))) return n;
+  }
+  return 0;
+}
+
 // One FIFO, read for the relay's whole life. Bytes count only between the current
-// cell's markers.
+// cell's markers. A stream is done once its cell's end marker arrived, and ended once
+// nothing can write to it any more: its interpreter, and what that started, are gone.
 function stream(fifo, key) {
-  const s = { pending: Buffer.alloc(0), copying: false, done: false };
+  const s = { pending: Buffer.alloc(0), copying: false, done: false, ended: false };
   const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   const sock = new net.Socket({ fd, readable: true, writable: false });
   sock.on("data", (chunk) => {
@@ -81,22 +97,27 @@ function stream(fifo, key) {
       s.copying = true;
       s.pending = s.pending.subarray(i + cell.start.length);
     }
-    const j = s.pending.indexOf(cell.end);
-    if (j >= 0) {
-      emit(key, s.pending.subarray(0, j));
-      s.pending = Buffer.alloc(0);
-      s.done = true;
-      cell.check();
-      return;
-    }
-    const keep = cell.end.length - 1;
-    if (s.pending.length > keep) {
-      emit(key, s.pending.subarray(0, s.pending.length - keep));
-      s.pending = s.pending.subarray(s.pending.length - keep);
-    }
+    const end = s.pending.indexOf(cell.end);
+    s.done = end >= 0;
+    const upTo = s.done ? end : s.pending.length - beginning(s.pending, cell.end);
+    emit(key, s.pending.subarray(0, upTo));
+    s.pending = s.done ? Buffer.alloc(0) : s.pending.subarray(upTo);
+    tellHeld();
+    if (s.done) cell.check();
   });
   sock.on("error", () => {});
+  sock.on("close", () => {
+    s.ended = true;
+    if (cell) cell.check();
+  });
   return s;
+}
+
+function tellHeld() {
+  const held = Object.keys(streams).filter((k) => streams[k].copying && streams[k].pending.length > 0).join("");
+  if (held === cell.held) return;
+  cell.held = held;
+  send({ n: cell.nonce, held });
 }
 
 // The provider bounds every frame it reads, so output goes out in pieces.
@@ -106,7 +127,10 @@ function emit(key, buf) {
   if (buf.length === 0) return;
   const cap = key === "o" ? cell.outCap : cell.errCap;
   const room = Math.max(0, cap - cell.sent[key]);
-  if (buf.length > room) cell.cut[key] = true;
+  if (buf.length > room && !cell.cut[key]) {
+    cell.cut[key] = true;
+    send({ n: cell.nonce, cut: key });
+  }
   const take = buf.subarray(0, room);
   if (take.length === 0) return;
   cell.sent[key] += take.length;
@@ -122,12 +146,16 @@ function finish(status) {
   if (!c || c.finished) return;
   c.finished = true;
   clearTimeout(c.timer);
-  cell = null;
-  for (const s of Object.values(streams)) {
+  for (const [key, s] of Object.entries(streams)) {
+    // The cell is over with no end marker on this stream, so what it holds is output: an
+    // interpreter writes a marker in one write, which a pipe takes whole or not at all.
+    if (s.copying && !s.done) emit(key, s.pending);
+    if (status !== 76 && (!s.done || c.lost.includes(key))) c.cut[key] = true;
     s.pending = Buffer.alloc(0);
     s.copying = false;
     s.done = false;
   }
+  cell = null;
   send({ n: c.nonce, done: status, ot: c.cut.o, et: c.cut.e });
   next();
 }
@@ -223,13 +251,16 @@ function run(req) {
     errCap: req.errCap > 0 ? req.errCap : Infinity,
     sent: { o: 0, e: 0 },
     cut: { o: false, e: false },
+    held: "",
+    lost: "", // the streams the interpreter says a write failed on
     status: null,
     finished: false,
     timer: null,
-    // The cell is over once the interpreter replied and both end markers arrived,
-    // or a moment after the reply if the code closed its own stdout or stderr.
+    // The cell is over once the interpreter replied, or ended, and each stream had its end
+    // marker or ended; or a moment after, for a stream whose marker never comes though
+    // something still holds it (a process the cell started, a stdout the code replaced).
     check() {
-      if (this.status !== null && streams.o.done && streams.e.done) finish(this.status);
+      if (this.status !== null && Object.values(streams).every((s) => s.done || s.ended)) finish(this.status);
     },
   };
   const c = cell;
@@ -243,7 +274,9 @@ function run(req) {
     if (cell !== c) return;
     let status = null;
     try {
-      status = JSON.parse(reply).status;
+      const answer = JSON.parse(reply);
+      status = answer.status;
+      if (typeof answer.lost === "string") c.lost = answer.lost;
     } catch {}
     c.status = status === "ok" ? 0 : status === "error" ? 1 : 76;
     c.timer = setTimeout(() => finish(c.status), 2000);

@@ -121,3 +121,27 @@ func TestCheckNamesAFileEntryHashedAsWritten(t *testing.T) {
 		t.Fatalf("check of the builder's entry for the same file: %d, %v, %q", code, err, out.String())
 	}
 }
+
+// A file not read matters to check only when an entry is missing: an archive that is an
+// entry itself is found as that file, and a value held only inside one is not found, with
+// the archive named as the file that was not read.
+func TestCheckNamesFilesNotReadWhenAnEntryIsMissing(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "harness", "cases.gz"), gzipped(t, []byte("seed 731904\n")))
+	write(t, filepath.Join(dir, "seeds.txt"), "731904\n")
+	var set bytes.Buffer
+	if code, err := run([]string{"build", "-mode", "refuse", "-file", filepath.Join(dir, "harness"), "-values", filepath.Join(dir, "seeds.txt")}, &set, io.Discard); err != nil || code != 0 {
+		t.Fatalf("build: %d, %v", code, err)
+	}
+	setPath := filepath.Join(dir, "set.json")
+	write(t, setPath, set.String())
+	var out bytes.Buffer
+	if code, err := run([]string{"check", "-set", setPath, filepath.Join(dir, "harness"), filepath.Join(dir, "seeds.txt")}, &out, io.Discard); err != nil || code != 0 || strings.Contains(out.String(), "not read") {
+		t.Fatalf("check with every entry found: %d, %v\n%s", code, err, out.String())
+	}
+	out.Reset()
+	code, err := run([]string{"check", "-set", setPath, filepath.Join(dir, "harness")}, &out, io.Discard)
+	if err != nil || code != 1 || !strings.Contains(out.String(), "never found: seeds.txt:1") || !strings.Contains(out.String(), "cases.gz: gzip data") {
+		t.Fatalf("check without the seeds: %d, %v\n%s", code, err, out.String())
+	}
+}

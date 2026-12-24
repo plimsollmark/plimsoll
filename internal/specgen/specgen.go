@@ -57,6 +57,11 @@ type Options struct {
 	// grants, each exactly as Allow emits it. The preamble, the description and Allow
 	// then name only the operations on those routes, so a model is never described a
 	// route the broker refuses. A route no generated operation has fails generation.
+	// The reverse does not hold: a kept route with a "*" still matches a route left off
+	// the list that has a fixed segment in that place ("GET /users/*" matches
+	// "GET /users/admin-key"), and the broker lets such a call through. Each generated
+	// operation left off the list that a kept route matches whole is named in
+	// Result.Warnings.
 	Only []sandbox.HostRoute
 }
 
@@ -83,21 +88,28 @@ func ParseOnly(data []byte) ([]sandbox.HostRoute, error) {
 }
 
 // only keeps the operations whose route is in keep, and returns keep as the allow list.
-// Every route in keep must be one an operation was generated for.
-func only(ops []Operation, keep []sandbox.HostRoute) ([]Operation, []sandbox.HostRoute, error) {
+// Every route in keep must be one an operation was generated for. stillOpen is one
+// warning for each operation left out whose every call a kept route still matches.
+func only(ops []Operation, keep []sandbox.HostRoute) (kept []Operation, allow []sandbox.HostRoute, stillOpen []string, err error) {
 	want := map[sandbox.HostRoute]bool{}
 	for _, r := range keep {
 		want[r] = false
 	}
 	if len(want) == 0 {
-		return nil, nil, fmt.Errorf("specgen: the -only list names no route")
+		return nil, nil, nil, fmt.Errorf("specgen: the -only list names no route")
 	}
-	var kept []Operation
 	for _, op := range ops {
 		r := sandbox.HostRoute{Method: op.Method, Path: op.Route}
 		if _, ok := want[r]; ok {
 			want[r] = true
 			kept = append(kept, op)
+			continue
+		}
+		for _, k := range keep {
+			if matchesWhole(k, r) {
+				stillOpen = append(stillOpen, fmt.Sprintf("%s %s (%s) is left off the -only list, but the kept route %s %s still matches it: the broker lets its calls through, and the description does not name it", op.Method, op.Route, op.ID, k.Method, k.Path))
+				break
+			}
 		}
 	}
 	var missing []string
@@ -108,13 +120,36 @@ func only(ops []Operation, keep []sandbox.HostRoute) ([]Operation, []sandbox.Hos
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		return nil, nil, fmt.Errorf("specgen: the -only list names %s, which no generated operation of the document has (each entry is a line of -emit allow)", strings.Join(missing, ", "))
+		return nil, nil, nil, fmt.Errorf("specgen: the -only list names %s, which no generated operation of the document has (each entry is a line of -emit allow)", strings.Join(missing, ", "))
 	}
-	allow := make([]sandbox.HostRoute, 0, len(want))
+	allow = make([]sandbox.HostRoute, 0, len(want))
 	for r := range want {
 		allow = append(allow, r)
 	}
-	return kept, allow, nil
+	return kept, allow, stillOpen, nil
+}
+
+// wildcardBinds are the characters a "*" of a grant's route matches in a request's
+// segment: RFC 3986's unreserved ones and no other (docs/capability-grants.md).
+const wildcardBinds = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+
+// matchesWhole reports whether the kept route k matches every call the route r, left
+// off the list, would: the same method and number of segments, and in each place either
+// the same segment or a "*" of k over a "*" of r or over a fixed segment a "*" binds.
+func matchesWhole(k, r sandbox.HostRoute) bool {
+	ks, rs := strings.Split(k.Path, "/"), strings.Split(r.Path, "/")
+	if k.Method != r.Method || len(ks) != len(rs) {
+		return false
+	}
+	for i := range ks {
+		if ks[i] == rs[i] {
+			continue
+		}
+		if ks[i] != "*" || rs[i] == "" || strings.Trim(rs[i], wildcardBinds) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // Operation is one generated method: an OpenAPI operation reduced to what the three
@@ -170,9 +205,10 @@ type Result struct {
 	Allow      []sandbox.HostRoute // deduped, sorted; the grant's allow list
 	Operations []Operation         // sorted by (path, method)
 	Skipped    []SkippedOp         // operations dropped as unrepresentable (with reason)
-	// Warnings are non-fatal notes about operations that WERE generated but whose
-	// emitted method is narrower than the spec describes (today: optional query or
-	// header parameters a brokered call cannot send).
+	// Warnings are non-fatal notes: an operation that WAS generated but whose emitted
+	// method is narrower than the spec describes (optional query or header parameters a
+	// brokered call cannot send), and, with Options.Only, an operation left off the list
+	// that a kept route with a "*" still matches.
 	Warnings    []string
 	Preamble    string // typed JS SDK; goes in HostAPIGrant.Preamble
 	Description string // model-facing text a gateway shows the agent
@@ -517,9 +553,11 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("specgen: spec declares paths but no supported operations (GET/PUT/POST/DELETE/PATCH)")
 	}
 	if opts.Only != nil {
-		if ops, allow, err = only(ops, opts.Only); err != nil {
+		var stillOpen []string
+		if ops, allow, stillOpen, err = only(ops, opts.Only); err != nil {
 			return nil, err
 		}
+		warnings = append(warnings, stillOpen...)
 	}
 
 	sort.Slice(allow, func(i, j int) bool {

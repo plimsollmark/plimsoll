@@ -15,8 +15,21 @@ mkdir -p "$d"
 chmod 700 "$d"
 mkfifo "$d/out" "$d/err"
 cd "$PLIMSOLL_WORK"
-setsid "$@" "$d" </dev/null 1<>"$d/out" 2<>"$d/err" &
+# What the interpreter writes before it is ready would go with it when it dies, so this
+# shell holds its stderr's FIFO open too, and gives the first of it as the reason below.
+exec 4<>"$d/err"
+setsid "$@" "$d" </dev/null 1<>"$d/out" 2<>"$d/err" 4>&- &
 child=$!
+# fail ends the launch with its sentence and at most 2,048 bytes of what the interpreter
+# wrote. dd reads once, so it takes what is there; the newline is there when nothing else
+# is, and its writer is killed in case the pipe has no room for it.
+fail() {
+  printf '\n' >&4 &
+  why=$(dd bs=2048 count=1 <&4 2>/dev/null || true)
+  kill -9 "$!" 2>/dev/null || true
+  printf '%s\n%s\n' "$1" "$why" >&2
+  exit 3
+}
 # ready names $child once the interpreter listens. Any process of the session can put
 # something else at that path; a FIFO there blocked a reader until the cell's deadline.
 # So the file is opened read-write, which never blocks, and read only when what was
@@ -35,9 +48,9 @@ ready() {
 }
 i=0
 while ! ready; do
-  if ! kill -0 "$child" 2>/dev/null; then echo "the interpreter exited at start" >&2; exit 3; fi
+  if ! kill -0 "$child" 2>/dev/null; then fail "the interpreter exited at start"; fi
   i=$((i + 1))
-  if [ "$i" -gt 400 ]; then echo "the interpreter did not start within 20 seconds" >&2; exit 3; fi
+  if [ "$i" -gt 400 ]; then fail "the interpreter did not start within 20 seconds"; fi
   sleep 0.05
 done
 # One read gives the parent and the start time together. The parent is this shell

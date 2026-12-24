@@ -47,9 +47,8 @@ const usage = `Usage:
       some of them could use to test guesses at the rest. A -values PATH holds
       one value per line (a seed, a hidden answer, a key; blank lines and lines
       starting with # are skipped), each found where it occupies whole runs of
-      letters and digits, in any letter case, as written, URL-encoded or escaped in
-      a string, or inside base64; a value holding a space is also withheld with +
-      for the space, as form encoding writes it. MODE is refuse (the
+      letters and digits, in any letter case, as written; a value holding a space is
+      also withheld with + for the space, as form encoding writes it. MODE is refuse (the
       call is refused and the caller told) or audit (the call runs and only the
       operator's audit line names the find): -mode is the set's, -files-mode and
       -values-mode override it for those entries. -exempt names a caller (from PLIMSOLL_CLIENTS_FILE) that is not
@@ -58,15 +57,17 @@ const usage = `Usage:
 
   plimsoll-withheld scan -set FILE [-format text|sarif] PATH ...
       Scan files, or directories of them, against a set, each file as the daemon
-      would scan a call carrying that one file, inside the archives it holds too
-      (tar, gzip, bzip2, zip), and list what was found and any file not read whole:
-      one whose archives passed one of the scan's bounds (the daemon refuses such a
-      call when the set has a refuse entry), or larger than the 1 GiB read of one
-      file. Run it before an upload plimsoll does not drive (a dataset, a mount, a
-      Space). Symbolic links are followed, as uploaders send a linked file's bytes,
-      and each link's target text is scanned; a directory reached twice is walked
-      once. Exit status 1 when anything was found, 3 when nothing was found but a
-      file was not read whole, 0 when clean.
+      would scan a call carrying that one file: as the bytes it holds, with nothing
+      opened or decoded. List what was found, and each file not read: an archive, a
+      compressed file, a picture, a PDF, or a file that starts as base64 or as escape
+      codes (the daemon refuses a call carrying one when the set has a refuse entry),
+      and one larger than the 1 GiB read of one file. To have what is in an archive
+      scanned, unpack it and scan the folder. Run it before an upload plimsoll does
+      not drive (a dataset, a mount, a Space). Symbolic links are followed, as
+      uploaders send a linked file's bytes, and each link's target text is scanned; a
+      directory reached twice is walked once. Exit status 1 when anything was found, 3
+      when nothing was found but a file was not read, 0 when nothing was found and
+      no file was one the scan knows it does not read.
 
   plimsoll-withheld check -set FILE PATH ...
       Scan the files and values files a set was made from, and list each entry
@@ -76,8 +77,9 @@ const usage = `Usage:
       with sha256sum), which finds only that copy byte for byte, not the file with
       other line endings, trailing whitespace or no final newline. Run it on any set
       written or edited by hand, with every file and values file its entries came
-      from. Exit status 1 when an entry is never found or is taken as written, or a
-      file was not read whole, 0 when every entry is found as the builder writes it.
+      from. Exit status 1 when an entry is never found or is taken as written, 0 when
+      every entry is found as the builder writes it. When an entry is not found, the
+      files that were not read (an archive, encoded text) are listed as well.
 
   plimsoll-withheld scan-image -set FILE [-format text|sarif] IMAGE
   plimsoll-withheld scan-image -set FILE [-format text|sarif] -archive PATH
@@ -87,15 +89,19 @@ const usage = `Usage:
       the image's bytes), and the image configuration (its environment, labels and
       build history) whole. Run it before an image is pushed anywhere a sandbox
       provider stores it: whoever stores and runs an image can read it. A file
-      larger than 64 MiB, a layer compressed with zstd, or a file holding what reads
-      as an archive past the scan's bounds or in a format it does not read (common in
-      compiled libraries) is listed as incomplete. Exit status 1 when anything was
-      found, 3 when nothing was found but some file was not read whole, 0 when the
-      image is clean; the last line names the image ID and the set's digest.
+      larger than 64 MiB, and a file that is itself an archive, compressed, a picture,
+      a PDF or encoded text (any real image has some) is listed as not read. So is
+      every layer the image's manifest lists that the scan does not open as a tar, plain
+      or gzipped (one compressed with zstd, say, or in the old Unix V7 tar form), and an
+      archive with no manifest.json that lists its layers. Exit status 1 when anything
+      was found, 3 when nothing was found but something was not read, 0 when nothing was
+      found and no part was one the scan knows it does not read; the last line states
+      how many files were searched (one listed as not read is searched as the bytes it
+      holds), how many of the layers listed were read, the image ID and the set's digest.
 
   -format sarif writes either scan's result as a SARIF 2.1.0 file instead, for
   GitHub code scanning and other readers of the standard: one result per find
-  (rule find) and per file not read whole (rule unreadable), each naming the
+  (rule find) and per file not read (rule unreadable), each naming the
   entry's label, the file's path (in an image, the layer and the path) and, for a
   value found in a line of a scanned file, the line. It holds no withheld value
   and no file content, and does not name a path the scan finds a value in; it is
@@ -106,7 +112,7 @@ const usage = `Usage:
   plimsoll-withheld known-unreadable -set FILE -known FILE IMAGE
       Create or update the known-unreadable list for this image's inspected content
       ID, keeping every other image's list. Records each unreadable file's path,
-      reason and whole size. Run after reviewing what scan-image could not read.
+      reason and whole size. Run after reviewing what scan-image did not read.
       This acknowledges unread bytes; it does not prove they hold no withheld
       material. A rebuilt image has a new ID and needs a new list. The daemon reads
       it through PLIMSOLL_WITHHELD_KNOWN_FILE and refuses any unreadable file not
@@ -371,7 +377,7 @@ func scan(args []string, stdout, stderr io.Writer) (int, error) {
 	switch {
 	case len(res.Found) > 0:
 		code = 1
-	case len(res.Incomplete) > 0:
+	case len(res.NotRead) > 0:
 		code = 3
 	}
 	if sarif {
@@ -386,23 +392,23 @@ func scan(args []string, stdout, stderr io.Writer) (int, error) {
 		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("%s (%s): %s", f.Label, f.Mode, strings.Join(f.Where, ", "))))
 	}
 	unread := map[string]bool{}
-	for _, in := range res.Incomplete {
-		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("incomplete: %s: %s", in.Where, in.Bound.Text())))
+	for _, in := range res.NotRead {
+		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("not read: %s: %s", in.Where, in.Reason.Text())))
 		unread[in.Where] = true
 	}
 	// A find is its own evidence; the two outcomes without one name the set scanned for.
 	switch code {
 	case 3:
-		fmt.Fprintf(stdout, "nothing found, %d of %d files not read whole, against set %s\n", len(unread), t.read, printable.Text(set.Digest()))
+		fmt.Fprintf(stdout, "not found in what was read; not read: %d of %d files, against set %s\n", len(unread), t.read, printable.Text(set.Digest()))
 	case 0:
-		fmt.Fprintf(stdout, "clean: %d files against set %s\n", t.read, printable.Text(set.Digest()))
+		fmt.Fprintf(stdout, "not found in what was read: %d files against set %s\n", t.read, printable.Text(set.Digest()))
 	}
 	return code, nil
 }
 
 // treeScan scans a folder's files one by one, each as the daemon scans a call carrying
-// that one file (its path and its content), so the archive bounds are each file's and
-// memory holds one file at a time; and merges what each scan found.
+// that one file (its path and its content), so memory holds one file at a time; and
+// merges what each scan found.
 type treeScan struct {
 	ctx   context.Context
 	set   *withheld.Set
@@ -450,12 +456,12 @@ func (t *treeScan) file(path string, content []byte, cut bool) error {
 	where := t.name(i, path, "")
 	res, err := t.set.Scan(t.ctx, []withheld.Part{
 		{Where: t.name(i, path, " (path)"), Data: []byte(path)},
-		{Where: where, Data: content, Whole: !cut}})
+		{Where: where, Data: content, Whole: true}})
 	if err != nil {
 		return err
 	}
 	if cut {
-		res.Incomplete = append(res.Incomplete, withheld.Incomplete{Where: where, Bound: withheld.BoundFileBytes})
+		res.NotRead = append(res.NotRead, withheld.NotRead{Where: where, Reason: withheld.ReasonFileBytes})
 	}
 	if t.sarif {
 		for _, f := range res.Found {
@@ -474,10 +480,10 @@ func (t *treeScan) file(path string, content []byte, cut bool) error {
 // merged gathers the results of many scans into one: each entry found once, in the
 // set's order, as one scan lists them, with every place it was found.
 type merged struct {
-	order      map[string]int // label and mode -> the entry's place in the set
-	at         map[string]int // label and mode -> its index in found
-	found      []withheld.Finding
-	incomplete []withheld.Incomplete
+	order   map[string]int // label and mode -> the entry's place in the set
+	at      map[string]int // label and mode -> its index in found
+	found   []withheld.Finding
+	notRead []withheld.NotRead
 }
 
 func newMerged(set *withheld.Set) *merged {
@@ -501,7 +507,7 @@ func (m *merged) add(r withheld.Result) {
 		}
 		m.found[i].Where = append(m.found[i].Where, f.Where...)
 	}
-	m.incomplete = append(m.incomplete, r.Incomplete...)
+	m.notRead = append(m.notRead, r.NotRead...)
 }
 
 func (m *merged) result() withheld.Result {
@@ -509,7 +515,7 @@ func (m *merged) result() withheld.Result {
 	slices.SortStableFunc(found, func(a, b withheld.Finding) int {
 		return m.order[a.Label+"\x00"+string(a.Mode)] - m.order[b.Label+"\x00"+string(b.Mode)]
 	})
-	return withheld.Result{Found: found, Incomplete: m.incomplete}
+	return withheld.Result{Found: found, NotRead: m.notRead}
 }
 
 // check scans the material a set was made from and lists each entry it never finds. The
@@ -563,11 +569,12 @@ func check(args []string, stdout, stderr io.Writer) (int, error) {
 		code = 1
 		fmt.Fprintln(stdout, printable.Text(line))
 	}
-	for _, in := range res.Incomplete {
-		code = 1
-		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("incomplete: %s: %s", in.Where, in.Bound.Text())))
-	}
 	if code != 0 {
+		// A file not read is why an entry may be missing, and nothing to report otherwise:
+		// an archive that is an entry itself is found as that file.
+		for _, in := range res.NotRead {
+			fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("not read: %s: %s", in.Where, in.Reason.Text())))
+		}
 		fmt.Fprintln(stdout, "an entry these files do not hold is never found in a call either, and one taken as written misses every other copy: rebuild them with plimsoll-withheld build")
 		return code, nil
 	}
@@ -618,7 +625,7 @@ func scanSARIF(ctx context.Context, set *withheld.Set, files []scannedFile, res 
 			w.find(f, pl)
 		}
 	}
-	for _, in := range res.Incomplete {
+	for _, in := range res.NotRead {
 		pl, _, err := place(in.Where)
 		if err != nil {
 			return nil, err
@@ -653,7 +660,7 @@ func imageSARIF(ctx context.Context, set *withheld.Set, what string, res withhel
 			w.find(f, place(at))
 		}
 	}
-	for _, in := range res.Incomplete {
+	for _, in := range res.NotRead {
 		w.unreadable(in, place(in.Where))
 	}
 	return w.bytes(ctx)
@@ -693,7 +700,7 @@ func scanImage(args []string, stdout, stderr io.Writer) (int, error) {
 		archive, what = f, "archive "+*archivePath
 	} else {
 		// The ID first, and the save by that ID, so a tag moved meanwhile cannot make the
-		// clean line name an image that was not the one read.
+		// last line name an image that was not the one read.
 		out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", fl.Arg(0)).Output()
 		if err != nil {
 			return 2, fmt.Errorf("docker image inspect %s: %w", fl.Arg(0), err)
@@ -735,7 +742,7 @@ func scanImage(args []string, stdout, stderr io.Writer) (int, error) {
 		switch {
 		case len(res.Found) > 0:
 			code = 1
-		case len(res.Incomplete) > 0:
+		case len(res.NotRead) > 0:
 			code = 3
 		}
 		raw, err := imageSARIF(ctx, set, what, res)
@@ -748,18 +755,19 @@ func scanImage(args []string, stdout, stderr io.Writer) (int, error) {
 	for _, f := range res.Found {
 		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("%s (%s): %s", f.Label, f.Mode, strings.Join(f.Where, ", "))))
 	}
-	for _, in := range res.Incomplete {
-		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("incomplete: %s: %s", in.Where, in.Bound.Text())))
+	for _, in := range res.NotRead {
+		fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("not read: %s: %s", in.Where, in.Reason.Text())))
 	}
+	read := fmt.Sprintf("read %d files and %d of the %d layers the manifest lists, of %s against set %s", res.Files, res.Layers, res.Listed, printable.Text(what), printable.Text(set.Digest()))
 	switch {
 	case len(res.Found) > 0:
-		fmt.Fprintf(stdout, "found: %d entries in %d files, %d layers of %s against set %s\n", len(res.Found), res.Files, res.Layers, printable.Text(what), printable.Text(set.Digest()))
+		fmt.Fprintf(stdout, "found: %d entries; %s\n", len(res.Found), printable.Text(read))
 		return 1, nil
-	case len(res.Incomplete) > 0:
-		fmt.Fprintf(stdout, "nothing found, %d of %d files not read whole, %d layers of %s against set %s\n", len(res.Incomplete), res.Files, res.Layers, printable.Text(what), printable.Text(set.Digest()))
+	case len(res.NotRead) > 0:
+		fmt.Fprintf(stdout, "not found in what was read; not read: %d parts; %s\n", len(res.NotRead), printable.Text(read))
 		return 3, nil
 	}
-	fmt.Fprintf(stdout, "clean: %d files in %d layers of %s against set %s\n", res.Files, res.Layers, printable.Text(what), printable.Text(set.Digest()))
+	fmt.Fprintf(stdout, "not found in what was read; %s\n", printable.Text(read))
 	return 0, nil
 }
 

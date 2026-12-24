@@ -246,6 +246,60 @@ func TestRelayedCellForgedFramesAfterTheCodeWasSent(t *testing.T) {
 	}
 }
 
+// A stream that passed its cap is said to be cut in a frame of its own, when it happens: a
+// cell that then runs to its deadline gets no done, and its result still says so.
+func TestRelayedCellCutBeforeItsDeadlineSaysSo(t *testing.T) {
+	for _, stream := range []string{"o", "e"} {
+		var in Interpreters
+		attach := scriptedRelay(nil, func(_ int, run bool) []string {
+			if !run {
+				return []string{`{"n":"%N","prepared":true}`}
+			}
+			return []string{`{"n":"%N","cut":"` + stream + `"}`, `{"n":"%N","o":"Mgo="}`}
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		out, err := in.RunRelayed(ctx, launched, attach, plainCell)
+		cancel()
+		if err != nil || !out.TimedOut || out.Stdout != "2\n" || out.StdoutTruncated != (stream == "o") || out.StderrTruncated != (stream == "e") {
+			t.Errorf("a cell cut on %q before its deadline: %+v, %v; want timed out with that stream alone cut", stream, out, err)
+		}
+	}
+}
+
+// A cut frame that is in the queue when the cell's deadline has passed still counts: the
+// two are ready together, and the answer must not depend on which one a select takes.
+func TestRelayTakesQueuedFramesBeforeItAnswersTheDeadline(t *testing.T) {
+	t.Parallel()
+	const trials = 400
+	lost := 0
+	for range trials {
+		a := newStuckRelay()
+		argv := RelayArgv("python", "/work")
+		go func() { _, _ = fmt.Fprintln(a.outW, readyFrame(argv)) }()
+		r, err := startRelay(context.Background(), func([]string, map[string]string) (Attached, error) { return a, nil }, argv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _, _ = fmt.Fprintln(a.outW, `{"n":"N","cut":"o"}`) }()
+		for len(r.frames) == 0 {
+			time.Sleep(50 * time.Microsecond)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		res, _, err := r.run(ctx, "N", "1", 10, 10)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a cell whose deadline had passed: %v; want the deadline's error", err)
+		}
+		if !res.StdoutTruncated {
+			lost++
+		}
+		r.close()
+	}
+	if lost > 0 {
+		t.Errorf("a cut frame queued before the deadline passed: %d of %d results did not say cut", lost, trials)
+	}
+}
+
 // A frame written into the relay's stdout between calls (a timer of an earlier cell)
 // must not be read as the next cell's answer.
 func TestRelayedCellIgnoresAFrameLeftBetweenCalls(t *testing.T) {

@@ -49,8 +49,8 @@ type Provider struct {
 	// SessionLanguages, when set, is what a session states it runs (SetSessionLanguages
 	// changes it while the daemon serves).
 	SessionLanguages []sandbox.Language
-	// OpenDelay holds every session open this long; CloseDelay every close of an open
-	// session.
+	// OpenDelay holds every session open this long; CloseDelay is how long an ended
+	// session's sandbox takes to delete.
 	OpenDelay, CloseDelay time.Duration
 	// Sentence is the qualification it states beside its tier (Describe's isolation_qualification).
 	Sentence string
@@ -172,52 +172,53 @@ func (p *Provider) OpenSession(ctx context.Context, opts sandbox.SessionOptions)
 	if err != nil {
 		return nil, err
 	}
-	return &session{Session: s, p: p}, nil
+	return &session{FakeSession: s.(*sandboxtest.FakeSession), p: p}, nil
 }
 
 type session struct {
-	sandbox.Session
-	p         *Provider
-	closeOnce sync.Once
+	*sandboxtest.FakeSession
+	p          *Provider
+	deleteOnce sync.Once
 }
 
 func (s *session) Isolation() sandbox.IsolationClass { return s.p.resultTier() }
 
 func (s *session) RunJavaScript(ctx context.Context, req sandbox.Request) (sandbox.Result, error) {
-	result, err := s.Session.RunJavaScript(ctx, req)
+	result, err := s.FakeSession.RunJavaScript(ctx, req)
 	result.Isolation = s.p.resultTier()
 	return result, err
 }
 
 func (s *session) RunProject(ctx context.Context, req sandbox.ProjectRequest) (sandbox.ProjectResult, error) {
-	result, err := s.Session.RunProject(ctx, req)
+	result, err := s.FakeSession.RunProject(ctx, req)
 	result.Isolation = s.p.resultTier()
 	return result, err
 }
 
 func (s *session) Environments() sandbox.Environments { return s.p.SessionEnvironments() }
 
-// Close, with CloseDelay, is a provider's delete: the end starts at once, the sandbox
-// is gone (Done) once the delete has taken CloseDelay, and closing again waits for the
-// same end.
+// Close ends the session at once, as every provider's does; its sandbox is gone (Done)
+// once the delete has taken CloseDelay.
 func (s *session) Close(ctx context.Context) error {
-	if s.p.CloseDelay <= 0 {
-		return s.Session.Close(ctx)
+	err := s.FakeSession.Close(ctx)
+	s.deleteOnceEnded()
+	return err
+}
+
+// deleteOnceEnded starts the delete of a session that has ended, once.
+func (s *session) deleteOnceEnded() {
+	if s.p.CloseDelay <= 0 || s.Err() == nil {
+		return
 	}
-	s.closeOnce.Do(func() {
-		go func() {
-			time.Sleep(s.p.CloseDelay)
-			_ = s.Session.Close(context.Background())
-		}()
-	})
-	return nil
+	s.deleteOnce.Do(func() { time.AfterFunc(s.p.CloseDelay, s.FinishDelete) })
 }
 
 func (s *session) RunCell(ctx context.Context, req sandbox.CellRequest) (sandbox.CellResult, error) {
 	if req.Code == Block {
 		s.p.wait(ctx)
 	}
-	res, err := s.Session.RunCell(ctx, req)
+	res, err := s.FakeSession.RunCell(ctx, req)
+	s.deleteOnceEnded()
 	res.Isolation = s.p.resultTier()
 	if err == nil && req.Code == Breaks {
 		return res, errors.New("the relay was lost after the code ran")
@@ -280,7 +281,7 @@ type Options struct {
 // Serve starts a daemon over a Provider.
 func Serve(t testing.TB, o Options) *Daemon {
 	t.Helper()
-	p := &Provider{Sessions: &sandboxtest.Sessions{Warm: o.Warm}, Tier: o.Tier, ResultTier: o.ResultTier, SessionLanguages: o.SessionLanguages, OpenDelay: o.OpenDelay, CloseDelay: o.CloseDelay, Sentence: o.Qualification}
+	p := &Provider{Sessions: &sandboxtest.Sessions{Warm: o.Warm, HoldDeletes: o.CloseDelay > 0}, Tier: o.Tier, ResultTier: o.ResultTier, SessionLanguages: o.SessionLanguages, OpenDelay: o.OpenDelay, CloseDelay: o.CloseDelay, Sentence: o.Qualification}
 	svc := rpc.NewSandboxService(p)
 	svc.Sessions = rpc.SessionConfig{MaxSessions: o.Sessions, MaxPerOwner: o.PerOwner, Pool: o.Pool, Lifetime: time.Hour, IdleTimeout: time.Hour}
 	calls := &callCount{n: map[string]int{}}
@@ -335,11 +336,14 @@ func (s stripping) Flush() {
 	}
 }
 
-// OpenSessions is how many of the daemon's sessions have not ended.
+// OpenSessions is how many of the daemon's sessions still hold a sandbox: open ones, and
+// ended ones whose delete is not done.
 func (d *Daemon) OpenSessions() int {
 	n := 0
 	for _, s := range d.Provider.Opened() {
-		if s.Err() == nil {
+		select {
+		case <-s.Done():
+		default:
 			n++
 		}
 	}

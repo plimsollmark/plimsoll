@@ -22,9 +22,9 @@ type imageArchives interface {
 // the ship scan reads each call's payload, and a harness file or a hidden answer baked
 // into an image would reach every sandbox without passing through one. A refuse-mode
 // entry found in an image is an error (the daemon refuses to serve until the image is
-// rebuilt without it); an audit-mode one is logged. Files the scan could not read whole
-// (an xz or zstd stream, archive-like bytes in a compiled library, a file over 64 MiB:
-// any real image has some) must be on the image's known-unreadable list, whatever the
+// rebuilt without it); an audit-mode one is logged. What the scan did not read (an
+// archive, a compressed file, a picture, encoded text, a file over 64 MiB: any real image
+// has some; and a layer the image's manifest lists that the scan did not open) must be on the image's known-unreadable list, whatever the
 // set's mode: one that is not refuses the start, since withheld material inside it would
 // not be found. An unset list means every such file is unknown.
 func scanImages(ctx context.Context, src imageArchives, set *withheld.Set) error {
@@ -65,12 +65,12 @@ func scanImages(ctx context.Context, src imageArchives, set *withheld.Set) error
 			}
 			commands = append(commands, fmt.Sprintf("plimsoll-withheld known-unreadable -set %s -known %s %s", scanShellQuote(setPath), scanShellQuote(listPath), scanShellQuote(id)))
 		}
-		if n := len(res.Incomplete); n > 0 {
-			slog.Info("image files the withheld scan could not read whole", "image", ref, "count", n,
-				"first", res.Incomplete[0].Where, "why", res.Incomplete[0].Bound.Text())
+		if n := len(res.NotRead); n > 0 {
+			slog.Info("image files the withheld scan did not read", "image", ref, "count", n,
+				"first", res.NotRead[0].Where, "why", res.NotRead[0].Reason.Text())
 		}
 		slog.Info("image scanned against the withheld set", "image", ref, "image_id", id, "files", res.Files,
-			"layers", res.Layers, "found", len(res.Found), "set", set.Digest())
+			"layers", res.Layers, "layers_listed", res.Listed, "found", len(res.Found), "set", set.Digest())
 		return nil
 	})
 	if err != nil {

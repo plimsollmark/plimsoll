@@ -96,7 +96,7 @@ func render() string {
 		group boundary.Group
 		title string
 	}{{boundary.Wall, "The wall around a run"}, {boundary.Path, "The path every run takes"}} {
-		fmt.Fprintf(&b, "\n**%s**\n\n| Claim |", g.title)
+		fmt.Fprintf(&b, "\n### %s\n\n| Claim |", g.title)
 		for _, p := range docProviders {
 			fmt.Fprintf(&b, " `%s` |", p)
 		}
@@ -121,7 +121,7 @@ func render() string {
 		}
 	}
 	for _, d := range decls {
-		fmt.Fprintf(&b, "\n**`%s`**, [%s](../%s). %s\n\n", d.Provider, d.Source[strings.LastIndex(d.Source, "/")+1:], d.Source, d.Startup)
+		fmt.Fprintf(&b, "\n### `%s`, claim by claim\n\nSource: [%s](../%s). %s\n\n", d.Provider, d.Source[strings.LastIndex(d.Source, "/")+1:], d.Source, d.Startup)
 		for _, info := range boundary.Claims() {
 			e := d.Entries[info.Claim]
 			if e.Checked() {

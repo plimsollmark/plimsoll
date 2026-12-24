@@ -284,7 +284,9 @@ Then scan the folder: `python3 -m plimsoll_client.tripwire tripwire --sealed sea
 What it writes, in plain words:
 
 - **One file per run**, in one format the tripwire reads exactly: each line is one request,
-  numbered, with its address, its content headers and its body.
+  numbered, with its address, its content headers and its body. The first line gives the format's
+  version, 2 since v0.37.0; a recording of another version is unread, so read one made by an
+  earlier release with that release's tripwire.
 - **The body as it was sent.** A body that is UTF-8 stays text, byte for byte, not parsed and
   written back (that would lose a repeated field and the last digits of a long number); any
   other body (compressed, or not UTF-8) is kept as base64. Either way the tripwire reads the
@@ -294,10 +296,15 @@ What it writes, in plain words:
   A text body or a form's text field that starts as an image's base64 is unread too, as any
   JSON string value is (the line is JSON, and the body one of its strings).
   A compressed body is not unpacked: to have it read, turn compression off in the client.
-- **Uploads as files under their own names**, in a folder beside the recording
-  (`requests.uploads/<request>.<part>/<file name>`), since the file name an upload goes up with
-  is something the model can see. An upload is read by its bytes, as a file is: text is
-  searched, anything else is unread.
+- **Uploads as files of their own**, in a folder beside the recording, each named by its number
+  (`requests.uploads/<request>.<part>`). The file name an upload went up with is something the
+  model can see, so it stays in the request's line exactly as sent and is searched there; it never
+  names a file on your disk. An upload is read by its bytes, as a file of the name it was sent
+  under is: text is searched, and read as JSON when that name ends in `.json`, `.jsonl` or
+  `.ndjson`; anything else is unread. A name with anything after that ending, a space or a dot
+  included (`a.json.`), is not a JSON name: the upload is searched as written only. Those names are
+  in the recording, so scan the folder that holds both: an uploads folder given on its own is
+  searched as written and named unread (`not_as_declared`).
 - **No credentials in headers or the query.** Header values are kept only for the headers that
   describe the body (`content-type`, `content-encoding`, `content-disposition`) and any you list
   with `keep_headers`; the other headers are kept by name only. A header or query parameter
@@ -397,6 +404,10 @@ and `line 3 (base64 blob)` for what one decodes to. In a recording, the request 
 `request 3 body: line 1, column 25` in a body, `request 3 part 2 upload: line 1, column 25` in a
 recorded upload. `(file name)`, `(directory name)` and `(whole file)`, or `(whole content)` after
 the place of a decoded body, are for a digest of the whole.
+A recorder's own numbering can match a sealed number: `requests.uploads/12.2` is part 2 of request
+12, and with the number 12.2 sealed the upload is a hit twice, at `(file name)` and on its
+request's line in the recording, where `file` names it. When that name is all that matched, nothing the
+model was sent held the number.
 How it matched follows the id: `text`, `number`, `timecode` or `digest`.
 
 Every line starts with a fixed word (`tripwire: hit:`, `tripwire: unread:`, `tripwire: note:`,
@@ -450,7 +461,7 @@ its `file`, `reason` and `detail`):
 | `over_limit` | A file over 64 MiB, not searched (split a log that large); a recording's line over 64 MiB; uploads beside one recording past 64 MiB together; a line of a listed format, a recording's line or a recorded JSON body past 16 MiB, or JSON nested too deeply for the reader; JSON kept as a string past the third level. |
 | `container_not_opened` | A packed file, known by its first bytes: gzip, zip and Office files, bzip2, xz, zstd, 7z, lz4, RAR, zlib, `compress`. None is opened. A recorded body sent with a `Content-Encoding` other than gzip. |
 | `not_text` | Bytes that are not UTF-8 text with no control character: text in another encoding (UTF-16, UTF-32, Windows-1252) or binary data, in a file, a recording's line or body, or what a data URL or OTLP blob decodes to; a JSON string holding a control character. The line names the first byte that is not UTF-8 or is a control character. |
-| `not_as_declared` | A file named `.json`, `.jsonl` or `.ndjson` (or of OTLP JSON) that does not parse, or a line of one that does not. A `.json` file past 16 MiB, which is read a line at a time: each of its lines that is not one JSON value (a pretty-printed document's lines), or the file once when none is. A line of a recording that does not match the recorder's format: a field missing or not in the format, a request number out of order, a line cut short, a body or upload whose bytes differ from the digest recorded for it, an upload that is missing, a link, or outside its folder; a recording with no request in it. What such a line holds is still searched as written. |
+| `not_as_declared` | A file named `.json`, `.jsonl` or `.ndjson` (or of OTLP JSON) that does not parse, or a line of one that does not. A `.json` file past 16 MiB, which is read a line at a time: each of its lines that is not one JSON value (a pretty-printed document's lines), or the file once when none is. A line of a recording that does not match the recorder's format: a field missing or not in the format, a request number out of order, a line cut short, a body or upload whose bytes differ from the digest recorded for it, an upload that is missing, a link, or outside its folder; a recording with no request in it. A recorder's uploads folder given without its recording. What such a line holds is still searched as written. |
 | `not_listed` | Content the tripwire does not read, sent inline: a JSON string whose first 16 letters are the base64 of an image, a PDF, audio, video or packed data; what a data URL or OTLP blob decodes to when that is such a file; a data URL or blob whose base64 does not decode; a PDF or RTF document written as text, in a file or a string. |
 | `by_reference` | A pointer field ([the list](#what-it-reads)): content the model got by a link or an id, which is not in the files. |
 

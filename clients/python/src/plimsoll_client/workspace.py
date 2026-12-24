@@ -108,8 +108,9 @@ __all__ = ["ExecOutcome", "Workspace", "WorkspaceCallError", "WorkspaceChangedEr
 
 #: The directory in the work directory that carries the shell's state. It and every name in
 #: the work directory that begins with it and a dot (each command's own files, an archive of
-#: ``persist`` or ``hydrate``) are plimsoll's: never captured by ``persist``, never listed by
-#: ``glob``, ``grep`` or ``list``, and refused as a path by every file method.
+#: ``persist`` or ``hydrate``) are plimsoll's: never captured by ``persist``, refused by name as a
+#: path by every file method, and left out of a ``glob``, ``grep`` or ``list`` that starts at the
+#: work directory. A ``glob`` or ``list`` that starts above it (``confined=False`` alone) shows them.
 STATE_DIR = ".plimsoll-shell"
 
 #: The most one file call reads: a ``read``'s ``max_bytes`` at most, and each piece of a
@@ -304,11 +305,13 @@ def close_quietly(closeable) -> None:
 
 
 def check_timeout(timeout) -> float:
-    """The rule a :class:`Workspace`'s ``timeout`` must meet (a positive number of seconds,
-    not a bool), as a ``ValueError``. An adapter that opens a session for a workspace checks
-    its timeout with this before the open, so a timeout the workspace would refuse never
-    opens a session that then holds a daemon slot."""
-    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+    """The rule a :class:`Workspace`'s ``timeout``, and the one a call names for itself, must
+    meet (a positive number of seconds, not a bool and not NaN), as a ``ValueError``. An adapter that opens a session for a
+    workspace checks its timeout with this before the open, so a timeout the workspace would
+    refuse never opens a session that then holds a daemon slot. NaN is refused because no
+    call can carry it (``NaN <= 0`` is false, so the check is written the other way round);
+    infinity passes, and each call cuts it to the longest budget the wire holds."""
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not timeout > 0:
         raise ValueError("timeout must be a positive number of seconds")
     return float(timeout)
 
@@ -338,6 +341,13 @@ def _check_path(path) -> str:
     if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in path):
         raise WorkspacePathError(f"unsafe path {path!r}")
     return path
+
+
+def _normal_abs(path: str) -> str:
+    """An absolute path as Linux reads it by its names alone, the form every guard compares: dot segments and repeated
+    slashes resolved. ``normpath`` alone keeps two leading slashes, which POSIX leaves to the system and Linux reads
+    as one."""
+    return "/" + posixpath.normpath(path).lstrip("/")
 
 
 def _is_state_name(name: str) -> bool:
@@ -468,7 +478,7 @@ class Workspace:
 
     def __init__(self, session, *, timeout: float = 120.0, max_timeout: Optional[float] = None, confined: bool = True) -> None:
         check_timeout(timeout)
-        if max_timeout is not None and (not isinstance(max_timeout, (int, float)) or max_timeout <= 0):
+        if max_timeout is not None and (not isinstance(max_timeout, (int, float)) or not max_timeout > 0):
             raise ValueError("max_timeout must be a positive number of seconds")
         self._session = session
         self._timeout = float(timeout)
@@ -522,9 +532,8 @@ class Workspace:
             root = self.root
             # Normalized before it is compared, so `/work//etc` (whose rest, `/etc`, is
             # absolute) and `/work/a/../../etc` are outside, as they are to the sandbox
-            # (finding release-47). normpath keeps a leading `//`, which POSIX leaves to the
-            # system; Linux reads it as `/`.
-            rel = "/" + posixpath.normpath(rel).lstrip("/")
+            # (finding release-47).
+            rel = _normal_abs(rel)
             if rel == root:
                 return "."
             if not rel.startswith(root + "/"):
@@ -543,7 +552,7 @@ class Workspace:
         (``.``) only where a folder is meant; the state directory never."""
         path = _check_path(path)
         if not self._confined and path.startswith("/"):
-            full = "/" + posixpath.normpath(path).lstrip("/")
+            full = _normal_abs(path)
             root = self.root
             if full != root and not full.startswith(root + "/"):
                 if full == "/" and not folder:
@@ -936,7 +945,8 @@ class Workspace:
         scope, a mount below the work directory) is an entry of type ``unreadable``, and the
         walk goes on past it, so no subtree is left out unnamed. ``match`` keeps the entries
         whose path matches a glob (see :meth:`glob`). The workspace's own state directory is
-        left out. A listing is not isolated from changes made while it runs.
+        left out of a listing of the work directory; one that starts above it, which
+        ``confined=False`` allows, shows it. A listing is not isolated from changes made while it runs.
 
         FileNotFoundError, NotADirectoryError; PermissionError when the guest may not read
         or search the folder ``path`` itself; :class:`WorkspaceTooLargeError` past a listing's bounds inside the sandbox
@@ -1057,7 +1067,9 @@ class Workspace:
         dot files** (``*`` lists ``.env``), where the shell glob of earlier releases skipped
         them without ``**`` and matched them with it. Absolute patterns and ``..`` are
         refused, and so is a pattern the helper does not read (``**`` inside a part, an
-        unclosed ``[``): ValueError. FileNotFoundError when ``path`` is not there."""
+        unclosed ``[``): ValueError. FileNotFoundError when ``path`` is not there. The
+        workspace's own state directory is left out, except of a search that starts above
+        the work directory (``confined=False`` alone)."""
         _check_text("pattern", pattern, allow_newline=False)
         if pattern == "":
             raise ValueError("pattern is required")
@@ -1247,9 +1259,7 @@ class Workspace:
     # ---- the one way out ----
 
     def _budget(self, timeout: Optional[float]) -> float:
-        budget = self._timeout if timeout is None else float(timeout)
-        if budget <= 0:
-            raise ValueError("timeout must be a positive number of seconds")
+        budget = self._timeout if timeout is None else check_timeout(timeout)
         if self._max_timeout is not None and budget > self._max_timeout:
             budget = self._max_timeout
         return budget

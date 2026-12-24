@@ -4,8 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -328,25 +332,275 @@ func TestWasmConsoleErrorDoesNotCrash(t *testing.T) {
 	}
 }
 
-func TestWasmNumberFormatting(t *testing.T) {
+// wasmNumberStopText is the whole error of a number formatted by language or currency on the
+// wasm provider, as a user reads it.
+const wasmNumberStopText = "Error: plimsoll's wasm provider does not format numbers by language or currency (toLocaleString, Intl.NumberFormat): " +
+	"format the number by hand, or use the docker provider, where Node formats it"
+
+// QuickJS has no Intl, and its toLocaleString reads no language and no option. The stand-in
+// plimsoll put there from 2026-06-19 on printed wrong figures with exit 0 and is deleted: every
+// such call stops with one named error, nothing printed. The rows of a finding are the
+// snippets that showed it; node is what Node prints.
+func TestWasmNumberFormattingStopsWithANamedError(t *testing.T) {
 	t.Parallel()
-	w := testWasm()
-	// qjs lacks Intl and groups nothing; the polyfill must make currency/number
-	// formatting produce Node-like output instead of the bare number.
-	cases := []struct{ code, want string }{
-		{`console.log((95000).toLocaleString())`, "95,000"},
-		{`console.log((95000).toLocaleString("en-US",{style:"currency",currency:"USD"}))`, "$95,000.00"},
-		{`console.log((-1234567.5).toLocaleString("en-US",{style:"currency",currency:"USD"}))`, "-$1,234,567.50"},
-		{`console.log(new Intl.NumberFormat("en-US",{style:"currency",currency:"EUR"}).format(1000))`, "€1,000.00"},
-	}
-	for _, c := range cases {
-		r, err := w.RunJavaScript(context.Background(), Request{Code: c.code})
+	const usd = "const usd = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});\n"
+	const parser = "function Number(text) { return parseFloat(String(text).replace(/,/g, '')) }\n"
+	// A snippet's own formatters on the number types, as the error advises: a typed array's
+	// own method hands their elements no language and no options either.
+	const ownNumber = "Number.prototype.toLocaleString = function (l, o) { return l === 'de-DE' ? '1.234,5' : o ? '50%' : '1,234.5' };\n"
+	const ownBigInt = "BigInt.prototype.toLocaleString = function (l, o) { return l === 'de-DE' ? '1.234' : o ? '1234' : '1,234' };\n"
+	const ownTags = "Number.prototype.toLocaleString = function (l) { return String(l) === 'de-DE' ? '1.234,5' : '1,234.5' };\n"
+	for _, row := range []struct{ finding, snippet, node string }{
+		{"no language", "console.log((1234.5).toLocaleString())", "1,234.5"},
+		{"no language", "console.log((5).toLocaleString())", "5"},
+		{"no language", "console.log((1234n).toLocaleString())", "1,234"},
+		{"no language", "console.log(new Intl.NumberFormat().format(1234.5))", "1,234.5"},
+		{"no language", "console.log(Intl.NumberFormat().format(1234.5))", "1,234.5"},
+		{"no language", "console.log([1234.5, 2].toLocaleString())", "1,234.5,2"},
+		{"no language", "console.log(new Float64Array([1234.5, 2]).toLocaleString())", "1,234.5,2"},
+		{"no language", "console.log(new Uint8Array([1, 2]).toLocaleString())", "1,2"},
+		{"no language", "console.log(new BigInt64Array([1234n]).toLocaleString())", "1,234"},
+		{"no language", "console.log(new Number(1234.5).toLocaleString())", "1,234.5"},
+		{"no language", "console.log(Intl.NumberFormat.supportedLocalesOf(['en-US']).join())", "en-US"},
+		// QuickJS's array method hands its elements no language and no options.
+		{"an array's language", "console.log([{toLocaleString: (l) => l === 'de-DE' ? '1.234,5' : '1,234.5'}].toLocaleString('de-DE'))", "1.234,5"},
+		{"an array's language", "console.log([{toLocaleString: (l, o) => o ? '$5' : '5'}].toLocaleString(undefined, {currency: 'USD'}))", "$5"},
+
+		{"hunt-quality-529", ownNumber + "console.log(new Float64Array([1234.5]).toLocaleString('de-DE'))", "1.234,5"},
+		{"hunt-quality-529", ownNumber + "console.log(new Float64Array([0.5]).toLocaleString(undefined, {style: 'percent'}))", "50%"},
+		{"hunt-quality-529", ownBigInt + "console.log(new BigInt64Array([1234n]).toLocaleString('de-DE'))", "1.234"},
+		{"hunt-quality-529", ownBigInt + "console.log(new BigInt64Array([1234n]).toLocaleString(undefined, {useGrouping: false}))", "1234"},
+		{"hunt-quality-529", "console.log(JSON.stringify(new Float64Array([]).toLocaleString('de-DE')))", `""`},
+		{"hunt-quality-529", "console.log(JSON.stringify(new Uint8Array(0).toLocaleString(undefined, {style: 'percent'})))", `""`},
+		// A language given as a list of tags, as Node also takes it.
+		{"hunt-quality-534", ownTags + "console.log([1234.5].toLocaleString(['de-DE']))", "1.234,5"},
+		{"hunt-quality-534", ownTags + "console.log(new Float64Array([1234.5]).toLocaleString(['de-DE']))", "1.234,5"},
+
+		{"hunt-quality-428", "console.log((0.256).toLocaleString('en-US', {style: 'percent'}))", "26%"},
+		{"hunt-quality-428", "console.log(new Intl.NumberFormat('en-US', {style: 'percent', maximumFractionDigits: 1}).format(0.256))", "25.6%"},
+		{"hunt-quality-428", "console.log((1234.5).toLocaleString('de-DE'))", "1.234,5"},
+		{"hunt-quality-428", "console.log((1500).toLocaleString('en-US', {style: 'currency', currency: 'JPY'}))", "\u00a51,500"},
+		{"hunt-quality-428", "console.log((1.005).toLocaleString('en-US', {style: 'currency', currency: 'USD'}))", "$1.01"},
+		{"hunt-quality-428", "console.log((1200000).toLocaleString('en-US', {notation: 'compact'}))", "1.2M"},
+		{"hunt-quality-428", "console.log((5).toLocaleString('en-US', {style: 'unit', unit: 'mile'}))", "5 mi"},
+		{"hunt-quality-428", "console.log((1234.5).toLocaleString('en-US', {useGrouping: false}))", "1234.5"},
+		{"hunt-quality-428", "console.log((1234.5).toLocaleString('en-US', {maximumSignificantDigits: 2}))", "1,200"},
+		{"hunt-quality-428", "console.log((1.5).toLocaleString('en-US', {minimumFractionDigits: 4}))", "1.5000"},
+
+		{"hunt-quality-457", "class Cents extends Intl.NumberFormat { format(c) { return super.format(c / 100) } }\n" +
+			"console.log(new Cents('en-US', {style: 'currency', currency: 'USD'}).format(123456))", "$1,234.56"},
+		{"hunt-quality-457", "function Cents() { Intl.NumberFormat.call(this, 'en-US') }\n" +
+			"Cents.prototype = Object.create(Intl.NumberFormat.prototype, {format: {value: () => 'mine'}});\nconsole.log(new Cents().format(5))", "mine"},
+
+		{"hunt-quality-458", usd + "console.log(usd.format({[Symbol.toPrimitive]: () => 1234.56}))", "$1,234.56"},
+		{"hunt-quality-458", usd + "console.log(usd.format({valueOf: () => 123456, [Symbol.toPrimitive]: () => 1234.56}))", "$1,234.56"},
+		{"hunt-quality-458", "console.log(new Intl.NumberFormat('en-US').format(Object.assign(() => 1, {valueOf: () => 12345678901234567890n})))", "12,345,678,901,234,567,890"},
+
+		{"hunt-quality-469", parser + "console.log((0.256).toLocaleString('en-US', {style: 'percent'}))", "26%"},
+		{"hunt-quality-469", parser + "console.log((1234.5).toLocaleString('de-DE'))", "1.234,5"},
+		{"hunt-quality-469", parser + "console.log((Number('1,234.50') + Number('200')).toLocaleString('en-US', {style: 'currency', currency: 'USD'}))", "$1,434.50"},
+		{"hunt-quality-469", "function Number(v) { return parseFloat(v) * 2 }\nconsole.log(new Intl.NumberFormat('en-US').format(1234.5))", "1,234.5"},
+		{"hunt-quality-469", "function String(v) { return 'str:' + v }\nconsole.log((1234.5).toLocaleString())", "1,234.5"},
+		{"hunt-quality-469", "const isFinite = (x) => true;\nconsole.log(new Intl.NumberFormat('en-US').format('9'.repeat(400)))", "\u221e"},
+
+		{"hunt-quality-471", "Number.prototype.valueOf = function () { return 42 };\nconsole.log((5).toLocaleString())", "5"},
+		{"hunt-quality-471", "BigInt.prototype.valueOf = function () { return 42n };\nconsole.log((5n).toLocaleString())", "5"},
+		{"hunt-quality-471", "Object.prototype.maximumFractionDigits = 0;\nconsole.log((1234.5678).toLocaleString())", "1,234.568"},
+		{"hunt-quality-471", "Number.prototype[Symbol.toPrimitive] = () => 42;\nconsole.log(new Intl.NumberFormat('en-US').format(new Number(5)))", "42"},
+		{"hunt-quality-471", "String.prototype.padEnd = function () { return this + 'X' };\nconsole.log((1234.5).toLocaleString('en-US', {minimumFractionDigits: 3}))", "1,234.500"},
+		{"hunt-quality-471", "Object.keys = () => [];\nconsole.log((0.256).toLocaleString('en-US', {style: 'percent'}))", "26%"},
+		{"hunt-quality-471", "globalThis.Number = globalThis.Error = globalThis.Array = function () { return {} };\nconsole.log([1234.5].toLocaleString())", "1,234.5"},
+
+		{"hunt-quality-496", usd + "Intl.NumberFormat.call(usd, 'en-US', {style: 'currency', currency: 'EUR'});\nconsole.log(usd.format(5))", "$5.00"},
+		{"hunt-quality-496", usd + "Intl.NumberFormat.call(usd);\nconsole.log(usd.format(1234.5))", "$1,234.50"},
+		{"hunt-quality-496", "const f = new Intl.NumberFormat('en-US', {maximumFractionDigits: 0});\n" +
+			"Intl.NumberFormat.apply(f, ['en-US', {minimumFractionDigits: 2}]);\nconsole.log(f.format(1234.5))", "1,235"},
+	} {
+		r, err := testWasm().RunJavaScript(context.Background(), Request{Code: row.snippet})
 		if err != nil {
-			t.Fatalf("%s: unexpected error: %v", c.code, err)
+			t.Fatal(err)
 		}
-		if !strings.Contains(r.Stdout, c.want) {
-			t.Fatalf("%s\n got stdout=%q\nwant it to contain %q (stderr=%q)", c.code, r.Stdout, c.want, r.Stderr)
+		if r.ExitCode == 0 || r.Stdout != "" || !strings.Contains(r.Stderr, wasmNumberStopText) {
+			t.Errorf("%s, where Node prints %s: %s\n exit %d, stdout %q, stderr %q\nwant nothing printed and %q",
+				row.finding, row.node, row.snippet, r.ExitCode, r.Stdout, r.Stderr, wasmNumberStopText)
 		}
+	}
+}
+
+// numberTextKept is what still prints a value on the wasm provider, since QuickJS and Node
+// give the same text: a number written by hand, and toLocaleString where no number is
+// formatted and no language is handed on.
+var numberTextKept = []struct{ js, node string }{
+	{"(1234.5).toFixed(2)", "1234.50"},
+	{"String(1234.5)", "1234.5"},
+	{"(1234567.891).toFixed(2).replace(/\\B(?=(\\d{3})+\\.)/g, ',')", "1,234,567.89"},
+	{"(0.256 * 100).toFixed(1) + '%'", "25.6%"},
+	{"[1234.5, 2].join()", "1234.5,2"},
+	{"['a', null, undefined, ['b', {}], true].toLocaleString()", "a,,,b,[object Object],true"},
+	{"[].toLocaleString()", ""},
+	{"new Float64Array([]).toLocaleString()", ""},
+	{"({}).toLocaleString()", "[object Object]"},
+	{"'abc'.toLocaleString()", "abc"},
+	{"true.toLocaleString()", "true"},
+	{"(() => { const p = BigInt.prototype.toLocaleString; Object.defineProperty(BigInt.prototype, 'toLocaleString', {get: () => () => 'mine'}); try { return (5n).toLocaleString() } finally { Object.defineProperty(BigInt.prototype, 'toLocaleString', {value: p, writable: true}) } })()", "mine"},
+	{"(() => { const k = []; for (const n in 5n) k.push(n); for (const n in [7]) k.push(n); for (const n in globalThis) if (n === 'Intl') k.push(n); return k.join() })()", "0"},
+}
+
+func testNumberTextKept(t *testing.T, p Sandbox) {
+	t.Helper()
+	var code strings.Builder
+	for _, row := range numberTextKept {
+		code.WriteString("console.log(" + row.js + ");\n")
+	}
+	r, err := p.RunJavaScript(context.Background(), Request{Code: code.String()})
+	if err != nil || r.ExitCode != 0 {
+		t.Fatalf("%v, exit %d, stderr %q", err, r.ExitCode, r.Stderr)
+	}
+	got := strings.Split(strings.TrimSuffix(r.Stdout, "\n"), "\n")
+	if len(got) != len(numberTextKept) {
+		t.Fatalf("%d lines for %d rows: %q", len(got), len(numberTextKept), got)
+	}
+	for i, row := range numberTextKept {
+		if got[i] != row.node {
+			t.Errorf("%s\n got %q\nwant %q", row.js, got[i], row.node)
+		}
+	}
+}
+
+func TestWasmPrintsWhatNeedsNoNumberFormatting(t *testing.T) {
+	t.Parallel()
+	testNumberTextKept(t, testWasm())
+}
+
+// The rows' text is what the project image's Node prints.
+func TestDockerPrintsWhatNeedsNoNumberFormatting(t *testing.T) {
+	t.Parallel()
+	d := testDocker()
+	requireSnippetImage(t, d)
+	testNumberTextKept(t, d)
+}
+
+// The error advises formatting by hand, and a snippet may put its formatter where its other
+// code already calls it: each stopped name takes a snippet's own value, as in Node, whose
+// text the rows carry (hunt-quality-530).
+func TestWasmStoppedNamesTakeASnippetsOwnFormatter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ snippet, node string }{
+		{"Number.prototype.toLocaleString = function () { return 'mine' };\n" +
+			"console.log((5).toLocaleString(), [5].toLocaleString(), new Float64Array([5]).toLocaleString())", "mine mine mine"},
+		{"Array.prototype.toLocaleString = Object.getPrototypeOf(Int8Array.prototype).toLocaleString = BigInt.prototype.toLocaleString = function () { return 'mine' };\n" +
+			"console.log([5].toLocaleString(), new Float64Array([5]).toLocaleString(), (5n).toLocaleString())", "mine mine mine"},
+		{"Intl.NumberFormat = function () { return {format: (n) => 'mine ' + n} };\nconsole.log(new Intl.NumberFormat().format(5))", "mine 5"},
+		{"globalThis.Intl = {NumberFormat: function () { return {format: (n) => 'mine ' + n} }};\nconsole.log(new Intl.NumberFormat().format(5))", "mine 5"},
+	} {
+		r, err := testWasm().RunJavaScript(context.Background(), Request{Code: row.snippet})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.ExitCode != 0 || strings.TrimSpace(r.Stdout) != row.node {
+			t.Errorf("%s\n exit %d, stdout %q, stderr %q\nwant %q", row.snippet, r.ExitCode, r.Stdout, r.Stderr, row.node)
+		}
+	}
+}
+
+// The stop for a typed array sits on the one method all their kinds share. So every kind the
+// engine has is asked: one with a method of its own, or outside that shared prototype's
+// reach, would print for a language again.
+func TestWasmEveryTypedArrayKindStopsGivenALanguage(t *testing.T) {
+	t.Parallel()
+	got := wasmOut(t, `
+const shared = Object.getPrototypeOf(Int8Array.prototype), kinds = [], printed = [];
+for (const name of Object.getOwnPropertyNames(globalThis)) {
+  const kind = globalThis[name];
+  if (typeof kind !== "function" || !kind.prototype || !(kind.prototype instanceof shared.constructor)) continue;
+  kinds.push(name);
+  try { printed.push(name + " printed " + JSON.stringify(new kind(0).toLocaleString("de-DE"))) } catch (e) {
+    if (e.name + ": " + e.message !== `+"`"+wasmNumberStopText+"`"+`) printed.push(name + " threw " + e)
+  }
+}
+console.log(kinds.includes("Float64Array") && kinds.includes("BigInt64Array") ? "asked" : "not asked: " + kinds, printed.join("; "))`)
+	if got != "asked" {
+		t.Errorf("typed array kinds given a language: %s", got)
+	}
+}
+
+// A class a snippet declares at its top under a built-in's name exists, not yet usable, when
+// plimsoll's first line runs: the snippet runs, and a number formatted in it stops by name.
+func TestWasmSnippetClassesNamedAsBuiltIns(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Array", "BigInt", "Error", "Int8Array", "Number", "Object", "String"} {
+		got := wasmOut(t, "class "+name+" { constructor(v) { this.v = v } }\nconsole.error(new "+name+`("crate").v);
+try { console.log((1234.5).toLocaleString()) } catch (e) { console.log(e.name + ": " + e.message) }`)
+		if got != "crate\n"+wasmNumberStopText {
+			t.Errorf("with a class of its own named %s, a snippet prints %q", name, got)
+		}
+	}
+}
+
+// wasmOut runs code on the wasm provider and returns what it printed, trimmed.
+func wasmOut(t *testing.T, code string) string {
+	t.Helper()
+	r, err := testWasm().RunJavaScript(context.Background(), Request{Code: code})
+	if err != nil || r.ExitCode != 0 {
+		t.Fatalf("%v, exit %d, stderr %q\n%s", err, r.ExitCode, r.Stderr, code)
+	}
+	return strings.TrimSpace(r.Stdout)
+}
+
+// snippetFunctions declares, as a snippet would at its top, a function of the snippet's own
+// under the name of every global the engine has but those in keep, each of which throws when
+// called. eval is left out: a module cannot declare it.
+func snippetFunctions(t *testing.T, keep ...string) string {
+	t.Helper()
+	var names []string
+	if err := json.Unmarshal([]byte(wasmOut(t, `console.log(JSON.stringify(Object.getOwnPropertyNames(globalThis)))`)), &names); err != nil {
+		t.Fatal(err)
+	}
+	identifier := regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
+	var own strings.Builder
+	for _, name := range names {
+		if name != "eval" && !slices.Contains(keep, name) && identifier.MatchString(name) {
+			fmt.Fprintf(&own, "function %s() { throw \"the snippet's %s was called\" }\n", name, name)
+		}
+	}
+	for _, name := range append([]string{"globalThis", "undefined", "Function", "Intl", "console"}, wasmBuiltins...) {
+		if !slices.Contains(keep, name) && !strings.Contains(own.String(), "function "+name+"()") {
+			t.Fatalf("the engine's globals do not list %s, so no function of the snippet's has its name", name)
+		}
+	}
+	if n := strings.Count(own.String(), "\n"); n < 50 {
+		t.Fatalf("%d functions for the engine's globals %q", n, names)
+	}
+	return own.String()
+}
+
+// The engine runs plimsoll's own first line and the snippet as one module, where a function a
+// snippet declares at its top exists before that line runs. So a snippet gives a function
+// of its own the name of every global the engine has, and the console methods and the
+// calls plimsoll stops must answer as they do for a snippet with none: none of those
+// functions is called, read or written to. A built-in the first line names without
+// taking it first (wasmBuiltins) fails here.
+func TestWasmSnippetNamesDoNotReachPlimsollsJavaScript(t *testing.T) {
+	t.Parallel()
+	// The uses name nothing but the console, Intl and a typed array of the engine's global
+	// object. The typed array is empty, so that only its own method can stop it: with a
+	// number in it, the number's method would, and a first line that reached the snippet's
+	// Int8Array would pass.
+	const uses = `
+const g = (function () {}).constructor("return this")();
+const out = [["a", null].toLocaleString()];
+for (const stopped of [() => (5).toLocaleString(), () => (5n).toLocaleString("en-US"), () => ["a"].toLocaleString("en-US"),
+  () => new g.Float64Array(0).toLocaleString("en-US"),
+  () => new g.Intl.NumberFormat("en-US"), () => g.Intl.NumberFormat.supportedLocalesOf("en-US")]) {
+  try { out.push(stopped()) } catch (e) { out.push(e.name + ": " + e.message) }
+}
+for (const method of ["error", "warn", "info", "debug", "trace"]) g.console[method](out.join(" | "));`
+	want := strings.TrimSuffix(strings.Repeat("a,"+strings.Repeat(" | "+wasmNumberStopText, 6)+"\n", 5), "\n")
+	if got := wasmOut(t, uses); got != want {
+		t.Fatalf("a snippet with no names of its own prints\n%s\nwant\n%s", got, want)
+	}
+	if got := wasmOut(t, snippetFunctions(t)+uses); got != want {
+		t.Errorf("with functions of its own named as the engine's globals, a snippet prints\n%s\nand with none\n%s", got, want)
 	}
 }
 

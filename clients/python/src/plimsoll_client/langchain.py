@@ -60,7 +60,8 @@ class PlimsollCodeTool(BaseTool):
     the call: if Run has not been sent (the daemon's Describe is still answering, say)
     it never is, and a Run in flight has its connection cut, so the worker thread ends
     at once rather than at the executor's deadline. Whether the daemon then stops the
-    code depends on its provider (see the README).
+    code depends on its provider (docs/python-client.md in plimsoll's repository, "Async
+    and canceling").
     """
 
     name: str = ct.TOOL_NAME

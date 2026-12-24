@@ -161,7 +161,7 @@ func TestPythonDocsNameTheSuiteOfEachDockerCheck(t *testing.T) {
 		t.Fatal("no DOCKER_PY_TESTS in the Makefile")
 	}
 	names := strings.Split(strings.TrimSpace(string(m[1])), "|")
-	files := []string{"README.md"}
+	files := []string{"README.md", filepath.Join("..", "..", "docs", "python-client.md")}
 	for _, pattern := range []string{"*_docker_test.go", filepath.Join("frameworks", "*", "docker_*_check.py"), filepath.Join("tests", "docker_*check.py")} {
 		found, err := filepath.Glob(pattern)
 		if err != nil {

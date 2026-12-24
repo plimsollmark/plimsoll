@@ -96,7 +96,7 @@ class TestRecordingIsFoundAndClean(Base):
         with R.Recorder(self.path) as rec:
             rec.record("POST", URL, JSON, json.dumps({"content": "café 北京 \U0001f600"}, ensure_ascii=False).encode())
         lines = self.lines()
-        self.assertEqual(lines[0], b'{"format":"plimsoll.requests","version":1}')
+        self.assertEqual(lines[0], b'{"format":"plimsoll.requests","version":2}')
         self.assertEqual(lines[-1], b"")
         lines[1].decode("utf-8")  # strict
         self.assertIn("café".encode("utf-8"), lines[1])
@@ -206,21 +206,22 @@ class TestUploads(Base):
                    [("content-type", "multipart/form-data; boundary=" + self.B.decode())], body)
         return body
 
-    def test_an_upload_is_a_file_under_its_name_and_its_name_and_content_are_searched(self) -> None:
+    def test_an_upload_is_a_file_under_its_number_and_its_name_and_content_are_searched(self) -> None:
         with R.Recorder(self.path) as rec:
             self.record_upload(rec)
-        kept = os.path.join(self.dir, "requests.uploads", "1.2", UPLOAD_NAME)
+        kept = os.path.join(self.dir, "requests.uploads", "1.2")
         with open(kept, "rb") as f:
             self.assertEqual(f.read(), UPLOAD_TEXT.encode())
         doc = json.loads(self.lines()[1])
         self.assertEqual(doc["body"]["multipart"][0], {"head": 'Content-Disposition: form-data; name="purpose"',
                                                        "text": "user_data"})
-        self.assertEqual(doc["body"]["multipart"][1]["file"], f"requests.uploads/1.2/{UPLOAD_NAME}")
+        self.assertEqual(doc["body"]["multipart"][1]["file"], "requests.uploads/1.2")
+        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
         report = self.scan(self.path)  # the recording alone: its uploads are read through it
         check_exact(self, report, self.path)
         where = {(h.sealed_id, h.location) for h in report.hits}
-        # The name is in the part's head and its file field, both on the request's line; the content in the upload.
-        self.assertEqual(len([w for w in where if w[0] == "upload-name" and w[1].startswith("line 2, column ")]), 2)
+        # The name is in the part's head, on the request's line; the content in the upload.
+        self.assertEqual(len([w for w in where if w[0] == "upload-name" and w[1].startswith("line 2, column ")]), 1)
         self.assertIn(("upload-text", "request 1 part 2 upload: line 1, column 25"), where)
 
     def test_a_clean_upload_is_clean(self) -> None:
@@ -229,14 +230,57 @@ class TestUploads(Base):
         report = self.scan()
         self.assertEqual(t.verdict(report), t.EXIT_CLEAN, report.to_dict())
 
-    def test_an_unsafe_file_name_is_kept_safe_on_disk_and_exact_in_the_head(self) -> None:
+    def test_the_file_name_sent_never_names_a_file_and_stays_exact_in_the_head(self) -> None:
+        # Names that climb out, that Windows refuses in a name, reads as a drive, a stream or a device (CPython's
+        # ntpath.isreserved), or cuts the end of, and ones a file system may refuse for their length or their case.
+        names = ["../../escape/" + UPLOAD_NAME, "/etc/passwd", "C:x", "a:b.txt", "w<h>a|?*.txt", "CON", "nul.txt", "aux .",
+                 "con .txt", "nul  .tar.gz", "com1 .log", "CONIN$", "conout$.txt", "Lpt\xb2 .x", "report. .", "...", "",
+                 "n" * 5000 + ".txt", "A.txt", "a.txt", "a.txt"]
         with R.Recorder(self.path) as rec:
-            self.record_upload(rec, "../../escape/" + UPLOAD_NAME)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "requests.uploads", "1.2"))),
-                         [".._.._escape_" + UPLOAD_NAME])
+            for name in names:
+                self.record_upload(rec, name)
+        self.assertEqual(sorted(os.listdir(self.dir)), ["requests.jsonl", "requests.uploads"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "requests.uploads"))),
+                         sorted(f"{n}.2" for n in range(1, len(names) + 1)))
+        for n, (name, line) in enumerate(zip(names, self.lines()[1:]), 1):
+            part = json.loads(line)["body"]["multipart"][1]
+            self.assertEqual(part["file"], f"requests.uploads/{n}.2")
+            self.assertEqual(part["head"], upload_head("file", name).decode())
+            self.assertEqual(t.sent_file_name(part["head"]), name)
         report = self.scan()
         self.assertEqual(report.unread, [])
         self.assertIn("upload-name", self.ids(report))
+
+    def test_an_upload_is_read_as_a_file_of_the_name_it_was_sent_under(self) -> None:
+        # A value written with JSON escapes is found only when the upload is read as JSON, which its name says; one named
+        # .json that does not parse is unread. The file on disk says neither.
+        escaped = json.dumps({"a": UPLOAD_TEXT}).replace("quartz", "".join("\\u%04x" % ord(c) for c in "quartz"))
+        for name, content, want in [("a.json", escaped, t.EXIT_FOUND), ("A.JSONL", escaped + "\n", t.EXIT_FOUND),
+                                    ("a.json", "{not json", t.EXIT_UNREAD), ("a.txt", "{not json", t.EXIT_CLEAN)]:
+            with self.subTest(name, content=content):
+                self.setUp()
+                with R.Recorder(self.path) as rec:
+                    self.record_upload(rec, name, content.encode())
+                for report in (self.scan(self.path), self.scan()):
+                    self.assertEqual(t.verdict(report), want, report.to_dict())
+
+    def test_an_uploads_folder_without_its_recording_is_no_all_clear(self) -> None:
+        # The recording alone says an upload was sent as JSON, so a value in JSON escapes is not found without it.
+        escaped = json.dumps({"a": UPLOAD_TEXT}).replace("quartz", "".join("\\u%04x" % ord(c) for c in "quartz"))
+        with R.Recorder(self.path) as rec:
+            self.record_upload(rec, "a.json", escaped.encode())
+        uploads = os.path.join(self.dir, "requests.uploads")
+        report = self.scan(uploads)
+        self.assertEqual((t.verdict(report), self.unread(report)[0][0]), (t.EXIT_UNREAD, "not_as_declared"), report.to_dict())
+        self.assertIn("without their recording", report.unread[0].detail)
+        for given in ([self.dir], [uploads, self.path], [self.path, uploads]):  # with its recording: found, all read
+            report = self.scan(*given)
+            self.assertEqual((t.verdict(report), report.unread), (t.EXIT_FOUND, []), given)
+        plain = os.path.join(self.dir, "other.uploads")  # a folder of that ending that is not laid out as the recorder's
+        os.mkdir(plain)
+        with open(os.path.join(plain, "notes.txt"), "w") as f:
+            f.write("nothing")
+        self.assertEqual(t.verdict(self.scan(plain)), t.EXIT_CLEAN)
 
     def test_a_body_that_does_not_rebuild_is_base64(self) -> None:
         body = b"preamble\r\n" + multipart(self.B, [(upload_head("file", UPLOAD_NAME), b"x")])
@@ -271,7 +315,7 @@ class TestUploads(Base):
                 self.setUp()
                 with R.Recorder(self.path) as rec:
                     self.record_upload(rec)
-                spoil(os.path.join(self.dir, "requests.uploads", "1.2", UPLOAD_NAME))
+                spoil(os.path.join(self.dir, "requests.uploads", "1.2"))
                 report = self.scan(self.path)
                 self.assertEqual([r for r, _ in self.unread(report)], ["not_as_declared"], report.unread)
                 self.assertIn("part 2", report.unread[0].detail)
@@ -281,38 +325,15 @@ class TestUploads(Base):
         with R.Recorder(self.path) as rec:
             self.record_upload(rec)
 
-        def edit(doc):
-            doc["body"]["multipart"][1]["file"] = "../requests.jsonl"
-            return doc
-        self.rewrite(2, edit)
-        report = self.scan(self.path)
-        self.assertEqual([r for r, _ in self.unread(report)], ["not_as_declared"])
-        self.assertIn("the upload's name is not <the recording's name>.uploads/1.2/<its name>", report.unread[0].detail)
-
-
-class TestUploadNamesAreOneFileNameOnWindowsToo(unittest.TestCase):
-    """An upload's name is joined under the uploads folder; on Windows a drive (``C:x``), a stream (``a:b``), a
-    character it refuses in a name, a reserved device name or a trailing dot or space would put it elsewhere or fail
-    (hunt-quality-277)."""
-
-    def test_names(self) -> None:
-        import ntpath
-        for name, want in [("C:x", "C_x"), ("a:b.txt", "a_b.txt"), ('w<h>a"t|?*.txt', "w_h_a_t___.txt"), ("CON", "_CON"),
-                           ("nul.txt", "_nul.txt"), ("com1.tar.gz", "_com1.tar.gz"), ("Lpt9", "_Lpt9"), ("report. .", "report"),
-                           ("console.txt", "console.txt"), ("a/b\\c", "a_b_c"), ("...", "upload"), ("plain.csv", "plain.csv")]:
-            got = R._safe_name(name)
-            self.assertEqual(got, want, name)
-            self.assertEqual(ntpath.dirname(ntpath.join("uploads", got)), "uploads", name)
-
-
-class TestUploadNamesAreDeviceSafeAfterTheStrip(unittest.TestCase):
-    """hunt-security-99. The reserved-name check must hold for the name as written:
-    trailing dots and spaces are stripped after it, so ``aux .`` came out as ``aux``, a Windows device."""
-
-    def test_names(self) -> None:
-        for name in ["aux .", "nul .", "con . ", "lpt1 . .", "aux" + " " * 197 + "x", "COM¹", "lpt³.txt"]:
-            got = R._safe_name(name)
-            self.assertIsNone(R._RESERVED_NAME.match(got), f"{name!r} -> {got!r}")
+        for elsewhere in ("../requests.jsonl", "requests.jsonl", "requests.uploads/../requests.jsonl", "requests.uploads/1.2/x",
+                          "requests.uploads//1.2", "requests.uploads/1.1", "/etc/passwd", ""):
+            def edit(doc):
+                doc["body"]["multipart"][1]["file"] = elsewhere
+                return doc
+            self.rewrite(2, edit)
+            report = self.scan(self.path)
+            self.assertEqual([r for r, _ in self.unread(report)], ["not_as_declared"], elsewhere)
+            self.assertIn("the upload's name is not <the recording's name>.uploads/1.2", report.unread[0].detail)
 
 
 class TestNotAsDeclaredIsUnreadNeverClean(Base):
@@ -355,7 +376,7 @@ class TestNotAsDeclaredIsUnreadNeverClean(Base):
 
     def test_another_version(self) -> None:
         self.recorded(LABEL)
-        report = self.check(1, lambda d: {**d, "version": 2}, "a version this tripwire does not read (it reads version 1)",
+        report = self.check(1, lambda d: {**d, "version": 1}, "a version this tripwire does not read (it reads version 2)",
                             found=True)
         self.assertEqual(len(report.unread), 1)  # one entry stands for the file
         self.assertFalse(any("read as a request recording" in n for n in report.notes))
@@ -502,7 +523,7 @@ class TestPatchReview0351(Base):
                 self.setUp()
                 with R.Recorder(self.path) as rec:
                     upload(rec)
-                spoil(os.path.join(self.dir, "requests.uploads", "1.1", name))
+                spoil(os.path.join(self.dir, "requests.uploads", "1.1"))
                 text = self.report_texts(sp)
                 self.assertIn("not_as_declared", text)
                 self.assertNotIn(secret, text)
@@ -588,22 +609,6 @@ class TestPatchReview0351(Base):
         report = t.scan([self.dir], self.sealed(self.STRONG))
         self.assertEqual(t.verdict(report), t.EXIT_FOUND)
         self.assertTrue(any(f"the values of {len(dropped)} query parameters" in n for n in report.notes), report.notes)
-
-
-
-class HuntSecurityV0360UploadNames(unittest.TestCase):
-    """hunt-security-102 (the batch security hunt of v0.36.0, 2026-12-19): every name CPython's ntpath.isreserved calls
-    a device (Lib/ntpath.py, read 2026-12-19: the part before the first dot, trailing spaces dropped, against CON, PRN,
-    AUX, NUL, CONIN$, CONOUT$, COM and LPT with 1-9 and superscripts) must not be written as an upload's name.
-    Expected to fail until the fix."""
-
-    @unittest.expectedFailure
-    def test_names_cpython_calls_reserved(self) -> None:
-        reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"{d}{c}" for d in ("COM", "LPT")
-                                                                          for c in "123456789\xb9\xb2\xb3"}
-        for name in ("con .txt", "nul  .tar.gz", "com1 .log", "CONIN$", "conout$.txt", "Lpt\xb2 .x"):
-            got = R._safe_name(name)
-            self.assertNotIn(got.partition(".")[0].rstrip(" ").upper(), reserved, (name, got))
 
 
 if __name__ == "__main__":

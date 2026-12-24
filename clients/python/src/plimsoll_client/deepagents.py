@@ -38,7 +38,8 @@ What the backend needs and does, stated here and in the docstrings:
   sandbox in its place, because an agent would take it for the one with its files.
 - **Paths are absolute, anywhere in the sandbox,** as Deep Agents gives them: the sandbox
   is the boundary, as it is for ``execute``. The workspace's own state directory
-  (``.plimsoll-shell`` in the work directory) is refused as a path. The work directory
+  (``.plimsoll-shell`` in the work directory) is refused by name as a path and left out of
+  an ``ls`` of the work directory; a search that starts at or above it can name it. The work directory
   (``/work`` on docker) is :attr:`PlimsollSandbox.root`; Deep Agents does not tell the
   model where to work, so put it in the system prompt.
 - **Every call has a budget.** ``execute`` without a timeout gets the backend's default;
@@ -94,7 +95,7 @@ from .checkpoint import CheckpointStore
 from .client import _UNRESOLVED, Client, Session
 from .errors import InsufficientIsolationError, PlimsollError, UnsupportedError
 from .types import meets
-from .workspace import STATE_DIR, Workspace, _is_state_name, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError
+from .workspace import STATE_DIR, Workspace, _is_state_name, _normal_abs, WorkspaceChangedError, WorkspacePathError, WorkspaceTooLargeError
 from .workspace import close_quietly as _close_quietly
 
 __all__ = ["PlimsollSandbox"]
@@ -456,7 +457,7 @@ class PlimsollSandbox(BaseSandbox):
         root = self._workspace.root
 
         def plimsolls(path: str) -> bool:  # the state folder, or a name of plimsoll's beside it
-            head, name = posixpath.split(posixpath.normpath(path))
+            head, name = posixpath.split(_normal_abs(path))
             return head == root and _is_state_name(name)
 
         kept = [e for e in result.entries if not plimsolls(e["path"])]

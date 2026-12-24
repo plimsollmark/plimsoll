@@ -13,12 +13,12 @@ things must describe the *same* surface and stay in lockstep:
 2. the typed **`preamble`** SDK (so agent code writes `home.getLight(id)` instead of a
    raw path), and
 3. the **model-facing tool description** (the text a gateway puts in its MCP
-   `run_javascript` tool description — the *only* way the model learns the surface).
+   `run_javascript` tool description, the *only* way the model learns the surface).
 
 Today those are hand-written and hand-mirrored. The motivating case: an MCP gateway
 consumer hand-copies its SDK preamble into its MCP tool description, because a model
 only learns that surface from the description text. So a new endpoint
-means editing the Go preamble, the `allow` list, **and** the description by hand — three
+means editing the Go preamble, the `allow` list, **and** the description by hand: three
 edits that silently rot out of sync.
 
 `plimsoll-specgen` generates all three from the spec, so the spec is the single
@@ -48,9 +48,9 @@ The `preamble`, route list, `health_check` and `batch_of` are generated; the res
 `token`, `allowed_callers`) is operator policy the spec does not carry. The generated
 route list appears twice, for two different jobs:
 
-- **`catalog`** is the *full* list verbatim — every endpoint the API exposes.
+- **`catalog`** is the *full* list verbatim: every endpoint the API exposes.
 - **`allow`** is the subset the operator actually grants. Here it deliberately omits
-  `GET /lights` (the batch collection), modelling the common gap where the per-item
+  `GET /lights` (the batch collection), modeling the common gap where the per-item
   routes are granted but the batch one is forgotten.
 
 ## The batch relation tells the advisor what serves what
@@ -78,7 +78,7 @@ alone with `-emit batch`.
 
 The spec's `GET /status` endpoint is a cheap read that reports the gateway's health and
 current capacity, and it carries `"x-plimsoll-health-check": true`. That marker is what
-makes it the profile's `health_check` — the backpressure recovery probe — so specgen
+makes it the profile's `health_check` (the backpressure recovery probe), so specgen
 writes it to `health_check.txt` and `grants.json` sets `"health_check": "GET /status"`
 with no hand-wiring. At runtime an upstream `503` trips the per-run circuit breaker;
 while the broker sheds calls, one elected caller/sec probes `GET /status` host-side and
@@ -89,7 +89,7 @@ pick a route whose last segment looked like a health endpoint (`/status`, `/heal
 `/readyz`, …). That heuristic was deleted on 2026-09-17: a name is not evidence of what
 an endpoint measures, so it would happily select an account-status read, and a probe that
 answers `200` for the wrong reason closes the breaker and puts the traffic straight back
-onto a struggling API. No probe is better than a wrong one — the breaker then simply
+onto a struggling API. No probe is better than a wrong one: the breaker then simply
 waits out its cooldown.
 
 Mark exactly one operation, and make it an endpoint that answers *"can this API take
@@ -101,13 +101,13 @@ no recovery probe. Get just this line with `plimsoll-specgen -emit health`.
 Note what the probe does **not** cover: a `429`. A healthy service says nothing about
 whether *this caller's* rate limit or quota has reset, so a `429` rides out its full
 cooldown (the upstream's own `Retry-After` when it sent one) and is never closed early by
-a probe. Only a `503` — the upstream reporting itself degraded — is probed for recovery.
+a probe. Only a `503` (the upstream reporting itself degraded) is probed for recovery.
 
 ## What the generator guarantees
 
 - **Deterministic and offline.** Byte-identical output for a given spec; it never
   fetches the spec's server and embeds no credential. Commit the artifacts and diff
-  them in review — a spec change shows up as an artifact change.
+  them in review: a spec change shows up as an artifact change.
 - **Path params → whole-segment `*`.** `/lights/{id}` becomes the allow template
   `/lights/*` and the method `home.getLight(id)`. A param that is only part of a
   segment (e.g. `/files/{name}.json`) is rejected, never over-permitted.
@@ -119,7 +119,7 @@ a probe. Only a `503` — the upstream reporting itself degraded — is probed f
 - **Unrepresentable verbs are reported, not dropped.** The host-API broker enforces
   `GET/PUT/POST/DELETE/PATCH`, so those five verbs (including this spec's
   `PATCH /lights/{id}` → `home.updateLight(id, body)`) become first-class routes. A verb
-  the broker cannot enforce — `HEAD`, `OPTIONS`, `TRACE` — is **skipped with a warning**
+  the broker cannot enforce (`HEAD`, `OPTIONS`, `TRACE`) is **skipped with a warning**
   rather than emitted as an allow route the grant validator would reject:
 
   ```
@@ -149,7 +149,7 @@ a probe. Only a `503` — the upstream reporting itself degraded — is probed f
   `constructor`, `toString` and the rest of `Object.prototype`) is refused, since the
   method would be assigned onto the client object.
 - **`$ref` is not resolved.** A `$ref` path item or parameter is an error, not a silent
-  omission — bundle or dereference the spec first. Before 2026-09-17 a `$ref` path item
+  omission: bundle or dereference the spec first. Before 2026-09-17 a `$ref` path item
   parsed to an empty entry and vanished from the generated surface without a word.
 - **The emitted SDK is executed in tests, not just string-matched.** `internal/specgen`
   runs the generated preamble in the embedded QuickJS engine and calls every method it

@@ -62,7 +62,7 @@ at `minimum_isolation`, and takes the work directory the open states (`/work` on
 E2B, `/tmp/work` on [OpenShell](trainers/glossary.html#openshell)), with no call, which ADK
 names to the model. The environment's reads and writes are file calls in the sandbox scope (an
 absolute path, a symbolic link followed as the guest's own shell follows it), which every
-provider with sessions takes, OpenShell included ([which scopes each provider takes](sessions.md#files)).
+provider with sessions takes, OpenShell included ([which scopes each provider takes](sessions-api.md#files)).
 A session that takes no file calls (a daemon from before them) states no work directory: the
 environment asks once by running `pwd`, its commands work, and its file reads and writes are
 refused, marked not dispatched, reason `unsupported`. An open whose await is cancelled closes the session it made, so it does not
@@ -231,8 +231,9 @@ user cannot read or write `PermissionError`, a folder on a write's way that is a
 read-only disk `OSError` with `ENOSPC` or `EROFS`, as ADK's tools expect. Each carries the
 path as the model gave it and no text from the sandbox.
 
-**What plimsoll states, per call.** `environment.calls` holds a `PlimsollCall` for every call
-the environment made: the method that made it, the ADK tool call it served (with the guard),
+**What plimsoll states, per call.** `environment.calls` holds a `PlimsollCall` for each of the
+last 4,096 calls the environment made (older ones are dropped, so an environment that serves a
+program for months does not keep growing; copy out what you need for longer): the method that made it, the ADK tool call it served (with the guard),
 whether it was dispatched (`yes`, `no` with the refusal's reason, or `unknown` when no answer
 came back and it may have run), the outcome, the tier and the sentence the provider states
 beside it, and the checked `RunRecord` with its SHA-256. It holds no output, command or path.

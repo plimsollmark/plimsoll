@@ -2,6 +2,7 @@
 // single runs, the in-memory session provider for sessions.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { connect as connectTCP, createServer as createTCPServer, type AddressInfo, type Socket } from "node:net";
 import { before, test } from "node:test";
@@ -749,8 +750,8 @@ test("a session closes once, however many holders close it", { skip }, async () 
   assert.equal(procedures.filter((p) => p === "CloseSession").length, 2);
 });
 
-// Finding hunt-quality-90: a close that got no answer is sent again, as the daemon's own
-// "close it again" asks, so the session is closed and its count collected; a close the
+// Finding hunt-quality-90: a close that got no answer is sent again, as docs/sessions.md
+// allows, so the session is closed and its count collected; a close the
 // daemon answered with its count is never sent again, even when that count is not the
 // one this client saw (the same rule as the Go and Python clients).
 test("a close with no answer is sent again, an answered one never", { skip }, async () => {
@@ -824,6 +825,99 @@ test("a queued call aborted before it is sent leaves the session usable", { skip
   await s.runJavaScript("3");
   await s.close();
   assert.equal(meets("vm", "bogus" as never), false);
+});
+
+// A signal the runtime's AbortSignal.any does not take (another package's, a mock, an
+// object with only the prototype) is refused with a call's other arguments: nothing is
+// sent, so a session is not stopped and loses no call (hunt-quality-542).
+test("a signal that is not this runtime's AbortSignal is refused before anything is sent", { skip }, async () => {
+  let sent = 0;
+  const c = new PlimsollClient({
+    baseUrl: sessionsUrl!,
+    fetch: (input, init) => {
+      sent++;
+      return fetch(input, init);
+    },
+  });
+  const refused = (e: unknown) => e instanceof PlimsollError && e.code === "invalid_argument" && e.notDispatched === "request" && /signal/.test(e.message);
+  const mock = { aborted: false, addEventListener() {}, removeEventListener() {} } as unknown as AbortSignal;
+  const shaped = Object.create(AbortSignal.prototype) as AbortSignal;
+  // Each half of the client's check is alone in refusing one of these two, on every Node
+  // (hunt-quality-548): a signal whose prototype was replaced passes the getter, and the
+  // prototype with an aborted property of its own passes instanceof and AbortSignal.any.
+  const reshaped = Object.setPrototypeOf(new AbortController().signal, EventTarget.prototype) as AbortSignal;
+  const dressed = Object.create(AbortSignal.prototype, { aborted: { value: false } }) as AbortSignal;
+  const s = await c.openSession();
+  const opened = sent;
+  for (const signal of [mock, shaped, reshaped, dressed]) {
+    await assert.rejects(c.describe(signal), refused);
+    await assert.rejects(s.runJavaScript("1", { signal }), refused);
+    await assert.rejects(s.close(signal), refused);
+  }
+  assert.equal(sent, opened);
+  assert.equal(s.stopped, undefined);
+  assert.equal(s.lostRequestSha256, "");
+  // undefined and null both mean no signal (hunt-quality-562), as for the runtime's fetch.
+  for (const none of [undefined, null]) assert.ok(await c.describe(none as unknown as AbortSignal));
+  assert.equal((await s.runJavaScript("1")).record.sequence, 1n);
+  assert.equal((await s.close()).calls, 1n);
+});
+
+// false, 0, "" and NaN are wrong kinds too, not "no signal" (hunt-quality-547). The daemon
+// would answer each call with a rate refusal that states a wait of 0.2 s: the wait once
+// called a method on such a value, and its timer then ended the caller's process. So this
+// runs in a process of its own, which must still be alive 2 s after the stated wait.
+test("a falsy signal that is not undefined or null is refused, and the process lives on", { skip }, () => {
+  const child = `
+    const { PlimsollClient, PlimsollError } = await import(${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)});
+    const retry = Buffer.from([0x0a, 0x05, 0x10, 0x80, 0x84, 0xaf, 0x5f]).toString("base64").replace(/=+$/, "");
+    const rate = JSON.stringify({ code: "resource_exhausted", message: "rate limit", details: [{ type: "plimsoll.v1.NotDispatched", value: "CAYYBg" }, { type: "google.rpc.RetryInfo", value: retry }] });
+    let limited = false, sent = 0;
+    const c = new PlimsollClient({ baseUrl: process.env.PLIMSOLL_SESSIONS_URL, fetch: (input, init) => {
+      if (!limited) return fetch(input, init);
+      sent++;
+      return new Response(rate, { status: 429, headers: { "Content-Type": "application/json", "Plimsoll-Request-Id": init.headers["Plimsoll-Request-Id"] } });
+    } });
+    const s = await c.openSession();
+    limited = true;
+    const refusals = [];
+    for (const signal of [false, 0, "", NaN]) for (const call of [() => c.describe(signal), () => s.runJavaScript("1", { signal }), () => s.close(signal)]) {
+      const e = await call().catch((e) => e);
+      refusals.push(e instanceof PlimsollError ? e.code + "/" + e.notDispatched : "raw " + e);
+    }
+    const state = { refusals: [...new Set(refusals)], count: refusals.length, sent, stopped: s.stopped ?? null, lost: s.lostRequestSha256 };
+    limited = false;
+    state.next = String((await s.runJavaScript("1")).record.sequence);
+    state.calls = String((await s.close()).calls);
+    console.log(JSON.stringify(state));
+    setTimeout(() => console.log("alive"), 2200);
+  `;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", child], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const [state, alive] = r.stdout.trim().split("\n");
+  assert.deepEqual(JSON.parse(state!), { refusals: ["invalid_argument/request"], count: 12, sent: 0, stopped: null, lost: "", next: "1", calls: "1" });
+  assert.equal(alive, "alive");
+});
+
+// A close answered for another session names the fingerprints: the counts and heads can
+// be equal (hunt-quality-543). One that differs in its count alone names the counts.
+test("a close answer says which of its fields differs", { skip }, async () => {
+  const closing = (answer: (body: any) => unknown) =>
+    new PlimsollClient({
+      baseUrl: sessionsUrl!,
+      fetch: async (input, init) => {
+        const res = await fetch(input, init);
+        return res.ok && String(input).endsWith("/CloseSession") ? rewritten(res, answer(await res.json())) : res;
+      },
+    }).openSession();
+  const dataLoss = (text: string) => (e: unknown) => e instanceof PlimsollError && e.code === "data_loss" && e.message.includes(text);
+  const other = await closing(() => ({}));
+  await assert.rejects(
+    other.close(),
+    dataLoss(`the close names session "", this session is "${other.fingerprint}"; the daemon counts 0 calls ending "", this client saw 0 ending ""`),
+  );
+  const counted = await closing((body) => ({ ...body, calls: "1" }));
+  await assert.rejects(counted.close(), dataLoss(`plimsoll: the daemon counts 1 calls ending "", this client saw 0 ending ""`));
 });
 
 // JSON can carry a lone surrogate as an escape, but no protobuf string can hold one, so

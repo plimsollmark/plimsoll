@@ -1,9 +1,7 @@
 package withheld
 
 import (
-	"archive/zip"
 	"context"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -108,7 +106,8 @@ func TestSourceLine(t *testing.T) {
 }
 
 // A harness file is found however it ships: edited, reformatted, bundled with other
-// code, as a notebook's cells, inside a string, inside an archive, inside a data: URI.
+// code, as a notebook's cells. Inside one string its line ends are codes, which the scan
+// does not decode, so the file is one line and no entry's.
 func TestSourceEntriesFindChangedCopies(t *testing.T) {
 	n := len(SourceDigests([]byte(harnessPy)))
 	if n < 2*MinSourceLines {
@@ -136,47 +135,13 @@ func TestSourceEntriesFindChangedCopies(t *testing.T) {
 		{"a function renamed, a constant changed, a line split", edited},
 		{"bundled after other code", strings.Repeat(controllerPy, 3) + harnessPy},
 		{"a notebook's cells", string(notebook)},
-		{"inside a string", "const HARNESS = " + string(quoted) + ";\n"},
-		{"inside a .tar.gz", base64Lines(gzipOf(tarOf(member{"vendor/plant.py", harnessPy})))},
-		{"a data: URI", "data:text/x-python;base64," + base64.StdEncoding.EncodeToString([]byte(harnessPy))},
 	} {
-		if got := scanText(t, set, tc.text); !reflect.DeepEqual(got, []string{"harness/sim.py"}) {
+		if got := labels(scanOne(t, set, tc.text).Found); !reflect.DeepEqual(got, []string{"harness/sim.py"}) {
 			t.Errorf("%s: found %v", tc.name, got)
 		}
 	}
-}
-
-// A set of source entries alone reads each stored archive member as a file of its own:
-// read as part of the whole archive, a member's first line follows its header with no
-// newline between them, so the line is not one of the entry's, and a file of exactly
-// min_lines distinctive lines would be one short (the 2026-10-29 public-source scan,
-// finding 1: the member checks ran only when the set held a file entry).
-func TestSourceOnlySetReadsStoredMembers(t *testing.T) {
-	var exact strings.Builder
-	for i := range MinSourceLines {
-		fmt.Fprintf(&exact, "HIDDEN_CASE_%d_TARGET_ALTITUDE_METERS = %d.%03d\n", i, 40+i*7, 113*i)
-	}
-	src := exact.String()
-	if n := len(SourceDigests([]byte(src))); n != MinSourceLines || DefaultMinLines(n) != n {
-		t.Fatalf("the file has %d distinctive lines and needs %d; the test wants exactly %d of %d", n, DefaultMinLines(n), MinSourceLines, MinSourceLines)
-	}
-	m := member{"cases.py", src}
-	for _, mode := range []Mode{ModeAudit, ModeRefuse} {
-		set := setOf(t, mode, nil, sourceOf(src, "harness/cases.py", ""))
-		for _, tc := range []struct{ name, text string }{
-			{"as it is", src},
-			{"a tar of text", string(tarOf(member{"README", "notes\n"}, m))},
-			{"a tar, base64", base64Lines(tarOf(m))},
-			{"a .tar.gz", base64Lines(gzipOf(tarOf(m)))},
-			{"a stored zip, sizes in its local header", base64Lines(rawZip(nil, false, m))},
-			{"a stored zip, data descriptors", base64Lines(zipOf(zip.Store, m))},
-			{"a stored zip cut short", base64Lines(beforeDirectory(zipOf(zip.Store, m)))},
-			{"a deflated zip", base64Lines(zipOf(zip.Deflate, m))},
-		} {
-			if got := scanText(t, set, tc.text); !reflect.DeepEqual(got, []string{"harness/cases.py"}) {
-				t.Errorf("%s, %s: found %v", mode, tc.name, got)
-			}
-		}
+	if got := labels(scanOne(t, set, "const HARNESS = "+string(quoted)+";\n").Found); len(got) != 0 {
+		t.Errorf("inside one string: found %v", got)
 	}
 }
 
@@ -203,7 +168,7 @@ func TestSourceEntriesNeedEnoughLines(t *testing.T) {
 		{"the license header and imports", header + controllerPy, nil},
 		{"the agent's own controller", controllerPy, nil},
 	} {
-		if got := scanText(t, set, tc.text); !reflect.DeepEqual(got, tc.want) {
+		if got := labels(scanOne(t, set, tc.text).Found); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: found %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -317,7 +282,7 @@ func TestSourceEntriesInOrdinaryCode(t *testing.T) {
 		len(srcs), MinSourceLines, 100*worst, worstPair, 100*closest, closestPair)
 	// The same through the scan: entries from this package's files, every other file scanned.
 	var entries []map[string]any
-	for _, f := range []string{"withheld.go", "views.go", "archive.go", "source.go"} {
+	for _, f := range []string{"withheld.go", "image.go", "known.go", "source.go"} {
 		entries = append(entries, sourceOf(string(contents[f]), f, ""))
 	}
 	set := setOf(t, ModeRefuse, nil, entries...)
@@ -328,8 +293,8 @@ func TestSourceEntriesInOrdinaryCode(t *testing.T) {
 		}
 	}
 	res, err := set.Scan(context.Background(), parts)
-	if err != nil || len(res.Found) > 0 || len(res.Incomplete) > 0 {
-		t.Fatalf("found %v, incomplete %v, %v", labels(res.Found), res.Incomplete, err)
+	if err != nil || len(res.Found) > 0 || len(res.NotRead) > 0 {
+		t.Fatalf("found %v, not read %v, %v", labels(res.Found), res.NotRead, err)
 	}
 }
 
@@ -337,7 +302,7 @@ func TestSourceEntriesInOrdinaryCode(t *testing.T) {
 // against 20 entries made from this module's files.
 func BenchmarkScanSource(b *testing.B) {
 	var entries []map[string]any
-	for _, f := range []string{"withheld.go", "views.go", "archive.go", "source.go", "../rpc/withheld.go", "../rpc/pipeline.go",
+	for _, f := range []string{"withheld.go", "image.go", "known.go", "source.go", "../rpc/withheld.go", "../rpc/pipeline.go",
 		"../rpc/sessions.go", "../rpc/sandbox_service.go", "../../sandbox/sandbox.go", "../../sandbox/docker.go",
 		"../../sandbox/e2b.go", "../../sandbox/wasm.go", "../../sandbox/broker.go", "../../sandbox/capability.go",
 		"../../sandbox/factory.go", "../../sandbox/validation.go", "../../sandbox/module.go", "../../sandbox/session.go",
@@ -349,7 +314,7 @@ func BenchmarkScanSource(b *testing.B) {
 		entries = append(entries, sourceOf(string(data), strings.ReplaceAll(strings.TrimLeft(f, "./"), "../", ""), ""))
 	}
 	set := setOf(b, ModeAudit, nil, entries...)
-	data := ordinaryText(4<<20 + 20*16<<10 + 100*1<<10)
+	data := ordinaryText(maxCallBytes)
 	b.SetBytes(int64(len(data)))
 	for b.Loop() {
 		set.Scan(context.Background(), []Part{{Where: "files[0].content", Data: data, Whole: true}})

@@ -215,6 +215,17 @@ class ShapeTests(unittest.TestCase):
             PlimsollTools(None)
         with self.assertRaises(ValueError):
             PlimsollTools(None, workspace_factory=lambda k: FakeWorkspace(), timeout=0)
+        # NaN is neither above nor below 0; every call would refuse it, so it is refused
+        # here, before a workspace (a session of the daemon's) is opened for it.
+        opened: List[str] = []
+
+        def factory(key: str) -> FakeWorkspace:
+            opened.append(key)
+            return FakeWorkspace()
+
+        with self.assertRaises(ValueError):
+            PlimsollTools(None, workspace_factory=factory, timeout=float("nan"))
+        self.assertEqual(opened, [])
         with self.assertRaises(ValueError):
             PlimsollTools(None, workspace_factory=lambda k: FakeWorkspace(), max_file_bytes=0)
 

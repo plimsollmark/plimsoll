@@ -65,7 +65,7 @@ class TestAnthropicSDKRecorded(unittest.TestCase):
             self.assertTrue(any(i == value and loc.startswith(f"line {line}, column ") for i, loc in where), where)
         self.assertTrue(any(i == "upload-text" and loc.startswith("request 2 part 1 upload: line 1, column ")
                             for i, loc in where), where)
-        self.assertTrue(os.path.isfile(os.path.join(folder, "requests.uploads", "2.1", UPLOAD_NAME)))
+        self.assertTrue(os.path.isfile(os.path.join(folder, "requests.uploads", "2.1")))
 
     def test_a_clean_run_is_clean_and_holds_no_credential(self) -> None:
         folder, path, report = self.run_once(planted=False)

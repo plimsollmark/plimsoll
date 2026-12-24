@@ -43,6 +43,7 @@ Read the document for the subsystem you touch, not all of them.
 |---|---|
 | Isolation tiers and what each provider's tier means | [docs/isolation-tiers.md](docs/isolation-tiers.md), [docs/gvisor.md](docs/gvisor.md), [docs/seccomp.md](docs/seccomp.md) |
 | Sessions (one sandbox kept for many calls, cells, the pool, what a session gives up) | [docs/sessions.md](docs/sessions.md) |
+| Sessions, the reference: the API, settings, cells, a takeover by another worker, and the docker and E2B providers | [docs/sessions-api.md](docs/sessions-api.md), [docs/sessions-settings.md](docs/sessions-settings.md), [docs/sessions-cells.md](docs/sessions-cells.md), [docs/sessions-takeover.md](docs/sessions-takeover.md), [docs/sessions-docker.md](docs/sessions-docker.md), [docs/sessions-e2b.md](docs/sessions-e2b.md) |
 | Run records and signing | [docs/run-records.md](docs/run-records.md) |
 | Results, outcomes and the not-dispatched mark | [docs/run-results.md](docs/run-results.md) |
 | Capability grants (the per-run host-API broker) | [docs/capability-grants.md](docs/capability-grants.md) |

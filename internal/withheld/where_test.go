@@ -23,11 +23,11 @@ func TestScanImageNeutralizesNamesInWhere(t *testing.T) {
 	for _, f := range res.Found {
 		wheres = append(wheres, f.Where...)
 	}
-	for _, in := range res.Incomplete {
+	for _, in := range res.NotRead {
 		wheres = append(wheres, in.Where)
 	}
-	if len(res.Found) != 1 || len(res.Incomplete) < 2 {
-		t.Fatalf("found %+v, incomplete %+v; want the harness found and the zstd layer and the big file incomplete", res.Found, res.Incomplete)
+	if len(res.Found) != 1 || len(res.NotRead) < 2 {
+		t.Fatalf("found %+v, not read %+v; want the harness found and the zstd layer and the big file not read", res.Found, res.NotRead)
 	}
 	for _, w := range wheres {
 		for _, r := range w {

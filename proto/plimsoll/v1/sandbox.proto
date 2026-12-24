@@ -1091,6 +1091,27 @@ message NotDispatched {
   reserved 2;
 }
 
+// ShipScanNotRead is attached as an error detail, beside NotDispatched (reason
+// permission), to a call refused because it carries parts the daemon's ship scan did
+// not read (docs/ship-scan.md, "What it does not read"): a file that is an archive,
+// compressed, a picture or encoded text. The refusal's text says the same for people.
+// It tells the caller what to unpack or decode before it asks again; it says nothing of
+// what the operator withholds.
+message ShipScanNotRead {
+  message Part {
+    // The part by its place in the request's own lists ("files[2].content"), never a
+    // path or a name of the caller's.
+    string where = 1;
+    // What it is, by its first bytes: "zip", "gzip", "tar", "base64" and the rest of the
+    // page's list. A daemon may add one, so read an unknown word as "not read".
+    string reason = 2;
+  }
+  // The first parts not read, in the request's order, at most 8.
+  repeated Part parts = 1;
+  // How many more parts were not read.
+  uint32 more = 2;
+}
+
 // CapacityLimit names the limit a capacity refusal met. A caller acts on it; the
 // refusal's text is for people.
 enum CapacityLimit {

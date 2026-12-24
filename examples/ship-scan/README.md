@@ -35,7 +35,7 @@ client, each with its own trace id:
 | `clean` | a controller snippet with nothing withheld | runs; its run record is rechecked |
 | `harness-file` | the simulator as a project file, byte for byte | refused, not dispatched (`permission`) |
 | `harness-edited` | the simulator with a function renamed and its indents changed | refused (the source entry) |
-| `harness-archive` | the simulator inside a `.tar.gz`, as base64 text | refused; the refusal never names the member |
+| `harness-archive` | the simulator inside a `.tar.gz`, as base64 text | refused, nothing found: the scan decodes and opens nothing, and says it did not read the file |
 | `seed-in-code` | a snippet with the second seed as a constant | runs; only the operator's log names `seeds.txt:2` |
 
 The project calls are refused by the scan before the WASM provider, which runs snippets only, is asked. Then
@@ -59,7 +59,7 @@ seed's digest is found by trying every ten-digit number, so a set of real seeds 
   distinctive line of the simulator is in the daemon's whole log, the evidence, the clean exchange or the page.
 - `-verify` repeats the claims against the published files, checks the set's SHA-256 on every log line, recomputes
   the clean call's run record from its exchange, and checks the page is what the evidence renders.
-- `go test ./examples/ship-scan`: the published files verify; 23 alterations of the evidence each fail it; the two
+- `go test ./examples/ship-scan`: the published files verify; 25 alterations of the evidence each fail it; the two
   lines the page quotes from `examples/squeeze/argon-scan.txt` are still there; and the whole run, end to end on
   WASM, with fresh random seeds, so it is a canary run as well.
 

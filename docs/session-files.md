@@ -80,7 +80,7 @@ The first argument is the scope, which says how a path resolves.
     Docker sessions mount `/work` as a tmpfs of its own; an E2B session's open bind-mounts its
     `/work` on itself; a provider whose work folder is
     a plain folder gets no work scope until it mounts one, and an OpenShell session's is one
-    ([sessions.md](sessions.md#files)), so OpenShell sessions take file calls in the
+    ([sessions.md](sessions-api.md#files)), so OpenShell sessions take file calls in the
     sandbox scope alone and state so (`file_scopes`); the daemon refuses a work-scope call to
     one before it starts the helper.
   - **The work scope never crosses a mount.** A mount below the work folder (a template that

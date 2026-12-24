@@ -149,8 +149,10 @@ func retryRateLimits(retries int, maxWait time.Duration, sleep func(context.Cont
 				}
 				// At least the stated wait, as RetryInfo asks, and up to a fifth more, so
 				// callers refused together do not all come back in the same instant.
+				// A stated wait so long that the sum passes what a Duration holds (about 292
+				// years) wraps to less than the wait itself: it is past any budget too.
 				wait := hint + rand.N(hint/5+1)
-				if waited+wait > maxWait {
+				if wait < hint || wait > maxWait-waited {
 					return resp, err
 				}
 				if dl, has := ctx.Deadline(); has && time.Until(dl) <= wait {

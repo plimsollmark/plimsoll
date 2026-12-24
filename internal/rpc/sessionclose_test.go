@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/sandbox"
+	"github.com/plimsollmark/plimsoll/sandboxtest"
 )
 
 // suspendBudgetAtStart is the daemon's suspend budget as the package sets it, read before
@@ -43,31 +45,21 @@ func waitLog(t *testing.T, log *lockedLog, want string) {
 }
 
 // hangPauseSessions is the metered fake whose sessions' pauses hang for the whole budget
-// they are given, as a provider's stop that is never answered does, and whose closes
-// honor the context they get, as a provider's API call does: one given a spent context
-// fails at once. The first closeFails closes on a live context fail too, with the
-// provider's answer. With gate set, every close after the first waits for gate to be
-// closed (or its context to end), so a test reads the state between the first try and
-// the next without racing the retry's timer.
-type hangPauseSessions struct {
-	meteredSessions
-	closeFails int
-	gate       chan struct{}
-}
+// they are given, as a provider's stop that is never answered does, and whose closes count
+// themselves and how many got a context already spent.
+type hangPauseSessions struct{ meteredSessions }
 
 func (p *hangPauseSessions) OpenSession(ctx context.Context, o sandbox.SessionOptions) (sandbox.Session, error) {
 	s, err := p.meteredSessions.OpenSession(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	return &hangPauseSession{Session: s, fails: p.closeFails, gate: p.gate}, nil
+	return &hangPauseSession{Session: s}, nil
 }
 
 type hangPauseSession struct {
 	sandbox.Session
-	gate          chan struct{}
 	mu            sync.Mutex
-	fails         int
 	closes, spent int
 }
 
@@ -78,24 +70,10 @@ func (s *hangPauseSession) Suspend(ctx context.Context) (bool, error) {
 
 func (s *hangPauseSession) Close(ctx context.Context) error {
 	s.mu.Lock()
-	later := s.closes > 0
-	s.mu.Unlock()
-	if later && s.gate != nil {
-		select {
-		case <-s.gate:
-		case <-ctx.Done():
-		}
-	}
-	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closes++
 	if ctx.Err() != nil {
 		s.spent++
-		return ctx.Err()
-	}
-	if s.fails > 0 {
-		s.fails--
-		return errors.New("the delete was not answered")
 	}
 	return s.Session.Close(ctx)
 }
@@ -108,19 +86,14 @@ func (s *hangPauseSession) counts() (closes, spent int) {
 
 // The reviewer's case for hunt-quality-1: a paid session's idle pause hangs for its whole
 // budget, and the caller's allowance cannot cover another idle period. The close gets a
-// budget of its own (never the pause's spent one), a close the provider fails is tried
-// again until it takes, the log never says closed while the provider still holds the
-// session, a call meanwhile is refused with nothing run, and the meter holds the time the
-// session may still bill (past the allowance, since those seconds bill anyway) until it
-// is gone, then settles to what ran.
-func TestAPauseThatHangsThenCannotPayIsClosedOnItsOwnBudgetAndTriedAgain(t *testing.T) {
+// budget of its own, never the pause's spent one; the session ends, its calls are refused
+// with nothing run, and the meter settles to what ran.
+func TestAPauseThatHangsThenCannotPayIsClosedOnItsOwnBudget(t *testing.T) {
 	oldPause := sessionSuspendBudget
 	sessionSuspendBudget = 50 * time.Millisecond
 	t.Cleanup(func() { sessionSuspendBudget = oldPause })
 	svc, inner, ctx := meteredSessionService(190)
-	svc.closeRetry = closeRetry{first: 10 * time.Millisecond, attempts: 4}
-	gate := make(chan struct{})
-	svc.Sandbox = &hangPauseSessions{meteredSessions: meteredSessions{inner}, closeFails: 2, gate: gate}
+	svc.Sandbox = &hangPauseSessions{meteredSessions{inner}}
 	var log lockedLog
 	svc.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	clock := fixedSpendTestTime()
@@ -134,84 +107,161 @@ func TestAPauseThatHangsThenCannotPayIsClosedOnItsOwnBudgetAndTriedAgain(t *test
 	e, _ := svc.sessions.get(id, "alice")
 	clock = clock.Add(150 * time.Second) // 150 s ran: another 70 s does not fit in 190
 	fireIdle(t, svc, e)
-
-	fake := inner.Opened()[0]
-	if fake.Err() != nil {
-		t.Fatal("the first close took; the test needs it to fail")
+	waitGone(t, e, "the session that could neither pause nor pay")
+	if closes, spent := e.sess.(*hangPauseSession).counts(); closes != 1 || spent != 0 {
+		t.Fatalf("%d closes, %d of them with a spent context; want one, on a live context", closes, spent)
 	}
-	if strings.Contains(log.String(), "session closed") || !strings.Contains(log.String(), `"why":"unpaid"`) {
-		t.Fatalf("after a failed close: want a failed close named unpaid, and no line saying closed:\n%s", log.String())
-	}
-	spent, _ := svc.Spend.spent("alice")
-	if !e.paid.running() || spent < 190+500 {
-		t.Fatalf("after a failed close: meter running %v, %.0f s spent; want it running and holding the session's remaining lifetime (about 600 s) past the 190 s allowance", e.paid.running(), spent)
-	}
-	_, err = headRun(svc, ctx, callReq(id, "1"))
-	if _, marked := notDispatchedOf(err); !marked || fake.Calls() != 0 {
-		t.Fatalf("a call while the close is tried again: %v, %d ran; want refused, not dispatched, nothing run", err, fake.Calls())
-	}
-
-	close(gate) // the tries after the first go ahead: one more fails, the next takes
-	waitGone(t, e, "the session whose close was tried again")
-	closes, spentCtx := e.sess.(*hangPauseSession).counts()
-	if closes != 3 || spentCtx != 0 {
-		t.Fatalf("%d closes, %d of them with a spent context; want 3 (two failed, one took), none spent", closes, spentCtx)
-	}
-	// The line is written by the retrying goroutine after it removes the session, so it can
-	// land a moment after waitGone returns: under a loaded machine the bare check failed a
-	// landing gate once (2026-11-20). Wait for it, bounded.
-	for deadline := time.Now().Add(2 * time.Second); !strings.Contains(log.String(), "session closed after a failed close"); {
-		if time.Now().After(deadline) {
-			t.Fatalf("no line saying the retried close took:\n%s", log.String())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitLog(t, &log, "session closed: it could not be suspended")
 	if after, _ := svc.Spend.spent("alice"); e.paid.running() || after > 151 {
 		t.Fatalf("after the end: meter running %v, %.0f s spent; want it stopped, charged the 150 s that ran", e.paid.running(), after)
 	}
-	if failed, gaveUp := svc.SessionCloseCounts(); failed != 2 || gaveUp != 0 {
-		t.Fatalf("close counts %d failed, %d gave up; want 2 and 0", failed, gaveUp)
+	_, err = headRun(svc, ctx, callReq(id, "1"))
+	if _, marked := notDispatchedOf(err); !marked || inner.Opened()[0].Calls() != 0 {
+		t.Fatalf("a call after the close: %v, %d ran; want refused, not dispatched, nothing run", err, inner.Opened()[0].Calls())
 	}
 }
 
-// alwaysCloseFails is the metered fake whose sessions never close.
-type alwaysCloseFails struct{ meteredSessions }
+// sessionSandbox is a provider that has sessions, as the tests below wrap one.
+type sessionSandbox interface {
+	sandbox.Sandbox
+	sandbox.SessionProvider
+}
 
-func (p *alwaysCloseFails) OpenSession(ctx context.Context, o sandbox.SessionOptions) (sandbox.Session, error) {
-	s, err := p.meteredSessions.OpenSession(ctx, o)
+// erringCloses wraps a provider's sessions so every Close reports an error. With ends
+// set the session has ended all the same, as sandbox.Session requires; without it the
+// provider breaks that rule and the session stays open.
+type erringCloses struct {
+	sessionSandbox
+	ends  bool
+	tries atomic.Int32
+}
+
+func (p *erringCloses) OpenSession(ctx context.Context, o sandbox.SessionOptions) (sandbox.Session, error) {
+	s, err := p.sessionSandbox.OpenSession(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	return &closeFailingSession{Session: s}, nil
+	return &erringClose{Session: s, p: p}, nil
 }
 
-// A close of the daemon's own that fails every try gives up with an error line and a
-// count, never a line saying closed, and the meter keeps holding the session's time,
-// since its sandbox may bill until the provider's lifetime for it ends.
-func TestAFailedOwnCloseGivesUpAndKeepsTheMeterHeld(t *testing.T) {
-	svc, inner, ctx := meteredSessionService(1000)
-	svc.closeRetry = closeRetry{first: 5 * time.Millisecond, attempts: 3}
-	svc.Sandbox = &alwaysCloseFails{meteredSessions{inner}}
-	var log lockedLog
-	svc.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	clock := fixedSpendTestTime()
-	svc.Spend.now = func() time.Time { return clock }
-	open, err := svc.OpenSession(ctx, openReq())
-	if err != nil {
-		t.Fatal(err)
+type erringClose struct {
+	sandbox.Session
+	p *erringCloses
+}
+
+func (s *erringClose) Close(ctx context.Context) error {
+	s.p.tries.Add(1)
+	if s.p.ends {
+		_ = s.Session.Close(ctx)
 	}
-	e, _ := svc.sessions.get(open.Msg.GetSessionId(), "alice")
-	fireIdle(t, svc, e) // unclaimed: closed instead of paused
-	waitLog(t, &log, "session close gave up")
-	if strings.Contains(log.String(), "session closed") {
-		t.Fatalf("a close that never took was logged as closed:\n%s", log.String())
+	return errors.New("the delete was not answered")
+}
+
+// erringPool is a provider with a pool whose members' closes are p's.
+type erringPool struct {
+	*sandboxtest.Pooled
+	p *erringCloses
+}
+
+func (e *erringPool) OpenSession(ctx context.Context, o sandbox.SessionOptions) (sandbox.Session, error) {
+	return e.p.OpenSession(ctx, o)
+}
+
+// kernelOver states the kernel tier for a provider whose sessions measure container.
+type kernelOver struct{ sessionSandbox }
+
+func (kernelOver) IsolationClass() sandbox.IsolationClass { return sandbox.IsolationKernel }
+
+// The rule for a close, whoever asks for it (the caller, or the daemon by itself): the
+// provider is asked once, the session is over, and an error the provider reports is
+// logged with the reason for the close, never tried again.
+func TestACloseIsTriedOnceAndEndsTheSession(t *testing.T) {
+	const line = "a session's close reported an error; it is not tried again"
+	open := func(t *testing.T, svc *SandboxService, ctx context.Context, req *connect.Request[plimsollv1.OpenSessionRequest]) *sessionEntry {
+		t.Helper()
+		o, err := svc.OpenSession(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, _ := svc.sessions.get(o.Msg.GetSessionId(), "alice")
+		return e
 	}
-	if failed, gaveUp := svc.SessionCloseCounts(); failed != 3 || gaveUp != 1 {
-		t.Fatalf("close counts %d failed, %d gave up; want 3 and 1", failed, gaveUp)
+	for _, tc := range []struct {
+		why  string
+		does func(t *testing.T, svc *SandboxService, ctx context.Context)
+	}{
+		{"caller", func(t *testing.T, svc *SandboxService, ctx context.Context) {
+			e := open(t, svc, ctx, openReq())
+			if _, err := svc.CloseSession(ctx, closeReq(e.id)); err != nil {
+				t.Fatalf("a caller's close: %v; want the session closed", err)
+			}
+		}},
+		{"unclaimed", func(t *testing.T, svc *SandboxService, ctx context.Context) {
+			e := open(t, svc, ctx, openReq())
+			fireIdle(t, svc, e)
+			waitGone(t, e, "the unclaimed session")
+		}},
+		{"replaced", func(t *testing.T, svc *SandboxService, ctx context.Context) {
+			svc.Sessions.MaxPerOwner = 1
+			first := open(t, svc, ctx, ownerOpen("u1"))
+			open(t, svc, ctx, ownerOpen("u1"))
+			_, err := headRun(svc, ctx, callReq(first.id, "1"))
+			if end, ok := endedAs(err); !ok || end != plimsollv1.SessionEnd_SESSION_END_REPLACED {
+				t.Fatalf("a call on the replaced session: %v; want the end replaced", err)
+			}
+		}},
+		{"below_floor", func(t *testing.T, svc *SandboxService, ctx context.Context) {
+			req := openReq()
+			req.Msg.MinimumIsolation = "kernel"
+			svc.Sandbox = kernelOver{svc.Sandbox.(sessionSandbox)}
+			if _, err := svc.OpenSession(ctx, req); err == nil {
+				t.Fatal("an open below its floor answered")
+			}
+		}},
+		{"pool_member", func(t *testing.T, svc *SandboxService, ctx context.Context) {
+			pooled := sandboxtest.NewPooled(1)
+			p := svc.Sandbox.(*erringCloses)
+			p.sessionSandbox = pooled
+			svc.Sandbox = &erringPool{Pooled: pooled, p: p}
+			svc.Sessions.Pool = 1
+			if !runCell(t, svc, ctx, cellRequest("1", true)).GetWarm() {
+				t.Fatal("the cell ran fresh; want the pool's member")
+			}
+			waitClosed(t, pooled)
+		}},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			svc, inner := sessionService()
+			p := &erringCloses{sessionSandbox: inner, ends: true}
+			svc.Sandbox = p
+			var log lockedLog
+			svc.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo}))
+			tc.does(t, svc, authenticatedContext("alice"))
+			// The line is written after the provider's Close has returned, and a pool
+			// member's close runs off the answer's path: wait for the line before reading.
+			waitLog(t, &log, line)
+			if n := p.tries.Load(); n != 1 {
+				t.Fatalf("%d closes; want one", n)
+			}
+			if out := log.String(); strings.Count(out, line) != 1 || !strings.Contains(out, `"why":"`+tc.why+`"`) || !strings.Contains(out, "the delete was not answered") {
+				t.Fatalf("want one line with the error, the reason %s:\n%s", tc.why, out)
+			}
+		})
 	}
-	if spent, _ := svc.Spend.spent("alice"); !e.paid.running() || spent < 500 {
-		t.Fatalf("after the give-up: meter running %v, %.0f s spent; want the session's remaining 10-minute lifetime held", e.paid.running(), spent)
-	}
+	// A provider that breaks the rule and leaves the session open is not asked again
+	// either: the line says the session did not end.
+	t.Run("a provider that leaves it open", func(t *testing.T) {
+		svc, inner := sessionService()
+		p := &erringCloses{sessionSandbox: inner}
+		svc.Sandbox = p
+		var log lockedLog
+		svc.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		e := open(t, svc, authenticatedContext("alice"), openReq())
+		fireIdle(t, svc, e)
+		if n := p.tries.Load(); n != 1 || !strings.Contains(log.String(), line) || !strings.Contains(log.String(), `"ended":false`) {
+			t.Fatalf("%d closes; want one, and a line saying the session did not end:\n%s", n, log.String())
+		}
+	})
 }
 
 // panickingRuns is a provider whose every snippet panics, with a value made from what a
@@ -349,8 +399,5 @@ func TestAnOpenItsCallerGaveUpOnIsClosedOnALiveContext(t *testing.T) {
 	fake := inner.Opened()[0]
 	if fake.Err() == nil {
 		t.Fatal("the session its caller gave up on is still open after the open returned")
-	}
-	if failed, _ := svc.SessionCloseCounts(); failed != 0 {
-		t.Fatalf("%d failed closes; want the first to take", failed)
 	}
 }

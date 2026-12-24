@@ -645,6 +645,29 @@ func TestReplacedSandboxesLeaveNoClosings(t *testing.T) {
 	})
 }
 
+// The fake provider keeps the session contract the tests below rely on: Close ends the
+// session at once, and its sandbox is gone only once the delete has taken CloseDelay.
+func TestTheFakesCloseEndsTheSessionAtOnce(t *testing.T) {
+	d := fakedaemon.Serve(t, fakedaemon.Options{Sessions: 4, CloseDelay: 300 * time.Millisecond})
+	s, err := d.Provider.OpenSession(context.Background(), sandbox.SessionOptions{Lifetime: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(context.Background()); err != nil || s.Err() == nil {
+		t.Fatalf("after Close (%v) the session is open", err)
+	}
+	select {
+	case <-s.Done():
+		t.Fatal("the sandbox was deleted before CloseDelay passed")
+	default:
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sandbox was never deleted")
+	}
+}
+
 // A sandbox being closed holds its place under the cap until the daemon has deleted it:
 // an open meanwhile is refused, and one after the close is answered.
 func TestAClosingSandboxHoldsItsPlace(t *testing.T) {

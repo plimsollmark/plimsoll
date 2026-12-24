@@ -67,12 +67,12 @@ func labels(found []Finding) []string {
 	return out
 }
 
-// foundIn scans parts and returns what was found; a test whose scan stops or is
-// incomplete fails.
+// foundIn scans parts and returns what was found; a test whose scan stops, or
+// leaves a part not read, fails.
 func foundIn(s *Set, parts []Part) []Finding {
 	res, err := s.Scan(context.Background(), parts)
-	if err != nil || len(res.Incomplete) > 0 {
-		panic(fmt.Sprintf("scan: %v, incomplete %v", err, res.Incomplete))
+	if err != nil || len(res.NotRead) > 0 {
+		panic(fmt.Sprintf("scan: %v, not read %v", err, res.NotRead))
 	}
 	return res.Found
 }
@@ -318,7 +318,9 @@ func TestScanValuesMatchesItsDefinition(t *testing.T) {
 		}
 		s := setOf(t, ModeAudit, nil, entries...)
 		var fast []int
-		s.scanValues(data, func(e int) { fast = append(fast, e) })
+		if _, err := s.scanValues(context.Background(), data, func(e int) { fast = append(fast, e) }); err != nil {
+			t.Fatal(err)
+		}
 		count := func(es []int) map[int]int {
 			m := map[int]int{}
 			for _, e := range es {
@@ -344,34 +346,15 @@ func TestScanWorkIsBoundedPerRun(t *testing.T) {
 	s := setOf(t, ModeAudit, nil, entries...)
 	data := bytes.Repeat([]byte("a."), 1<<16)
 	runs := Runs(data)
-	hashes := s.scanValues(data, func(int) { t.Fatal("nothing here is withheld") })
+	hashes, err := s.scanValues(context.Background(), data, func(int) { t.Fatal("nothing here is withheld") })
+	if err != nil {
+		t.Fatal(err)
+	}
 	if hashes > MaxValueRuns*runs {
 		t.Fatalf("%d hashes for %d runs", hashes, runs)
 	}
 	// Spans of 3 to 8 runs are at least MinValueBytes long; the first runs end fewer.
 	if want := 6*runs - (2 + 3 + 4 + 5 + 6 + 7); hashes != want {
 		t.Fatalf("%d hashes for %d runs, want %d", hashes, runs, want)
-	}
-}
-
-func BenchmarkScanWorstCase(b *testing.B) {
-	var es []any
-	for n := MinValueBytes; n <= MaxValueBytes; n++ {
-		v := strings.Repeat("q", n)
-		es = append(es, map[string]any{"kind": "value", "sha256": valueHex(v), "length": n, "label": fmt.Sprintf("q%d", n)})
-	}
-	raw, _ := json.Marshal(map[string]any{"version": Version, "mode": "audit", "entries": es})
-	s, err := Parse(raw)
-	if err != nil {
-		b.Fatal(err)
-	}
-	// The most a call carries: a project's files (sandbox.MaxProjectBytes, 4 MiB), its
-	// steps (MaxProjectSteps of MaxProjectStepBytes, 20 of 16 KiB) and its artifact paths
-	// (MaxProjectArtifacts of MaxProjectPathBytes, 100 of 1 KiB). A cell carries less.
-	const most = 4<<20 + 20*16<<10 + 100*1<<10
-	data := bytes.Repeat([]byte("a."), most/2)
-	b.SetBytes(int64(len(data)))
-	for b.Loop() {
-		foundIn(s, []Part{{Where: "files[0].content", Data: data, Whole: true}})
 	}
 }

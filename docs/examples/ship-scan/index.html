@@ -87,17 +87,17 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 <line x1="210" y1="124" x2="210" y2="146" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <rect x="40" y="148" width="340" height="58" rx="10" fill="#e6f3f1" stroke="#0f766e" stroke-width="2"/>
 <text x="210" y="168" text-anchor="middle" font-weight="700" fill="#0f766e">The ship scan</text>
-<text x="210" y="185" text-anchor="middle" font-size="11.5" fill="#3d3c39">everything the call carries, archives opened,</text>
-<text x="210" y="198" text-anchor="middle" font-size="11.5" fill="#3d3c39">against the withheld set</text>
+<text x="210" y="185" text-anchor="middle" font-size="11.5" fill="#3d3c39">everything the call carries, as the bytes it is,</text>
+<text x="210" y="198" text-anchor="middle" font-size="11.5" fill="#3d3c39">against the withheld set; nothing is unpacked</text>
 <line x1="110" y1="206" x2="72" y2="246" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <line x1="210" y1="206" x2="210" y2="246" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <line x1="310" y1="206" x2="348" y2="246" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <rect x="6" y="248" width="128" height="96" rx="10" fill="#fdecea" stroke="#b42318"/>
 <text x="70" y="268" text-anchor="middle" font-weight="700" fill="#b42318">Refuse entry</text>
-<text x="70" y="284" text-anchor="middle" font-weight="700" fill="#b42318">matched</text>
+<text x="70" y="284" text-anchor="middle" font-weight="700" fill="#b42318">or a part not read</text>
 <text x="70" y="303" text-anchor="middle" font-size="11.5">refused, never</text>
 <text x="70" y="318" text-anchor="middle" font-size="11.5">dispatched; the caller</text>
-<text x="70" y="333" text-anchor="middle" font-size="11.5">sees the label</text>
+<text x="70" y="333" text-anchor="middle" font-size="11.5">is told which</text>
 <rect x="146" y="248" width="128" height="96" rx="10" fill="#fff8e6" stroke="#e8a317"/>
 <text x="210" y="268" text-anchor="middle" font-weight="700" fill="#8a5a00">Audit entry</text>
 <text x="210" y="284" text-anchor="middle" font-weight="700" fill="#8a5a00">matched</text>
@@ -124,7 +124,8 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 </section>
 
 <div class="tiles">
-<div class="tile"><b class="bad">3 of 5</b><span>calls refused before any code ran: the harness's simulator, shipped as it is, edited, and packed in an archive</span></div>
+<div class="tile"><b class="bad">2 of 5</b><span>calls refused because the harness's simulator was found in them: shipped as it is, and edited</span></div>
+<div class="tile"><b class="bad">1</b><span>call refused because the scan does not read packed files: the simulator inside an archive, which the scan says it did not read</span></div>
 <div class="tile"><b class="amber">1</b><span>call ran with a hidden seed in its code: the agent was told nothing, the operator's log named the seed's label</span></div>
 <div class="tile"><b class="good">0</b><span>withheld values or lines of the simulator in any answer, log line or file on this page (the program checks, and refuses to publish otherwise; an audited call's output is the code's own, unchanged)</span></div>
 </div>
@@ -168,9 +169,9 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 
 
 <p class="label">What the operator's log says</p>
-<pre>{&#34;msg&#34;:&#34;code run&#34;,&#34;op&#34;:&#34;javascript&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-clean&#34;,&#34;exit_code&#34;:0,&#34;withheld_scan&#34;:&#34;scanned&#34;,&#34;withheld_set&#34;:&#34;8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916&#34;}
+<pre>{&#34;msg&#34;:&#34;code run&#34;,&#34;op&#34;:&#34;javascript&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-clean&#34;,&#34;exit_code&#34;:0,&#34;withheld_scan&#34;:&#34;not_found&#34;,&#34;withheld_set&#34;:&#34;e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112&#34;}
 </pre>
-<p class="small">Its <a href="../../trainers/glossary.html#run-record">run record (INTERNAL · glossary →)</a>, plimsoll's statement of what was sent, what came back and where it ran, checked by the client when the answer arrived: request <span class="fp">b384c4af6f60</span>, result <span class="fp">a86f5be38418</span>. The exchange is published beside this page (<a href="clean-call.request.json">request</a>, <a href="clean-call.response.json">response</a>): <code>-verify</code> recomputes the record from it and checks the answer shown here is the one in it.</p>
+<p class="small">Its <a href="../../trainers/glossary.html#run-record">run record (INTERNAL · glossary →)</a>, plimsoll's statement of what was sent, what came back and where it ran, checked by the client when the answer arrived: request <span class="fp">8336130bfebe</span>, result <span class="fp">c8bf39c4401e</span>. The exchange is published beside this page (<a href="clean-call.request.json">request</a>, <a href="clean-call.response.json">response</a>): <code>-verify</code> recomputes the record from it and checks the answer shown here is the one in it.</p>
 </div>
 
 <div class="call refused" id="call-harness-file">
@@ -183,7 +184,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 <p>The refusal names the entry by its label and the place in the request (<code>files[0].content</code>, the first file's content), never the caller's text.</p>
 
 <p class="label">What the operator's log says</p>
-<pre>{&#34;msg&#34;:&#34;withheld material refused&#34;,&#34;op&#34;:&#34;project&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-harness-file&#34;,&#34;withheld_scan&#34;:&#34;scanned&#34;,&#34;withheld_set&#34;:&#34;8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916&#34;,&#34;withheld_found&#34;:[&#34;harness/sim.py&#34;],&#34;withheld_refused&#34;:true}
+<pre>{&#34;msg&#34;:&#34;withheld material refused&#34;,&#34;op&#34;:&#34;project&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-harness-file&#34;,&#34;withheld_scan&#34;:&#34;found&#34;,&#34;withheld_set&#34;:&#34;e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112&#34;,&#34;withheld_found&#34;:[&#34;harness/sim.py&#34;],&#34;withheld_refused&#34;:true}
 </pre>
 <p class="small">A refused call has no run record: nothing ran.</p>
 </div>
@@ -198,7 +199,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 <p>The refusal names the entry by its label and the place in the request (<code>files[0].content</code>, the first file's content), never the caller's text.</p>
 
 <p class="label">What the operator's log says</p>
-<pre>{&#34;msg&#34;:&#34;withheld material refused&#34;,&#34;op&#34;:&#34;project&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-harness-edited&#34;,&#34;withheld_scan&#34;:&#34;scanned&#34;,&#34;withheld_set&#34;:&#34;8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916&#34;,&#34;withheld_found&#34;:[&#34;harness/sim.py&#34;],&#34;withheld_refused&#34;:true}
+<pre>{&#34;msg&#34;:&#34;withheld material refused&#34;,&#34;op&#34;:&#34;project&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-harness-edited&#34;,&#34;withheld_scan&#34;:&#34;found&#34;,&#34;withheld_set&#34;:&#34;e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112&#34;,&#34;withheld_found&#34;:[&#34;harness/sim.py&#34;],&#34;withheld_refused&#34;:true}
 </pre>
 <p class="small">A refused call has no run record: nothing ran.</p>
 </div>
@@ -206,14 +207,14 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 <div class="call refused" id="call-harness-archive">
 <h3>The simulator, packed in an archive</h3>
 <p class="label">What was sent</p>
-<p>The simulator inside a .tar.gz, sent as base64 text in deps.tar.gz.b64, as a step that runs base64 -d would unpack it.</p>
+<p>The simulator inside a .tar.gz, sent as base64 text in deps.tar.gz.b64, as a step that runs base64 -d would unpack it. The scan opens and decodes nothing: it sees that the file starts as base64, says it did not read it, and a set with a refuse entry refuses that.</p>
 <p class="label">What the caller was told</p>
 <p><span class="verdict refused">Refused, never dispatched.</span> Code <code>permission_denied</code>, marked not dispatched for reason <code>permission</code>, so the caller knows no code ran and can fix the call and send it again:</p>
-<pre>the request carries material this daemon&#39;s operator withholds from sandboxes: harness/sim.py (files[0].content)</pre>
-<p>The refusal names the entry by its label and the place in the request (<code>files[0].content</code>, the first file's content), never the caller's text and never the name of the file inside the archive.</p>
+<pre>the ship scan did not read every part of the request (files[0].content: base64 text, which the scan does not decode), and this daemon&#39;s operator refuses what the scan does not read; send the files unpacked and decoded</pre>
+<p>Nothing was found, and the scan does not say the call is clean: it says which part it did not read (<code>files[0].content</code>, the first file's content) and what that part is. The simulator is in there, and the scan does not know it. A caller with nothing to hide sends the files unpacked, and each is then read.</p>
 
 <p class="label">What the operator's log says</p>
-<pre>{&#34;msg&#34;:&#34;withheld material refused&#34;,&#34;op&#34;:&#34;project&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-harness-archive&#34;,&#34;withheld_scan&#34;:&#34;scanned&#34;,&#34;withheld_set&#34;:&#34;8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916&#34;,&#34;withheld_found&#34;:[&#34;harness/sim.py&#34;],&#34;withheld_refused&#34;:true}
+<pre>{&#34;msg&#34;:&#34;withheld scan did not read every part&#34;,&#34;op&#34;:&#34;project&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-harness-archive&#34;,&#34;withheld_scan&#34;:&#34;not_read&#34;,&#34;withheld_set&#34;:&#34;e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112&#34;,&#34;withheld_not_read&#34;:[&#34;files[0].content: base64&#34;],&#34;withheld_refused&#34;:true}
 </pre>
 <p class="small">A refused call has no run record: nothing ran.</p>
 </div>
@@ -229,10 +230,10 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 <p>Nothing in the answer says a withheld value was found: the agent cannot tell this call from any other.</p>
 
 <p class="label">What the operator's log says</p>
-<pre>{&#34;msg&#34;:&#34;withheld material found&#34;,&#34;op&#34;:&#34;javascript&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-seed-in-code&#34;,&#34;withheld_scan&#34;:&#34;scanned&#34;,&#34;withheld_set&#34;:&#34;8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916&#34;,&#34;withheld_found&#34;:[&#34;seeds.txt:2&#34;],&#34;withheld_refused&#34;:false}
-{&#34;msg&#34;:&#34;code run&#34;,&#34;op&#34;:&#34;javascript&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-seed-in-code&#34;,&#34;exit_code&#34;:0,&#34;withheld_scan&#34;:&#34;scanned&#34;,&#34;withheld_set&#34;:&#34;8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916&#34;,&#34;withheld_found&#34;:[&#34;seeds.txt:2&#34;]}
+<pre>{&#34;msg&#34;:&#34;withheld material found&#34;,&#34;op&#34;:&#34;javascript&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-seed-in-code&#34;,&#34;withheld_scan&#34;:&#34;found&#34;,&#34;withheld_set&#34;:&#34;e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112&#34;,&#34;withheld_found&#34;:[&#34;seeds.txt:2&#34;],&#34;withheld_refused&#34;:false}
+{&#34;msg&#34;:&#34;code run&#34;,&#34;op&#34;:&#34;javascript&#34;,&#34;caller&#34;:&#34;agent&#34;,&#34;trace_id&#34;:&#34;ship-scan-seed-in-code&#34;,&#34;exit_code&#34;:0,&#34;withheld_scan&#34;:&#34;found&#34;,&#34;withheld_set&#34;:&#34;e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112&#34;,&#34;withheld_found&#34;:[&#34;seeds.txt:2&#34;]}
 </pre>
-<p class="small">Its <a href="../../trainers/glossary.html#run-record">run record (INTERNAL · glossary →)</a>, plimsoll's statement of what was sent, what came back and where it ran, checked by the client when the answer arrived: request <span class="fp">bb322cab71e0</span>, result <span class="fp">5ac83f882ac1</span>. Its request holds a hidden seed, so it is not published; its response is, and -verify recomputes the result digest from it and checks the answer shown here. (<a href="seed-call.response.json">response</a>)</p>
+<p class="small">Its <a href="../../trainers/glossary.html#run-record">run record (INTERNAL · glossary →)</a>, plimsoll's statement of what was sent, what came back and where it ran, checked by the client when the answer arrived: request <span class="fp">b5392214639c</span>, result <span class="fp">26d07cbfd8a5</span>. Its request holds a hidden seed, so it is not published; its response is, and -verify recomputes the result digest from it and checks the answer shown here. (<a href="seed-call.response.json">response</a>)</p>
 </div>
 
 <p class="small">The log lines are shown with only the fields this page is about; the daemon writes more (timings, the sandbox, the request's sizes), and none of them carries a request's content. The program checks the whole log, not only these fields, for every seed and every distinctive line of the simulator, and publishes nothing if it finds one.</p>
@@ -244,7 +245,7 @@ harness/sim.py (refuse): outbox/helpers/plant.py
 seeds.txt:2 (audit): outbox/agent.js
 (exit 1)</pre>
 <pre>$ plimsoll-withheld scan -set withheld.json clean/
-clean: 1 files against set 8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916
+not found in what was read: 1 files against set e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112
 (exit 0)</pre>
 
 
@@ -252,7 +253,7 @@ clean: 1 files against set 8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4
 <p>At a hackathon on October 25, 2026, the did-it-learn entry (<a href="https://github.com/carrollco/did-it-learn">EXTERNAL · source repo ↗</a>) shipped a replay viewer into every agent's sandbox whose example link named one of the 16 practice seeds, which the harness meant to keep from the agents, until a fix at 12:55. <code>examples/squeeze/argon-scan.sh</code> rebuilds the 13 files the harness shipped, from the entry's public repository at the last commit before the fix and at the fix, and scans both against a set of the 16 seeds. This is an offline reconstruction of what was shipped, not a replay of the hackathon's sandboxes. Before the fix:</p>
 <pre>seeds.txt:2 (refuse): tmp/argon-scan/before/workspace/tasks/drone/view.mjs</pre>
 <p>After it:</p>
-<pre>clean: 13 files against set 9d537b8d0bc5d3d42ade48900cb164a7648ed55de6ad3bc46bade7ad5d837449</pre>
+<pre>not found in what was read: 13 files against set 9d537b8d0bc5d3d42ade48900cb164a7648ed55de6ad3bc46bade7ad5d837449</pre>
 <p>The whole transcript, and how to rerun it, is on the squeeze page (<a href="../squeeze/index.html#ship-scan">INTERNAL · the hackathon scan →</a>).</p>
 
 <h2 id="build">Build a set for your harness</h2>
@@ -270,13 +271,13 @@ PLIMSOLL_WITHHELD_FILE=withheld.json plimsolld        # with your provider's set
 <div class="two">
 <div class="yes"><b>Found</b><ul>
 <li>A withheld file under any name, and an edited, reformatted or bundled copy once a third of its distinctive lines are there.</li>
-<li>A withheld value in code, file contents, file names, steps and artifact names, as written, with escapes decoded, or base64-decoded once.</li>
-<li>Either one inside the archives it reads: gzip, bzip2, zlib, zip (stored, deflate, bzip2, zip64) and tar, nested.</li>
-<li>Archives it recognizes and cannot read (an encrypted zip member, xz, zstd, 7z, rar): a set with a refuse entry refuses the call; otherwise it runs and its log line says the scan was incomplete.</li>
+<li>A withheld value in code, file contents, file names, steps and artifact names, written there as it is, in any letter case.</li>
+</ul></div>
+<div class="no"><b>Not read, and said so</b><ul>
+<li>A file that starts as an archive, compressed data, a picture, a PDF, base64 text or a string of escape codes. The scan opens and decodes nothing: a set with a refuse entry refuses the call, naming the part; otherwise the call runs and the operator's log line names the part. Unpack and decode files before you send them.</li>
 </ul></div>
 <div class="no"><b>Not found</b><ul>
-<li>Forms it does not recognize at all (raw deflate, lz4, an archive encoded twice, hex): they pass unseen, so material packed that way on purpose passes even a refuse entry.</li>
-<li>A value drawn into an image or packed into its pixels.</li>
+<li>Any other form: a value written in base64, hex or escape codes in the middle of a file, a packed format the scan does not know, an archive after other bytes. These are searched as plain bytes and pass unseen, even with a refuse entry.</li>
 <li>Files baked into the sandbox's image, and whatever a run fetches through a grant: neither passes through a request.</li>
 <li>Code rewritten line by line, a few lines copied, or a model that has memorized the answer.</li>
 <li>Neither the answer nor the run record states the scan yet: a record shows what ran, not that it was scanned; the operator's log is the evidence.</li>
@@ -288,7 +289,7 @@ PLIMSOLL_WITHHELD_FILE=withheld.json plimsolld        # with your provider's set
 <pre>go run ./examples/ship-scan            # build the tools, run the five calls, write this page
 go run ./examples/ship-scan -verify    # check the published files offline</pre>
 <p>Run from the root of a plimsoll checkout; it builds <code>plimsolld</code> and <code>plimsoll-withheld</code> from source and needs no docker, no network and no credentials. <code>-verify</code> checks every claim above against <a href="evidence.json">evidence.json</a>, the set's digest against <a href="withheld.json">withheld.json</a>, recomputes the clean call's run record, and checks this page is what the evidence renders. The seeds differ on every run, so a rerun gives new digests and the same outcomes.</p>
-<p class="small">Made at plimsoll commit <span class="fp">c9f4e98d03276b1bf518291e400c2da19532b608</span>, provider wasm (process tier: plimsoll's engine runs inside the daemon's own process, with no operating-system isolation boundary, so it is not for hostile code in production), set SHA-256 <span class="fp">8300d5453293b7c9cc00c8da32ef33ea7dd9c36d95651aaa2d6f4ce7ed0d0916</span>.</p>
+<p class="small">Made at plimsoll commit <span class="fp">586dc6bf74efbf2231afa35b175d3d8b3f3aa82c</span>, provider wasm (process tier: plimsoll's engine runs inside the daemon's own process, with no operating-system isolation boundary, so it is not for hostile code in production), set SHA-256 <span class="fp">e6323222909b92f62bf18c15f2516d8db86b2cc178cf97cf8931833e86238112</span>.</p>
 
 <footer>plimsoll is open source under the Apache-2.0 license. <a href="https://plimsollmark.github.io/plimsoll/">plimsoll home</a> · <a href="https://plimsollmark.github.io/plimsoll/trainers/">lessons</a> · <a href="https://github.com/plimsollmark/plimsoll">source (EXTERNAL · source repo ↗)</a></footer>
 </main>

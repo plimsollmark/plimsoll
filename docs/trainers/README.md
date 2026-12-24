@@ -63,7 +63,7 @@ each test.
 
 | Shape | What it is | Pages |
 | --- | --- | --- |
-| `plain` (default) | One scrolling document on the shared base `plain.css` (colours, type, section spacing with the faint large section numbers, cards, `<details>` disclosures, segmented controls, sliders, coloured tone labels, reading list, footer), with its own markup, its own `<style>` for whatever makes it itself, and its own script if it has an instrument to drive. Everything the page computes, it computes in the page from the daemon's published rules; nothing calls a network. | every page but one |
+| `plain` (default) | One scrolling document on the shared base `plain.css` (colors, type, section spacing with the faint large section numbers, cards, `<details>` disclosures, segmented controls, sliders, coloured tone labels, reading list, footer), with its own markup, its own `<style>` for whatever makes it itself, and its own script if it has an instrument to drive. Everything the page computes, it computes in the page from the daemon's published rules; nothing calls a network. | every page but one |
 | `explorer` | `trainerData` in `path-explorer` mode plus an interactive map of its own (`architecture.css`, `architecture.mjs`, `architecture-model.mjs`). | `architecture.html` |
 
 The architecture explorer builds its component cards, its arrows between components, its

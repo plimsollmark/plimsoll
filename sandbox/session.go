@@ -152,8 +152,12 @@ type Session interface {
 	// files in memory and its live interpreters), and a session layer that accounts
 	// for memory keeps the session's share while it does.
 	Suspend(ctx context.Context) (holdsMemory bool, err error)
-	// Close ends the session and deletes its sandbox (off the caller's path). It is
-	// idempotent, and a no-op on a session that already ended.
+	// Close ends the session and deletes its sandbox (off the caller's path, so Close does
+	// not wait for the delete; Done does). It is called once and always ends the session:
+	// when it returns, Err is set, even with a ctx already done and even when Close
+	// returns an error, which a session layer logs and does not act on. A delete that
+	// fails is the provider's to try again. Close is idempotent, and a no-op on a session
+	// that already ended.
 	Close(ctx context.Context) error
 	// Done is closed once the session has ended, by Close or by itself, and its
 	// sandbox is deleted (or the delete gave up): what a session holds, its memory

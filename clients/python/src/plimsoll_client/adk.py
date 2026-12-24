@@ -16,11 +16,11 @@ import os
 import queue
 import threading
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Deque, Dict, Iterator, List, Literal, Mapping, Optional, Sequence, Tuple, Union
 
 try:
     import google.adk  # noqa: F401  (the extra this module needs; named if it is missing)
@@ -44,7 +44,7 @@ from .errors import (AtCapacityError, InsufficientIsolationError, PlimsollError,
                      UnsupportedError)
 from ._tables import SESSION_END_NAMES
 from .types import ProjectResult, RunRecord, SessionSummary, SoftwareRule, meets
-from .workspace import _ENV_NAME, ExecOutcome, Workspace, WorkspaceCallError
+from .workspace import _ENV_NAME, ExecOutcome, Workspace, WorkspaceCallError, check_timeout
 from .workspace import close_quietly as _close_quietly
 
 __all__ = ["PlimsollCodeExecutor", "PlimsollCodeExecutionResult", "PlimsollCodeExecutionError", "PlimsollCodeExecutorGuard",
@@ -686,12 +686,18 @@ class _Tag:
     tool_call: Optional[_ToolCall]
 
 
+_CALLS_KEPT = 4096
+"""How many of its latest calls an environment keeps (docs/google-adk.md): about 10 MB of
+them when every one carries a run record of fresh strings, measured with made-up records."""
+
+
 class _CallLog:
-    """Every call an environment made, in order, across its sessions."""
+    """The last ``_CALLS_KEPT`` calls an environment made, in order, across its sessions: one
+    environment can serve every user of a program that never stops."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._calls: List[PlimsollCall] = []
+        self._calls: Deque[PlimsollCall] = deque(maxlen=_CALLS_KEPT)
 
     def note(self, call: PlimsollCall, tool_call: Optional[_ToolCall]) -> None:
         with self._lock:
@@ -986,7 +992,7 @@ class PlimsollEnvironment(BaseEnvironment):
     call needs ADK's ``ctx`` with a session; ``owner`` is then the ADK user unless given.
 
     What plimsoll states about each call is in :attr:`calls` (a :class:`PlimsollCall`
-    each) and, for a direct ``execute``, in the result's ``plimsoll`` field. Register
+    each, the last 4,096 kept) and, for a direct ``execute``, in the result's ``plimsoll`` field. Register
     :class:`PlimsollEnvironmentGuard` first on the Runner to tie each call to its ADK tool
     call, label ADK's spans, stop an agent after a call that may have run, and keep one
     sandbox to one user.
@@ -1028,8 +1034,7 @@ class PlimsollEnvironment(BaseEnvironment):
         self._store = checkpoint_store
         if not v.floor(minimum_isolation):
             raise ValueError("plimsoll: an ADK environment needs a floor: minimum_isolation process, container, kernel or vm")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-            raise ValueError("timeout must be a positive number of seconds")
+        check_timeout(timeout)
         variables = dict(env_vars or {})
         for name, value in variables.items():
             if not isinstance(name, str) or not isinstance(value, str):
@@ -1113,7 +1118,8 @@ class PlimsollEnvironment(BaseEnvironment):
 
     @property
     def calls(self) -> Tuple[PlimsollCall, ...]:
-        """Every call the environment made, in order, across its sessions."""
+        """The last 4,096 calls the environment made, in order, across its sessions; older
+        ones are dropped."""
         return self._log.calls()
 
     @property

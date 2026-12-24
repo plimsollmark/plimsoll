@@ -127,7 +127,7 @@ var (
 	argonCommit = regexp.MustCompile(`^# did-it-learn ([0-9a-f]{40}) \((12:44|12:55),`)
 	argonFiles  = regexp.MustCompile(`^#   (\d+) files: `)
 	argonFind   = regexp.MustCompile(`^(\S+) \((refuse|audit)\): (\S+)$`)
-	argonClean  = regexp.MustCompile(`^clean: (\d+) files against set [0-9a-f]{64}$`)
+	argonClean  = regexp.MustCompile(`^not found in what was read: (\d+) files against set [0-9a-f]{64}$`)
 )
 
 // parseArgonScan reads the transcript, and refuses one that does not hold both commits, the

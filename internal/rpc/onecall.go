@@ -104,23 +104,11 @@ func (s *SandboxService) warmCell(ctx context.Context, req sandbox.CellRequest) 
 	// The member goes when the call does, on every path below, off the answer's path; the
 	// run's slot stays held until its sandbox is gone, as for a provider that deletes a
 	// fresh run's sandbox after answering.
-	// The close is the daemon's own (closeOwn): tried again when it fails, and on a
-	// provider billed by the second the member's time held meanwhile, to the caller whose
-	// call it ran, settled when it is gone.
 	hold := sandbox.HoldCapacity(ctx)
 	defer func() {
 		go func() {
-			var paid *sessionMeter
-			caller := auditCaller(ctx)
-			if s.meteredTeardown() > 0 {
-				p, _ := PrincipalFrom(ctx)
-				paid = s.Spend.meter(caller, p.PaidSecondsPerDay)
-			}
-			s.closeOwn(ctx, sess, ownClose{why: "pool_member", caller: caller, paid: paid})
+			s.closeSession(ctx, sess, "pool_member", auditCaller(ctx), "")
 			<-sess.Done()
-			if paid != nil {
-				paid.end()
-			}
 			hold()
 		}()
 	}()

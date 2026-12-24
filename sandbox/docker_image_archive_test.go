@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"testing"
@@ -30,18 +31,32 @@ func TestDockerImageArchivesStreamsEachPinnedImage(t *testing.T) {
 			t.Errorf("reference %q is none of the configured images", ref)
 		}
 		tr := tar.NewReader(archive)
-		members := 0
+		members := map[string]bool{}
+		var manifest []struct{ Layers []string }
 		for {
-			if _, err := tr.Next(); err != nil {
+			h, err := tr.Next()
+			if err != nil {
 				if !errors.Is(err, io.EOF) {
 					return err
 				}
 				break
 			}
-			members++
+			members[h.Name] = true
+			if h.Name == "manifest.json" {
+				if err := json.NewDecoder(tr).Decode(&manifest); err != nil {
+					t.Errorf("image %s: manifest.json: %v", id, err)
+				}
+			}
 		}
-		if members == 0 {
-			t.Errorf("image %s: an empty archive", id)
+		// The ship scan counts the layers it read against those this manifest lists.
+		if len(manifest) != 1 || len(manifest[0].Layers) == 0 {
+			t.Errorf("image %s: manifest.json lists %+v; want one image and its layers", id, manifest)
+			return nil
+		}
+		for _, l := range manifest[0].Layers {
+			if !members[l] {
+				t.Errorf("image %s: the manifest lists layer %s, which the archive does not hold", id, l)
+			}
 		}
 		return nil
 	})

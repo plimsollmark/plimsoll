@@ -496,14 +496,19 @@ func (d *DockerCloud) admit(floor IsolationClass, rule SoftwareRule) error {
 }
 
 // dcCredentialPattern matches anything credential-shaped a vendor message could
-// echo: a bearer header value, a JWT (the exchanged bearer is one), a Docker
-// personal access token, a plimsoll guard credential.
-var dcCredentialPattern = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|dckr_pat_[A-Za-z0-9_-]+|crg_[0-9a-f]{16,}|e2b_[A-Za-z0-9]{8,}`)
+// echo: a bearer header value, a JWT (the exchanged bearer is one), a Docker access
+// token of any kind (dckr_pat_ is a person's and dckr_oat_ an organization's, the two
+// Docker documents), a plimsoll guard credential, an E2B key.
+var dcCredentialPattern = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|dckr_[a-z]+_[A-Za-z0-9_-]+|crg_[0-9a-f]{16,}|e2b_[A-Za-z0-9]{8,}`)
 
-// truncateForError bounds and scrubs vendor- or guest-controlled text before it
-// enters an error or a log line: every such string in every provider passes through
-// here (dcRPCError through its Error method), so no credential a service might echo
-// back reaches a caller or a log.
+// truncateForError bounds text a service or a guest wrote and removes what
+// dcCredentialPattern matches, a second line against a credential echoed back. The
+// providers pass a service's error code, message and body through it (dcRPCError in its
+// Error method) before they enter an error or a log line. Not every string a service
+// sends passes here: a field of an answer that names a mode, a digest, a protocol, a
+// path or a number is quoted in some errors as it was sent, and so is what Go's HTTP
+// client or JSON decoder quotes in an error of its own (the token exchange's client
+// error aside: dcExchangeError).
 func truncateForError(s string) string {
 	s = dcCredentialPattern.ReplaceAllString(s, "<redacted>")
 	if len(s) > 512 {

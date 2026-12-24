@@ -260,6 +260,11 @@ var nodeStartExceptions = map[string]string{
 	`sandbox/e2b.go: node`:                        "the word looked for in env's error text when the closed PATH holds no node (e2bNoControlNode), not a command",
 	`sandbox/e2b_session.go: node`:                "the name the open pins node's path under (e2bRequiredBins, Interps.Bins), a map key; every E2B start of node is built by NodeArgv or GuestNodeArgv and names the path through it",
 
+	// The session conformance case on a program a cell starts: the node is the cell's own
+	// program, started by the cell's code as a caller's would be, with no flag of ours.
+	"sandbox/sessiontest/sessiontest.go: const fs = require(\"fs\");\nfs.rmSync(\"child-up\", { force: true });\nvar child = require(\"child_process\").spawn(process.execPat":    "a cell's own program in a conformance case, started as a caller's cell starts one: the case is about what such a program does to the interpreter's output",
+	"sandbox/sessiontest/sessiontest.go: import os, subprocess, time\nif os.path.exists(\"child-up\"):\n    os.remove(\"child-up\")\nchild = subprocess.Popen([\"node\", \"-e\",": "the same case's Python cell",
+
 	// Under examples/ (scanned since 2026-11-20). A project step is the caller's own
 	// command: the reasons below say, for each, why no node of a trusted program runs
 	// there beside code it must keep out, which is the case the flag is for. The one

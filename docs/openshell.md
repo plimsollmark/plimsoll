@@ -177,7 +177,7 @@ unset counts as off, as on v0.1.2 and v0.1.10 (below).
   allow_driver_config"), so startup fails until it is on. On v0.1.10 it is set in the
   driver's table, `[openshell.drivers.docker]`. The setting covers every sandbox: any
   client of the gateway may then send driver settings for its own sandboxes too, such as
-  Docker volumes the operator has labelled `openshell.ai/sandbox-attachable` for that
+  Docker volumes the operator has labeled `openshell.ai/sandbox-attachable` for that
   workspace. Host bind mounts (a directory of the gateway host mounted into a sandbox)
   need a separate setting, `enable_bind_mounts`, off by default; that was read from the
   v0.1.2 source, not tested. This is one more reason to give plimsoll the gateway of its
@@ -322,7 +322,7 @@ passed on 2026-12-11: 143 tests, none skipped, sessions and the session pool inc
    (it has none to reach), and the revision numbers the gateway keeps for itself.
 4. Runs the code through the gateway's streamed exec call (one command, its output
    streamed back while it runs), with the plan on stdin for a project. The run's deadline
-   is enforced by cancelling the stream, which kills the command and its process group
+   is enforced by canceling the stream, which kills the command and its process group
    (the command and the children it started). A descendant that detaches with `setsid`,
    which moves it into a new group of its own, survives the cancel and lives until step
    5's delete, seconds later (measured on v0.1.2's docker driver). OpenShell's own exec
@@ -411,7 +411,7 @@ Before the provider serves, one throwaway sandbox must prove, from inside:
   `nosuid` and `nodev` (the read-back before each run proves the gateway kept the driver
   config; this proves the driver turned it into that mount);
 - a runner round trip with a plan near the 4 MiB project ceiling works;
-- a hung command's processes are gone after its exec is cancelled, confirmed by a
+- a hung command's processes are gone after its exec is canceled, confirmed by a
   second exec;
 - the actual project runner (the native helper) starts, and a project step cannot open
   the runner's plan descriptor, report descriptor or memory.
@@ -472,7 +472,7 @@ How plimsoll manages those connections:
 
 The provider keeps sessions ([docs/sessions.md](sessions.md)): one sandbox for many
 calls, with files persisting and, of processes, only the interpreters a session keeps for
-its [cells (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell), as of the sweep after each call ([sessions.md](sessions.md#interpreters-state-between-calls)). A session's sandbox is a run's sandbox
+its [cells (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell), as of the sweep after each call ([sessions.md](sessions-cells.md#interpreters-state-between-calls)). A session's sandbox is a run's sandbox
 (the same policy, read back the same way) with three differences, each measured on a
 v0.1.2 gateway with the docker driver:
 
@@ -483,7 +483,7 @@ v0.1.2 gateway with the docker driver:
   `sleep 2147483647` (the largest 32-bit signed number of seconds, about 68 years) as the
   main process a stop takes about 0.1 s.
 - **A sweep after every call.** Left alone, a process a call starts outlives the call:
-  cancelling an exec kills only the command's process group, and a normal exit kills
+  canceling an exec kills only the command's process group, and a normal exit kills
   nothing. So after every call, one exec kills every process except the sandbox's own
   two, the session's live interpreters and their relays, its own ancestors and itself, until a scan finds
   none. The sandbox's own two are
@@ -542,7 +542,7 @@ v0.1.2 gateway with the docker driver:
   although all run as the same user and the relay stays readable by it (measured on v0.1.2,
   2026-10-01; the session smoke test found the same on v0.1.10, 2026-11-25). So code of the session cannot write into a cell's relay, the interpreter
   launcher or a project's runner, which on docker it can for the moment each starts
-  ([sessions.md](sessions.md#interpreters-state-between-calls)). This is OpenShell's
+  ([sessions.md](sessions-cells.md#interpreters-state-between-calls)). This is OpenShell's
   behavior as measured, not something plimsoll sets: the relay protocol and the cell's two
   steps assume it does not hold. plimsoll checks it at startup all the same: with sessions
   on, the session smoke test has a call try to open a running relay's input and output, and
@@ -614,7 +614,7 @@ sandbox's driver settings (as `SANDBOX_DISK_MB` does for a run's `/tmp`), which 
 discards when the container stops, and a session stops its sandbox to suspend it and to
 recover from a failed sweep, so its files would be lost (measured on v0.1.2, 2026-09-29). A
 Docker volume would survive a stop, but the gateway attaches only volumes an operator made and
-labelled beforehand ([setup](#what-the-operator-sets-up)), and no two sessions may share one.
+labeled beforehand ([setup](#what-the-operator-sets-up)), and no two sessions may share one.
 
 **What the sandbox scope means for a link.** The sandbox scope follows a symbolic link
 wherever it points, as the guest's shell does: a link the session's code made inside the work
@@ -635,10 +635,10 @@ listing, removal or rename the helper answered starts nothing else, so no sweep 
 sandboxes ready, each made as an open makes one (the run policy, `sleep` as the main
 process, read back, its processes recorded) with an interpreter started and its relay
 attached for a set of the languages the image runs, and an open hands one over instead
-of creating a sandbox. It is the docker provider's pool ([sessions.md](sessions.md#docker),
+of creating a sandbox. It is the docker provider's pool ([sessions.md](sessions-docker.md#a-warm-pool),
 "A warm pool"), with the same rules: a waiting sandbox has run only plimsoll's programs
 and the gateway's supervisor, goes to one session (or to one `Run` cell that asks for
-one, [sessions.md](sessions.md), "A cell for one call"), and is deleted when that ends;
+one, [sessions.md](sessions-cells.md#a-cell-for-one-call), "A cell for one call"), and is deleted when that ends;
 the same language hints and split; a waiting sandbox is replaced after 30 minutes. What
 differs here:
 

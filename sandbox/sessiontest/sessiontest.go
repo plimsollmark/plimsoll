@@ -125,6 +125,12 @@ func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 			{"CellStateSurvivesCalls", cellStateSurvives},
 			{"CellErrorKeepsTheState", cellErrorKeepsState},
 			{"CellDeadlineEndsTheInterpreter", cellDeadline},
+			{"CellOutputArrivesWhateverEndsTheInterpreter", cellLastOutput},
+			{"CellOutputArrivesWholeOrIsSaidToBeCut", cellLongOutput},
+			{"CellOutputDoesNotDependOnAProgramTheCellStarted", cellOutputBesideAChild},
+			{"ProgramACellStartsWritesItsWholeOutputAfterAKilledOne", cellProgramAfterAKilledOne},
+			{"CellThatClosedItsInterpretersOutputIsSaidToBeCut", cellClosedOutput},
+			{"LastValueNeverReplacesAnUnderscoreACellDefined", lastValueName},
 		} {
 			run(c.name+"/"+string(lang), func(t *testing.T) { c.run(t, p, cfg, lang) })
 		}
@@ -132,6 +138,12 @@ func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 	run("JavaScriptDeclarationsStartFresh", func(t *testing.T) { jsDeclarations(t, p, cfg) })
 	if slices.Contains(langs, sandbox.LanguagePython) {
 		run("PythonFindsWhatACellDefinedByItsModule", func(t *testing.T) { pythonMainModule(t, p, cfg) })
+		run("PythonTasksStartedBeforeAnAwaitRun", func(t *testing.T) { pythonTasks(t, p, cfg) })
+		run("PythonForkBesideAPrintingThreadDoesNotHang", func(t *testing.T) { pythonForkBesideAThread(t, p, cfg) })
+		run("PythonPoolLeftOpenLosesNoLine", func(t *testing.T) { pythonPoolLeftOpen(t, p, cfg) })
+		run("PythonForkedChildDoesNotAnswerForItsParent", func(t *testing.T) { pythonForkedChildRunsOn(t, p, cfg) })
+		run("PythonFailedWriteIsSaidForItsOwnCellOnly", func(t *testing.T) { pythonCutIsItsOwnCells(t, p, cfg) })
+		run("PythonCellKeepsWhatItDidToItsDescriptors", func(t *testing.T) { pythonDescriptorsKept(t, p, cfg) })
 		run("UnreapedChildOfAPythonCellLeavesTheSessionUsable", func(t *testing.T) { pythonChildUnreaped(t, p, cfg) })
 		run("InterpreterIdentityCannotBeSubstituted", func(t *testing.T) { interpreterNotSubstituted(t, p, cfg) })
 		run("ForgedRelayIdentityIsNotKept", func(t *testing.T) { forgedRelayIdentity(t, p, cfg) })
@@ -333,14 +345,22 @@ func statesTier(t *testing.T, s sandbox.Session, kind string, got sandbox.Isolat
 }
 
 // cellCode is each case's code per language: what defines state, what reads it,
-// what raises, what never ends.
-var cellCode = map[sandbox.Language]struct{ define, redefine, read, raise, spin string }{
+// what raises, what never ends, what prints a line on each stream (as a program usually
+// prints, with no flush), what does so with a zero byte for the first line's end, what ends the
+// interpreter at once, what prints longLines lines of longLine bytes as a program
+// usually prints, and what writes bigOutput bytes and hands them to the system.
+var cellCode = map[sandbox.Language]struct{ define, redefine, read, raise, spin, say, zero, quit, lines, big string }{
 	sandbox.LanguageJavaScript: {
 		define:   "const base = 40; let count = 1; function add(x) { return x + base; }",
 		redefine: "const base = 41; base",
 		read:     "add(count)",
 		raise:    `throw new Error("cell-error-marker")`,
 		spin:     "for (;;) {}",
+		say:      `process.stdout.write("step 1 done\n"); process.stderr.write("stopped at row 4812\n");`,
+		zero:     `process.stdout.write("step 1 done\x00"); process.stderr.write("stopped at row 4812\n");`,
+		quit:     "process.exit(3)",
+		lines:    `for (let i = 0; i < 30; i++) console.log("r".repeat(2099));`,
+		big:      `process.stdout.write("y".repeat(200000));`,
 	},
 	sandbox.LanguagePython: {
 		define:   "base = 40\ncount = 1\ndef add(x):\n    return x + base",
@@ -348,6 +368,11 @@ var cellCode = map[sandbox.Language]struct{ define, redefine, read, raise, spin 
 		read:     "add(count)",
 		raise:    `raise ValueError("cell-error-marker")`,
 		spin:     "while True:\n    pass",
+		say:      `import os, sys; print("step 1 done"); print("stopped at row 4812", file=sys.stderr)`,
+		zero:     `import os, sys; print("step 1 done\x00", end="", flush=True); print("stopped at row 4812", file=sys.stderr)`,
+		quit:     "os._exit(3)",
+		lines:    "for i in range(30):\n    print('r' * 2099)",
+		big:      `import os, sys; sys.stdout.write("y" * 200000); sys.stdout.flush()`,
 	},
 }
 
@@ -397,7 +422,21 @@ func jsDeclarations(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 		{"let best;\nawait 0;\nString(best)", "'undefined'"},
 		{"class A{}class B{}\nnew B() instanceof B", "true"},
 		{"class D{}let x=1;x", "1"},
+		{"const crypto = require('crypto');\ncrypto.createHash('sha256').update('abc').digest('hex').slice(0, 8)", "'ba7816bf'"},
+		{"const navigator = { a: 1 };\nnavigator.a", "1"},
 	})
+	// Node defines some globals with a getter alone, which drops an assignment without a
+	// word. Every one the session's node has can be declared, whichever its version has.
+	s := open(t, p, cfg.Lifetime)
+	listed := js(t, s, `console.log(Object.entries(Object.getOwnPropertyDescriptors(globalThis))
+	.filter(([n, d]) => d.configurable && d.get && !d.set && /^\w+$/.test(n)).map(([n]) => n).join(" "))`, 10*time.Second)
+	names := strings.Fields(listed.Stdout)
+	if listed.ExitCode != 0 || !slices.Contains(names, "crypto") {
+		t.Fatalf("node's globals with a getter alone: %+v; want crypto among them", listed)
+	}
+	for _, n := range names {
+		answers(t, s, sandbox.LanguageJavaScript, [][2]string{{"const " + n + " = 'mine';\n" + n, "'mine'"}, {n, "'mine'"}})
+	}
 }
 
 // What a Python cell defines is found by its module's name, __main__, as a script's
@@ -410,6 +449,21 @@ func pythonMainModule(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 		{"typing.get_type_hints(Line)['order'] is Order", "True"},
 		{"import __main__\n__main__.Order is Order", "True"},
 		{"def double(x):\n    return 2 * x\nimport multiprocessing\nwith multiprocessing.Pool(1) as pool:\n    print(pool.map(double, [1, 2]))", "[2, 4]"},
+	})
+}
+
+// A cell that awaits runs with its event loop running from its first line, so a task it
+// starts and awaits on its last line runs; a cell that awaits nothing runs with no loop, so
+// its own asyncio.run works. What a cell sets for the code after it (decimal's precision)
+// stays set, though the cell awaited.
+func pythonTasks(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	answers(t, open(t, p, cfg.Lifetime), sandbox.LanguagePython, [][2]string{
+		{"import asyncio\nasync def fetch(n):\n    await asyncio.sleep(0)\n    return n\na = asyncio.create_task(fetch(1))\nb = asyncio.create_task(fetch(2))\nawait asyncio.gather(a, b)", "[1, 2]"},
+		{"t = asyncio.create_task(fetch(3))\nawait t", "3"},
+		{"t = asyncio.create_task(fetch(4))\nawait asyncio.sleep(0)\nn = await t\nn", "4"},
+		{"async def main():\n    return await asyncio.create_task(fetch(5))\nasyncio.run(main())", "5"},
+		{"import decimal\ndecimal.getcontext().prec = 5\nawait fetch(6)", "6"},
+		{"str(decimal.Decimal(1) / 3)", "'0.33333'"},
 	})
 }
 
@@ -441,6 +495,415 @@ func cellDeadline(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sand
 	if s.Err() != nil {
 		t.Fatalf("the session ended: %v", s.Err())
 	}
+}
+
+// What a cell printed before its deadline, or before it ended its interpreter, arrives to
+// the last byte with no flush of the cell's own (in Python: every finished line), and no result says output was cut when none was. Output that ends as
+// plimsoll's own end marker begins (a zero byte) is whole when the interpreter ended, and
+// at a deadline it is whole or said to be cut.
+func cellLastOutput(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	const stdout, stderr = "step 1 done\n", "stopped at row 4812\n"
+	s := open(t, p, cfg.Lifetime)
+	code := cellCode[lang]
+	for _, end := range []struct {
+		name, code string
+		timeout    time.Duration
+		timedOut   bool
+	}{{"the deadline", code.spin, 2 * time.Second, true}, {"the interpreter's exit", code.quit, 30 * time.Second, false}} {
+		for _, tc := range []struct{ say, stdout string }{{code.say, stdout}, {code.zero, "step 1 done\x00"}} {
+			// Each cell here ends its interpreter, so a cell before it starts the next one:
+			// the deadline is then the cell's own, not also the interpreter's start.
+			cell(t, s, lang, "1 + 1", 30*time.Second)
+			got := cell(t, s, lang, tc.say+"\n"+end.code, end.timeout)
+			if got.TimedOut != end.timedOut || !got.InterpreterEnded {
+				t.Fatalf("a cell ended by %s: %+v", end.name, got)
+			}
+			heldBack := end.timedOut && got.StdoutTruncated && got.Stdout+"\x00" == tc.stdout
+			if (got.Stdout != tc.stdout || got.StdoutTruncated) && !heldBack {
+				t.Errorf("ended by %s: stdout %q, cut %v; want %q whole", end.name, got.Stdout, got.StdoutTruncated, tc.stdout)
+			}
+			if got.Stderr != stderr || got.StderrTruncated {
+				t.Errorf("ended by %s: stderr %q, cut %v; want %q whole", end.name, got.Stderr, got.StderrTruncated, stderr)
+			}
+		}
+	}
+}
+
+// What cellCode's lines and big programs print: 30 lines of 2,100 bytes, under every
+// provider's limit on a cell's output, and 200,000 bytes, over it.
+const (
+	longLines, longLine = 30, 2100
+	bigOutput           = 200000
+)
+
+// A cell's output arrives whole while it is under the limit, however long its lines, and
+// is said to be cut when it is over, whether the cell then returned, ended its
+// interpreter or ran to its deadline; and the cell after each prints its own value, and
+// nothing of the cell before. The lines are longer than half a page of memory because a
+// pipe holds 16 pages and takes such a line a page each: 30 of them fill the pipe between
+// an interpreter and the relay, where an interpreter that does not wait for the reader
+// loses the rest (Node writes to a pipe without waiting).
+func cellLongOutput(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	s := open(t, p, cfg.Lifetime)
+	code := cellCode[lang]
+	next := func(after string, started bool) {
+		t.Helper()
+		got := cell(t, s, lang, "1 + 1", 30*time.Second)
+		if got.ExitCode != 0 || got.Stdout != "2\n" || got.StdoutTruncated || got.InterpreterStarted != started {
+			t.Errorf("the cell after %s: exit %d, stdout %.40q (%d bytes), cut %v, a new interpreter %v; want 2 and a new interpreter %v",
+				after, got.ExitCode, got.Stdout, len(got.Stdout), got.StdoutTruncated, got.InterpreterStarted, started)
+		}
+	}
+	want := strings.Repeat(strings.Repeat("r", longLine-1)+"\n", longLines)
+	for i := range 20 {
+		got := cell(t, s, lang, code.lines, 30*time.Second)
+		if got.ExitCode != 0 || got.Stdout != want || got.StdoutTruncated {
+			t.Fatalf("cell %d of 20 printing %d lines of %d bytes: exit %d, %d bytes, cut %v; want %d bytes whole",
+				i+1, longLines, longLine, got.ExitCode, len(got.Stdout), got.StdoutTruncated, len(want))
+		}
+	}
+	next("the lines", false)
+	for _, end := range []struct {
+		name, code string
+		timeout    time.Duration
+		ended      bool
+	}{{"returned", "", 30 * time.Second, false}, {"ran to its deadline", code.spin, 5 * time.Second, true}, {"ended its interpreter", code.quit, 30 * time.Second, true}} {
+		got := cell(t, s, lang, code.big+"\n"+end.code, end.timeout)
+		if got.InterpreterEnded != end.ended || got.TimedOut != (end.code == code.spin) {
+			t.Fatalf("a cell that printed %d bytes and %s: timed out %v, its interpreter ended %v, exit %d", bigOutput, end.name, got.TimedOut, got.InterpreterEnded, got.ExitCode)
+		}
+		if n := len(got.Stdout); !got.StdoutTruncated || n == 0 || n >= bigOutput || got.Stdout != strings.Repeat("y", n) {
+			t.Errorf("a cell that printed %d bytes and %s: %d bytes, cut %v; want the first of them and cut", bigOutput, end.name, n, got.StdoutTruncated)
+		}
+		next("the one that "+end.name, end.ended)
+	}
+}
+
+// childCode is, per language, a cell that starts a Node program on the interpreter's own
+// output streams and waits until it has printed a line on each; one that says whether writes
+// on descriptors 1 and 2 have stopped waiting for their reader, what it prints when they
+// have, and what it prints in the cell after the program was killed (a Python interpreter
+// makes them wait again as a cell starts; Node does so for each program it starts); what
+// kills that program; and what has a started cat write bigFile, its exit code on stderr.
+var childCode = map[sandbox.Language]struct{ start, notWaiting, yes, next, kill, cat string }{
+	sandbox.LanguageJavaScript: {
+		start: `const fs = require("fs");
+fs.rmSync("child-up", { force: true });
+var child = require("child_process").spawn(process.execPath, ["-e", 'console.log("child up"); console.error("child up"); require("fs").writeFileSync("child-up", ""); setInterval(() => {}, 1000)'], { stdio: "inherit" });
+while (!fs.existsSync("child-up")) await new Promise((r) => setTimeout(r, 20));`,
+		notWaiting: `[1, 2].every((fd) => parseInt(/flags:\s*(\d+)/.exec(require("fs").readFileSync("/proc/self/fdinfo/" + fd, "utf8"))[1], 8) & require("fs").constants.O_NONBLOCK)`,
+		yes:        "true\n",
+		next:       "true\n",
+		kill:       `child.kill("SIGKILL"); await new Promise((r) => child.on("exit", r));`,
+		cat:        `console.error(require("child_process").spawnSync("cat", ["big.txt"], { stdio: "inherit" }).status);`,
+	},
+	sandbox.LanguagePython: {
+		start: `import os, subprocess, time
+if os.path.exists("child-up"):
+    os.remove("child-up")
+child = subprocess.Popen(["node", "-e", 'console.log("child up"); console.error("child up"); require("fs").writeFileSync("child-up", ""); setInterval(() => {}, 1000)'])
+while not os.path.exists("child-up"):
+    time.sleep(0.02)`,
+		notWaiting: "import fcntl, os\nall(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_NONBLOCK for fd in (1, 2))",
+		yes:        "True\n",
+		next:       "False\n",
+		kill:       "child.kill(); child.wait()",
+		cat:        "import subprocess, sys\nprint(subprocess.run(['cat', 'big.txt']).returncode, file=sys.stderr)",
+	},
+}
+
+// A program a cell starts with the interpreter's own output streams does not change what
+// the cells print: output still arrives whole, or is said to be cut. A Node program turns
+// off, for every holder of a pipe it was handed, the waiting of a write for the pipe's
+// reader, and one that is killed (as the sweep kills what a cell leaves running) leaves it
+// off; an interpreter that printed through those descriptors then lost long output with
+// nothing said, and in Python a later cell answered with an earlier cell's output. So a
+// cell leaves such a program running and returns, and the cells after it print the lines
+// and the large output of cellLongOutput; then a cell prints them while its program is
+// still alive. The case first shows that descriptors 1 and 2 did stop waiting: on a Node
+// that no longer does this it fails, and the fact it rests on is to be read again. The next
+// cell shows that they wait again in Python.
+func cellOutputBesideAChild(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	s := open(t, p, cfg.Lifetime)
+	code, child := cellCode[lang], childCode[lang]
+	next := func(after string) {
+		t.Helper()
+		got := cell(t, s, lang, "1 + 1", 30*time.Second)
+		if got.ExitCode != 0 || got.Stdout != "2\n" || got.StdoutTruncated || got.InterpreterStarted {
+			t.Errorf("the cell after %s: exit %d, stdout %.40q (%d bytes), cut %v, a new interpreter %v; want 2 from the same interpreter",
+				after, got.ExitCode, got.Stdout, len(got.Stdout), got.StdoutTruncated, got.InterpreterStarted)
+		}
+	}
+	cut := func(what string, got sandbox.CellResult) {
+		t.Helper()
+		out := strings.TrimPrefix(got.Stdout, "child up\n")
+		if n := len(out); got.ExitCode != 0 || !got.StdoutTruncated || n == 0 || n >= bigOutput || out != strings.Repeat("y", n) {
+			t.Errorf("%s: exit %d, %d bytes, cut %v, stderr %.200q; want the first of its %d bytes and cut", what, got.ExitCode, n, got.StdoutTruncated, got.Stderr, bigOutput)
+		}
+	}
+	lines := strings.Repeat(strings.Repeat("r", longLine-1)+"\n", longLines)
+	cell(t, s, lang, "1 + 1", 30*time.Second) // starts the interpreter, so every cell below runs in one
+	if got := cell(t, s, lang, child.start+"\n"+child.notWaiting, 30*time.Second); got.ExitCode != 0 || got.Stdout != "child up\n"+child.yes || got.Stderr != "child up\n" {
+		t.Fatalf("a cell that started a Node program on its own output streams, and whether descriptors 1 and 2 then stopped waiting for their reader: exit %d, stdout %.80q, stderr %.200q; want the program's line on each and %q (a program that leaves them waiting makes this case test nothing)",
+			got.ExitCode, got.Stdout, got.Stderr, child.yes)
+	}
+	if got := cell(t, s, lang, child.notWaiting, 30*time.Second); got.Stdout != child.next {
+		t.Fatalf("the cell after, once the program was killed: whether descriptors 1 and 2 do not wait: %.80q, stderr %.200q; want %q", got.Stdout, got.Stderr, child.next)
+	}
+	for i := range 20 {
+		got := cell(t, s, lang, code.lines, 30*time.Second)
+		if got.ExitCode != 0 || got.Stdout != lines || got.StdoutTruncated {
+			t.Fatalf("cell %d of 20 printing %d lines of %d bytes after the program was killed: exit %d, %d bytes, cut %v, stderr %.200q; want %d bytes whole",
+				i+1, longLines, longLine, got.ExitCode, len(got.Stdout), got.StdoutTruncated, got.Stderr, len(lines))
+		}
+	}
+	next("the lines")
+	cut("a cell that printed more than the limit after the program was killed", cell(t, s, lang, code.big, 30*time.Second))
+	next("it")
+	if got := cell(t, s, lang, child.start+"\n"+code.lines, 30*time.Second); got.ExitCode != 0 || got.Stdout != "child up\n"+lines || got.StdoutTruncated {
+		t.Errorf("a cell printing %d lines of %d bytes while its program runs: exit %d, %d bytes, cut %v, stderr %.200q; want the program's line, then %d bytes whole",
+			longLines, longLine, got.ExitCode, len(got.Stdout), got.StdoutTruncated, got.Stderr, len(lines))
+	}
+	next("the lines printed beside the program")
+	cut("a cell that printed more than the limit while its program runs", cell(t, s, lang, child.start+"\n"+code.big, 30*time.Second))
+	next("it")
+}
+
+// A program a cell starts on the interpreter's own output writes all of it, more than a pipe
+// holds, after a Node program that used the same output was killed: in an earlier cell, or,
+// in JavaScript, earlier in the same one. Such a program leaves the descriptors not waiting
+// for their reader, and cat then fails at the first write the pipe has no room for. The
+// Python interpreter makes them wait again as each cell starts. For JavaScript plimsoll does
+// nothing: Node itself does it in every program it starts on inherited output, and this case
+// fails on a Node that stops.
+func cellProgramAfterAKilledOne(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	const size = 300000
+	s := open(t, p, cfg.Lifetime)
+	child := childCode[lang]
+	whole := func(when string, got sandbox.CellResult, before string) {
+		t.Helper()
+		out, ok := strings.CutPrefix(got.Stdout, before)
+		if n := len(out); !ok || n == 0 || n >= size || out != strings.Repeat("c", n) || !got.StdoutTruncated || got.Stderr != before+"0\n" {
+			t.Errorf("cat of %d bytes %s: %d bytes, cut %v, stderr %.200q; want it to exit 0 and its first bytes, cut at the limit", size, when, n, got.StdoutTruncated, got.Stderr)
+		}
+	}
+	first := cell(t, s, lang, child.start+"\n"+child.notWaiting, 30*time.Second, sandbox.File{Path: "big.txt", Content: strings.Repeat("c", size)})
+	if first.Stdout != "child up\n"+child.yes {
+		t.Fatalf("a cell that started a Node program on its own output: stdout %.80q, stderr %.200q; want its line, and descriptors 1 and 2 not waiting", first.Stdout, first.Stderr)
+	}
+	whole("in the cell after a Node program was killed", cell(t, s, lang, child.cat, 30*time.Second), "")
+	if lang == sandbox.LanguageJavaScript {
+		whole("in the cell that killed a Node program", cell(t, s, lang, child.start+"\n"+child.kill+"\n"+child.cat, 30*time.Second), "child up\n")
+	}
+}
+
+// closeOwn is, per language, a cell that closes the descriptor its interpreter alone prints
+// on (the other opening of the pipe on descriptor 1) and then prints.
+var closeOwn = map[sandbox.Language]string{
+	sandbox.LanguageJavaScript: `const fs = require("fs");
+const same = (n) => { try { const a = fs.fstatSync(n), b = fs.fstatSync(1); return a.ino === b.ino && a.dev === b.dev } catch { return false } };
+const own = fs.readdirSync("/proc/self/fd").map(Number).filter((n) => n > 2 && same(n));
+if (own.length !== 1) throw new Error("the interpreter's own opening: " + own);
+fs.closeSync(own[0]);
+console.log("lost");`,
+	sandbox.LanguagePython: `import os
+def same(n):
+    try:
+        return os.path.samestat(os.fstat(n), os.fstat(1))
+    except OSError:
+        return False
+own = [n for n in map(int, os.listdir("/proc/self/fd")) if n > 2 and same(n)]
+if len(own) != 1:
+    raise SystemExit("the interpreter's own opening: %s" % own)
+os.close(own[0])
+print("lost")`,
+}
+
+// A result whose end plimsoll did not see says it was cut, though it is empty: here the cell
+// closed the interpreter's own output, so neither its line nor its end marker arrives while
+// the interpreter still answers. The cell after is no success with nothing in it: it is an
+// interpreter that ended, or a new one that answers; and the one after that answers.
+func cellClosedOutput(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	s := open(t, p, cfg.Lifetime)
+	got := cell(t, s, lang, closeOwn[lang], 30*time.Second)
+	if got.Stdout != "" || !got.StdoutTruncated || got.StderrTruncated || got.InterpreterEnded || strings.Contains(got.Stderr, "own opening") {
+		t.Errorf("a cell that closed the interpreter's own output: %+v; want nothing on stdout, said to be cut", got)
+	}
+	next := cell(t, s, lang, "1 + 1", 30*time.Second)
+	if next.TimedOut || !next.InterpreterEnded && next.Stdout != "2\n" {
+		t.Errorf("the cell after it: %+v; want 2, or an interpreter that ended", next)
+	}
+	if last := cell(t, s, lang, "1 + 1", 30*time.Second); last.ExitCode != 0 || last.Stdout != "2\n" || last.StdoutTruncated {
+		t.Errorf("the second cell after it: %+v; want 2", last)
+	}
+}
+
+// A child forked while another thread of the interpreter prints can print too. A lock some
+// other thread held at the fork stays locked in the child for ever, and one around each
+// write is held often; so the interpreter's is made new in the child, and it has no buffer
+// with a lock of its own. (With Python's buffered writer writing at each line, 1 to 38 of
+// 400 children hung in docker sessions, 2026-12-23.) The thread prints empty lines, so the
+// children's are whole and under the limit.
+func pythonForkBesideAThread(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	const children = 400
+	s := open(t, p, cfg.Lifetime)
+	got := cell(t, s, sandbox.LanguagePython, `import os, signal, threading, time
+stop = False
+def progress():
+    n = 0
+    while not stop and n < 40000:
+        print()
+        n += 1
+        time.sleep(0.0002)
+thread = threading.Thread(target=progress)
+thread.start()
+hung = 0
+for i in range(400):
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(10)
+        print("child", i)
+        os._exit(0)
+    hung += os.waitpid(pid, 0)[1] != 0
+stop = True
+thread.join()
+print("hung", hung)`, 2*time.Minute)
+	seen := map[string]int{}
+	for line := range strings.SplitSeq(got.Stdout, "\n") {
+		seen[line]++
+	}
+	missing := 0
+	for i := range children {
+		if seen[fmt.Sprintf("child %d", i)] != 1 {
+			missing++
+		}
+	}
+	if got.ExitCode != 0 || got.StdoutTruncated || seen["hung 0"] != 1 || missing != 0 {
+		t.Errorf("%d children forked beside a printing thread: exit %d, timed out %v, cut %v, %d lines not there once, the last %.20q, stderr %.300q; want every line and none hung",
+			children, got.ExitCode, got.TimedOut, got.StdoutTruncated, missing, got.Stdout[max(0, len(got.Stdout)-20):], got.Stderr)
+	}
+}
+
+// A pool a cell leaves open costs that call its deadline and its interpreter, and the session
+// nothing. The pool's forked workers hold the cell's connection, so the call runs to its
+// deadline, which ends the interpreter and with it the pool's own thread; that thread starts
+// a new worker for each one that dies, so a sweep can never finish while it lives (a cell
+// that answered with its pool open ended the session at the next call, hunt-quality-525).
+// The workers never write out what they kept: each line they printed is in the result all
+// the same. The next cell in each language answers from the same session, with its files
+// and what the JavaScript interpreter held.
+func pythonPoolLeftOpen(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	s := open(t, p, cfg.Lifetime)
+	answers(t, s, sandbox.LanguageJavaScript, [][2]string{{`require("fs").writeFileSync("kept.txt", "a file"); globalThis.kept = 42; "set"`, "'set'"}})
+	answers(t, s, sandbox.LanguagePython, [][2]string{{"import multiprocessing\ndef work(i):\n    print('worker line', i)", ""}})
+	got := cell(t, s, sandbox.LanguagePython, "pool = multiprocessing.Pool(4)\ndone = pool.map(work, range(8))", 5*time.Second)
+	lines := strings.Split(strings.TrimSuffix(got.Stdout, "\n"), "\n")
+	slices.Sort(lines)
+	var want []string
+	for i := range 8 {
+		want = append(want, fmt.Sprintf("worker line %d", i))
+	}
+	if got.ExitCode != 124 || !got.InterpreterEnded || got.StdoutTruncated || !slices.Equal(lines, want) {
+		t.Errorf("a pool left open at the cell's end: %+v; want its 8 lines, and the call ended at its deadline with its interpreter", got)
+	}
+	if next := cell(t, s, sandbox.LanguagePython, "open('kept.txt').read()", 30*time.Second); next.ExitCode != 0 || next.Stdout != "'a file'\n" || !next.InterpreterStarted {
+		t.Errorf("the Python cell after a pool was left open: %+v; want the session's file, from a fresh interpreter", next)
+	}
+	answers(t, s, sandbox.LanguageJavaScript, [][2]string{{`[kept, require("fs").readFileSync("kept.txt", "utf8")]`, "[ 42, 'a file' ]"}})
+}
+
+// A failed write is the mark of its own cell. The cell puts a read-only opening of a file
+// where the interpreter's own output is, for one print, and puts the pipe back: that
+// print's text is lost, so the result says cut, though its end was seen. The next cell
+// loses nothing and says nothing.
+func pythonCutIsItsOwnCells(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	s := open(t, p, cfg.Lifetime)
+	got := cell(t, s, sandbox.LanguagePython, `import os
+def same(n):
+    try:
+        return os.path.samestat(os.fstat(n), os.fstat(1))
+    except OSError:
+        return False
+own = [n for n in map(int, os.listdir("/proc/self/fd")) if n > 2 and same(n)]
+if len(own) != 1:
+    raise SystemExit("the interpreter's own opening: %s" % own)
+pipe = os.dup(own[0])
+shut = os.open("shut.txt", os.O_RDONLY | os.O_CREAT)
+os.dup2(shut, own[0])
+try:
+    print("lost")
+    failed = None
+except OSError as e:
+    failed = e.errno
+os.dup2(pipe, own[0])
+os.close(pipe)
+os.close(shut)
+print("the print failed with", failed)`, 30*time.Second)
+	if got.ExitCode != 0 || got.Stdout != "the print failed with 9\n" || !got.StdoutTruncated || got.StderrTruncated {
+		t.Errorf("a cell one of whose prints failed: %+v; want the line after it, and stdout said to be cut", got)
+	}
+	if next := cell(t, s, sandbox.LanguagePython, "print('whole')", 30*time.Second); next.ExitCode != 0 || next.Stdout != "whole\n" || next.StdoutTruncated || next.StderrTruncated {
+		t.Errorf("the cell after it: %+v; want its line, and nothing said to be cut", next)
+	}
+}
+
+// A child a cell forks that runs on to the end of the cell is ended there by the interpreter.
+// It never says the cell is over: what the parent prints after it is in the result, and the
+// cell's outcome is the parent's. Its end is not a script's: its exit code is 0, or 1 when
+// its code raised (a SystemExit too, whatever it carried), no exit handler runs and a file
+// it left open is not written out.
+func pythonForkedChildRunsOn(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	s := open(t, p, cfg.Lifetime)
+	for _, c := range [][2]string{
+		{"import os\npid = os.fork()\nif pid:\n    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])\nprint('parent' if pid else 'child')\nif pid:\n    print('child exit', code)", "child\nparent\nchild exit 0\n"},
+		{"pid = os.fork()\nif pid:\n    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])\n    print('child exit', code)\nelse:\n    raise ValueError('in the child')", "child exit 1\n"},
+		{"import time\npid = os.fork()\nif pid:\n    time.sleep(0.5)\n    print('parent, later')", "parent, later\n"},
+		{"print('next')", "next\n"},
+	} {
+		got := cell(t, s, sandbox.LanguagePython, c[0], 10*time.Second)
+		if got.ExitCode != 0 || got.Stdout != c[1] || got.StdoutTruncated || got.InterpreterEnded {
+			t.Errorf("the cell %q: %+v; want exit 0 and %q", c[0], got, c[1])
+		}
+	}
+}
+
+// Making descriptors 1 and 2 wait again as a cell starts changes nothing an earlier cell did
+// to them, and opens nothing: a cell that used up its descriptors is followed by one that
+// works, a log file a cell put on descriptor 1 is still there in the next, and a file that
+// got the number 1 keeps its rows to itself.
+func pythonDescriptorsKept(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	answers(t, open(t, p, cfg.Lifetime), sandbox.LanguagePython, [][2]string{
+		{"import os, resource\nresource.setrlimit(resource.RLIMIT_NOFILE, (256, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))\nkept = []\ntry:\n    while True:\n        kept.append(os.open('/dev/null', os.O_RDONLY))\nexcept OSError as e:\n    print(e.errno == 24)", "True"},
+		{"print('still here')", "still here"},
+		{"for fd in kept:\n    os.close(fd)\nlog = os.open('log.txt', os.O_CREAT | os.O_WRONLY)\nos.dup2(log, 1)\nos.close(log)", ""},
+		{"import subprocess\ndone = subprocess.run(['echo', 'to the log'])", ""},
+		{"open('log.txt').read()", `'to the log\n'`},
+		{"os.close(1)\nrows = open('data.txt', 'w')\nrows.fileno()", "1"},
+		{"written = rows.write('row1\\n')\nrows.flush()\nprint('printed')", "printed"},
+		{"open('data.txt').read()", `'row1\n'`},
+	})
+}
+
+// The last value printed is _ until a cell defines _ itself (a library's usual short name,
+// a translation function): from then on the name is the cell's, even when what it was given
+// is the last value itself.
+func lastValueName(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	cells := [][2]string{
+		{"6 * 7", "42"}, {"_ + 1", "43"},
+		{"var lib = { size: (a) => a.length };\nlib", "{ size: [Function: size] }"},
+		{"const _ = lib;\n_.size([1])", "1"}, {"_.size([1, 2])", "2"}, {"_.size([1, 2, 3])", "3"},
+	}
+	if lang == sandbox.LanguagePython {
+		cells = [][2]string{
+			{"6 * 7", "42"}, {"_ + 1", "43"}, {"len", "<built-in function len>"},
+			{"from builtins import len as _\n_([1])", "1"}, {"_([1, 2])", "2"}, {"_([1, 2, 3])", "3"},
+		}
+		// gettext.install puts its _ among the built-in names, not among the cell's.
+		answers(t, open(t, p, cfg.Lifetime), lang, [][2]string{
+			{"import gettext\ngettext.install('app')\n_('one')", "'one'"}, {"_('two')", "'two'"}, {"_('three')", "'three'"},
+		})
+	}
+	answers(t, open(t, p, cfg.Lifetime), lang, cells)
 }
 
 func cellChildrenDie(t *testing.T, p sandbox.SessionProvider, cfg Config) {
@@ -872,8 +1335,15 @@ func floorRefused(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 func closeEnds(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 	s := open(t, p, cfg.Lifetime)
 	js(t, s, `console.log(1)`, 10*time.Second)
-	if err := s.Close(context.Background()); err != nil {
+	// One close ends the session at once, even on a context already done: nothing closes it
+	// a second time (sandbox.Session, Close).
+	spent, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Close(spent); err != nil {
 		t.Fatal(err)
+	}
+	if s.Err() == nil {
+		t.Fatal("the session is still open after its close returned")
 	}
 	// Done closes once the delete has returned; 5 s is scheduling slack on top.
 	select {

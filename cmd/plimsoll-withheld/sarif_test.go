@@ -7,10 +7,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"math"
 	"net/url"
@@ -250,7 +248,7 @@ func TestSARIFValidatorRefusesInvalidReports(t *testing.T) {
 	}
 }
 
-// scan -format sarif: valid SARIF, one result per find and per file not read whole, the
+// scan -format sarif: valid SARIF, one result per find and per file not read, the
 // label and the path in each, the line of a value found in a line, the text output's exit
 // status; and a path holding a value is not named.
 func TestScanWritesSARIF(t *testing.T) {
@@ -270,16 +268,9 @@ func TestScanWritesSARIF(t *testing.T) {
 	task := filepath.Join(dir, "task")
 	write(t, filepath.Join(task, "helpers", "model.py"), sim)
 	write(t, filepath.Join(task, "viewer.html"), "<p>a viewer</p>\n<a href=\"viewer.html?seed=731904&case=2\">example</a>\n")
-	// Base64 wrapped at 76 columns: each line holds whole groups of 4, so it decodes on its
-	// own, and the seed's bytes (101 to 106) sit in line 2's (57 to 113). In straddle.txt
-	// they run across the line break (54 to 59), so only the whole file holds them.
-	write(t, filepath.Join(task, "wrapped.txt"), wrapAt(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("padding ", 12)+"seed 731904 "+strings.Repeat("more ", 12))), 76)+"\n")
-	write(t, filepath.Join(task, "straddle.txt"), wrapAt(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("padding ", 6)+"abcde 731904 "+strings.Repeat("more ", 12))), 76)+"\n")
+	write(t, filepath.Join(task, "encoded.txt"), wrapAt(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("padding ", 12)+"seed 731904 ")), 76)+"\n")
 	write(t, filepath.Join(task, "run_731904", "notes.txt"), "nothing here\n")
-	flags := []byte{0x00, 0x04}
-	xz := append([]byte("\xfd7zXZ\x00"), flags...)
-	xz = binary.LittleEndian.AppendUint32(xz, crc32.ChecksumIEEE(flags))
-	write(t, filepath.Join(task, "data.xz"), string(xz)+"the rest")
+	write(t, filepath.Join(task, "data.xz"), "\xfd7zXZ\x00the rest")
 
 	var out bytes.Buffer
 	code, err := run([]string{"scan", "-set", setPath, "-format", "sarif", task}, &out, io.Discard)
@@ -295,10 +286,9 @@ func TestScanWritesSARIF(t *testing.T) {
 	for _, want := range []string{
 		"find error " + sarifURI(rel+"/helpers/model.py") + " | Withheld entry harness/sim.py (refuse mode) was found in this file.",
 		"find error " + sarifURI(rel+"/viewer.html") + ":2 | Withheld entry seeds.txt:1 (audit mode) was found in this file.",
-		"find error " + sarifURI(rel+"/wrapped.txt") + ":2 | Withheld entry seeds.txt:1 (audit mode) was found in this file.",
-		"find error " + sarifURI(rel+"/straddle.txt") + " | Withheld entry seeds.txt:1 (audit mode) was found in this file.",
+		"unreadable warning " + sarifURI(rel+"/encoded.txt") + " | This file was not read: base64 text, which the scan does not decode.",
 		"find error " + sarifURI(rel) + " | Withheld entry seeds.txt:1 (audit mode) is in the path of a file under this directory; that path is not named here, since it holds the entry.",
-		"unreadable warning " + sarifURI(rel+"/data.xz") + " | This file was not read whole: an xz stream, a format the scan does not read.",
+		"unreadable warning " + sarifURI(rel+"/data.xz") + " | This file was not read: xz data, which the scan does not open.",
 	} {
 		found := false
 		for _, g := range got {
@@ -308,8 +298,8 @@ func TestScanWritesSARIF(t *testing.T) {
 			t.Errorf("no result %q in:\n%s", want, strings.Join(got, "\n"))
 		}
 	}
-	if len(got) != 6 {
-		t.Errorf("%d results, want 6:\n%s", len(got), strings.Join(got, "\n"))
+	if len(got) != 5 {
+		t.Errorf("%d results, want 5:\n%s", len(got), strings.Join(got, "\n"))
 	}
 
 	clean := filepath.Join(dir, "clean")
@@ -327,7 +317,7 @@ func TestScanWritesSARIF(t *testing.T) {
 }
 
 // scan-image -format sarif: each file nested in its layer, nested in the image; the
-// configuration a member of the archive; a layer file not read whole exits 3.
+// configuration a member of the archive; a layer file not read exits 3.
 func TestScanImageWritesSARIF(t *testing.T) {
 	v := loadSARIFSchema(t)
 	dir := t.TempDir()
@@ -373,16 +363,13 @@ func TestScanImageWritesSARIF(t *testing.T) {
 		t.Errorf("the find's artifact chain: %q", chain)
 	}
 
-	flags := []byte{0x00, 0x04}
-	xz := append([]byte("\xfd7zXZ\x00"), flags...)
-	xz = binary.LittleEndian.AppendUint32(xz, crc32.ChecksumIEEE(flags))
-	imageArchive(t, img, map[string]string{"opt/data.xz": string(xz) + "the rest"}, `{}`)
+	imageArchive(t, img, map[string]string{"opt/data.xz": "\xfd7zXZ\x00the rest"}, `{}`)
 	out.Reset()
 	if code, err = run([]string{"scan-image", "-set", setPath, "-format", "sarif", "-archive", img}, &out, io.Discard); err != nil || code != 3 {
 		t.Fatalf("scan-image of an unreadable file: %d, %v", code, err)
 	}
 	got = sarifResults(mustValidSARIF(t, v, out.Bytes()))
-	if len(got) != 1 || got[0] != "unreadable warning opt/data.xz | This file of layer blobs/sha256/layer was not read whole: an xz stream, a format the scan does not read." {
+	if len(got) != 1 || got[0] != "unreadable warning opt/data.xz | This file of layer blobs/sha256/layer was not read: xz data, which the scan does not open." {
 		t.Errorf("results: %q", got)
 	}
 }
@@ -453,8 +440,8 @@ func tarGz(t *testing.T, files map[string]string) string {
 }
 
 // The canary: fresh marker values withheld, planted in every place a scanned file can
-// carry one (its text, in another letter case, escaped, in base64, inside a tar.gz, its
-// name, its directory's name; in an image, a layer file's path, a symbolic link's target
+// carry one (its text, in another letter case, in base64 and inside a tar.gz, which are
+// stated not read, its name, its directory's name; in an image, a layer file's path, a symbolic link's target
 // and the image's environment) and the harness file whose copy is found by its digest
 // holding one too. Both commands' SARIF reports find them, and hold none of them.
 func TestSARIFCanaryHoldsNoWithheldValue(t *testing.T) {
@@ -474,8 +461,8 @@ func TestSARIFCanaryHoldsNoWithheldValue(t *testing.T) {
 	task := filepath.Join(dir, "task")
 	write(t, filepath.Join(task, "plain.txt"), "the seed is "+m[0]+"\n")
 	write(t, filepath.Join(task, "upper.html"), "<a href='x?k="+strings.ToUpper(m[1])+"'>x</a>\n")
-	write(t, filepath.Join(task, "b64.txt"), base64.StdEncoding.EncodeToString([]byte("prefix "+m[2]+" suffix"))+"\n")
-	write(t, filepath.Join(task, "escaped.json"), `{"next": "v.html%3Fseed%3D`+m[3]+`"}`+"\n")
+	write(t, filepath.Join(task, "b64.txt"), base64.StdEncoding.EncodeToString([]byte(strings.Repeat("prefix ", 8)+m[2]+" suffix"))+"\n")
+	write(t, filepath.Join(task, "next.json"), `{"next": "v.html?seed=`+m[3]+`"}`+"\n")
 	write(t, filepath.Join(task, "run_"+m[0], "notes.txt"), "nothing here\n")
 	write(t, filepath.Join(task, m[1]+".json"), `{"a": "`+m[2]+`"}`+"\n")
 	write(t, filepath.Join(task, "helpers", "h.py"), harness)
@@ -497,14 +484,23 @@ func TestSARIFCanaryHoldsNoWithheldValue(t *testing.T) {
 	if leaked := markersIn(out.Bytes(), m); len(leaked) > 0 {
 		t.Fatalf("the SARIF report holds %d withheld values:\n%s", len(leaked), out.String())
 	}
-	labels := map[string]bool{}
+	labels, unread := map[string]bool{}, map[string]bool{}
 	for _, r := range mustValidSARIF(t, v, out.Bytes())["runs"].([]any)[0].(map[string]any)["results"].([]any) {
-		labels[r.(map[string]any)["properties"].(map[string]any)["label"].(string)] = true
+		p := r.(map[string]any)["properties"].(map[string]any)
+		if label, ok := p["label"].(string); ok {
+			labels[label] = true
+		} else {
+			unread[p["reason"].(string)] = true
+		}
 	}
 	for _, l := range []string{"values.txt:1", "values.txt:2", "values.txt:3", "values.txt:4", "harness/secret.py"} {
 		if !labels[l] {
 			t.Errorf("the report does not name %s, so the canary tested nothing for it: %v", l, labels)
 		}
+	}
+
+	if !unread["base64"] || !unread["gzip"] || len(unread) != 2 {
+		t.Errorf("files not read: %v, want base64 and gzip", unread)
 	}
 
 	// The same markers in an image.
@@ -532,7 +528,7 @@ func TestSARIFCanaryHoldsNoWithheldValue(t *testing.T) {
 	}
 	var arch bytes.Buffer
 	aw := tar.NewWriter(&arch)
-	for _, mem := range [][2]string{{"blobs/sha256/layer", layer.String()}, {"blobs/sha256/config", `{"config":{"Env":["SEED=` + m[3] + `"]}}`}} {
+	for _, mem := range [][2]string{{"blobs/sha256/layer", layer.String()}, {"blobs/sha256/config", `{"config":{"Env":["SEED=` + m[3] + `"]}}`}, {"manifest.json", testManifest}} {
 		if err := aw.WriteHeader(&tar.Header{Name: mem[0], Mode: 0o644, Size: int64(len(mem[1])), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}
@@ -585,6 +581,26 @@ func TestSARIFCanaryCatchesAPlantedLeak(t *testing.T) {
 	}
 	if out, err := w.bytes(context.Background()); err == nil || !strings.Contains(err.Error(), "values.txt:1") {
 		t.Fatalf("a report naming a withheld value was written (%v):\n%s", err, out)
+	}
+	// A name the report's own encoding joins to the marker (a space as %20, a control
+	// character as \x07) is scanned as it was: the report's text alone would pass.
+	for _, name := range []string{"blobs/a " + m, "blobs/a\x07" + m} {
+		for what, plant := range map[string]func(*sarifWriter){
+			"a layer": func(w *sarifWriter) {
+				w.forImage("archive x.tar")
+				w.find(withheld.Finding{Label: "values.txt:1", Mode: withheld.ModeAudit}, sarifPlace{layer: name, path: "app/x", part: withheld.PartContent})
+			},
+			"a file": func(w *sarifWriter) {
+				w.unreadable(withheld.NotRead{Reason: withheld.ReasonGzip}, sarifPlace{path: name, part: withheld.PartContent})
+			},
+			"the image": func(w *sarifWriter) { w.forImage(name) },
+		} {
+			w := newSARIF(set)
+			plant(w)
+			if out, err := w.bytes(context.Background()); err == nil || !strings.Contains(err.Error(), "values.txt:1") {
+				t.Errorf("%s named %q was written (%v):\n%s", what, name, err, out)
+			}
+		}
 	}
 }
 

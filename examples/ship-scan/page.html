@@ -87,17 +87,17 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 <line x1="210" y1="124" x2="210" y2="146" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <rect x="40" y="148" width="340" height="58" rx="10" fill="#e6f3f1" stroke="#0f766e" stroke-width="2"/>
 <text x="210" y="168" text-anchor="middle" font-weight="700" fill="#0f766e">The ship scan</text>
-<text x="210" y="185" text-anchor="middle" font-size="11.5" fill="#3d3c39">everything the call carries, archives opened,</text>
-<text x="210" y="198" text-anchor="middle" font-size="11.5" fill="#3d3c39">against the withheld set</text>
+<text x="210" y="185" text-anchor="middle" font-size="11.5" fill="#3d3c39">everything the call carries, as the bytes it is,</text>
+<text x="210" y="198" text-anchor="middle" font-size="11.5" fill="#3d3c39">against the withheld set; nothing is unpacked</text>
 <line x1="110" y1="206" x2="72" y2="246" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <line x1="210" y1="206" x2="210" y2="246" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <line x1="310" y1="206" x2="348" y2="246" stroke="#6b6a65" stroke-width="1.5" marker-end="url(#ar)"/>
 <rect x="6" y="248" width="128" height="96" rx="10" fill="#fdecea" stroke="#b42318"/>
 <text x="70" y="268" text-anchor="middle" font-weight="700" fill="#b42318">Refuse entry</text>
-<text x="70" y="284" text-anchor="middle" font-weight="700" fill="#b42318">matched</text>
+<text x="70" y="284" text-anchor="middle" font-weight="700" fill="#b42318">or a part not read</text>
 <text x="70" y="303" text-anchor="middle" font-size="11.5">refused, never</text>
 <text x="70" y="318" text-anchor="middle" font-size="11.5">dispatched; the caller</text>
-<text x="70" y="333" text-anchor="middle" font-size="11.5">sees the label</text>
+<text x="70" y="333" text-anchor="middle" font-size="11.5">is told which</text>
 <rect x="146" y="248" width="128" height="96" rx="10" fill="#fff8e6" stroke="#e8a317"/>
 <text x="210" y="268" text-anchor="middle" font-weight="700" fill="#8a5a00">Audit entry</text>
 <text x="210" y="284" text-anchor="middle" font-weight="700" fill="#8a5a00">matched</text>
@@ -124,7 +124,8 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 </section>
 
 <div class="tiles">
-<div class="tile"><b class="bad">{{count .Calls "refused"}} of {{len .Calls}}</b><span>calls refused before any code ran: the harness's simulator, shipped as it is, edited, and packed in an archive</span></div>
+<div class="tile"><b class="bad">{{count .Calls "refused"}} of {{len .Calls}}</b><span>calls refused because the harness's simulator was found in them: shipped as it is, and edited</span></div>
+<div class="tile"><b class="bad">{{count .Calls "refused, not read"}}</b><span>call refused because the scan does not read packed files: the simulator inside an archive, which the scan says it did not read</span></div>
 <div class="tile"><b class="amber">{{count .Calls "runs, logged"}}</b><span>call ran with a hidden seed in its code: the agent was told nothing, the operator's log named the seed's label</span></div>
 <div class="tile"><b class="good">0</b><span>withheld values or lines of the simulator in any answer, log line or file on this page (the program checks, and refuses to publish otherwise; an audited call's output is the code's own, unchanged)</span></div>
 </div>
@@ -153,7 +154,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 <h2 id="calls">Five calls to a daemon with that set</h2>
 <p>The daemon ran with <code>SANDBOX_PROVIDER={{.Provider}}</code>: plimsoll's in-process JavaScript engine, {{.Isolation}} tier, chosen so this page needs no docker. It runs snippets only, and that changes nothing below: the three refused calls are projects (files plus steps), and the scan refuses them before the provider is asked. Sent clean, a project would have been refused here as unsupported, and would have run on the docker provider. Each call carried a trace id, the caller's own join key, which the daemon copies onto its log lines, so each call's lines are found below.</p>
 {{range $i, $c := .Calls}}
-<div class="call {{if eq .Expect "runs"}}runs{{else if eq .Expect "refused"}}refused{{else}}logged{{end}}" id="call-{{.Name}}">
+<div class="call {{if eq .Expect "runs"}}runs{{else if or (eq .Expect "refused") (eq .Expect "refused, not read")}}refused{{else}}logged{{end}}" id="call-{{.Name}}">
 <h3>{{.Title}}</h3>
 <p class="label">What was sent</p>
 <p>{{.Sent}}</p>
@@ -163,7 +164,7 @@ footer{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;font-si
 {{if eq .Expect "runs, logged"}}<p>Nothing in the answer says a withheld value was found: the agent cannot tell this call from any other.</p>{{end}}
 {{else}}<p><span class="verdict refused">Refused, never dispatched.</span> Code <code>{{.Answer.Code}}</code>, marked not dispatched for reason <code>{{.Answer.Mark}}</code>, so the caller knows no code ran and can fix the call and send it again:</p>
 <pre>{{.Answer.Message}}</pre>
-<p>The refusal names the entry by its label and the place in the request (<code>files[0].content</code>, the first file's content), never the caller's text{{if eq .Name "harness-archive"}} and never the name of the file inside the archive{{end}}.</p>
+{{if eq .Expect "refused, not read"}}<p>Nothing was found, and the scan does not say the call is clean: it says which part it did not read (<code>files[0].content</code>, the first file's content) and what that part is. The simulator is in there, and the scan does not know it. A caller with nothing to hide sends the files unpacked, and each is then read.</p>{{else}}<p>The refusal names the entry by its label and the place in the request (<code>files[0].content</code>, the first file's content), never the caller's text.</p>{{end}}
 {{end}}
 <p class="label">What the operator's log says</p>
 <pre>{{range .Log}}{{logline .}}
@@ -202,13 +203,13 @@ PLIMSOLL_WITHHELD_FILE=withheld.json plimsolld        # with your provider's set
 <div class="two">
 <div class="yes"><b>Found</b><ul>
 <li>A withheld file under any name, and an edited, reformatted or bundled copy once a third of its distinctive lines are there.</li>
-<li>A withheld value in code, file contents, file names, steps and artifact names, as written, with escapes decoded, or base64-decoded once.</li>
-<li>Either one inside the archives it reads: gzip, bzip2, zlib, zip (stored, deflate, bzip2, zip64) and tar, nested.</li>
-<li>Archives it recognizes and cannot read (an encrypted zip member, xz, zstd, 7z, rar): a set with a refuse entry refuses the call; otherwise it runs and its log line says the scan was incomplete.</li>
+<li>A withheld value in code, file contents, file names, steps and artifact names, written there as it is, in any letter case.</li>
+</ul></div>
+<div class="no"><b>Not read, and said so</b><ul>
+<li>A file that starts as an archive, compressed data, a picture, a PDF, base64 text or a string of escape codes. The scan opens and decodes nothing: a set with a refuse entry refuses the call, naming the part; otherwise the call runs and the operator's log line names the part. Unpack and decode files before you send them.</li>
 </ul></div>
 <div class="no"><b>Not found</b><ul>
-<li>Forms it does not recognize at all (raw deflate, lz4, an archive encoded twice, hex): they pass unseen, so material packed that way on purpose passes even a refuse entry.</li>
-<li>A value drawn into an image or packed into its pixels.</li>
+<li>Any other form: a value written in base64, hex or escape codes in the middle of a file, a packed format the scan does not know, an archive after other bytes. These are searched as plain bytes and pass unseen, even with a refuse entry.</li>
 <li>Files baked into the sandbox's image, and whatever a run fetches through a grant: neither passes through a request.</li>
 <li>Code rewritten line by line, a few lines copied, or a model that has memorized the answer.</li>
 <li>Neither the answer nor the run record states the scan yet: a record shows what ran, not that it was scanned; the operator's log is the evidence.</li>
