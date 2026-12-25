@@ -94,6 +94,9 @@ docker_resolution=()
 for setting in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG XDG_RUNTIME_DIR; do
   if [[ -v "$setting" ]]; then docker_resolution+=("$setting=${!setting}"); fi
 done
+# The log exists before the daemon starts: a shell opens a background command's output file in
+# the new process, so the first look below could come before it and end the script.
+: > "$work_dir/daemon.log"
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="$daemon_tmp" "${docker_resolution[@]}" \
 SANDBOX_PROVIDER=docker SANDBOX_DOCKER_RUNTIME=runsc \
 SANDBOX_DOCKER_IMAGE="${PROJECT_IMAGE:-plimsoll/sandbox:latest}" \

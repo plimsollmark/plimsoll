@@ -15,7 +15,7 @@ option is intentionally only process-tier.
 - Go module `github.com/plimsollmark/plimsoll`. The **canonical build pins the 1.26.12
   toolchain** (`go 1.26.12`, the line a `go install` of a release obeys) and `golang.org/x/net` v0.64.0: `govulncheck ./...` finds
   nothing plimsoll calls there (v0.62.0 has GO-2026-7052, excessive CPU in its HTTP/2 path when
-  many trailers are forwarded, published 2026-12-08 and reached from `sandbox/internal/wsconn`;
+  many trailers are forwarded, published 2026-12-08;
   v0.60.0 has GO-2026-6860 and GO-2026-6866, in its HTML parser, which plimsoll does not call;
   the standard library's GO-2026-7038, in `encoding/json`, is fixed only in 1.27.5 so far and
   plimsoll's code does not reach it). 1.26.10 has GO-2026-6859 (an HTTP/1 server panic when a handler reading a

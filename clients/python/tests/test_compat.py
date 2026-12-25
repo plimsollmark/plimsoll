@@ -59,7 +59,9 @@ def refused_by_310(src: str) -> List[str]:
 class Python310(unittest.TestCase):
     def test_every_module_compiles(self) -> None:
         modules = sorted(PACKAGE.rglob("*.py"))
-        self.assertIn(PACKAGE / "eval_integrity" / "agreement.py", modules)
+        self.assertIn(PACKAGE / "client.py", modules)
+        for init in PACKAGE.glob("*/__init__.py"):  # a subpackage's modules are read too
+            self.assertIn(init, modules)
         for path in modules:
             with self.subTest(str(path.relative_to(PACKAGE))):
                 self.assertEqual(refused_by_310(path.read_text(encoding="utf-8")), [])
