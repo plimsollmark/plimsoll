@@ -80,7 +80,7 @@ func TestReadyzFloodRunsOnePreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	ln := &countingListener{Listener: raw}
-	srv := newHTTPServer(ln.Addr().String(), rpcMux(rpc.NewSandboxService(sb), nil, 1, sb), nil)
+	srv := newHTTPServer(ln.Addr().String(), rpcMux(rpc.NewSandboxService(sb), nil, 1, sb), nil, http2WriteByteTimeout)
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

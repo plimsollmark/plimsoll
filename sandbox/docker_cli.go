@@ -193,6 +193,27 @@ func dockerCLIEnv() []string {
 	return []string{"PATH=" + os.Getenv("PATH")}
 }
 
+// dockerWaitDelay is how long a docker command's output may stay open once the command has
+// been killed at its deadline or has ended (exec.Cmd.WaitDelay). Killing the process docker
+// names closes its output when that process is the CLI. When docker on PATH is a script that
+// starts the CLI as a child, the child outlives the kill and holds the output, and without a
+// bound Go waits for it: a run past its limit then answered only when its container ended. A
+// CLI that ends by itself has written its output already, so 5 s only has to cover this
+// process being slow to read it; the WSL provider gives wslc.exe the same (wslc/run.go). So a
+// script in docker's place must not leave a process that holds its output: a command that ended
+// well is then an error (dockerCLIError), since what holds it may be the CLI, still writing. A
+// variable so a test can shorten it.
+var dockerWaitDelay = 5 * time.Second
+
+// dockerCLIError is err, which a docker command ended with, and the likely cause when that is
+// output held open past dockerWaitDelay.
+func dockerCLIError(err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return fmt.Errorf("%w (the docker on plimsolld's PATH is most likely a script that left a process running with its output open)", err)
+	}
+	return err
+}
+
 // dockerCommand is the one way the docker provider starts the docker CLI (see the
 // warning above). A failure to make the private directory is returned by the
 // command's Start, Run or Output, and so is a command the refusing point refuses
@@ -204,6 +225,7 @@ func dockerCLIEnv() []string {
 func dockerCommand(ctx context.Context, args ...string) *exec.Cmd {
 	files, err := dockerProcessFiles()
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"--config", files.config}, args...)...)
+	cmd.WaitDelay = dockerWaitDelay
 	cmd.Env = dockerCLIEnv()
 	if err != nil {
 		cmd.Err = fmt.Errorf("docker: no private client config directory: %w", err)
@@ -251,7 +273,7 @@ func cappedOutput(cmd *exec.Cmd) ([]byte, error) {
 	stdout.Limit, stderr.Limit = dockerOutputCap, dockerErrorCap
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%w: %s", dockerCLIError(err), strings.TrimSpace(stderr.String()))
 	}
 	if stdout.Truncated() {
 		return nil, fmt.Errorf("docker answered more than %d bytes", dockerOutputCap)
@@ -267,6 +289,7 @@ func cappedOutput(cmd *exec.Cmd) ([]byte, error) {
 // context inspect and nothing else: any other command is refused before docker starts.
 func dockerResolveCommand(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.WaitDelay = dockerWaitDelay
 	env := dockerCLIEnv()
 	for _, k := range []string{"HOME", settings.DockerHost.Name, "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"} {
 		if v, ok := os.LookupEnv(k); ok {

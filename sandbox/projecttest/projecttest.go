@@ -81,6 +81,17 @@ func Run(t *testing.T, sb Projects, timeout time.Duration) {
 			t.Fatalf("%s %q, steps %+v", res.Outcome, res.Detail, res.Steps)
 		}
 	})
+	t.Run("names with letters outside ASCII are written, read by a step and returned", func(t *testing.T) {
+		for _, name := range []string{"café.csv", "数据/数据.csv"} {
+			res := run(t, sandbox.ProjectRequest{Files: []sandbox.File{{Path: name, Content: "hi"}}, Steps: []string{"cat '" + name + "'"}, Artifacts: []string{name}})
+			if res.Outcome != sandbox.ProjectOutcomeCompleted || len(res.Steps) != 1 || res.Steps[0].Stdout != "hi" {
+				t.Errorf("%s: %s %q, steps %+v", name, res.Outcome, res.Detail, res.Steps)
+			}
+			if got, ok := artifact(res, name); !ok || got != "hi" {
+				t.Errorf("the artifact %s: %q, %v", name, got, ok)
+			}
+		}
+	})
 	t.Run("steps stop at the first failure", func(t *testing.T) {
 		res := run(t, sandbox.ProjectRequest{Steps: []string{"echo a; exit 3", "echo never"}})
 		if res.Outcome != sandbox.ProjectOutcomeCompleted || len(res.Steps) != 1 || res.Steps[0].ExitCode != 3 || res.Steps[0].Stdout != "a\n" {

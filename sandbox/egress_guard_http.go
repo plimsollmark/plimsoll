@@ -74,6 +74,12 @@ const EgressGuardRawPath = "/raw"
 // every slot (<=0 uses defaultEgressGuardPerRun); size maxInFlight to at least perRun
 // times the number of runs that can be live at once. The bounds live here rather than
 // in one server's wiring so every embedder that serves this handler gets them.
+//
+// An answer cut partway ends in panic(http.ErrAbortHandler), net/http's way to break a
+// connection off (httpSink.finish): a middleware around this handler that recovers panics
+// must let that one through, or the guest takes the part for the whole. The server also has
+// to end an HTTP/2 connection nobody reads (http.HTTP2Config.WriteByteTimeout), which this
+// handler cannot do; the daemon's does (cmd/plimsolld, http2WriteByteTimeout).
 func EgressGuardHTTPHandler(guard EgressGuardCapable, guardPath string, maxInFlight, perRun int) http.Handler {
 	if maxInFlight <= 0 {
 		maxInFlight = defaultEgressGuardInFlight
@@ -160,43 +166,36 @@ func EgressGuardHTTPHandler(guard EgressGuardCapable, guardPath string, maxInFli
 			http.Error(w, "egress guard is at capacity", http.StatusServiceUnavailable)
 			return
 		}
-		// Not every connection supports a deadline (a test's recorder does not); the
-		// server's read timeout still bounds those.
-		rc := http.NewResponseController(w)
-		_ = rc.SetReadDeadline(time.Now().Add(egressGuardBodyDeadline))
+		var body *guestBody // nil for an envelope, which is read whole here
 		if raw {
 			// The body is not read here: the broker reads it under the route's limit and
-			// passes an upload through as it arrives, with the deadline moved out by
-			// egressGuardBodyDeadline at each piece, so a stalled upload is cut and a long
-			// one is not. One byte past the ceiling lets the broker see that a body at the
-			// ceiling has more.
-			call.Body = readDeadlineReader{r: http.MaxBytesReader(w, r.Body, bodyCap+1), rc: rc, idle: egressGuardBodyDeadline}
+			// passes an upload through as it arrives, with at most egressGuardBodyDeadline
+			// between two pieces, so a stalled upload is cut and a long one is not. One byte
+			// past the ceiling lets the broker see that a body at the ceiling has more.
+			body = newGuestBody(w, r, http.MaxBytesReader(w, r.Body, bodyCap+1), egressGuardBodyDeadline)
+			defer body.release()
+			call.Body = body
 			call.ContentLength = r.ContentLength
 		} else {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyCap))
+			// Not every connection supports a deadline (a test's recorder does not); the
+			// server's read timeout still bounds those.
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(egressGuardBodyDeadline))
+			envelope, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyCap))
 			if err != nil {
 				http.Error(w, "egress guard request too large or too slow", http.StatusRequestEntityTooLarge)
 				return
 			}
 			var in egressGuardEnvelope
-			if err := json.Unmarshal(body, &in); err != nil || strings.TrimSpace(in.Method) == "" || in.Path == "" {
+			if err := json.Unmarshal(envelope, &in); err != nil || strings.TrimSpace(in.Method) == "" || in.Path == "" {
 				http.Error(w, "invalid egress guard request", http.StatusBadRequest)
 				return
 			}
 			call = GuardRequest{Method: in.Method, RawTarget: in.Path, Body: bytes.NewReader(in.Body), ContentLength: int64(len(in.Body))}
 		}
-		call.Stream = httpSink{w}
+		sink := httpSink{w, r, body}
+		call.Stream = sink
 		resp := guard.EgressGuardCall(r.Context(), token, call)
-		if resp.Streamed {
-			return // the sink wrote it piece by piece
-		}
-		if !resp.FromBroker {
-			w.Header().Del(brokerNoRetryHeader)
-		}
-		if raw {
-			drainSmallBody(w, r) // a refusal before the body reaches a Connection: close client too
-		}
-		writeBrokerResponse(w, brokerResponse{Status: resp.Status, ContentType: resp.ContentType, Body: resp.Body, FromBroker: resp.FromBroker})
+		sink.finish(brokerResponse{Status: resp.Status, ContentType: resp.ContentType, Body: resp.Body, FromBroker: resp.FromBroker, Streamed: resp.Streamed, Cut: resp.Cut})
 	}))
 }
 

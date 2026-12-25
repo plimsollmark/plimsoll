@@ -38,7 +38,8 @@ interpreter per language, a Python or Node.js process that stays alive between c
   language. The value of the cell's last expression is printed, as a notebook shows it.
   In JavaScript, a later cell may declare a top-level `let`, `const` or `class` name again,
   and `let x;` starts as `undefined` whatever an earlier cell left in `x`; a top-level
-  `const` can be assigned to, which a notebook refuses. In Python, what a cell defines
+  `const` can be assigned to, which a notebook refuses. Node's built-in modules are there by
+  name (`fs`, `path`), as at Node's own prompt, until a cell gives the name another value. In Python, what a cell defines
   belongs to the module `__main__`, so `pickle` and `typing.get_type_hints` find it. Top-level
   `await` works in both. A Python cell with a top-level `await` runs with its event loop
   running from its first line, so it can start a task and await it later, and cannot run a
@@ -78,7 +79,8 @@ interpreter per language, a Python or Node.js process that stays alive between c
   has no event loop, the part of `asyncio` that runs tasks, and raises
   `RuntimeError: no running event loop`. `asyncio.run(main())` works in a cell with no `await`.
 - **The result** is a snippet's (stdout, stderr, the truncation flags) with an exit code
-  of 0 when the code ran, 1 when it raised (the error is on stderr) and 124 when the
+  of 0 when the code ran, 1 when it raised (the error is on stderr, in JavaScript with its fields,
+  such as a file error's `code`, and its cause) and 124 when the
   call's deadline ended it, plus two flags: `interpreter_started` (this call started a
   fresh interpreter, so nothing an earlier cell defined exists) and `interpreter_ended`
   (the interpreter ended during this call). A cell's time budget is a project's.
@@ -106,7 +108,8 @@ interpreter per language, a Python or Node.js process that stays alive between c
     does not say so. The next cell's programs are not affected.
   - Code that writes on descriptor 1 or 2 itself must handle a write that takes only part of
     what it was given. Putting another file on descriptor 1 or 2 redirects the programs a cell
-    starts, not `print` or `console.log`.
+    starts, not `print` or `console.log`. Closing every descriptor (`os.closerange(3, 256)`)
+    closes the interpreter's own: later prints are lost, or land in a file the cell opens next.
   - Each printed line costs a write, so a cell that prints a great deal can reach its deadline:
     100,000 lines took 0.2 to 0.3 s under runc and 2.4 to 3.4 s under gVisor, and a million
     took 3 s and 30 s, measured in docker sessions on one busy laptop (2026-12-23). One
@@ -118,10 +121,22 @@ interpreter per language, a Python or Node.js process that stays alive between c
   process lives until the sweep after the next call, inside the session's limits, and can
   do nothing the interpreter could not. Output the interpreter writes between calls is
   dropped, so a line a thread is still writing when its cell ends can be split there: the
-  rest is dropped, or is in the next cell's result when it is written during that cell. A
-  thread of the interpreter that keeps starting programs (a loop around `subprocess.run`)
-  ends the session: the sweep kills each program, finds another, and gives up, as it does
-  wherever it [cannot prove the boundary](sessions-docker.md#calls-and-the-sweep-after-each).
+  rest is dropped, or is in the next cell's result when it is written during that cell.
+- **The interpreter is stopped while the sweep looks.** A thread that keeps starting programs
+  (a loop around `subprocess.run`) loses the one that runs when a call ends, and goes on. To
+  find a moment when no program runs or is being started, the sweep stops the interpreter
+  (`SIGSTOP`) and lets it go on (`SIGCONT`): a few milliseconds after most calls, about a second at
+  most when something is hard to end. Meanwhile its threads wait, so a timer due then fires
+  that much late; its open connections stay open. A handler the cell set for `SIGCONT`
+  runs after each call, and a C library that waits in a call such as `epoll_wait` can see it return early
+  with the error `EINTR`, as Linux does after any stop (Python and Node.js wait again by
+  themselves). The interpreter starts with a handler for `SIGHUP` that does nothing, since Linux can
+  send that signal to a stopped process; a cell that puts the signal's own action back can lose the
+  interpreter, and `asyncio` does so when its `SIGHUP` handler is removed or its loop closes. A worker that
+  Python forks from the interpreter (`multiprocessing`'s fork start method, `pty.fork`) keeps that handler, so
+  end it with `terminate()`. On runc, a session can still end when several threads start programs without pause and a
+  call also leaves a program that started a helper and then called `os.setpgrp()`. A sweep that finds no such moment in a second gives up, and the session ends, as
+  it does wherever it [cannot prove the boundary](sessions-docker.md#calls-and-the-sweep-after-each).
 - **What ends an interpreter.** The call's deadline (the interpreter is killed, since a
   cell stuck in a loop cannot be trusted to stop), code that exits it or kills it, and
   anything that stops the sandbox: an `openshell` suspend or recovery on the docker driver, or an `e2b`
@@ -234,8 +249,8 @@ this call alone and deleted after it, so the call answers without a sandbox bein
 it. Otherwise, and whenever none fits (no pool, none waiting, a session image that does not
 run the language or meet the request's software rule), the daemon runs the cell in a
 sandbox made for it: as a project of one step, the cell's files, its code and a runner that
-runs it as a session's interpreter does, or on a daemon that runs no projects (`wasm`) as a
-JavaScript snippet. A miss is never a refusal. `RunResponse.warm` says which sandbox ran
+starts with the same program text as a session's interpreter, or on a daemon that runs no
+projects (`wasm`) as a JavaScript snippet. A miss is never a refusal. `RunResponse.warm` says which sandbox ran
 it. The call goes through everything a `Run` does, before either sandbox is touched: the
 isolation floor, the software rule, the ship scan, the caller's limits and, on a provider
 billed by the second, the paid-time reservation. A call canceled before its pool sandbox
@@ -266,22 +281,44 @@ the session image (on docker the project image, which a fresh cell uses too), in
 that waited up to the pool's 30-minute bound with plimsoll's interpreters running in it.
 The record is a single run's on either path, with no session fields, and from record
 version 5 it covers `warm`: which sandbox ran the call is stated in the answer and signed in
-the record. A deterministic cell answers the same on both paths with these exceptions:
+the record.
 
-- A traceback names the cell's file `cell` in a fresh sandbox and `<cell 1>` in a pool one.
-- A fresh cell passes on an exit code its code chose (`sys.exit(3)` is 3), where a pool
-  sandbox's interpreter, like a session's, reports 1.
-- JavaScript that assigns again to a top-level `const` raises a `TypeError` in a fresh
-  sandbox and is accepted in a pool one.
-- JavaScript output printed after the cell's last value (by a timer, say) arrives from a
-  fresh sandbox, which waits for the timer, and is dropped by a pool one, which does not.
-- A JavaScript promise that fails with no code handling it ends a fresh cell with exit 1 and
-  the error on stderr; in a pool sandbox the cell still answers 0.
-- JavaScript that writes more than a pipe holds (64 KiB on Linux) and then calls
-  `process.exit` loses the rest in a fresh sandbox, with no truncation flag set: Node does
-  not wait for output it has not finished writing when a program ends itself, as in a shell
-  pipeline. In a pool sandbox, as in a session, the output arrives up to the limit and is
-  flagged as cut past it.
+A deterministic cell answers the same on both paths, its errors included, except for this: by
+itself a cell lives and ends as a script does (`python3 file.py`, `node file.js`), and in a pool
+sandbox, as in a session, the call ends at the cell's last value.
+
+- **What ends the call.** By itself, what a timer, a thread, an `atexit` function or an object
+  Python destroys prints after the last value arrives, and an interval, a server or a thread that
+  never stops holds the call to its deadline (exit 124). A pool sandbox drops all that, and waits
+  only for a forked child still running ([children](#interpreters-state-between-calls)) and for a
+  promise that never settles. By itself such a child holds the call only while it holds the cell's
+  output, and such a promise ends it with exit 13 and a line on stderr, also when only something
+  Node does not wait for could settle it (an `unref`'d timer, `AbortSignal.timeout`).
+- **Exit codes and late errors.** By itself an exit code the cell chose is the answer's, and an
+  error in a timer, or a promise that fails with nothing handling it, ends a JavaScript cell with
+  exit 1, before its last value too. In a pool sandbox `sys.exit` with any code is 1 after a
+  traceback, `process.exitCode` is ignored, and such an error ends nothing. A cell's own
+  `sys.excepthook` is called in neither.
+- **How much output is kept.** A pool sandbox keeps the first 64 KiB of each output stream, a
+  sandbox made for the call 1 MiB; both flag a cut. By itself, more than 32 MiB ends the cell with
+  exit 153.
+- **How output is written.** By itself, JavaScript that writes more than a pipe holds (64 KiB on
+  Linux) and is then ended, by `process.exit`, by an error or by its deadline, can lose the rest
+  with no flag. In Python a line printed before a hang or `os._exit` arrives, but a long `print`
+  loses its rest when a signal handler stops it by raising, and one to `sys.stderr` can fail and
+  lose its rest while a Node program the cell started, which has printed there too, runs, or after
+  it was killed; a daemon thread printing to stderr without a pause as the cell ends can abort
+  Python (exit 134). By itself `print` follows descriptor 1, so `os.dup2` captures it; in a pool
+  sandbox it does not.
+- **What plimsoll's program looks like from inside.** A stack the cell reads or prints itself
+  (`e.stack`, `traceback.print_stack()`) goes on below the cell with Node's and plimsoll's lines,
+  other ones on each path. The cell's file is `cell.js` by itself and `cell1.js` in a pool sandbox,
+  `process.execArgv` and the class of `process.stdout` differ, and by itself the environment also
+  holds `PLIMSOLL_RUNNER_PID`, `PWD` and `SHLVL`.
+
+By itself too, each line a Python cell prints costs a write, and so does each
+`sys.stdout.buffer.write`: 100,000 lines take about 0.4 s under runc and 1.5 s under gVisor
+(measured on docker on one laptop, 2026-12-24).
 
 A cell in a session behaves as in a pool sandbox. The Python client's `CodeExecutor` does not
 use the path: its fresh run is a script (Python through `runpy`, JavaScript as an ES module),

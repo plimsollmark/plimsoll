@@ -130,7 +130,7 @@ func AuthenticateHTTP(verifier TokenVerifier, next http.Handler, refusals ...Ref
 		// localhost or a loopback address. This is not access control: any program that
 		// reaches the listener can send that Host. The bind and a token are.
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !loopbackHost(r.Host) {
+			if !LoopbackHost(r.Host) {
 				_ = errorWriter.Write(w, r, refuse(connect.CodePermissionDenied, sandbox.RefusalPermission,
 					errors.New("open dev mode answers only requests addressed to localhost or a loopback address; set PLIMSOLL_TOKEN or PLIMSOLL_CLIENTS_FILE to serve any other name")))
 				return
@@ -166,9 +166,11 @@ func AuthenticateHTTP(verifier TokenVerifier, next http.Handler, refusals ...Ref
 	})
 }
 
-// loopbackHost reports whether a request's Host names this machine: localhost or a
-// loopback address, with or without a port. An empty Host does not.
-func loopbackHost(host string) bool {
+// LoopbackHost reports whether a request's Host names this machine: localhost or a
+// loopback address, with or without a port. An empty Host does not. A listener whose
+// loopback bind is its only boundary answers no other: a browser page that rebinds its own
+// name to 127.0.0.1 reaches it, and still names the page's host.
+func LoopbackHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}

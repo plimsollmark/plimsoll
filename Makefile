@@ -24,7 +24,7 @@
 # agentsandbox, which needs a cluster.
 SECCOMP := $(CURDIR)/docker/seccomp.json
 
-# The docker suite's tests in ./sandbox and ./docker, by top-level name. Only
+# The docker suite's tests in ./sandbox, ./docker and ./cmd/plimsolld, by top-level name. Only
 # docker-suite runs a docker container: the race and test passes run with -short, which
 # the docker test helpers (requireDocker, sessionDocker) read as "skip", so a box with
 # docker and the images no longer runs the docker tests a second time, outside required
@@ -412,7 +412,7 @@ DOCKER_GO_SKIP = Live$$$(if $(filter-out runc,$(SANDBOX_DOCKER_RUNTIME)),|$(DOCK
 docker-go-suite:
 	@$(DOCKER_IMAGES_CURRENT)
 	@$(SUITE_BEGIN) SANDBOX_TEST_REQUIRE_DOCKER=1 SANDBOX_DOCKER_SECCOMP="$(SECCOMP)" \
-	     $(NO_PAID_KEYS) $(SUITE_TEST) -race ./sandbox ./sandbox/openshell ./sandbox/agentsandbox ./docker -run '$(DOCKER_TESTS)' -skip '$(DOCKER_GO_SKIP)' -count=1 -parallel $(DOCKER_PARALLEL) -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
+	     $(NO_PAID_KEYS) $(SUITE_TEST) -race ./sandbox ./sandbox/openshell ./sandbox/agentsandbox ./docker ./cmd/plimsolld -run '$(DOCKER_TESTS)' -skip '$(DOCKER_GO_SKIP)' -count=1 -parallel $(DOCKER_PARALLEL) -timeout $(GO_TEST_TIMEOUT); $(SUITE_END)
 ## docker-py-suite: the Python client's checks on real docker sessions (the agent workspace, the verifiers runtime, the Deep Agents, Agent Framework, smolagents, PydanticAI and Google ADK environment adapters, and the example programs), each in the framework environment its lock pins; a missing daemon, image, framework environment or skipped test FAILS
 docker-py-suite:
 	@$(DOCKER_IMAGES_CURRENT)
@@ -778,30 +778,28 @@ wslc-docker-check:
 e2b-guard-live:
 	@$(SUITE_BEGIN) E2B_GUARD_LIVE_REQUIRED=1 env -u DOCKER_SBX_TOKEN $(SUITE_TEST) ./sandbox -run 'TestE2BGuardLive|TestE2BSessionGuardLive' -count=1; $(SUITE_END)
 
-# The live E2B session suite: the startup and session smoke tests, the session
-# conformance suite and the guest's privileges, against the real service. It spends
-# (a microVM per case, about 2 cents a pass at the template's size), so it runs only
-# here, never in e2b-suite or the gate. E2B_TEMPLATE picks the template (default base).
 ## e2b-template-recipe: build plimsoll's E2B template recipe locally (e2b/e2b.Dockerfile; nothing reaches E2B, nothing is billed) and run the startup check and a session on it; a missing daemon or a skipped test FAILS
 .PHONY: e2b-template-recipe
 e2b-template-recipe:
 	docker build -f e2b/e2b.Dockerfile -t plimsoll-local/e2b-template:dev e2b
 	@$(SUITE_BEGIN) SANDBOX_TEST_REQUIRE_DOCKER=1 PLIMSOLL_E2B_TEMPLATE_IMAGE=plimsoll-local/e2b-template:dev $(NO_PAID_KEYS) $(SUITE_TEST) ./sandbox -run 'TestE2BTemplateRecipeOnALocalImage' -count=1 -timeout 10m; $(SUITE_END)
 
+# The live E2B session suite: the startup and session smoke tests, the session
+# conformance suite and the guest's privileges, against the real service. It spends
+# (a microVM per case, about 2 cents a pass at the template's size), so it runs only
+# here, never in e2b-suite or the gate. E2B_TEMPLATE names the template and is required.
 ## e2b-session-live: prove E2B sessions against the live service, the daemon's unclaimed close included; a missing E2B_API_KEY or a skipped test FAILS (paid)
 e2b-session-live:
-	@$(SUITE_BEGIN) E2B_SESSION_LIVE=1 env -u DOCKER_SBX_TOKEN $(SUITE_TEST) ./sandbox -run 'TestLiveE2BSessions|TestLiveE2BSessionRoads|TestLiveE2BDaemonClosesAnUnclaimedSession' -count=1 -timeout 40m; $(SUITE_END)
+	@[ -n "$$E2B_TEMPLATE" ] || { echo "e2b-session-live: set E2B_TEMPLATE to the template built from e2b/ (e2b/README.md); E2B's own base opens no session" >&2; exit 1; }
+	@$(SUITE_BEGIN) E2B_SESSION_LIVE=1 env -u DOCKER_SBX_TOKEN $(SUITE_TEST) ./sandbox -run 'TestLiveE2BSessions|TestLiveE2BSessionRoads|TestLiveE2BDaemonClosesAnUnclaimedSession' -count=1 -timeout 45m; $(SUITE_END)
 
 ## dockercloud-guard-live: prove a Docker Cloud host-API grant end to end on the Connect API (paid, well under a cent; needs a public guard route to this process, see TestDockerCloudGuardLive); missing configuration or a skipped test FAILS
 dockercloud-guard-live:
 	@$(SUITE_BEGIN) DOCKERCLOUD_GUARD_LIVE_REQUIRED=1 DOCKERCLOUD_LIVE_REQUIRED=1 env -u E2B_API_KEY $(SUITE_TEST) ./sandbox -run 'TestDockerCloudGuardLive' -count=1 -timeout 10m; $(SUITE_END)
 
 
-# The website targets that used to sit here drove the commercial site's local stack
-# through scripts/ , which is private and does not ship. In a public clone they were
-# advertised by `make help` and failed with "No such file or directory". The scripts
-# are documented directly in the private docs/website-runbook.md; a Makefile is the
-# wrong place for a target only half the tree can run.
+# No target here runs a script that only some copies of the tree have: `make help` would
+# offer it, and it would fail with "No such file or directory".
 
 ## tools: install the exact out-of-module gate tools named in gate-tools.versions
 tools:

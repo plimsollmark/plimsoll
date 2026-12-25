@@ -275,7 +275,7 @@ def tests(x, min_tests=None):
 
 
 def tests_gate(t):
-    """The gate's rule on the tests state (the plan's D1 and D2): (passed, detail), or None
+    """The gate's rule on the tests state: (passed, detail), or None
     when no report was asked for and no minimum given, so there is nothing to judge. It fails
     when the returned report is missing or unreadable, lists a failure or error (even though
     every step exited 0), or lists fewer tests that ran than the minimum."""

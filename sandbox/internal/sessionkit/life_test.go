@@ -415,6 +415,20 @@ func TestACallOnAnAbandonedSessionIsRefused(t *testing.T) {
 	}
 }
 
+// The sweep is told which of the processes it keeps are the session's interpreters, the only
+// ones it may stop while it looks: never a relay or a process of the sandbox's own (E2B's agent).
+func TestOnlyInterpretersAreMarkedForTheSweep(t *testing.T) {
+	f := &fakeSandbox{}
+	l := openLife(t, f, &Registry{})
+	l.Interps.set("python", "42:7:00")
+	l.Interps.relays = map[string]*relay{"python": {id: "43:8:00"}}
+	want := []string{"1:1:00", "7:2:00", "interp:42:7:00", "43:8:00"}
+	if got := l.Keep(); !slices.Equal(got, want) {
+		t.Fatalf("the sweep keeps %q; want %q", got, want)
+	}
+	l.Interps.relays = nil
+}
+
 // The quiesce before a call decides it: with nothing of the session's alive it is not
 // run at all; a clean one lets the call start and leaves no interpreter behind, since
 // it killed them; one that ran and did not prove the sandbox is clear ends the session,

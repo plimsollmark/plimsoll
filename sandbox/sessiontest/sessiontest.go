@@ -6,9 +6,11 @@
 package sessiontest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -68,14 +70,25 @@ func Run(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 		runCases(t, p, cfg)
 		return
 	}
-	t.Run("cases", func(t *testing.T) { runCases(t, p, cfg) })
+	ran := false
+	t.Run("cases", func(t *testing.T) { ran = true; runCases(t, p, cfg) })
+	if !ran {
+		t.Error(`go test's -run or -skip leaves out the subtest "cases", which holds every case, so no case ran`)
+	}
 }
 
 // runCases starts every case as a subtest of t, each in a session of its own; with
 // cfg.Parallel each subtest runs beside the others, after t's function returns.
 func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
+	matched := 0
+	defer func() {
+		if matched == 0 {
+			t.Error("no case has the name go test's -run asked for, so none ran")
+		}
+	}()
 	run := func(name string, f func(*testing.T)) {
 		t.Run(name, func(t *testing.T) {
+			matched++ // before the case turns parallel, so one at a time
 			if cfg.Parallel {
 				t.Parallel()
 			}
@@ -124,6 +137,7 @@ func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 		}{
 			{"CellStateSurvivesCalls", cellStateSurvives},
 			{"CellErrorKeepsTheState", cellErrorKeepsState},
+			{"CellStateOutlivesAHangup", cellHangup},
 			{"CellDeadlineEndsTheInterpreter", cellDeadline},
 			{"CellOutputArrivesWhateverEndsTheInterpreter", cellLastOutput},
 			{"CellOutputArrivesWholeOrIsSaidToBeCut", cellLongOutput},
@@ -131,6 +145,7 @@ func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 			{"ProgramACellStartsWritesItsWholeOutputAfterAKilledOne", cellProgramAfterAKilledOne},
 			{"CellThatClosedItsInterpretersOutputIsSaidToBeCut", cellClosedOutput},
 			{"LastValueNeverReplacesAnUnderscoreACellDefined", lastValueName},
+			{"CellRunByItselfAnswersAsInASession", cellFreshAndInASession},
 		} {
 			run(c.name+"/"+string(lang), func(t *testing.T) { c.run(t, p, cfg, lang) })
 		}
@@ -140,6 +155,7 @@ func runCases(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 		run("PythonFindsWhatACellDefinedByItsModule", func(t *testing.T) { pythonMainModule(t, p, cfg) })
 		run("PythonTasksStartedBeforeAnAwaitRun", func(t *testing.T) { pythonTasks(t, p, cfg) })
 		run("PythonForkBesideAPrintingThreadDoesNotHang", func(t *testing.T) { pythonForkBesideAThread(t, p, cfg) })
+		run("PythonCellByItselfEndsBesideAPrintingThread", func(t *testing.T) { pythonEndsBesideAThread(t, p) })
 		run("PythonPoolLeftOpenLosesNoLine", func(t *testing.T) { pythonPoolLeftOpen(t, p, cfg) })
 		run("PythonForkedChildDoesNotAnswerForItsParent", func(t *testing.T) { pythonForkedChildRunsOn(t, p, cfg) })
 		run("PythonFailedWriteIsSaidForItsOwnCellOnly", func(t *testing.T) { pythonCutIsItsOwnCells(t, p, cfg) })
@@ -498,9 +514,10 @@ func cellDeadline(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sand
 }
 
 // What a cell printed before its deadline, or before it ended its interpreter, arrives to
-// the last byte with no flush of the cell's own (in Python: every finished line), and no result says output was cut when none was. Output that ends as
-// plimsoll's own end marker begins (a zero byte) is whole when the interpreter ended, and
-// at a deadline it is whole or said to be cut.
+// the last byte with no flush of the cell's own (in Python: every finished line), in a
+// session and from a cell run by itself, and no result says output was cut when none was.
+// Output that ends as plimsoll's own end marker begins (a zero byte) is whole when the
+// interpreter ended, and at a session's deadline it is whole or said to be cut.
 func cellLastOutput(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
 	const stdout, stderr = "step 1 done\n", "stopped at row 4812\n"
 	s := open(t, p, cfg.Lifetime)
@@ -511,21 +528,203 @@ func cellLastOutput(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sa
 		timedOut   bool
 	}{{"the deadline", code.spin, 2 * time.Second, true}, {"the interpreter's exit", code.quit, 30 * time.Second, false}} {
 		for _, tc := range []struct{ say, stdout string }{{code.say, stdout}, {code.zero, "step 1 done\x00"}} {
+			check := func(where string, got sandbox.CellResult, mayHoldBack bool) {
+				if got.TimedOut != end.timedOut || !got.InterpreterEnded {
+					t.Fatalf("a cell %s ended by %s: %+v", where, end.name, got)
+				}
+				heldBack := mayHoldBack && got.StdoutTruncated && got.Stdout+"\x00" == tc.stdout
+				if (got.Stdout != tc.stdout || got.StdoutTruncated) && !heldBack {
+					t.Errorf("%s, ended by %s: stdout %q, cut %v; want %q whole", where, end.name, got.Stdout, got.StdoutTruncated, tc.stdout)
+				}
+				if got.Stderr != stderr || got.StderrTruncated {
+					t.Errorf("%s, ended by %s: stderr %q, cut %v; want %q whole", where, end.name, got.Stderr, got.StderrTruncated, stderr)
+				}
+			}
 			// Each cell here ends its interpreter, so a cell before it starts the next one:
-			// the deadline is then the cell's own, not also the interpreter's start.
+			// the deadline is then the cell's own, not also the interpreter's start. A cell
+			// run by itself has no cell before it, so its deadline leaves room for the start.
 			cell(t, s, lang, "1 + 1", 30*time.Second)
-			got := cell(t, s, lang, tc.say+"\n"+end.code, end.timeout)
-			if got.TimedOut != end.timedOut || !got.InterpreterEnded {
-				t.Fatalf("a cell ended by %s: %+v", end.name, got)
+			check("in a session", cell(t, s, lang, tc.say+"\n"+end.code, end.timeout), end.timedOut)
+			check("run by itself", fresh(t, p, lang, tc.say+"\n"+end.code, max(end.timeout, 8*time.Second)), false)
+		}
+	}
+}
+
+// fresh runs one cell by itself, in a sandbox p makes for it (sandbox.RunCellFresh).
+func fresh(t *testing.T, p sandbox.SessionProvider, lang sandbox.Language, code string, timeout time.Duration) sandbox.CellResult {
+	t.Helper()
+	sb, ok := p.(sandbox.Sandbox)
+	if !ok {
+		t.Fatalf("%T has sessions and runs no cell by itself: it is no sandbox.Sandbox", p)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+2*time.Minute)
+	defer cancel()
+	res, err := sandbox.RunCellFresh(ctx, sb, sandbox.CellRequest{Language: lang, Code: code, Timeout: timeout})
+	if err != nil {
+		t.Fatalf("RunCellFresh(%s, %.60q): %v", lang, code, err)
+	}
+	return res
+}
+
+// answer is what a row of the cell table compares: all of a cell's answer.
+type answer struct {
+	exit           int
+	stdout, stderr string
+	cut, stderrCut bool // the output limit dropped some
+	timedOut       bool
+}
+
+// cellTable is one table of cells run in a session and by themselves. Which of the two a
+// call that asks for a warm sandbox gets depends on whether one was waiting, so a row
+// answers the same in both, every field and every byte but the cell's file name, unless
+// itself is set: what a cell run by itself answers where docs/sessions-cells.md, "A cell
+// for one call", names the difference. The rows of a language share a session. A Python
+// row's error has a one-line statement for its own, since where Python underlines a call
+// differs between its versions; where Node's own files have a line, its numbers are left out.
+var cellTable = map[sandbox.Language][]struct {
+	name, code string
+	session    answer
+	itself     *answer
+	timeout    time.Duration // of the cell in the session, where it ends there; 0 is 30 seconds
+}{
+	sandbox.LanguagePython: {
+		{name: "a class the cell defined, pickled", code: "import pickle\nclass Order:\n    def __init__(self, n):\n        self.n = n\n(pickle.loads(pickle.dumps(Order(7))).n, Order.__module__)", session: answer{stdout: "(7, '__main__')\n"}},
+		{name: "type hints with a quoted name", code: "import typing\nclass Node:\n    next: 'Node'\ntyping.get_type_hints(Node)['next'] is Node", session: answer{stdout: "True\n"}},
+		{name: "a process pool", code: "import multiprocessing\ndef double(x):\n    return 2 * x\nwith multiprocessing.Pool(1) as pool:\n    print(pool.map(double, [1, 2]))", session: answer{stdout: "[2, 4]\n"}},
+		{name: "unittest.main, told not to exit", code: "import io, unittest\nclass U(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(1, 1)\nunittest.main(exit=False, testRunner=unittest.TextTestRunner(io.StringIO())).result.testsRun", session: answer{stdout: "1\n"}},
+		{name: "output through sys.__stdout__, in order with a program's", code: "import io, subprocess, sys\nsys.stdout = io.StringIO()\nprint('hidden')\nsys.stdout = sys.__stdout__\nprint('a')\nsubprocess.run(['echo', 'b'])\nprint('c')", session: answer{stdout: "a\nb\nc\n"}},
+		{name: "half a character on stderr", code: "import sys\nprint('\\udcff', file=sys.stderr)", session: answer{stderr: "\\udcff\n"}},
+		{name: "an error's traceback", code: "try:\n    1 / 0\nexcept ZeroDivisionError as e:\n    raise ValueError('bad') from e",
+			session: answer{exit: 1, stderr: "Traceback (most recent call last):\n  File \"<cell>\", line 2, in <module>\n    1 / 0\n    ~~^~~\nZeroDivisionError: division by zero\n\nThe above exception was the direct cause of the following exception:\n\n" + pythonError(4, "    raise ValueError('bad') from e", "ValueError: bad")}},
+		{name: "an error after an await", code: "import asyncio\nawait asyncio.sleep(0)\nraise ValueError('bad')", session: answer{exit: 1, stderr: pythonError(3, "raise ValueError('bad')", "ValueError: bad")}},
+		{name: "an error in a cell that replaced sys.exit", code: "import sys\nwas, sys.exit = sys.exit, lambda *a: None\nraise ValueError('bad')", session: answer{exit: 1, stderr: pythonError(3, "raise ValueError('bad')", "ValueError: bad")}},
+		// The exit code a cell chose is a cell's by itself; in a session a cell that chose one
+		// raised, whatever it is.
+		{name: "an exit code the cell chose", code: "raise SystemExit(3)", session: answer{exit: 1, stderr: pythonError(1, "raise SystemExit(3)", "SystemExit: 3")}, itself: &answer{exit: 3}},
+		{name: "exit code 0", code: "raise SystemExit(0)", session: answer{exit: 1, stderr: pythonError(1, "raise SystemExit(0)", "SystemExit: 0")}, itself: &answer{}},
+		{name: "an exit with a message", code: "raise SystemExit('bad input')", session: answer{exit: 1, stderr: pythonError(1, "raise SystemExit('bad input')", "SystemExit: bad input")}, itself: &answer{exit: 1, stderr: "bad input\n"}},
+		// A cell run by itself ends as a script does, and what it prints as it ends arrives: a
+		// thread's lines, an atexit function's, those of the objects Python destroys, which
+		// still find the cell's names. A session's cell is over at its last value.
+		{name: "a thread that prints after the last value", code: "import threading, time\ndef late():\n    time.sleep(0.1)\n    print('late')\nthreading.Thread(target=late).start()\n0", session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\nlate\n"}},
+		{name: "an atexit function", code: "import atexit\natexit.register(print, 'bye')\n0", session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\nbye\n"}},
+		{name: "an object that uses an import as it goes", code: "import json\nclass A:\n    def __del__(self):\n        print(json.dumps({'a': 1}))\na = A()\n0", session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\n{\"a\": 1}\n"}},
+		{name: "an object that calls a function as it goes", code: "def helper():\n    return 'h'\nclass B:\n    def __del__(self):\n        print(helper())\nb = B()\n0", session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\nh\n"}},
+		{name: "an object in a reference cycle", code: "class C:\n    def __del__(self):\n        print('gone')\nc = C()\nc.itself = c\n0", session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\ngone\n"}},
+		{name: "a last value that prints as it goes", code: "import json\nclass D:\n    def __repr__(self):\n        return 'D()'\n    def __del__(self):\n        print(json.dumps('d'))\nd = D()\nd", session: answer{stdout: "D()\n"}, itself: &answer{stdout: "D()\n\"d\"\n"}},
+		{name: "a failed task kept in a name", code: "import asyncio\nasync def download():\n    raise ValueError('why it failed')\ntask = asyncio.create_task(download(), name='download')\nawait asyncio.sleep(0)\n0",
+			session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\n", stderr: "Task exception was never retrieved\nfuture: <Task finished name='download' coro=<download() done, defined at <cell>:2> exception=ValueError('why it failed')>\nTraceback (most recent call last):\n  File \"<cell>\", line 3, in download\n    raise ValueError('why it failed')\nValueError: why it failed\n"}},
+		{name: "an async generator left open", code: "import asyncio\nasync def g():\n    try:\n        yield 1\n    finally:\n        pass\nx = g()\nawait x.__anext__()", session: answer{stdout: "1\n"}},
+		{name: "a task still waiting", code: "import asyncio\nasync def save():\n    try:\n        await asyncio.sleep(3600)\n    finally:\n        print('saved')\nsaving = asyncio.create_task(save())\nsaving.get_loop().set_exception_handler(lambda _, what: print(what['message']))\nawait asyncio.sleep(0)\nprint('end')",
+			session: answer{stdout: "end\n"}, itself: &answer{stdout: "end\nTask was destroyed but it is pending!\nsaved\n"}},
+		{name: "an object's text with no line end", code: "class E:\n    def __del__(self):\n        print('gone', end='')\ne = E()\n0", session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\ngone"}},
+		{name: "a signal handler that prints beside the cell", code: "import signal, sys, time\nhandled = 0\ndef handler(*_):\n    global handled\n    if handled < 100:\n        handled += 1\n        sys.stdout.write('x\\n')\nsignal.signal(signal.SIGALRM, handler)\nsignal.setitimer(signal.ITIMER_REAL, 0.0005, 0.0005)\nfor _ in range(5000):\n    sys.stdout.write('x\\n')\nwhile handled < 100:\n    time.sleep(0.001)\n_ = signal.setitimer(signal.ITIMER_REAL, 0)", session: answer{stdout: strings.Repeat("x\n", 5100)}},
+		{name: "a forked child's line", code: "import os\nif os.fork() == 0:\n    print('child')\n    os._exit(0)\nos.wait()\nprint('done')", session: answer{stdout: "child\ndone\n"}},
+		{name: "a forked child still running that let go of the output", code: "import os, time\nif os.fork() == 0:\n    null = os.open('/dev/null', os.O_RDWR)\n    for fd in (0, 1, 2):\n        os.dup2(null, fd)\n    time.sleep(60)\n    os._exit(0)\nprint('started')",
+			timeout: 5 * time.Second, session: answer{exit: 124, stdout: "started\n", timedOut: true}, itself: &answer{stdout: "started\n"}},
+		{name: "a daemon process still running", code: "import multiprocessing, time\np = multiprocessing.Process(target=time.sleep, args=(60,), daemon=True)\np.start()\nprint('started')",
+			timeout: 5 * time.Second, session: answer{exit: 124, stdout: "started\n", timedOut: true}, itself: &answer{stdout: "started\n"}},
+		// A Node program does this to the output it is handed.
+		{name: "a long print after something made the output not wait", code: "import os\nos.set_blocking(1, False)\nprint('z' * 120000)", session: answer{stdout: strings.Repeat("z", 64<<10), cut: true}, itself: &answer{stdout: strings.Repeat("z", 120000) + "\n"}},
+		// By itself print follows descriptor 1, here to a reader that keeps the pipe full.
+		{name: "a long print that signals interrupt while its reader is slow", code: `import os, signal, threading, time
+r, w = os.pipe()
+kept = os.dup(1)
+os.dup2(w, 1)
+os.close(w)
+got = 0
+def read():
+    global got
+    while b := os.read(r, 4096):
+        got += len(b)
+        time.sleep(0.0005)
+reader = threading.Thread(target=read)
+reader.start()
+signal.signal(signal.SIGALRM, lambda *_: None)
+signal.setitimer(signal.ITIMER_REAL, 0.01, 0.01)
+print('z' * 300000)
+signal.setitimer(signal.ITIMER_REAL, 0)
+os.dup2(kept, 1)
+reader.join()
+print(got)`, session: answer{stdout: strings.Repeat("z", 64<<10), cut: true}, itself: &answer{stdout: "300001\n"}},
+		{name: "output between the two limits", code: "print('z' * 120000)", session: answer{stdout: strings.Repeat("z", 64<<10), cut: true}, itself: &answer{stdout: strings.Repeat("z", 120000) + "\n"}},
+		// Last, since a session's later cells would print there too.
+		{name: "an error after a print on a buffered stream", code: "import io, sys\nsys.stdout = io.TextIOWrapper(sys.stderr.buffer)\nprint('first')\nraise ValueError('bad')", session: answer{exit: 1, stderr: "first\n" + pythonError(4, "raise ValueError('bad')", "ValueError: bad")}},
+	},
+	sandbox.LanguageJavaScript: {
+		{name: "a const named like one of Node's own", code: "const crypto = require('crypto');\ncrypto.createHash('md5').update('').digest('hex').slice(0, 8)", session: answer{stdout: "'d41d8cd9'\n"}},
+		{name: "a const assigned again", code: "const rate = 1;\nrate = 2;\nrate", session: answer{stdout: "2\n"}},
+		{name: "a name declared twice", code: "let twice = 1;\nlet twice = 2;\ntwice", session: answer{exit: 1, stderr: "cell.js:2\nlet twice = 2;\n    ^\n\nSyntaxError: Identifier 'twice' has already been declared\n"}},
+		{name: "Node's modules by name", code: "[typeof fs.readFileSync, path.join('a', 'b'), typeof os.cpus, typeof child_process, Object.keys(globalThis).includes('fs')].join()", session: answer{stdout: "'function,a/b,function,object,false'\n"}},
+		{name: "a cell's own names in place of Node's modules", code: "const fs = require('fs'), { join } = require('path');\nlet path = 5;\nfunction os() {}\nurl = 6;\n[typeof fs.readFileSync, join('a', 'b'), path, typeof os, url].join()", session: answer{stdout: "'function,a/b,5,function,6'\n"}},
+		{name: "a value of many items", code: "Array(101).fill(0)", session: answer{stdout: "[\n" + strings.Repeat("  "+strings.Repeat("0, ", 11)+"0,\n", 8) + "  0, 0, 0, 0,\n  ... 1 more item\n]\n"}},
+		{name: "output between the two limits", code: "console.log('z'.repeat(120000))", session: answer{stdout: strings.Repeat("z", 64<<10), cut: true}, itself: &answer{stdout: strings.Repeat("z", 120000) + "\n"}},
+		{name: "a long string's value", code: "'v'.repeat(10001)", session: answer{stdout: "'" + strings.Repeat("v", 10000) + "'... 1 more character\n"}},
+		// A cell run by itself waits for the timer, and a session's cell does not.
+		{name: "output after the last value", code: "setTimeout(() => console.log('late'), 100);\n0", session: answer{stdout: "0\n"}, itself: &answer{stdout: "0\nlate\n"}},
+		{name: "an exit code the cell set", code: "process.exitCode = 3;\n0", session: answer{stdout: "0\n"}, itself: &answer{exit: 3, stdout: "0\n"}},
+		// A cell run by itself ends with the error, as Node does; a session goes on.
+		{name: "a promise that fails with nothing handling it", code: "Error.stackTraceLimit = 1;\nvar late = new Error('boom');\nError.stackTraceLimit = 10;\nPromise.reject(late);\n0", session: answer{stdout: "0\n"}, itself: &answer{exit: 1, stdout: "0\n", stderr: "cell.js:2\nvar late = new Error('boom');\n           ^\n\nError: boom\n    at cell.js:2:12\n\nNode.js <version>\n"}},
+		// With nothing left that could settle it, a cell run by itself ends; a session's
+		// interpreter always has something left: its next cell.
+		{name: "an await of a promise that never settles", code: "console.log('a');\nawait new Promise(() => {});\nconsole.log('b')", timeout: 5 * time.Second,
+			session: answer{exit: 124, stdout: "a\n", timedOut: true}, itself: &answer{exit: 13, stdout: "a\n", stderr: "Warning: the cell ended while waiting for a promise that nothing can settle any more\n"}},
+		{name: "an await of such a promise in a cell that ends itself first", code: "process.on('beforeExit', () => process.exit(0));\nawait new Promise(() => {})", timeout: 5 * time.Second,
+			session: answer{exit: 124, timedOut: true}, itself: &answer{}},
+		// An error's stack ends at the cell, however Node cut or shortened it.
+		{name: "an error's stack", code: "function f() { throw new TypeError('boom'); }\nf()", session: answer{exit: 1, stderr: "cell.js:1\nfunction f() { throw new TypeError('boom'); }\n               ^\n\nTypeError: boom\n    at f (cell.js:1:22)\n    at cell.js:2:1\n"}},
+		{name: "an error after an await", code: "await null;\nthrow new Error('boom')", session: answer{exit: 1, stderr: "Error: boom\n    at cell.js:2:7\n"}},
+		{name: "an error thrown in one of Node's own files", code: "await null;\nfs.readFileSync('/none')", session: answer{exit: 1, stderr: "Error: ENOENT: no such file or directory, open '/none'\n    at Object.openSync (node:fs)\n    at Object.readFileSync (node:fs)\n    at cell.js:2:21 {\n  errno: -2,\n  code: 'ENOENT',\n  syscall: 'open',\n  path: '/none'\n}\n"}},
+		{name: "an error thrown six calls deep", code: "function deep(n) { if (n === 0) throw new Error('boom'); deep(n - 1); }\ndeep(6)",
+			session: answer{exit: 1, stderr: "cell.js:1\nfunction deep(n) { if (n === 0) throw new Error('boom'); deep(n - 1); }\n                                ^\n\nError: boom\n    at deep (cell.js:1:39)\n" + strings.Repeat("    at deep (cell.js:1:58)\n", 6) + "    at cell.js:2:1\n"}},
+		{name: "an error after an await two calls deep", code: "async function a() { await null; throw new Error('boom'); }\nasync function b() { await a(); }\nawait b()",
+			session: answer{exit: 1, stderr: "Error: boom\n    at a (cell.js:1:81)\n    at async b (cell.js:2:34)\n    at async cell.js:3:18\n"}},
+		{name: "an error with the one it caught as its cause", code: "function a() { throw new Error('low'); }\nfunction b() { try { a() } catch (cause) { throw new Error('high', { cause }) } }\nb()",
+			session: answer{exit: 1, stderr: "cell.js:2\nfunction b() { try { a() } catch (cause) { throw new Error('high', { cause }) } }\n                                           ^\n\nError: high\n    at b (cell.js:2:50)\n    at cell.js:3:1 {\n  [cause]: Error: low\n      at a (cell.js:1:22)\n      at b (cell.js:2:22)\n      at cell.js:3:1\n}\n"}},
+		{name: "a thrown string", code: "throw 'plain'", session: answer{exit: 1, stderr: "Uncaught 'plain'\n"}},
+		{name: "an error with a code and a cause that has one", code: "await null;\nconst y = new Error('y', { cause: new Error('z') });\nthrow Object.assign(new Error('x', { cause: y }), { code: 'E1' })",
+			session: answer{exit: 1, stderr: "Error: x\n    at cell.js:3:21 {\n  code: 'E1',\n  [cause]: Error: y\n      at cell.js:2:11 {\n    [cause]: Error: z\n        at cell.js:2:35\n  }\n}\n"}},
+		{name: "an AggregateError", code: "await null;\nthrow new AggregateError([new Error('x'), new Error('y')], 'both')", session: answer{exit: 1, stderr: "AggregateError: both\n    at cell.js:2:7 {\n  [errors]: [\n    Error: x\n        at cell.js:2:27,\n    Error: y\n        at cell.js:2:43\n  ]\n}\n"}},
+		{name: "a frozen error", code: "await null;\nthrow Object.freeze(new Error('x', { cause: Object.freeze(new Error('y')) }))", session: answer{exit: 1, stderr: "Error: x\n    at cell.js:2:21 {\n  [cause]: Error: y\n      at cell.js:2:59\n}\n"}},
+		{name: "an error that is its own cause", code: "await null;\nconst e = new Error('x');\ne.cause = e;\nthrow e", session: answer{exit: 1, stderr: "<ref *1> Error: x\n    at cell.js:2:11 {\n  cause: [Circular *1]\n}\n"}},
+		{name: "an error whose stack is a getter that throws", code: "throw Object.defineProperty(new Error('x'), 'stack', { get() { throw new Error('no') } })", session: answer{exit: 1, stderr: "Error: x\n"}},
+		{name: "an error whose cause is a getter that throws", code: "await null;\nthrow Object.defineProperty(new Error('x'), 'cause', { get() { throw new Error('no') } })", session: answer{exit: 1, stderr: "Error: x\n    at cell.js:2:29 {\n  [cause]: [Getter]\n}\n"}},
+		{name: "a thrown value that nothing can show", code: "throw new Proxy({}, { getPrototypeOf() { throw 1 }, get() { throw 1 } })", session: answer{exit: 1, stderr: "Uncaught error that cannot be shown\n"}},
+		{name: "an error with a very large field", code: "await null;\nthrow Object.assign(new Error('x'), { body: 'b'.repeat(1000000) })", session: answer{exit: 1, stderr: "Error: x\n    at cell.js:2:21 {\n  body: '" + strings.Repeat("b", 10000) + "'... 990000 more characters\n}\n"}},
+	},
+}
+
+// pythonError is Python's traceback of an error raised by one line of the cell itself.
+func pythonError(line int, code, last string) string {
+	return fmt.Sprintf("Traceback (most recent call last):\n  File \"<cell>\", line %d, in <module>\n    %s\n%s\n", line, strings.TrimSpace(code), last)
+}
+
+// What must differ between two answers, or two images, reads the same: the cell's file
+// name, which counts a session's cells, the version Node ends a fatal error with, and where
+// in a file of Node's own a line of a stack is.
+var cellNames = []struct {
+	is *regexp.Regexp
+	as string
+}{{regexp.MustCompile(`<cell \d+>`), "<cell>"}, {regexp.MustCompile(`\bcell\d+\.js\b`), "cell.js"}, {regexp.MustCompile(`(?m)^Node\.js v\d\S*$`), "Node.js <version>"}, {regexp.MustCompile(`\((node:\w+):\d+:\d+\)`), "($1)"}}
+
+func cellFreshAndInASession(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	s := open(t, p, cfg.Lifetime)
+	for _, row := range cellTable[lang] {
+		check := func(where string, r sandbox.CellResult, want answer) {
+			got := answer{exit: r.ExitCode, stdout: r.Stdout, stderr: r.Stderr, cut: r.StdoutTruncated, stderrCut: r.StderrTruncated, timedOut: r.TimedOut}
+			for _, n := range cellNames {
+				got.stdout, got.stderr = n.is.ReplaceAllString(got.stdout, n.as), n.is.ReplaceAllString(got.stderr, n.as)
 			}
-			heldBack := end.timedOut && got.StdoutTruncated && got.Stdout+"\x00" == tc.stdout
-			if (got.Stdout != tc.stdout || got.StdoutTruncated) && !heldBack {
-				t.Errorf("ended by %s: stdout %q, cut %v; want %q whole", end.name, got.Stdout, got.StdoutTruncated, tc.stdout)
-			}
-			if got.Stderr != stderr || got.StderrTruncated {
-				t.Errorf("ended by %s: stderr %q, cut %v; want %q whole", end.name, got.Stderr, got.StderrTruncated, stderr)
+			if got != want {
+				t.Errorf("%s, %s:\n got %.900s\nwant %.900s", row.name, where, fmt.Sprintf("%#v", got), fmt.Sprintf("%#v", want))
 			}
 		}
+		check("in a session", cell(t, s, lang, row.code, cmp.Or(row.timeout, 30*time.Second)), row.session)
+		itself := row.session
+		if row.itself != nil {
+			itself = *row.itself
+		}
+		check("run by itself", fresh(t, p, lang, row.code, 30*time.Second), itself)
 	}
 }
 
@@ -784,6 +983,23 @@ print("hung", hung)`, 2*time.Minute)
 	}
 }
 
+// A Python cell run by itself ends while a daemon thread prints and an object of the cell's
+// prints as Python destroys it. Python stops the thread where it stands, so a lock it held is
+// never free again: a print that waited for one hung or aborted Python here. Ten threads sleep
+// between their lines, two never pause.
+func pythonEndsBesideAThread(t *testing.T, p sandbox.SessionProvider) {
+	for i := range 12 {
+		pause := "; time.sleep(0.001)"
+		if i >= 10 {
+			pause = ""
+		}
+		got := fresh(t, p, sandbox.LanguagePython, "import time\nopen('beat.py', 'w').write('import time\\ndef beat():\\n    while True: print(1)"+pause+"\\n')\nimport beat, threading\nthreading.Thread(target=beat.beat, daemon=True).start()\nclass Last:\n    def __del__(self):\n        print('gone')\nlast = Last()\ntime.sleep(0.05)", 10*time.Second)
+		if got.ExitCode != 0 || !strings.HasSuffix(got.Stdout, "\ngone\n") {
+			t.Errorf("run %d%s: exit %d, timed out %v, stdout ends %q, stderr %.300q", i, pause, got.ExitCode, got.TimedOut, got.Stdout[max(0, len(got.Stdout)-20):], got.Stderr)
+		}
+	}
+}
+
 // A pool a cell leaves open costs that call its deadline and its interpreter, and the session
 // nothing. The pool's forked workers hold the cell's connection, so the call runs to its
 // deadline, which ends the interpreter and with it the pool's own thread; that thread starts
@@ -918,6 +1134,31 @@ globalThis.kept = "yes"; "spawned"`, 30*time.Second)
 		t.Fatalf("a child of the interpreter outlived its cell: %s", got)
 	}
 	if got := cell(t, s, sandbox.LanguageJavaScript, "kept", 30*time.Second); strings.TrimSpace(got.Stdout) != "'yes'" {
+		t.Fatalf("the interpreter did not survive: %+v", got)
+	}
+}
+
+// A provider may stop the interpreter while it clears what a call left. Linux sends SIGHUP to a
+// stopped process whose group loses its last tie to the session: here a program that started a
+// helper, left the group, and is killed. The interpreter keeps its state. Node has no way to
+// leave a group, so its cell sends itself the signal.
+func cellHangup(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
+	s := open(t, p, cfg.Lifetime)
+	code := `globalThis.kept = "yes"; process.kill(process.pid, "SIGHUP")`
+	if lang == sandbox.LanguagePython {
+		code = `import subprocess, sys
+kept = 'yes'
+p = subprocess.Popen([sys.executable, '-c', """import os, subprocess, time
+subprocess.Popen(['sleep', '7793'])
+os.setpgrp()
+print('left', flush=True)
+time.sleep(7793)"""], stdout=subprocess.PIPE)
+p.stdout.readline()`
+	}
+	if res := cell(t, s, lang, code, 30*time.Second); res.ExitCode != 0 {
+		t.Fatalf("the first cell: %+v", res)
+	}
+	if got := cell(t, s, lang, "kept", 30*time.Second); strings.TrimSpace(got.Stdout) != "'yes'" || got.InterpreterStarted {
 		t.Fatalf("the interpreter did not survive: %+v", got)
 	}
 }

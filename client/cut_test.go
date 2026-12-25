@@ -1,20 +1,29 @@
 package client
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
+	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/internal/clientsuite"
+	"github.com/plimsollmark/plimsoll/internal/rpc"
+	"github.com/plimsollmark/plimsoll/internal/wirelists"
 	"github.com/plimsollmark/plimsoll/protocol"
 	"github.com/plimsollmark/plimsoll/sandbox"
+	"github.com/plimsollmark/plimsoll/sandboxtest"
 )
 
 // markOf is an error's not-dispatched mark, empty for none.
@@ -243,6 +252,122 @@ func TestAnErrorAnswerPastTheCapIsBelievedInNothing(t *testing.T) {
 	_, err := newRemote(t, url).Describe(context.Background())
 	believedInNothing(t, "an error answer past the cap", err, connect.CodeResourceExhausted)
 	if !errors.Is(err, errNotWhole) || !errors.Is(err, errAnswerTooLarge) {
+		t.Errorf("%v", err)
+	}
+}
+
+// answering is a daemon that answers every call with body under status and h, bound to the
+// request it answers, and keeps what each request accepted.
+func answering(t *testing.T, status int, h map[string]string, body []byte) (url string, accepted *[]string) {
+	t.Helper()
+	accepted = new([]string)
+	return serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*accepted = append(*accepted, r.Header.Get("Accept-Encoding"))
+		w.Header().Set(protocol.RequestIDHeader, r.Header.Get(protocol.RequestIDHeader))
+		w.Header().Set(protocol.NotDispatchedHeader, "unsupported")
+		for k, v := range h {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	})), accepted
+}
+
+// made is how many MiB f allocates.
+func made(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return (after.TotalAlloc - before.TotalAlloc) >> 20
+}
+
+func gzipOf(t *testing.T, open string, mib int, shut string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	_, _ = io.WriteString(w, open)
+	for range mib {
+		_, _ = w.Write(bytes.Repeat([]byte("a"), 1<<20))
+	}
+	_, _ = io.WriteString(w, shut)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// The client asks for uncompressed answers. connect-go decompresses an error answer with no
+// limit (2 MB of one took 6 GB), so a compressed one is believed in nothing, whether or not
+// the caller compresses its requests; of a compressed success nothing past MaxResponseBytes
+// is kept.
+func TestACompressedErrorAnswerIsNotDecompressed(t *testing.T) {
+	packed := map[string]string{"Content-Type": "application/json", "Content-Encoding": "gzip"}
+	for name, opts := range map[string][]Option{"by default": nil, "requests compressed": {WithConnectOptions(connect.WithSendGzip())}} {
+		url, accepted := answering(t, http.StatusNotFound, packed, gzipOf(t, `{"code":"internal","message":"`, 64, `"}`))
+		var err error
+		if n := made(func() { _, err = newRemote(t, url, opts...).Describe(context.Background()) }); n > 32 {
+			t.Errorf("%s: %d MiB made for a compressed error answer", name, n)
+		}
+		believedInNothing(t, "a compressed error answer, "+name, err, connect.CodeUnavailable)
+		if !errors.Is(err, errAnswerCompressed) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !slices.Equal(*accepted, []string{"identity"}) {
+			t.Errorf("%s: the request accepted %q", name, *accepted)
+		}
+	}
+
+	url, _ := answering(t, http.StatusOK, map[string]string{"Content-Type": "application/proto", "Content-Encoding": "gzip"}, gzipOf(t, "", 64, ""))
+	_, err := newRemote(t, url).Describe(context.Background())
+	believedInNothing(t, "a compressed success past the cap", err, connect.CodeDataLoss)
+}
+
+// connect.WithSendGzip is the one switch for compression, for both ways: the request goes out
+// compressed, and the daemon answers in kind. A refusal, which is not compressed, reads as one.
+func TestSendGzipCompressesBothWays(t *testing.T) {
+	daemon := http.NewServeMux()
+	daemon.Handle(rpc.NewHandler(rpc.NewSandboxService(sandboxtest.Wasm()), rpc.LimitMessages(8<<20)))
+	var sent, answered []string
+	url := serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Header.Get("Content-Encoding"))
+		daemon.ServeHTTP(w, r)
+		answered = append(answered, w.Header().Get("Content-Encoding"))
+	}))
+	c := newRemote(t, url, WithConnectOptions(connect.WithSendGzip()))
+	res, err := c.RunJavaScript(context.Background(), sandbox.Request{Code: "console.log(1)"})
+	if err != nil || string(res.Stdout) != "1\n" {
+		t.Errorf("a compressed run: %q, %v", res.Stdout, err)
+	}
+	_, err = c.RunJavaScript(context.Background(), sandbox.Request{Code: "1", MinimumIsolation: sandbox.IsolationVM})
+	if why, marked := sandbox.NotDispatchedReason(err); !marked || why != sandbox.RefusalIsolation {
+		t.Errorf("a refused run: %v, marked %v %v", err, marked, why)
+	}
+	if !slices.Equal(sent, []string{"gzip", "gzip"}) || !slices.Equal(answered, []string{"gzip", ""}) {
+		t.Errorf("requests sent %q, answered %q", sent, answered)
+	}
+}
+
+// An empty list item is two or three bytes in an answer and up to 200 in memory: an answer
+// of nothing else, within the cap on bytes, is refused before it is decoded.
+func TestAnAnswerOfTooManyListItemsIsNotDecoded(t *testing.T) {
+	details := []byte(`{"code":"internal","details":[` + strings.Repeat("{},", 10<<20) + `{}]}`)
+	url, _ := answering(t, http.StatusNotFound, map[string]string{"Content-Type": "application/json"}, details)
+	var err error
+	if n := made(func() { _, err = newRemote(t, url).Describe(context.Background()) }); n > 256 {
+		t.Errorf("%d MiB made for an error answer of empty details", n)
+	}
+	believedInNothing(t, "an error answer of empty details", err, connect.CodeResourceExhausted)
+
+	steps, err := proto.Marshal(&plimsollv1.RunResponse{Result: &plimsollv1.RunResponse_Project{
+		Project: &plimsollv1.ProjectResult{Steps: make([]*plimsollv1.StepResult, maxAnswerItems+1)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, _ = answering(t, http.StatusOK, map[string]string{"Content-Type": "application/proto"}, steps)
+	_, err = newRemote(t, url).RunProject(context.Background(), sandbox.ProjectRequest{Steps: []string{"true"}})
+	believedInNothing(t, "a success of too many steps", err, connect.CodeDataLoss)
+	if !strings.Contains(err.Error(), wirelists.ErrTooMany.Error()) {
 		t.Errorf("%v", err)
 	}
 }

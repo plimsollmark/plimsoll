@@ -290,7 +290,7 @@ type renewSink struct {
 	buf strings.Builder
 }
 
-func (s *renewSink) Begin(int, string) io.Writer { return s }
+func (s *renewSink) Begin(int, string, int64) io.Writer { return s }
 func (s *renewSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

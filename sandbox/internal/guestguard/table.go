@@ -9,7 +9,7 @@
 // the system and mounts a folder of its own (namespaces, mounts, a new root), the tracing
 // requests that let a tracer rewrite a request after a filter read it under gVisor, every
 // request through an entry other than the machine's own, and every request numbered above
-// the table's ceiling. The design is private/guest-guard-design-2026-11-19.md.
+// the table's ceiling. docs/seccomp.md describes it for a reader.
 //
 // The table is data so that every reader takes it from one place: the generated filter,
 // the tests that run that filter, and later a native helper's guard mode, which reads the
@@ -37,7 +37,7 @@ const (
 	Allow  = "ALLOW"
 )
 
-// Where the tracing rows apply: the design's decision 137, one line of the table.
+// Where the tracing rows apply: the answers of the table's tracing_refused line.
 const (
 	TracingEverywhere = "everywhere"
 	TracingNowhere    = "nowhere"
@@ -99,7 +99,7 @@ type Request struct {
 	// WhenArg0Any, when set, refuses the request only when the low 32 bits of its first
 	// argument share a bit with this mask (clone's namespace flags); otherwise it is allowed.
 	WhenArg0Any string `json:"when_arg0_any,omitempty"`
-	// Tracing marks the rows decision 137 is about (TracingRefused says where they apply).
+	// Tracing marks the rows that TracingRefused says where to apply.
 	Tracing bool   `json:"tracing,omitempty"`
 	Why     string `json:"why"`
 	GVisor  string `json:"gvisor"`
@@ -245,7 +245,7 @@ type Variant struct {
 	Suffix  string // "" or "_gvisor", appended to the file and array names
 }
 
-// Variants lists the filters the table makes, by decision 137's line: one per machine,
+// Variants lists the filters the table makes, by its tracing_refused line: one per machine,
 // with or without the tracing rows, or, for "gvisor", a plain one without them and a
 // _gvisor one with them.
 func (t *Table) Variants() []Variant {

@@ -113,7 +113,8 @@ const SYS_RT_SIGACTION: c_long = 13;
 const SYS_RT_SIGACTION: c_long = 134;
 
 pub const SIGKILL: c_int = 9;
-const SIGSTOP: c_int = 19;
+pub const SIGSTOP: c_int = 19;
+pub const SIGCONT: c_int = 18;
 const SIGCHLD: c_int = 17;
 /// The highest signal number (the kernel's _NSIG is 64 on both machines).
 const SIGMAX: c_int = 64;

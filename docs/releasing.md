@@ -30,6 +30,12 @@ one version string naming two different artifacts, and any consumer holding the 
 hash would hit a checksum mismatch. The first public tag is therefore numbered above
 the whole retired line.
 
+## Which number a changed Go interface takes
+
+While the module is 0.x, a release that changes an exported Go interface takes a new minor number, never a
+patch, and its notes name the change. Go's [module reference](https://go.dev/ref/mod#versions) keeps patch numbers for a
+change that "does not affect the module's public interface", and says that `v0.2.0` "may not be compatible with `v0.1.0`".
+
 ## Why there is no checksum exemption
 
 While consumers still required a pre-publication v0.1.x, this module had to be
@@ -157,7 +163,7 @@ release it ships in, without the `v`, as the other clients do: a release sets it
 new version (every cargo command of the suite passes `--locked`, which refuses a lock file
 that names another). `TestClientVersionsAgree` checks both, and fails on a `publish = false`
 line. `check-deps.sh` reads the version from `Cargo.toml`; the README's dependency line names
-the release line (`version = "0.37"`) and is updated with each new minor version. docs.rs builds the documentation with the `tls`
+the release line (`version = "0.38"`) and is updated with each new minor version. docs.rs builds the documentation with the `tls`
 feature (`[package.metadata.docs.rs]` in `Cargo.toml`). `make rust-suite` is the crate's whole suite (rustfmt, clippy with every
 warning an error, `cargo audit` and `cargo deny`, the tests with a live daemon over http and
 https, and the shared cases judged by `go test ./clients/rust`); it needs the

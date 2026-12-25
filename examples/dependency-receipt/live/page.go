@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// The page's template. It is not named page.html: the public export checks every .html
-// file's relative links where the file sits (scripts/export-public.sh), and maps only
+// The page's template. It is not named page.html: the check made before a release reads
+// every .html file's relative links where the file sits, and maps only
 // examples/NAME/page.html to docs/examples/NAME/, while this one renders into
 // docs/examples/dependency-receipt/, two levels from here.
 //

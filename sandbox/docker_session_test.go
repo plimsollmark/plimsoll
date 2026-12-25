@@ -751,18 +751,27 @@ print(ticks, file=sys.stderr)`, prints, size), time.Minute)
 // What a Python cell that prints many lines costs: a write each. The times are logged, and a
 // cell of 100,000 lines ends well inside a two-minute deadline, whole up to the limit.
 // docs/sessions.md states the figures, and one of 1,000,000 lines, which a suite run is too
-// short for (private/hunts/measure keeps the program).
+// short for.
 func TestDockerSessionPrintCostAgainstTheDeadline(t *testing.T) {
 	t.Parallel()
-	s := openDockerSession(t, pythonSessionDocker(t))
+	d := pythonSessionDocker(t)
+	s := openDockerSession(t, d)
+	fresh := func(ctx context.Context, r sandbox.CellRequest) (sandbox.CellResult, error) {
+		return sandbox.RunCellFresh(ctx, d, r)
+	}
 	for _, lines := range []int{100, 3000, 100000} {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		got, err := s.RunCell(ctx, sandbox.CellRequest{Language: sandbox.LanguagePython, Code: fmt.Sprintf("for i in range(%d): print('line', i)", lines), Timeout: 2 * time.Minute})
-		cancel()
-		if err != nil || got.ExitCode != 0 || !strings.HasPrefix(got.Stdout, "line 0\nline 1\n") || got.StdoutTruncated != (lines == 100000) {
-			t.Fatalf("a cell printing %d lines: %v, exit %d, timed out %v, %d bytes, cut %v", lines, err, got.ExitCode, got.TimedOut, len(got.Stdout), got.StdoutTruncated)
+		for _, way := range []struct {
+			name string
+			run  func(context.Context, sandbox.CellRequest) (sandbox.CellResult, error)
+		}{{"in a session", s.RunCell}, {"run by itself", fresh}} {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			got, err := way.run(ctx, sandbox.CellRequest{Language: sandbox.LanguagePython, Code: fmt.Sprintf("for i in range(%d): print('line', i)", lines), Timeout: 2 * time.Minute})
+			cancel()
+			if err != nil || got.ExitCode != 0 || !strings.HasPrefix(got.Stdout, "line 0\nline 1\n") || got.StdoutTruncated != (lines == 100000) {
+				t.Fatalf("a cell %s printing %d lines: %v, exit %d, timed out %v, %d bytes, cut %v", way.name, lines, err, got.ExitCode, got.TimedOut, len(got.Stdout), got.StdoutTruncated)
+			}
+			t.Logf("%d lines, %s: %v", lines, way.name, got.Duration.Round(time.Millisecond))
 		}
-		t.Logf("%d lines: %v", lines, got.Duration.Round(time.Millisecond))
 	}
 }
 

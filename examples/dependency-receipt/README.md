@@ -111,6 +111,20 @@ fixtures is 8,316 bytes (runsc's dump of a container's spec), over 100 times und
 limit; the log limit is five times the 50 MB an install of express and esbuild logged with
 every call traced (below).
 
+A relative path is listed with its directory's name in front. Those names count against the log
+limit too, so a log that repeats a long directory name in too many paths is refused, and so is one of a
+program that steps into and out of thousands of folders by relative names (3,000 passed, 3,300 did not).
+
+An entry with so many commas and brackets that it could be read in very many ways is reported
+as unclear. That alone does not bound the time: a log made to be slow could keep the reader busy
+for hours (two entries of 700 KB took 50 seconds). So the command stops after 2 minutes, or the
+time `-timeout` names, and says "not checked", with exit code 1: never a pass, and not a verdict
+on the receipt. A log of short entries as large as the limit allows took 14 seconds and 2.4 GB
+of memory here. A program that calls `runsclog.Read` itself needs a time limit of its own.
+
+A program that closes a range of file descriptors in one call counts as closing all of them, so
+an open the program made just before that call is listed without the file it reached.
+
 The package under observation chooses some of the text in the log: its file names, its
 process names, the paths it passes. The reader checks framing and reports ambiguous
 arguments rather than guessing. Its current fixtures do not prove complete observation:

@@ -172,7 +172,7 @@ func TestBrokerStreamCutsBeforeACopySplitAcrossPieces(t *testing.T) {
 		t.Fatalf("first read: %q, %v; want the first event whole", buf[:n], err)
 	}
 	firstAt := time.Now()
-	rest, _ := io.ReadAll(resp.Body) // the cut ends the body, with or without an error
+	rest, _ := io.ReadAll(resp.Body) // the cut ends it in an error (TestBrokerCutStreamReadsAsABrokenConnection)
 	got := string(buf[:n]) + string(rest)
 	want := pieces[0] + "data: you sent Bearer "
 	if got != want {
@@ -184,7 +184,7 @@ func TestBrokerStreamCutsBeforeACopySplitAcrossPieces(t *testing.T) {
 	if !firstAt.Before(lastSent) {
 		t.Fatalf("the first event arrived at %v, after the last piece was written at %v: the scan held a finished event back", firstAt, lastSent)
 	}
-	trace := b.core.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 || !trace.Calls[0].CredentialMatched || trace.Calls[0].Delivered || trace.Calls[0].RespBytes != len(want) {
 		t.Fatalf("trace = %+v", trace)
 	}
@@ -224,7 +224,7 @@ func TestBrokerStreamCutInsideACopyHandsOverNoPartOfIt(t *testing.T) {
 	defer b.Close()
 	resp, conn := socketStream(t, b.sock, "GET", "/v1/echo")
 	defer conn.Close()
-	got, _ := io.ReadAll(resp.Body) // the cut ends the body, with or without an error
+	got, _ := io.ReadAll(resp.Body) // the cut ends it in an error, as above
 	resp.Body.Close()
 	if len(got) != maxHostResponseBytes-inside {
 		t.Fatalf("client received %d bytes, want the cap less the %d bytes of the cut word (%d)", len(got), inside, maxHostResponseBytes-inside)
@@ -232,7 +232,7 @@ func TestBrokerStreamCutInsideACopyHandsOverNoPartOfIt(t *testing.T) {
 	if bytes.Contains(got, []byte(plantedCredential[:4])) {
 		t.Fatalf("the client's answer ends %q: part of the credential crossed the cut", got[len(got)-32:])
 	}
-	trace := b.core.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 || trace.Calls[0].Delivered || trace.Calls[0].RespBytes != len(got) {
 		t.Fatalf("trace = %+v", trace)
 	}
@@ -260,7 +260,7 @@ func TestBrokerStreamWithholdsAnAnswerWhoseContentTypeHoldsACopy(t *testing.T) {
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), errCredentialMatched) || strings.Contains(string(body), "data: ok") {
 		t.Fatalf("the client got %d %q, want the broker's fixed error and nothing of the stream", resp.StatusCode, body)
 	}
-	trace := b.core.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 || !trace.Calls[0].CredentialMatched || trace.Calls[0].Delivered {
 		t.Fatalf("trace = %+v", trace)
 	}

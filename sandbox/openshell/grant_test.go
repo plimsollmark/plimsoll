@@ -290,7 +290,8 @@ func (fw *fakeForwarding) guestGet(e *fakeExec, path string, n int) error {
 	return e.exit(0)
 }
 
-// getLines makes n concurrent GETs of path over sock: each reply's status and body.
+// getLines makes n concurrent GETs of path over sock: each reply's status and body, and the
+// error the body ended in, if it did.
 func getLines(sock, path string, n int) []string {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -313,8 +314,11 @@ func getLines(sock, path string, n int) []string {
 			if err != nil {
 				line = "read: " + err.Error()
 			} else {
-				body, _ := io.ReadAll(resp.Body)
+				body, err := io.ReadAll(resp.Body)
 				line = fmt.Sprintf("%d %s", resp.StatusCode, strings.TrimSpace(string(body)))
+				if err != nil {
+					line += ", then " + err.Error()
+				}
 			}
 			mu.Lock()
 			lines = append(lines, line)
@@ -627,6 +631,62 @@ func TestGrantPoolBacksOffARefusingGateway(t *testing.T) {
 // that outlives the payload, say) blocks the forwarded stream's writes under flow
 // control. Ending the run must not wait for them: before, Close waited on the stuck
 // write for good, the sandbox was never deleted, and the run held its slot forever.
+// An API that answers after the broker's server has given up on reading a request (10 s) is
+// still heard through the forwarded streams, whose read deadlines are the provider's own
+// (streamConn). The answer later than the server's 30 s to write is the sandbox package's
+// TestBrokerDeliversALateAnswerWhole, over a socket and with the limits scaled down.
+func TestGrantedSnippetGetsALateAnswer(t *testing.T) {
+	t.Parallel()
+	f, p := newFake(t)
+	fw := withForwarding(t, f)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		// fixed-wait: the API's own delay is the thing under test
+		case <-time.After(11 * time.Second):
+			_, _ = io.WriteString(w, "late")
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(up.Close)
+	f.run = grantScript(fw, func(e *fakeExec) error {
+		e.readAll()
+		return fw.guestGet(e, "/items/42", 1)
+	})
+	res, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "x", Grant: grantFor(up.URL), Timeout: 25 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(res.Stdout) != "200 late" || res.CallTrace.Len() != 1 || !res.CallTrace.Calls[0].Delivered {
+		t.Fatalf("the guest got %q, trace %+v; want the late answer, delivered", res.Stdout, res.CallTrace)
+	}
+}
+
+// TestGrantedSnippetSeesACutStreamBreakOff (hunt-quality-582): an event stream the API breaks
+// off ends in an error for the guest behind the gateway's forwarded connection too.
+func TestGrantedSnippetSeesACutStreamBreakOff(t *testing.T) {
+	t.Parallel()
+	f, p := newFake(t)
+	fw := withForwarding(t, f)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: half\n\n")
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(up.Close)
+	f.run = grantScript(fw, func(e *fakeExec) error {
+		e.readAll()
+		return fw.guestGet(e, "/items/42", 1)
+	})
+	res, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "x", Grant: grantFor(up.URL), Timeout: 25 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.TrimSpace(res.Stdout), "200 data: half, then unexpected EOF"; got != want {
+		t.Fatalf("the guest got %q, want %q", got, want)
+	}
+}
+
 func TestGrantRunEndsWhenTheGuestStopsReading(t *testing.T) {
 	t.Parallel()
 	f, p := newFake(t)

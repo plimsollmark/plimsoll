@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/internal/rootmapped"
 	"github.com/plimsollmark/plimsoll/internal/settings"
 	"github.com/plimsollmark/plimsoll/internal/withheld"
 )
@@ -127,6 +128,7 @@ var looseCases = []struct {
 // file 0600 or group-readable (0640 in a 0750 directory), the rule says nothing (hardened
 // mode still refuses the wasm provider for its own reasons, which this test ignores).
 func TestHardenedRefusesAFileAnotherUserCanChange(t *testing.T) {
+	rootmapped.Need(t)
 	for _, setting := range []string{settings.NameOf(settings.ClientsFile), settings.NameOf(settings.GrantsFile), settings.NameOf(settings.WithheldFile)} {
 		for _, c := range looseCases {
 			t.Run(setting+" "+c.name, func(t *testing.T) {
@@ -209,6 +211,7 @@ func otherModeFiles(t *testing.T) map[string]string {
 // logs one warning line for it, and with every file closed neither says a word. A missing
 // file cannot be judged, so hardened mode refuses that too.
 func TestEveryFileASettingNamesIsJudged(t *testing.T) {
+	rootmapped.Need(t)
 	const refusal = "hardened mode refuses a file " + notKnownSafe + " ("
 	for setting := range otherModeFiles(t) {
 		for _, c := range []int{1, 2} { // a file others can write, a directory the group can
@@ -291,6 +294,7 @@ func TestEveryFileASettingNamesIsJudged(t *testing.T) {
 // file, naming the setting and the mode bits, never the file's content; group-readable
 // files draw none.
 func TestLooseFileWarnsOutsideHardenedMode(t *testing.T) {
+	rootmapped.Need(t)
 	for _, setting := range []string{settings.NameOf(settings.ClientsFile), settings.NameOf(settings.GrantsFile), settings.NameOf(settings.WithheldFile)} {
 		for _, c := range []int{0, 2} { // a file, and a directory
 			c := looseCases[c]
@@ -332,8 +336,8 @@ func TestLooseFileWarnsOutsideHardenedMode(t *testing.T) {
 	})
 }
 
-// TestUnsetAddressIsThisMachineOnly, by the decision of 2026-11-20: an unset
-// PLIMSOLL_ADDR reads as 127.0.0.1:8746, and plimsolld -h says so.
+// TestUnsetAddressIsThisMachineOnly: a daemon given no address serves this machine alone, so
+// it is never on the network by accident. An unset PLIMSOLL_ADDR reads as 127.0.0.1:8746, and plimsolld -h says so.
 func TestUnsetAddressIsThisMachineOnly(t *testing.T) {
 	if got := settings.Addr.Get(func(string) string { return "" }); got != "127.0.0.1:8746" {
 		t.Fatalf("unset PLIMSOLL_ADDR reads as %q, want 127.0.0.1:8746", got)

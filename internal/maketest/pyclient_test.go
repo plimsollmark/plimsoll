@@ -30,7 +30,7 @@ chmod +x "$dir/bin/pip" && echo build >> "$BUILDS"
 `
 
 // TestPyClientBuildsOneAtATime: two make py-client at once in a fresh tree both exit 0 and
-// build the environment once (queue 486: the landing gate starts clients-python and
+// build the environment once (a gate may start clients-python and
 // audit-docker-other together, each ran py-client, and one removed the environment the other
 // was building: "env: 'tmp/py-client/bin/pip': No such file or directory"). The first is held
 // inside its build until the second says it is waiting, so the two overlap on every run.

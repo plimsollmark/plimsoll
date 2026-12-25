@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -122,7 +123,10 @@ const usage = `Usage:
 
 The set holds SHA-256 digests and labels (a file's path, a values file's name and
 line), never a value. A short value is still recovered from its digest by trying
-every candidate, so a set of short seeds is as sensitive as the seeds.
+every candidate, so a set of short seeds is as sensitive as the seeds. The set's own
+digest, which a scan's last line and the daemon's log state, tells nothing of them:
+build writes a random nonce into each set. A set without one (written by hand, or by an
+earlier release) gives its short values away to whoever reads its digest: rebuild it.
 `
 
 // maxScanFileBytes is withheld.MaxFileBytes, a variable so a test can lower it.
@@ -188,6 +192,7 @@ func (e usageError) Error() string { return string(e) }
 type setFile struct {
 	Version       int      `json:"version"`
 	Mode          string   `json:"mode"`
+	Nonce         string   `json:"nonce"`
 	ExemptCallers []string `json:"exempt_callers,omitempty"`
 	Entries       []entry  `json:"entries"`
 }
@@ -223,7 +228,9 @@ func build(args []string, stdout, stderr io.Writer) error {
 	if len(files) == 0 && len(sources) == 0 && len(values) == 0 {
 		return errors.New("name at least one -file, -source or -values")
 	}
-	out := setFile{Version: withheld.Version, Mode: *mode, ExemptCallers: exempt}
+	nonce := make([]byte, withheld.NonceBytes)
+	_, _ = rand.Read(nonce) // crypto/rand's never fails
+	out := setFile{Version: withheld.Version, Mode: *mode, Nonce: hex.EncodeToString(nonce), ExemptCallers: exempt}
 	seen := map[string]string{} // kind/digest -> label
 	// add adds e unless an entry already holds its digest; quiet is for a value's
 	// extra form, which may equal another value without that being worth a line.
@@ -338,6 +345,19 @@ func checkFormat(format string) error {
 	return nil
 }
 
+// loadSet loads the set a command scans for, whose digest its last line states, and says
+// on stderr when that digest gives a value away.
+func loadSet(path string, stderr io.Writer) (*withheld.Set, error) {
+	set, err := withheld.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	if w := set.DigestWarning(); w != "" {
+		fmt.Fprintln(stderr, "plimsoll-withheld:", printable.Text(w))
+	}
+	return set, nil
+}
+
 // scannedFile is one file scan read, by its index i in the files: its parts are named
 // "fi", "fi (path)" and "fi (link target)" for SARIF, its path otherwise.
 type scannedFile struct {
@@ -360,7 +380,7 @@ func scan(args []string, stdout, stderr io.Writer) (int, error) {
 	if err := checkFormat(*format); err != nil {
 		return 2, err
 	}
-	set, err := withheld.Load(*setPath)
+	set, err := loadSet(*setPath, stderr)
 	if err != nil {
 		return 2, err
 	}
@@ -531,7 +551,7 @@ func check(args []string, stdout, stderr io.Writer) (int, error) {
 	if *setPath == "" || fl.NArg() == 0 {
 		return 2, errors.New("check needs -set FILE and at least one PATH: the files and values files the set was made from")
 	}
-	set, err := withheld.Load(*setPath)
+	set, err := loadSet(*setPath, stderr)
 	if err != nil {
 		return 2, err
 	}
@@ -681,7 +701,7 @@ func scanImage(args []string, stdout, stderr io.Writer) (int, error) {
 	if err := checkFormat(*format); err != nil {
 		return 2, err
 	}
-	set, err := withheld.Load(*setPath)
+	set, err := loadSet(*setPath, stderr)
 	if err != nil {
 		return 2, err
 	}

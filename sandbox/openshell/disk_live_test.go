@@ -100,8 +100,7 @@ try{for(let i=0;i<%d;i++){fs.writeSync(fd,b);n+=b.length;if((i+1)%%64==0){fs.fsy
 const tmpFacts = `{const fs=require("fs");const m=fs.readFileSync("/proc/mounts","utf8").split("\n").filter(l=>/ \/ | \/tmp /.test(l));
 const s=fs.statfsSync("/tmp");console.log(JSON.stringify({mounts:m,bsize:s.bsize,blocks:s.blocks,bavail:s.bavail}))}`
 
-// TestTmpFillLive is the disk measurement of openshell-vm-2 (private review of 2026-12-10,
-// question 4): at the vm tier, on the kubernetes driver, where the docker driver's tmpfs cap is
+// TestTmpFillLive is the disk measurement of openshell-vm-2: at the vm tier, on the kubernetes driver, where the docker driver's tmpfs cap is
 // refused, what bounds a run's writes to /tmp, and where do the bytes go. In the live suite it
 // writes 64 MiB and requires the write to finish on the guest's root filesystem, logging what
 // statfs reports there. With OPENSHELL_FILL=1 it is the measurement itself, which writes
@@ -109,7 +108,6 @@ const s=fs.statfsSync("/tmp");console.log(JSON.stringify({mounts:m,bsize:s.bsize
 // duration, then holds the session so a script can find the file on the node), then, in a
 // sandbox for which the template's resources ask for an ephemeral-storage limit of 1 GiB, up to
 // 6 GiB, logging how the writes ended: a refused write, a killed run, or no bound at all.
-// private/hunts/measure/openshell-tmp-fill-2026-12-11/ holds the script and what it measured.
 //
 // On the docker driver /tmp is the container's or SANDBOX_DISK_MB's tmpfs (TestDiskCapLive),
 // so it measures nothing there and says so.

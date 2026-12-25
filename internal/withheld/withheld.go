@@ -12,8 +12,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -74,14 +76,25 @@ const (
 	MaxValueRuns = 8
 	// MaxLabelBytes bounds an entry's label.
 	MaxLabelBytes = 128
+	// ShortValueBytes is the length under which a value can be found by trying them all
+	// (DigestWarning): 19 digits are under 64 bits of guessing, 20 are over.
+	ShortValueBytes = 20
+	// NonceBytes is a set's nonce, 128 bits: the length RFC 9901 (section 9.3) recommends
+	// for the salt that keeps a digest of a guessable value from confirming a guess.
+	NonceBytes = 16
 )
 
 // fileConfig is the set file as written.
 type fileConfig struct {
-	Version       int           `json:"version"`
-	Mode          Mode          `json:"mode"`
-	ExemptCallers []string      `json:"exempt_callers,omitempty"`
-	Entries       []entryConfig `json:"entries"`
+	Version int  `json:"version"`
+	Mode    Mode `json:"mode"`
+	// Nonce is random bytes the builder writes, so that the set's digest, which logs state,
+	// does not let a reader test guesses at a short value by writing the set for each and
+	// comparing. Nothing else reads it. A set may have none: one written by hand, or built
+	// before v0.38.0.
+	Nonce         json.RawMessage `json:"nonce,omitempty"`
+	ExemptCallers []string        `json:"exempt_callers,omitempty"`
+	Entries       []entryConfig   `json:"entries"`
 }
 
 type entryConfig struct {
@@ -105,7 +118,8 @@ type entry struct {
 // Set is a loaded withheld set. The zero value is not usable; a nil *Set scans nothing.
 type Set struct {
 	digest    string
-	lines     int // entries in the file
+	nonce     bool // the file states one
+	lines     int  // entries in the file
 	entries   []entry
 	files     map[[sha256.Size]byte]int // file digest, normalized or as written -> entry
 	values    map[[sha256.Size]byte]int // value digest -> entry
@@ -160,12 +174,20 @@ func Parse(raw []byte) (*Set, error) {
 	if !cfg.Mode.valid() {
 		return nil, fmt.Errorf("mode must be %q or %q", ModeRefuse, ModeAudit)
 	}
+	if cfg.Nonce != nil {
+		var nonce string // a null, or a value that is no string, leaves it empty: refused
+		_ = json.Unmarshal(cfg.Nonce, &nonce)
+		if b, err := hex.DecodeString(nonce); err != nil || len(b) < NonceBytes {
+			return nil, fmt.Errorf("nonce must be at least %d random bytes in hex", NonceBytes)
+		}
+	}
 	if len(cfg.Entries) == 0 {
 		return nil, errors.New("the set has no entries, so it would scan for nothing")
 	}
 	sum := sha256.Sum256(raw)
 	s := &Set{
 		digest:      hex.EncodeToString(sum[:]),
+		nonce:       cfg.Nonce != nil,
 		lines:       len(cfg.Entries),
 		files:       map[[sha256.Size]byte]int{},
 		values:      map[[sha256.Size]byte]int{},
@@ -324,8 +346,18 @@ func CheckLabel(label string) error {
 	return nil
 }
 
-// Digest is the SHA-256 of the set file as loaded, in hex.
+// Digest is the SHA-256 of the set file as loaded, its nonce included, in hex.
 func (s *Set) Digest() string { return s.digest }
+
+// DigestWarning is what a program that states Digest also says of a set with no nonce and
+// a short value, "" of any other: whoever reads the digest can find such a value.
+func (s *Set) DigestWarning() string {
+	if s.nonce || !slices.Contains(s.lengths[:ShortValueBytes], true) {
+		return ""
+	}
+	return "the withheld set has no nonce, so its digest, which logs state, gives its short values away: " +
+		"rebuild it with plimsoll-withheld build, and change a value whose set's digest others could read"
+}
 
 // Len is the number of entries in the set file.
 func (s *Set) Len() int { return s.lines }

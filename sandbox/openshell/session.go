@@ -260,7 +260,7 @@ func (s *session) stop(ctx context.Context) error {
 // start starts a stopped sandbox, waits until it is ready, checks it from inside again at the
 // vm tier and records its processes again: the main process is a new one after a start, and
 // under Kata the start boots a new VM, possibly on another node, so the evidence read at open
-// no longer describes it (private review of 2026-12-10, its finding openshell-vm-10).
+// no longer describes it (finding openshell-vm-10).
 func (s *session) start(ctx context.Context) error {
 	asked := time.Now()
 	if _, err := s.p.client.StartSandbox(ctx, connect.NewRequest(&openshellv1.StartSandboxRequest{WorkspaceScope: ws(), Name: s.b.name})); err != nil {

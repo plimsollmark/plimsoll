@@ -15,7 +15,7 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
-// The explained gap (option A of the PydanticAI design's section 3.3) in the Go client,
+// The explained gap (one call that ran and whose answer was lost) in the Go client,
 // against the shared reattach daemon and attach liar.
 
 // lostCallSession opens a session at url, runs one cell, saves the checkpoint, and runs a

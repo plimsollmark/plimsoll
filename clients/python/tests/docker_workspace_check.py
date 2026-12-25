@@ -445,28 +445,6 @@ class WorkspaceOnDocker(unittest.TestCase):
             self.assertTrue(status.startswith(b"Name:\t"), status[:80])
             self.assertIn(b"\nUid:\t", status)
 
-    def test_the_run_step_writes_nothing_through_a_link_left_in_its_state(self) -> None:
-        # Finding release-138: code in the sandbox can leave a link where the run step keeps
-        # its stdin copy (.plimsoll-shell.in) or its script (.plimsoll-shell.run and .in.b64,
-        # beside the state folder since release-139). A run then writes nothing through it: the
-        # stdin copy is made at a name nothing holds, and plimsoll's helper refuses to write a
-        # project file through a link.
-        with self.workspace() as w:
-            w.write("victim.txt", b"keep")
-            out = w.exec(f"ln -sf {w.root}/victim.txt {w.root}/{ws._IN}")
-            self.assertEqual(out.exit_code, 0, out.stderr_text)
-            out = w.run(["cat"], stdin=b"data")
-            self.assertEqual((out.exit_code, out.stdout), (0, b"data"), out.stderr_text)
-            self.assertEqual(w.read("victim.txt"), b"keep", "the run step wrote its stdin copy through the link")
-            for name in (ws._RUN, ws._IN_B64):
-                # The helper refuses to write a command's file through the link, and the
-                # workspace removes the link (finding release-144) and runs the call.
-                out = w.exec(f"ln -sf {w.root}/victim.txt {w.root}/{name}")
-                self.assertEqual(out.exit_code, 0, out.stderr_text)
-                out = w.run(["cat"], stdin=b"data")
-                self.assertEqual((out.exit_code, out.stdout), (0, b"data"), out.stderr_text)
-                self.assertEqual(w.read("victim.txt"), b"keep", f"a run wrote through the link at {name}")
-
     def test_no_call_writes_through_a_state_folder_made_a_link(self) -> None:
         # Finding release-139: code in the sandbox can replace the state folder itself with a
         # link to a folder of its own. No call of plimsoll's then writes, truncates or removes
@@ -701,39 +679,75 @@ class WorkspaceOnDocker(unittest.TestCase):
         self.assertEqual((at.type, at.mode), ("file", 0o755))
         self.assertTrue(content == data)
 
-    def test_links_at_a_commands_own_names_are_removed_never_followed(self) -> None:
-        # Finding release-144: a link the guest leaves at .plimsoll-shell.cmd, .run or .in.b64
-        # made every exec or run end setup_failed, and the file methods refuse those names, so
-        # links at both .cmd and .run left no call that could remove them. plimsoll removes the
-        # link (never what it points to) and runs the call; anything else there is refused,
-        # saying what is there.
+    def test_nothing_left_before_a_call_keeps_or_stops_what_the_call_sends(self) -> None:
+        # A command's own files had one name each, the same in every call. A link left there
+        # failed every later command (finding release-144); a second name (a hard link) kept
+        # what the next run wrote there, its environment and stdin, since the runner writes a
+        # file that is there in place. Each name now ends in digits, and those of a call
+        # with an environment or a stdin are its own.
         with self.workspace() as w:
             w.write("victim.txt", b"keep")
-            links = " && ".join(f"ln -s victim.txt {n}" for n in (ws._CMD, ws._RUN, ws._IN_B64))
-            out = w.run(["sh", "-c", links])
+            fixed = ("cmd", "run", "in", "in.b64")
+            out = w.exec(" && ".join(f": > .plimsoll-shell.{n} && ln .plimsoll-shell.{n} kept.{n}" for n in fixed))
             self.assertEqual(out.exit_code, 0, out.stderr_text)
-            out = w.exec("echo hi")
-            self.assertEqual((out.exit_code, out.stdout_text), (0, "hi\n"), out.stderr_text)
-            out = w.run(["cat"], stdin=b"data")
-            self.assertEqual((out.exit_code, out.stdout), (0, b"data"), out.stderr_text)
-            self.assertEqual(w.read("victim.txt"), b"keep", "a call wrote through a link at its own name")
-            # A link to a folder: removed too, and the folder is left as it was.
-            w.make_dir("mine")
-            w.write("mine/x", b"x")
-            out = w.run(["sh", "-c", f"ln -s mine {ws._CMD} && ln -s mine {ws._RUN}"])
+            out = w.run(["sh", "-c", 'cat; echo "$TOKEN"'], env={"TOKEN": "s3cret"}, stdin="data ")
+            self.assertEqual((out.exit_code, out.stdout_text), (0, "data s3cret\n"), out.stderr_text)
+            out = w.exec("cat kept.*; ls -A")
+            self.assertEqual(out.stdout_text.split(), sorted([".plimsoll-shell", "kept.cmd", "kept.in", "kept.in.b64", "kept.run", "victim.txt",
+                                                              *(f".plimsoll-shell.{n}" for n in fixed)]), out.stderr_text)
+            out = w.exec(" && ".join(f"ln -sf victim.txt .plimsoll-shell.{n}" for n in fixed))
             self.assertEqual(out.exit_code, 0, out.stderr_text)
-            self.assertEqual(w.exec("echo again").stdout_text, "again\n")
-            self.assertEqual(w.run(["echo", "run"]).stdout_text, "run\n")
-            self.assertEqual([e.path_text for e in w.list("mine")], ["x"])
-            # A folder at a command's name is not plimsoll's: refused, named, and left alone.
-            self.assertEqual(w.run(["mkdir", ws._CMD]).exit_code, 0)
-            with self.assertRaises(ws.WorkspaceCallError) as cm:
-                w.exec("echo never")
-            self.assertIn(ws._CMD, str(cm.exception))
-            self.assertIn("folder", str(cm.exception))
-            self.assertEqual(w.session.run_files(fs.FilesStat(ws._CMD.encode())).answer.type, "dir")
-            self.assertEqual(w.run(["rmdir", ws._CMD]).exit_code, 0)
-            self.assertEqual(w.exec("echo back").stdout_text, "back\n")
+            self.assertEqual(w.exec("echo hi").stdout_text, "hi\n")
+            self.assertEqual(w.run(["cat"], stdin=b"data").stdout, b"data")
+            self.assertEqual(w.read("victim.txt"), b"keep")
+
+    def test_the_session_says_that_a_command_repeats(self) -> None:
+        # Finding hunt-quality-740: the digits are the same for the same command.
+        with Workspace(self.client.open_session(repeat_hint=True), timeout=60) as w:
+            for call in (lambda: w.exec("echo same"), lambda: w.run(["echo", "same"])):
+                counts = []
+                for _ in range(3):
+                    self.assertEqual(call().stdout_text, "same\n")
+                    counts.append(w.session.last_repeat_hint and w.session.last_repeat_hint.count)
+                self.assertEqual(counts, [None, None, 3])
+
+    def test_what_a_command_leaves_at_its_own_name_stops_its_next_call_at_most(self) -> None:
+        # A command can read its digits, and its next call has the same: a link or a folder it
+        # leaves there fails that call before its step, and the workspace then uses others.
+        name = ws._CMD + "$__plimsoll_t"
+        with self.workspace() as w:
+            w.write("victim.txt", b"keep")
+            for plant, stops in ((f"ln -s victim.txt {name}", True), (f"ln -s nowhere {name}", True), (f"mkdir -p {name}/deep", True),
+                                 (f"mkfifo {name}", True), (f": > {name} && ln -f {name} second", False),
+                                 (f"ln {ws.STATE_DIR}/cmd {name}", False)):
+                with self.subTest(plant):
+                    command = f"{plant}; echo ran"
+                    self.assertEqual(w.exec(command).stdout_text, "ran\n")
+                    if stops:
+                        with self.assertRaisesRegex(WorkspaceCallError, "did not run"):
+                            w.exec(command)
+                    out = w.exec(command)
+                    self.assertEqual((out.stdout_text, out.stderr_text), ("ran\n", ""))
+                    self.assertEqual(w.read("victim.txt"), b"keep")
+            # The guest's own folders and pipes stay; no file of plimsoll's and no link does.
+            out = w.exec(f"ls -A | grep -v '^{ws.STATE_DIR}[.]'; ls -ld {ws.STATE_DIR}.* | cut -c1")
+            self.assertEqual((set(out.stdout_text.split()), out.stderr_text), ({ws.STATE_DIR, "second", "victim.txt", "d", "p"}, ""))
+
+    def test_on_a_full_disk_a_command_cannot_start_and_remove_frees_room(self) -> None:
+        with self.workspace() as w:
+            w.run(["sh", "-c", "head -c 1000000000 /dev/zero > fill 2>/dev/null"])
+            with self.assertRaisesRegex(WorkspaceCallError, "did not run"):
+                w.run(["rm", "fill"])
+            w.remove("fill")
+            self.assertEqual(w.exec("echo hi").stdout_text, "hi\n")
+
+    def test_an_export_of_many_lines_is_kept_whole(self) -> None:
+        with self.workspace() as w:
+            value = "note\nexport PWD\nend"
+            w.write("title", value.encode())
+            w.exec('export A="$(cat title)"; export B="; echo pwned > pwned; #"')
+            out = w.exec('printf "%s|" "$A" "$B"; ls pwned')
+            self.assertEqual(out.stdout_text, value + "|; echo pwned > pwned; #|", out.stderr_text)
 
     def test_a_background_process_does_not_survive_the_call(self) -> None:
         with self.workspace() as w:

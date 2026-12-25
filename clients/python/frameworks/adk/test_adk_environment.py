@@ -67,8 +67,8 @@ GUEST_TEXT = "GUEST-TEXT-7f3a"  # what a guest or a runner might write; never in
 
 
 class FakeSession:
-    """A plimsoll session that runs nothing: it reads the workspace's fixed steps (each one
-    of workspace.STEP_KINDS) and its file calls, keeps the files a write carries, answers reads from them and
+    """A plimsoll session that runs nothing: it reads the workspace's fixed steps (as
+    workspace.step_kind names them) and its file calls, keeps the files a write carries, answers reads from them and
     answers a command with what the test scripted (``cat PATH`` reads a kept file; any
     other command answers ``ran: COMMAND``). ``fail`` queues failures by kind. Every call
     it is handed is in ``log``."""
@@ -85,7 +85,7 @@ class FakeSession:
         self.fingerprint = f"fp-fake-{FakeSession._count}"
         # "" as a session that takes no file calls states (the in-memory session daemon's, a
         # daemon from before file calls): every file call is then the daemon's refusal, and the
-        # work directory is asked by pwd. ("sandbox",) is OpenShell's (D94 D): its work folder
+        # work directory is asked by pwd. ("sandbox",) is OpenShell's: its work folder
         # stated, file calls in the sandbox scope alone.
         self.work_dir = work_dir
         self.file_scopes = (("work", "sandbox") if work_dir else ()) if file_scopes is None else file_scopes
@@ -114,11 +114,11 @@ class FakeSession:
                     cancel: Any = None, trace_id: Optional[str] = None) -> ProjectResult:
         files = dict(files)
         step = steps[0]
-        kind = w.STEP_KINDS[step]
+        kind = w.step_kind(step)
         entry: Dict[str, Any] = {"kind": kind, "timeout": timeout, "trace_id": trace_id}
         argv: List[str] = []
         if kind == "run":
-            lines = files[w._RUN].strip().split("\n")
+            lines = list(files.values())[1].strip().split("\n")
             entry["env"] = dict(l[len("export "):].split("=", 1) for l in lines[:-1])
             argv = shlex.split(lines[-1])[1:]
             if argv == ["pwd"]:
@@ -833,7 +833,7 @@ class EnvironmentContractTests(unittest.TestCase):
         run(go())
 
     def test_an_openshell_session_reads_and_writes_in_the_sandbox_scope_under_its_work_folder(self) -> None:
-        # OpenShell's sessions (D94 D) state their work folder and the sandbox scope alone: the open
+        # OpenShell's sessions state their work folder and the sandbox scope alone: the open
         # makes no call, and ADK's file tools are file calls in the sandbox scope, each naming the
         # absolute path under /tmp/work, as on every provider (the environment's workspace is
         # unconfined), never refused for the scope.
@@ -1510,7 +1510,7 @@ class SessionScopeTests(FreshTurns, unittest.TestCase):
         run(go())
 
     def test_a_wrapped_agent_sharing_the_environment_works_in_its_callers_sandbox(self) -> None:
-        # The bug D12 C names: under SHARED the wrapped agent's nested Runner closes the shared
+        # The bug the session scope ends: under SHARED the wrapped agent's nested Runner closes the shared
         # environment and the caller's next call is refused. Under the session scope the
         # nested run is a new ADK session whose state is a copy of the caller's, so it finds
         # the caller's sandbox, and the nested Runner's close lets it go: the file is there.
@@ -2539,8 +2539,8 @@ class RoomAndLossTests(FreshTurns, unittest.TestCase):
                 self.assertEqual(len(client.sessions), 1 if held else 0)
 
 
-class D86Tests(FreshTurns, unittest.TestCase):
-    """D86 B's four defects of scope="session" (private/decisions.md): a chat waiting on its
+class KeptSandboxTests(FreshTurns, unittest.TestCase):
+    """Four defects of scope="session", found and fixed on 2026-11-26: a chat waiting on its
     model in its next turn, a SequentialAgent between its sub-agents and an AgentTool's caller
     keep their sandboxes at capacity (between turns is the Runner's own lifecycle, as the guard
     sees it, never the session's events); an AgentTool's agent and its caller that open at once
@@ -2559,8 +2559,7 @@ class D86Tests(FreshTurns, unittest.TestCase):
         return Held(plan=plan)
 
     def test_a_chats_next_turn_waiting_on_its_model_keeps_its_sandbox_at_capacity(self) -> None:
-        # The measured defect (private/hunts/measure/adk-addon-room-window-2026-11-26.py): turn 2
-        # has begun and waits on its model before any tool call; its sandbox was closed for room.
+        # The defect as measured on 2026-11-26: turn 2 has begun and waits on its model before any tool call; its sandbox was closed for room.
         async def go() -> None:
             client = PlacedClient(1)
             env = PlimsollEnvironment(client, scope="session")  # type: ignore[arg-type]
@@ -2588,7 +2587,7 @@ class D86Tests(FreshTurns, unittest.TestCase):
 
     def test_a_sequential_agent_keeps_its_sandbox_between_its_sub_agents(self) -> None:
         # The first sub-agent's final answer is stored in the middle of the turn: the session's
-        # events would say it ended (measured, adk-addon-d86b-2026-11-26.py).
+        # events would say it ended (measured 2026-11-26).
         from google.adk.agents import SequentialAgent
 
         async def go() -> None:
@@ -2950,7 +2949,7 @@ class D86Tests(FreshTurns, unittest.TestCase):
             adk._MAX_SANDBOXES = saved
 
     def test_a_failed_open_holds_no_place_among_the_limit_and_a_call_waiting_on_it_starts_again(self) -> None:
-        # The leads.md item: a refused open left an empty slot that counted toward the 256, and
+        # A refused open left an empty slot that counted toward the 256, and
         # since the limit refuses rather than letting an opening slot go, 256 refused opens
         # would have refused every later conversation.
         import threading

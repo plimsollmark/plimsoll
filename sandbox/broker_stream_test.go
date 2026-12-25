@@ -107,7 +107,7 @@ func TestBrokerStreamsEventStreamPieceByPiece(t *testing.T) {
 	if !firstAt.Before(lastSent) {
 		t.Fatalf("the first piece arrived at %v, after the last was written at %v: the answer was buffered, not streamed", firstAt, lastSent)
 	}
-	trace := b.core.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 || !trace.Calls[0].Delivered || trace.Calls[0].RespBytes != len(strings.Join(pieces, "")) || trace.Calls[0].Status != 200 {
 		t.Fatalf("trace = %+v", trace)
 	}
@@ -135,12 +135,15 @@ func TestBrokerStreamIsCutAtTheByteCap(t *testing.T) {
 		defer b.Close()
 		resp, conn := socketStream(t, b.sock, "GET", "/v1/stream")
 		defer conn.Close()
-		got, _ := io.ReadAll(resp.Body) // the cut ends the body, with or without an error
+		got, err := io.ReadAll(resp.Body)
+		if err == nil {
+			t.Fatalf("credential %q: the cut stream ended as a whole one does", token)
+		}
 		resp.Body.Close()
 		if len(got) != want {
 			t.Fatalf("credential %q: client received %d bytes, want %d of the cap's %d", token, len(got), want, maxHostResponseBytes)
 		}
-		trace := b.core.traceSnapshot()
+		trace := settledTrace(b.core)
 		if trace == nil || len(trace.Calls) != 1 || trace.Calls[0].Delivered || trace.Calls[0].RespBytes != want {
 			t.Fatalf("credential %q: trace = %+v", token, trace)
 		}
@@ -174,7 +177,7 @@ func TestBrokerStreamIsCutWhenIdle(t *testing.T) {
 	if took > 2*time.Second {
 		t.Fatalf("the cut took %v; the idle limit is %v", took, hostStreamIdleTimeout)
 	}
-	trace := b.core.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 || trace.Calls[0].Delivered || trace.Calls[0].RespBytes != len(pieces[0]) {
 		t.Fatalf("trace = %+v", trace)
 	}

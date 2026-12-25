@@ -1208,7 +1208,7 @@ fn an_unmounted_work_folder_is_refused() {
     assert_eq!(out.status.code(), Some(0), "the sandbox scope has no such rule");
 }
 
-/// session-files-23 (D101 A): the work scope needs a kernel whose statx states mount ids (Linux
+/// session-files-23: the work scope needs a kernel whose statx states mount ids (Linux
 /// 5.8) and that has openat2 (Linux 5.6), since nothing else tells a second mount of the work
 /// folder's own file system apart. On a kernel without either (this debug build's hooks answer
 /// as one does) every work-scope command exits 1 with ENOSYS first on stderr and the cause named,

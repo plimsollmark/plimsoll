@@ -1,5 +1,5 @@
 // Command gen writes the guest guard's filter from its table: filter_<goarch>.bin, one per
-// machine (and a _gvisor one each when decision 137 says "gvisor"), and guest_filter.h, the
+// machine (and a _gvisor one each when the table's tracing_refused is "gvisor"), and guest_filter.h, the
 // same instructions as a C array with a comment on each, into sandbox/internal/guestguard. It
 // removes a filter file the table no longer makes. make generate runs it;
 // TestGeneratedFilesAreCurrent fails when a written file is stale.

@@ -48,7 +48,7 @@ what one leak can expose rather than losing information. Without that shared ID 
 would be carrying far more weight than it should. With it, the default is complete on its
 own, and full-call capture is a real need of a few customers rather than a gap.
 
-**Attach point.** `brokerSession.Call` in [sandbox/broker.go](../sandbox/broker.go): the
+**Attach point.** `brokerSession.exchange` in [sandbox/broker.go](../sandbox/broker.go): the
 one place, shared by every <dfn>*provider*</dfn> (the backend that runs the code), where
 one call's request and response bytes, both already size-capped, are in hand at the same
 time. A forensic sink, the writer that would store the full calls, hooks in there next to

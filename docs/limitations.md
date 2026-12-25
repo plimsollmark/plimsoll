@@ -135,6 +135,11 @@ What a session needs and refuses on E2B is under [`e2b`](#e2b).
   although they are missing. Dates, sorting with `localeCompare` and changing case are the
   engine's own: they ignore a language and options, so their text can differ from Node's. Use a
   provider that runs Node, such as `docker`, for those.
+- **Its clock counts whole milliseconds.** `Date` reads the machine's own time, in UTC, and
+  `performance.now()` has no fraction there, where Node's does.
+- **Its `Math.random` is for chance, never for a secret.** It has 1,000 starting points in each
+  millisecond, so whoever knows about when a run began can try them all, and two runs that begin
+  in the same millisecond draw the same numbers about one time in 1,000.
 - **It prints some values differently from Node.** `console.log` there prints each value
   as text, without the structure Node shows; print `JSON.stringify(value)` when the structure
   matters.
@@ -343,6 +348,26 @@ What a grant needs on E2B is under [Grants](#grants-a-runs-calls-to-your-api).
   money, so it deliberately does not run on `/readyz`, which anyone can poll without logging in.
   A red one says only `not ready`; why is in the daemon's log, since a poller without a login has
   no business reading host or image names.
+- **A stop can take up to 9 minutes 30 seconds, so allow it that long.** A quiet plimsolld stops
+  in about a second. After a stop signal (`SIGTERM`, or Ctrl+C) it takes no new calls, and the
+  runs in flight have 6 minutes 30 seconds to finish: the longest one run may take, 5 minutes,
+  with its start and its cleanup (`SANDBOX_MAX_RUN_TIMEOUT` above 5 minutes adds its difference).
+  On `docker`, `e2b`, `dockercloud` and `wslc`, a run still going then is not waited for any
+  longer and is left running. Then the provider has 3 minutes of its own to remove the sandboxes
+  that are left. A start that is refused or stopped cleans up in those 3 minutes too. On `docker`,
+  a container whose removal failed three times is left as well, before the 3 minutes are up,
+  unless it is an open session's. Whatever runs plimsolld for you (a service manager, a container
+  platform) has a limit of its own on a stop, often far shorter: raise it, since a daemon it kills
+  leaves its sandboxes running. A second stop signal ends plimsolld at once, with the same result.
+- **Some sandboxes a stopped daemon left end by themselves, others wait for a later plimsolld.** On
+  `docker` and in `wslc`'s shared mode, a single run's container ends when the run's program does.
+  E2B and Docker Cloud end a running sandbox at the time limit plimsolld gave it, and on
+  `agentsandbox` the cluster deletes it 5 minutes after its run's time is up. These stay until a
+  later plimsolld removes them: a `docker` container whose snippet never ends, since plimsolld
+  itself kept the snippet's time limit; a `docker` container made for a session, open or waiting in
+  the pool; every `openshell` sandbox; an `e2b` session that was suspended, even if it was resumed
+  since; and a `wslc` run's own virtual machine, which only a plimsolld with the same run folder
+  removes.
 - **There is no single control point across several daemons.** Each daemon is configured
   and controlled on its own.
 - **A restarted daemon forgets the sandboxes it was still removing.** When a sandbox's

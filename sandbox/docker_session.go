@@ -32,8 +32,8 @@ import (
 // call the shared sweep (sandbox/internal/sessionkit) kills every process the call
 // left behind. What is particular to docker:
 //
-//   - PID 1 is the guest guard in its process-1 mode (launchPID1; finding guest-guard-10,
-//     decision 10 B), in place of docker's --init, so it runs behind the guard's filter like
+//   - PID 1 is the guest guard in its process-1 mode (launchPID1; finding
+//     guest-guard-10), in place of docker's --init, so it runs behind the guard's filter like
 //     every other process of the container. It collects: a killed process whose parent has
 //     gone is reparented to PID 1, and a PID 1 that never collected (sleep) would keep its
 //     zombie, which counts against the process limit, for the session's life. It starts
@@ -441,7 +441,7 @@ func (d *DockerSandbox) newSessionContainer(ctx context.Context, state dockerExe
 	return s, nil
 }
 
-// The open reads the guest guard's own line (finding guest-guard-16, decision 16 B). A session's
+// The open reads the guest guard's own line (finding guest-guard-16). A session's
 // container keeps no output (--log-driver none), so the line the guard writes when it refuses
 // the main process was lost, and the open read the main process's exit code alone. Now the
 // open runs docker run attached, reads the CLI's standard error, and lets the CLI go once the
@@ -619,8 +619,8 @@ func (s *dockerSession) refused(r *refusedCommandError) error {
 }
 
 // callRefusal is the one place that decides whether a call of a session a caller holds is
-// marked not dispatched because its own command was refused (finding guest-guard-24, decision
-// 24 B, narrowed by finding hunt-security-30). It is asked once per call, about the call's own
+// marked not dispatched because its own command was refused (finding guest-guard-24,
+// narrowed by finding hunt-security-30). It is asked once per call, about the call's own
 // command only, as soon as that command's exec has returned (out and err are what execAs
 // returned; started is the call's start marker). It answers nil when it has nothing to say, and
 // the call's other branches then decide.
@@ -851,7 +851,7 @@ func (s *dockerSession) execAs(ctx context.Context, user string, argv, env []str
 		res.exited, res.exitCode = true, exitErr.ExitCode()
 		return res, nil
 	}
-	return res, runErr
+	return res, dockerCLIError(runErr)
 }
 
 // dockerInspect is the part of `docker inspect` a session reads back.
@@ -1678,7 +1678,7 @@ func (d *DockerSandbox) ReconcileOrphans(ctx context.Context) (int, error) {
 	var expired []string
 	// Lines are split as docker wrote them, never after trimming the whole answer: a
 	// trim takes a first line's leading tab, the separator of a nameless line. A labeled
-	// container docker lists with no name (seen under load, queue item 38) is skipped:
+	// container docker lists with no name (seen under load) is skipped:
 	// no name is one the pass can remove or confirm gone.
 	for _, line := range strings.Split(string(out), "\n") {
 		name, exp, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")

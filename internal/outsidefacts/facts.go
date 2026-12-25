@@ -78,7 +78,8 @@ type Row struct {
 	// Hosted marks a fact about a hosted service's machines, which only a call to that service
 	// can measure again; what that call is and costs is in the local file.
 	Hosted bool `json:"hosted,omitempty"`
-	// Finding is the finding that tracks what is wrong here, when something is.
+	// Finding is the finding that tracks what is wrong here, when something is; "open since
+	// <date>: <what>" when nothing numbered does.
 	Finding string `json:"finding,omitempty"`
 	// Note is anything else a reader needs.
 	Note string `json:"note,omitempty"`
@@ -98,6 +99,10 @@ type Table struct {
 	Rows []Row `json:"rows"`
 	// Hosted is by row ID; only the local file carries it.
 	Hosted map[string]HostedFact `json:"hosted,omitempty"`
+	// Evidence is by row ID too: the files a copy keeps of how a fact was measured. Only the
+	// local file carries it, since a published row cannot send a reader to a file that did not
+	// ship; the row's own Read says what was measured, and when.
+	Evidence map[string][]string `json:"evidence,omitempty"`
 	// local counts the rows that came from the local file (they follow the public ones).
 	local int
 }
@@ -137,6 +142,9 @@ func Load(dir string) (*Table, error) {
 	if len(t.Hosted) != 0 {
 		return nil, errors.New("facts.json: hosted measurements belong in " + LocalFile)
 	}
+	if len(t.Evidence) != 0 {
+		return nil, errors.New("facts.json: evidence files belong in " + LocalFile)
+	}
 	if dir == "" {
 		return &t, nil
 	}
@@ -152,7 +160,7 @@ func Load(dir string) (*Table, error) {
 		return nil, fmt.Errorf("%s: %w", LocalFile, err)
 	}
 	t.Rows = append(t.Rows, local.Rows...)
-	t.Hosted, t.local = local.Hosted, len(local.Rows)
+	t.Hosted, t.Evidence, t.local = local.Hosted, local.Evidence, len(local.Rows)
 	return &t, nil
 }
 
@@ -253,6 +261,11 @@ func (t *Table) Validate() []error {
 	for id := range t.Hosted {
 		if !seen[id] {
 			errs = append(errs, fmt.Errorf("hosted measurement %q: no row has that id", id))
+		}
+	}
+	for id := range t.Evidence {
+		if !seen[id] {
+			errs = append(errs, fmt.Errorf("evidence %q: no row has that id", id))
 		}
 	}
 	return errs

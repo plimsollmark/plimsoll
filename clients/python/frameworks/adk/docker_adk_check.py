@@ -245,7 +245,7 @@ class EnvironmentOnDocker(unittest.TestCase):
         run(go())
 
     def test_a_wrapped_agent_sharing_a_session_scoped_environment_keeps_its_file(self) -> None:
-        # D12 C's bug on a real shell: an AgentTool's agent shares the environment, and its
+        # The shared close on a real shell: an AgentTool's agent shares the environment, and its
         # nested Runner closes the environment when it finishes. Under the session scope the
         # caller's next command reads the wrapped agent's file in the same sandbox, and the
         # next turn of the conversation finds it too.

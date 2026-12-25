@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -221,7 +222,7 @@ func TestKernelJSRunsACellOnceWhateverTheChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	k := exec.Command("node", "-e", kernelJS, dir)
+	k := exec.Command("node", append(slices.Clone(command["javascript"][1:]), dir)...)
 	var stderr bytes.Buffer
 	k.Stdout, k.Stderr = io.Discard, &stderr
 	if err := k.Start(); err != nil {

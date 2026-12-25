@@ -289,8 +289,7 @@ const tierScript = runtimeclass.IdentityScript + `; grep -E '^Seccomp(_filters)?
 // podEgressMillis bounds each of the tier check's connection attempts. The attempts run
 // together, so with the policy in force (every attempt dropped) every run's start waits this
 // long once: 1,025 ms measured with the script under node in a network namespace whose
-// default route leads nowhere (private/hunts/measure/qualityhunt-1219-egress). An open path
-// that answers later than this reads as closed.
+// default route leads nowhere. An open path that answers later than this reads as closed.
 const podEgressMillis = "1000"
 
 // podEgressScript runs under node in the tier check: egressJS's attempts at the JSON list of

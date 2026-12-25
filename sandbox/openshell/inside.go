@@ -39,7 +39,7 @@ func parseInside(stdout []byte) (insideReport, bool) {
 }
 
 // proveInside holds one sandbox to the vm tier from inside, before any code runs in it, with
-// three reads that cover each other's holes (private review of 2026-12-10, question 3): the
+// three reads that cover each other's holes: the
 // kernel log begins with a Linux kernel's boot (not gVisor's, and not a node's log that has
 // run for a while), the kernel's uptime is no longer than the time since asked, when plimsoll
 // asked for the sandbox (or for its start), and its boot ID was never seen by this provider

@@ -33,6 +33,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("PLIMSOLLD_RUN_MAIN") == "1" {
 		if os.Getenv("PLIMSOLLD_FLOOR_TEST_PROVIDER") == "1" {
 			registerFloorTestProviders() // floor_test.go
+			shortenStopTimes()           // stop_test.go
 		}
 		main()
 		os.Exit(0)
@@ -147,6 +148,17 @@ func TestDaemonServesMetricsOnlyOnItsOwnListener(t *testing.T) {
 	if code, body := get("http://" + d.metricsAddr + "/metrics"); code != http.StatusOK || !strings.Contains(body, "plimsoll_runs_total 0") {
 		t.Errorf("metrics listener /metrics = %d %q, want 200 with the run counter", code, body)
 	}
+	// Bound to loopback, it refuses a web page's request, which names the page's own host.
+	page, err := http.NewRequest(http.MethodGet, "http://"+d.metricsAddr+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Host = "rebind.example"
+	if resp, err := client.Do(page); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("metrics addressed to another host: %v %v, want 403", resp, err)
+	} else {
+		resp.Body.Close()
+	}
 	if code, _ := get("http://" + d.metricsAddr + "/healthz"); code != http.StatusNotFound {
 		t.Errorf("metrics listener /healthz = %d, want 404", code)
 	}
@@ -154,12 +166,24 @@ func TestDaemonServesMetricsOnlyOnItsOwnListener(t *testing.T) {
 }
 
 func TestHTTPServerUsesNativeBoundedH2C(t *testing.T) {
-	srv := newHTTPServer(":0", http.NotFoundHandler(), nil)
+	srv := newHTTPServer(":0", http.NotFoundHandler(), nil, http2WriteByteTimeout)
 	if srv.Protocols == nil || !srv.Protocols.HTTP1() || !srv.Protocols.UnencryptedHTTP2() {
 		t.Fatalf("protocols = %v, want HTTP/1 + native unencrypted HTTP/2", srv.Protocols)
 	}
 	if srv.MaxHeaderBytes != 32<<10 {
 		t.Fatalf("MaxHeaderBytes = %d, want %d", srv.MaxHeaderBytes, 32<<10)
+	}
+}
+
+// A caller has the whole write bound to take the answer of its finished run, on the
+// connection too; a guest that stops reading is cut after a minute.
+func TestEachListenerHasItsOwnWriteLimit(t *testing.T) {
+	const edge = 5 * time.Minute
+	if srv := newRPCServer(":0", http.NotFoundHandler(), nil, edge); srv.WriteTimeout != rpcWriteBound(edge) || srv.HTTP2.WriteByteTimeout != rpcWriteBound(edge) {
+		t.Errorf("RPC listener: write %v, HTTP/2 connection %v, want %v for both", srv.WriteTimeout, srv.HTTP2.WriteByteTimeout, rpcWriteBound(edge))
+	}
+	if srv := newGuardServer(":0", http.NotFoundHandler(), nil); srv.HTTP2.WriteByteTimeout != http2WriteByteTimeout {
+		t.Errorf("guard listener: HTTP/2 connection %v, want %v", srv.HTTP2.WriteByteTimeout, http2WriteByteTimeout)
 	}
 }
 
@@ -189,7 +213,7 @@ func TestNativeHTTP1AndH2PriorKnowledgeEnforceMessageCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := newHTTPServer(ln.Addr().String(), mux, nil)
+	srv := newHTTPServer(ln.Addr().String(), mux, nil, http2WriteByteTimeout)
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

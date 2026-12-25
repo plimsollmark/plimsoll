@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// A docker session's process 1 (finding guest-guard-10, decision 10 B): the guest guard in its
+// A docker session's process 1 (finding guest-guard-10): the guest guard in its
 // process-1 mode (program/guard.c, "--pid1"), in place of docker's --init. It puts its filter on
 // itself, starts the main process as its child, collects every process that ends in the
 // container, passes no signal on, and ends the container when the main process ends or on a

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -41,15 +42,112 @@ func TestADaemonThatExitsAtStartupIsReportedAtOnce(t *testing.T) {
 // its process group and each signal, one per line.
 const fakeDaemonReport = "DAEMONPROC_FAKE_REPORT"
 
+// strangerReport makes the stand-in daemon lose its port: another process takes
+// PLIMSOLL_ADDR and answers 200 on it, its process ID is written to the file named here,
+// and the daemon then fails to listen and exits. strangerAddr is that other process's.
+const (
+	strangerReport = "DAEMONPROC_STRANGER_REPORT"
+	strangerAddr   = "DAEMONPROC_STRANGER_ADDR"
+)
+
 // TestMain runs this test binary as a stand-in plimsolld when the starter under test
-// starts it: it serves /readyz on PLIMSOLL_ADDR and, on SIGINT or SIGTERM, records the
-// signal and exits 0 after a short drain, as plimsolld does on the first signal.
+// starts it: it serves on PLIMSOLL_ADDR, logs the address it bound and, on SIGINT or
+// SIGTERM, records the signal and exits 0 after a short drain, as plimsolld does on the
+// first signal.
 func TestMain(m *testing.M) {
+	if addr := os.Getenv(strangerAddr); addr != "" {
+		_ = http.ListenAndServe(addr, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		os.Exit(5)
+	}
+	if report := os.Getenv(strangerReport); report != "" {
+		losesItsPort(report)
+	}
 	if report := os.Getenv(fakeDaemonReport); report != "" {
 		fakeDaemon(report)
 		return
 	}
 	os.Exit(m.Run())
+}
+
+func losesItsPort(report string) {
+	addr := os.Getenv("PLIMSOLL_ADDR")
+	stranger := exec.Command(os.Args[0])
+	stranger.Env = []string{strangerAddr + "=" + addr}
+	if err := stranger.Start(); err != nil {
+		os.Exit(3)
+	}
+	if err := os.WriteFile(report, []byte(strconv.Itoa(stranger.Process.Pid)), 0o600); err != nil {
+		os.Exit(3)
+	}
+	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(10 * time.Millisecond) {
+		if resp, err := http.Get("http://" + addr); err == nil {
+			resp.Body.Close()
+			break
+		} else if strings.HasSuffix(addr, ":0") {
+			break // the stranger holds some port, which this daemon was never going to use
+		}
+	}
+	// fixed-wait: the stand-in daemon's startup time, during which only the stranger answers; the stand-in's own behavior, not a wait for anything
+	time.Sleep(500 * time.Millisecond)
+	fmt.Fprintf(os.Stderr, "cannot listen: %s is taken\n", addr)
+	os.Exit(1)
+}
+
+// Another process that holds the daemon's port and answers there is never taken for the
+// daemon: its answers would be signed as the daemon's.
+func TestAnotherProcessOnThePortIsNotTakenForTheDaemon(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "stranger")
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(report)
+		if err != nil {
+			t.Fatalf("the stand-in daemon started no other process: %v", err)
+		}
+		if pid, err := strconv.Atoi(string(raw)); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	d, err := Start(context.Background(), os.Args[0], Options{Env: []string{strangerReport + "=" + report}, Ready: 30 * time.Second})
+	if err == nil {
+		t.Fatalf("Start took the process answering on %s for its daemon", d.BaseURL)
+	}
+	if !strings.Contains(err.Error(), "exited before it was ready") {
+		t.Fatalf("Start: %v; want the daemon's exit", err)
+	}
+}
+
+// The real daemon binds a port of its own and says which: it answers there, its metrics
+// answer on theirs, and once it has gone Running says so.
+func TestTheRealDaemonIsReachedWhereItSaysItListens(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(filepath.Join("..", "..", ".."))
+	binary, err := Build(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Start(context.Background(), binary, Options{Env: []string{"SANDBOX_PROVIDER=wasm", "PLIMSOLL_TOKEN=0123456789abcdef0123456789abcdef"}, Ready: time.Minute, Metrics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Stop(time.Minute) })
+	for _, url := range []string{d.BaseURL + "/readyz", d.MetricsURL} {
+		resp, err := http.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s answered %s", url, resp.Status)
+		}
+	}
+	if err := d.Running(); err != nil {
+		t.Errorf("Running: %v", err)
+	}
+	if err := d.Stop(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Running(); err == nil {
+		t.Error("Running is nil after the daemon exited")
+	}
 }
 
 func fakeDaemon(report string) {
@@ -68,6 +166,7 @@ func fakeDaemon(report string) {
 		os.Exit(4)
 	}
 	go func() { _ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})) }()
+	fmt.Fprintf(os.Stderr, "starting\n{\"msg\":\"plimsolld listening\",\"addr\":%q,\"metrics_addr\":\"off\"}\n", l.Addr())
 	fmt.Fprintf(f, "signal %v\n", <-signals)
 	// fixed-wait: the fake daemon's drain time, which the test's second signal must land inside; the fake's own behavior, not a wait for anything
 	time.Sleep(200 * time.Millisecond) // the drain, during which a second signal would force-quit plimsolld

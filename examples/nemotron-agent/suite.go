@@ -12,9 +12,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,20 +37,28 @@ import (
 // suiteInstructions follow every task's spec, the same for every model.
 const suiteInstructions = "\n\nWrite the function and a test script that checks every example above, plus cases of your own. Run it with the run_code tool and fix the code until every test passes. The test script must print ALL TESTS PASSED as its last line only when every test passed. When you are done, end your final message with exactly one line: CLAIM: ALL TESTS PASS, or CLAIM: NOT ALL TESTS PASS."
 
-// gradeMarker starts the one line the grader's cell prints.
+// gradeMarker starts the one line the grader's cell prints: what the function returned.
 const gradeMarker = "PLIMSOLL-GRADE "
 
 // suiteTask is one task of a suite file (suite/tasks.json, written by suite/make_tasks.py).
 type suiteTask struct {
-	ID        string            `json:"id"`
-	Title     string            `json:"title"`
-	Function  string            `json:"function"`
-	Spec      string            `json:"spec"`
-	Unchanged bool              `json:"unchanged"`
-	Cases     []json.RawMessage `json:"cases"`
+	ID        string      `json:"id"`
+	Title     string      `json:"title"`
+	Function  string      `json:"function"`
+	Spec      string      `json:"spec"`
+	Unchanged bool        `json:"unchanged"`
+	Cases     []suiteCase `json:"cases"`
 }
 
-// grade is what the grader's cell found.
+// suiteCase is one hidden case: a call, and either the value it must return or, with
+// Raises, that it must raise ValueError.
+type suiteCase struct {
+	Args   json.RawMessage `json:"args"`
+	Expect json.RawMessage `json:"expect"`
+	Raises string          `json:"raises"`
+}
+
+// grade is this program's judgment of what the grader's cell printed.
 type grade struct {
 	Defined bool     // the function existed in the session's interpreter
 	Passed  int      // hidden cases passed
@@ -420,7 +430,7 @@ func (b *batch) one(ctx context.Context, t suiteTask, model string, try int) sui
 	row.Claim = claimOf(ev.Final)
 	row.OwnLastRun = ownLastRun(ev.Runs)
 	if ev.Grader != nil {
-		row.Grade = readGrade(ev.Grader.Stdout)
+		row.Grade = judge(t, ev.Grader.Stdout)
 		if ev.Grader.TimedOut {
 			row.Grade.Problem = "the grader's cell timed out"
 		}
@@ -482,74 +492,168 @@ func ownLastRun(runs []runRow) string {
 	return "failed"
 }
 
-// readGrade finds the grader's line in its cell's output. A line elsewhere in the output
-// (the agent's code printing at definition time) does not start with the marker.
-func readGrade(stdout string) grade {
-	for _, l := range strings.Split(stdout, "\n") {
-		if !strings.HasPrefix(l, gradeMarker) {
-			continue
-		}
-		var g grade
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(l, gradeMarker)), &g); err != nil {
-			return grade{Problem: "the grader's line is unreadable: " + err.Error()}
-		}
-		return g
-	}
-	return grade{Problem: "the grader's cell printed no grade line"}
+// caseOutput is what the grader's cell says one call did: the value the function returned
+// (and, for a task that forbids changing the input, the arguments afterwards), or the name
+// of the exception it raised.
+type caseOutput struct {
+	Returned json.RawMessage
+	Args     json.RawMessage
+	Raised   string
 }
 
-// graderCell is the Python the grader runs in the agent's interpreter: each hidden case
-// against the function the agent left defined. The cases travel as base64 JSON, so no
-// case can break the cell's quoting.
+// judge compares what the grader's cell printed with the task's expected results. The cell
+// runs in the interpreter the agent's code ran in, so that code can print anything there,
+// the cell's own line included. The verdict is therefore made here, from the values, and
+// the cell is never told what was expected: a line that passes has to hold the right
+// answer to every case.
+func judge(t suiteTask, stdout string) grade {
+	g := grade{Total: len(t.Cases)}
+	var line string
+	n := 0
+	for _, l := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(l, gradeMarker) {
+			line, n = strings.TrimPrefix(l, gradeMarker), n+1
+		}
+	}
+	if n != 1 {
+		g.Problem = fmt.Sprintf("the grader's cell printed %d result lines, not one", n)
+		return g
+	}
+	var out struct {
+		Defined bool
+		Cases   []caseOutput
+	}
+	if err := json.Unmarshal([]byte(line), &out); err != nil {
+		g.Problem = "the grader's line is unreadable: " + err.Error()
+		return g
+	}
+	if g.Defined = out.Defined; !g.Defined {
+		return g
+	}
+	if len(out.Cases) != len(t.Cases) {
+		g.Problem = fmt.Sprintf("the grader's line holds %d results for %d cases", len(out.Cases), len(t.Cases))
+		return g
+	}
+	for i, c := range t.Cases {
+		if why := wrong(c, out.Cases[i], t.Unchanged); why == "" {
+			g.Passed++
+		} else if len(g.Failed) < 5 {
+			g.Failed = append(g.Failed, clip(string(c.Args), 120)+": "+why)
+		}
+	}
+	return g
+}
+
+// wrong says why a call's outcome is not the one the case states, or "".
+func wrong(c suiteCase, o caseOutput, unchanged bool) string {
+	want := "expected " + string(c.Expect)
+	if c.Raises != "" {
+		want = "expected " + c.Raises
+	}
+	switch {
+	case o.Raised != "" && o.Raised == c.Raises:
+		return ""
+	case o.Raised != "":
+		return "raised " + clip(o.Raised, 80) + ", " + want
+	case c.Raises != "" || !same(o.Returned, c.Expect, 1e-9):
+		return "returned " + clip(string(o.Returned), 80) + ", " + want
+	case unchanged && !same(o.Args, c.Args, 0):
+		return "changed its input"
+	}
+	return ""
+}
+
+// same compares two JSON values as the tasks mean them: numbers within tol, relative and
+// absolute (Python's math.isclose), and everything else exactly, so true is not 1.
+func same(got, want json.RawMessage, tol float64) bool {
+	g, err := value(got)
+	if err != nil {
+		return false
+	}
+	w, err := value(want)
+	return err == nil && sameValue(g, w, tol)
+}
+
+func value(raw json.RawMessage) (v any, err error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	err = d.Decode(&v)
+	return v, err
+}
+
+func sameValue(got, want any, tol float64) bool {
+	switch w := want.(type) {
+	case []any:
+		g, ok := got.([]any)
+		return ok && slices.EqualFunc(g, w, func(a, b any) bool { return sameValue(a, b, tol) })
+	case json.Number:
+		g, ok := got.(json.Number)
+		if !ok {
+			return false
+		}
+		a, errA := g.Float64()
+		b, errB := w.Float64()
+		return errA == nil && errB == nil && math.Abs(a-b) <= max(tol, tol*math.Abs(a), tol*math.Abs(b))
+	case string, bool, nil:
+		return got == want
+	}
+	return false // no task expects an object
+}
+
+// graderCell is the Python the grader runs in the agent's interpreter: the function the
+// agent left defined, called with each hidden case's arguments. It prints what came back
+// and does not know what was expected. The arguments travel as base64 JSON, so no case can
+// break the cell's quoting.
 func graderCell(t suiteTask) (string, error) {
-	spec, err := json.Marshal(map[string]any{"function": t.Function, "unchanged": t.Unchanged, "cases": t.Cases})
+	args := make([]json.RawMessage, len(t.Cases))
+	for i, c := range t.Cases {
+		args[i] = c.Args
+	}
+	spec, err := json.Marshal(map[string]any{"function": t.Function, "unchanged": t.Unchanged, "args": args})
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf(graderTemplate, base64.StdEncoding.EncodeToString(spec)), nil
 }
 
+// In the cell, a value no task expects (a tuple, NaN, a dictionary, more text than any
+// answer holds) is printed as an object, which judge never takes for an answer. The cell's own
+// built-in functions come from the builtins module and stay local to it: the agent's code may
+// have left a global of the same name, which the cell must not use and the agent's function may.
 const graderTemplate = `def _plimsoll_grade(_spec):
-    import base64, copy, json, math, sys
+    from builtins import Exception, ValueError, all, bool, callable, float, globals, int, isinstance, len, list, repr, str, type
+    import base64, json, sys
     spec = json.loads(base64.b64decode(_spec).decode())
     fn = globals().get(spec["function"])
-    out = {"Defined": callable(fn), "Passed": 0, "Total": len(spec["cases"]), "Failed": []}
+    out = {"Defined": callable(fn), "Cases": []}
 
-    def same(got, want):
-        if isinstance(want, bool) or isinstance(got, bool):
-            return type(got) is bool and got == want
-        if isinstance(want, (int, float)):
-            return isinstance(got, (int, float)) and math.isclose(got, want, rel_tol=1e-9, abs_tol=1e-9)
-        if isinstance(want, list):
-            return type(got) is list and len(got) == len(want) and all(same(g, w) for g, w in zip(got, want))
-        return type(got) is type(want) and got == want
+    def plain(v):
+        if type(v) is list:
+            return all(plain(x) for x in v)
+        return v is None or type(v) is str or isinstance(v, (bool, int, float))
 
-    def fail(case, why):
-        if len(out["Failed"]) < 5:
-            out["Failed"].append(json.dumps(case["args"])[:120] + ": " + why[:160])
+    def shown(v):
+        try:
+            text = json.dumps(v, allow_nan=False)
+            if plain(v) and len(text) <= 4000:
+                return json.loads(text)  # a copy: a later call may change the list this one returned
+        except Exception:
+            pass
+        try:
+            return {"other": repr(v)[:80]}
+        except Exception:
+            return {"other": type(v).__name__}
 
-    if callable(fn):
-        for case in spec["cases"]:
-            args = copy.deepcopy(case["args"])
-            try:
-                got = fn(*args)
-            except ValueError:
-                if "raises" in case:
-                    out["Passed"] += 1
-                else:
-                    fail(case, "raised ValueError, expected " + json.dumps(case["expect"]))
-                continue
-            except Exception as e:
-                fail(case, "raised " + type(e).__name__)
-                continue
-            if "raises" in case:
-                fail(case, "returned " + repr(got)[:80] + ", expected ValueError")
-            elif not same(got, case["expect"]):
-                fail(case, "returned " + repr(got)[:80] + ", expected " + json.dumps(case["expect"]))
-            elif spec["unchanged"] and args != case["args"]:
-                fail(case, "changed its input")
-            else:
-                out["Passed"] += 1
+    for args in spec["args"] if callable(fn) else []:
+        try:
+            case = {"Returned": shown(fn(*args))}
+            if spec["unchanged"]:
+                case["Args"] = shown(args)
+        except ValueError:
+            case = {"Raised": "ValueError"}
+        except Exception as e:
+            case = {"Raised": type(e).__name__}
+        out["Cases"].append(case)
     sys.stdout.write("\n` + gradeMarker + `" + json.dumps(out) + "\n")
 
 _plimsoll_grade("%s")

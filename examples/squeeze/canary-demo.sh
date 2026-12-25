@@ -21,7 +21,10 @@ rm -rf "$W"
 mkdir -p "$W"
 
 tripwire() {
-  (cd "$W" && PYTHONPATH="$ROOT/clients/python/src" python3 -m plimsoll_client.tripwire "$@")
+  # -I: no file of the current directory can stand in for one of Python's own modules.
+  (cd "$W" && python3 -I -c 'import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+runpy.run_module("plimsoll_client.tripwire", run_name="__main__", alter_sys=True)' "$ROOT/clients/python/src" "$@")
 }
 show() {
   echo "\$ python3 -m plimsoll_client.tripwire $*"

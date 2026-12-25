@@ -479,14 +479,17 @@ type GrantCapable interface {
 // into the guest. FromBroker marks an answer the guard or the broker made itself (a
 // refused credential, a refused route, a spent budget, a shed) rather than the
 // upstream's; the HTTP adapter then tells a standard client not to retry it.
-// Streamed marks an answer that already went to the request's StreamSink piece by
-// piece; Body is then empty and the adapter writes nothing more.
+// Streamed marks an answer that already went to the request's StreamSink; Body is then
+// empty and the adapter writes nothing more. Cut marks one that ended before its end; the
+// adapter then breaks the guest's connection off, so that part of an answer does not read
+// as all of it.
 type EgressGuardResponse struct {
 	Status      int
 	ContentType string
 	Body        []byte
 	FromBroker  bool
 	Streamed    bool
+	Cut         bool
 }
 
 // EgressGuardHeader carries the per-run guard credential on every call to a VM
@@ -523,7 +526,7 @@ type EgressGuardCapable interface {
 // route does; the JSON envelope sends none, so Headers is nil there), the body as a
 // reader with its declared length (0 for none, -1 for undeclared; the core reads the
 // body under the route's limit, passing an upload through as it arrives), and the sink
-// a streamed answer goes to (nil: every answer is returned whole). The core forwards
+// the upstream's answer goes to (nil: every answer is returned whole). The core forwards
 // only the headers the grant's PassHeaders lists.
 type GuardRequest struct {
 	Method        string
@@ -534,14 +537,16 @@ type GuardRequest struct {
 	Stream        StreamSink
 }
 
-// StreamSink receives an upstream answer the broker passes through piece by piece
-// instead of buffering: Begin is called once with the status and content type, and the
-// returned writer takes each piece as it arrives. The broker uses a sink only for a
-// text/event-stream answer, the format the chat APIs stream in; every other answer is
-// buffered and capped as before, and the adapter writes it whole. A nil sink means
-// buffered always (the WASM host function, the JSON envelope clients).
+// StreamSink receives the upstream's answer: Begin is called once with the status, the
+// content type and the body's length, and the returned writer takes the body, whose Write
+// returns nil only once the piece is on its way to the guest: that is what the call's row
+// calls delivered. A text/event-stream answer, the format the chat APIs stream in, has
+// length -1 and its pieces are written as they arrive. Every other answer is buffered and
+// capped first, then written with its length. An answer that has no byte to write, a stream
+// included, gets one empty Write. The broker's own refusals never go to a sink: the call
+// returns them, and the adapter writes them. A nil sink means every answer is returned whole (the WASM host function).
 type StreamSink interface {
-	Begin(status int, contentType string) io.Writer
+	Begin(status int, contentType string, length int64) io.Writer
 }
 
 // Preflighter is an optional interface a provider implements to report whether its

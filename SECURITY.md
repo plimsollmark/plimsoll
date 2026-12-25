@@ -159,7 +159,9 @@ are verifiably in force:
 route templates. It is therefore served on a listener of its own, bound to this host
 only by default (`PLIMSOLL_METRICS_ADDR`, default `127.0.0.1:9464`; `off` disables
 it). Bind it to an address other hosts can reach only behind a firewall rule that
-lets through just the scraper, the monitoring system that collects the metrics.
+lets through just the scraper, the monitoring system that collects the metrics. On a
+loopback address it answers only a request addressed to `localhost` or a loopback
+address, so a web page open in a browser on the host cannot read it.
 
 ## What a deployment still has to handle
 

@@ -607,6 +607,42 @@ What an operator does about it, on the API's side, since plimsoll cannot see the
 - **Either API:** keep the grant's key in a project or workspace that holds nothing else, so
   what a prompt-injected tool call can reach is that project's own data and the request's.
 
+### How long a call may take
+
+The broker waits for the API, and it waits for the program in the sandbox. Each wait has its own
+limit. While an answer is on its way, one side's delay never counts against the other. An upload is
+different: the API's 60 seconds start at the last piece it took, so when the upload declares no
+length, the time the program then takes to say that it has ended (at most 10 seconds) comes out of them.
+
+| Waiting for | Limit | When it passes |
+|---|---|---|
+| the API's whole answer (any type but an event stream) | 60 seconds from when the call is sent; for an upload, from the last piece the API took before it began to answer | the program gets 502 `host api unavailable` with `X-Should-Retry: false` |
+| an event stream's headers, then its next piece | 60 seconds each | 502 for the headers; a stream already begun is broken off |
+| the program's next piece of a request body | 10 seconds | the call ends, and an upload the API was receiving breaks off |
+| the program to take the next 32 KiB of an answer | 60 seconds; up to 2 minutes for a program that stops reading its whole HTTP/2 connection to the guard | the connection is closed (over HTTP/2, that one call is ended when the program still reads its connection) |
+
+The run's own deadline bounds the first three. The last can outlive the run: when a run (or a
+session's call) ends while the program is not reading an answer, the piece being written keeps its
+limit, so that call can last that much longer than the run, unless the end of the run
+closes its connection.
+
+A call's row in the trace says `Delivered: true` only when the whole answer was written to the
+program's connection. When the program left, stopped reading, or the run ended first, it says
+`Delivered: false` with the bytes that were written; for an answer still being written when the run
+ended, that number can be too low, down to 0. The row does not say that the program read what it
+was sent. Over HTTP/2, a program that closes a call just as the last bytes of its answer arrive can
+be counted either way, and an answer with nothing in it counts as delivered once the broker has
+written it, even when the program had stopped reading or left just before.
+
+The first three limits are the same on the docker and OpenShell socket and on the guard's raw
+route. The last holds on the docker socket and on the raw route; on OpenShell, a program that stops
+reading an answer holds that call until the run ends. `TestBrokerDeliversALateAnswerWhole`,
+`TestBrokerSaysAnAPINeverAnswered`, `TestBrokerCutsAStalledUpload`,
+`TestBrokerCutsAGuestThatStopsReading`, `TestBrokerDeliversToASteadySlowReader`,
+`TestBrokerGuestsTimeIsNotTheAPIs` and `TestBrokerWriteLimitEndsWithThePiece` hold them
+there, and `TestDockerLateAnswersArriveWhole` runs a docker sandbox against an API that takes
+35 seconds.
+
 ### Streamed answers
 
 Chat APIs send a long answer in pieces, as server-sent events: one HTTP response
@@ -619,18 +655,23 @@ arrives, over the local address, the injected client's socket, and the guard's r
 Every other content type is buffered and capped exactly as before, so a JSON API's behavior
 is unchanged byte for byte.
 
-The protections work piece by piece too. A stream is cut when it has carried **4 MiB** in all
+The protections work piece by piece too. A stream is cut when it goes past **4 MiB** in all
 (the same response cap as a buffered answer; a chat answer is tens of kilobytes), when
 **60 seconds** pass with no piece at all (the single 60 s call limit becomes a per-gap limit,
 since an answer can take minutes while never pausing that long; the Claude API sends `ping`
 events while it works), or when the run's own deadline ends. The first 60 s still bound the
 wait for the response headers. Because the status is already with the guest, a cut cannot be
-turned into a 502: the stream simply ends without its final event, and a client library
-raises. The call's row in the trace records the bytes delivered and `Delivered: false` for a
+turned into a 502. The broker breaks the connection off instead (over HTTP/2, it resets that one
+stream), so the program's read ends in an error and the part it has does not pass for the whole
+answer: the OpenAI and Anthropic Python libraries raise, Node's `fetch` rejects, and so does the
+injected client. An HTTP/1.0 client cannot see the difference, because in HTTP/1.0 a closed connection
+is how such an answer ends; a proxy in front of the guard has to speak HTTP/1.1 or later to it (nginx
+before 1.29.7 needs `proxy_http_version 1.1`). The call's row in the trace records the bytes delivered and `Delivered: false` for a
 cut stream, so "the guest got a complete answer" stays a question the trace can answer. Memory
 per streamed call is one 32 KiB piece, never the answer
 (`TestBrokerStreamsEventStreamPieceByPiece`, `TestBrokerStreamIsCutAtTheByteCap`,
-`TestBrokerStreamIsCutWhenIdle`, `TestEgressGuardStreamsEventStream`). The `wasm` provider's
+`TestBrokerStreamIsCutWhenIdle`, `TestBrokerCutStreamReadsAsABrokenConnection`,
+`TestDockerCutAnswerBreaksOffForTheGuest`, `TestEgressGuardStreamsEventStream`). The `wasm` provider's
 host function returns one answer, so there a stream is buffered whole within the cap, as it was.
 
 ### Large uploads
@@ -722,9 +763,15 @@ it did not use), so two uploads in flight cannot both fit the same remainder. An
 before a body is in: the call ends there, and the rest of the body never goes, so the API never
 receives a byte the run was not charged for. A body on the local
 address or on the guard's raw route takes as long as it needs while it moves: the read
-deadline moves out at each piece (10 s between pieces on the socket, the guard's body deadline
-on the raw route), so it bounds a stall and not the upload, and the run's own deadline bounds
-the whole.
+deadline moves out at each piece (10 s between pieces, on the socket and on the raw route), so
+it bounds a stall and not the upload. The exception is HTTP/2 to the guard: there the daemon
+ends a call whose answer has not begun after at most 6 minutes, also while its upload still
+moves. The API has 60 seconds to take each piece and, counted from the last piece it took, 60
+seconds to answer. Once it begins to answer, a piece it still takes gives it no more time: the
+rest of an answer that is not an event stream is due within what is left of the 60 seconds.
+The run's own deadline bounds the whole
+(`TestBrokerUploadWaitsForASlowAPI`, `TestBrokerUploadMayOutlastTheCallLimit`,
+`TestBrokerCutsAnUploadTheAPIStopsTaking`).
 
 What this is and is not. The upload goes to the operator's API on the operator's key, on a
 route the profile allows, within limits the profile states; what the body asks the API to do

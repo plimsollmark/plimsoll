@@ -211,10 +211,13 @@ func TestDockerGuardKeepsTheSweepUninspectable(t *testing.T) {
 	if got := guardCell(t, s, guardWatcher(t, nativehelper.Sweep, "")); got != "watching" {
 		t.Fatalf("installing the watcher printed %q", got)
 	}
-	// Two more calls, each leaving a process for the sweep to kill, so at least two sweeps run
-	// while the watcher scans, and each lives through a round's 20 ms pause: a sweep with
-	// nothing to kill ends about a millisecond after its exec, before a timer can see it.
-	const leave = `require("node:child_process").spawn("sleep", ["30"], {detached: true, stdio: "ignore"}).unref(); 1`
+	// Two more calls, each leaving 60 processes for the sweep to read, kill and wait out, so at
+	// least two sweeps run while the watcher scans, each for several milliseconds: a sweep with
+	// nothing to kill ends about a millisecond after its exec, before a timer can see it. The
+	// sweep stops the interpreter first, and this watcher with it, so what each call leaves also
+	// tells the interpreter to go on, over and over, until the sweep kills it: the sweep stops an
+	// interpreter once, so the first of those has the watcher scan through the rest.
+	const leave = `require("node:child_process").spawn("sh", ["-c", "for i in $(seq 60); do sleep 30 & done; while kill -CONT $PPID; do :; done"], {detached: true, stdio: "ignore"}).unref(); 1`
 	guardCell(t, s, leave)
 	guardCell(t, s, leave)
 	out := guardCell(t, s, `clearInterval(globalThis.plimsollGuardTimer); console.log(JSON.stringify(globalThis.plimsollGuard.seen))`)

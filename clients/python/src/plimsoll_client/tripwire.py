@@ -335,9 +335,10 @@ def verdict(report: "Report") -> int:
 # --- what a report prints ---------------------------------------------------------------------------------------------
 
 # What a printed line must not carry raw: control characters, the line and paragraph separators, the marks that
-# reverse the order text is shown in, and surrogates.
+# reverse the order text is shown in, surrogates, and the second mark of ## and ::, which CI systems read as commands
+# in a log line (##vso[ and ##[ on Azure Pipelines, ::name:: on GitHub Actions).
 _UNPRINTABLE = re.compile("[\x00-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩"
-                          "\ud800-\udfff]")
+                          "\ud800-\udfff]|(?<=#)#|(?<=:):")
 _NAMED_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
@@ -364,7 +365,8 @@ def shown_name(name: str) -> str:
     """The one way a file or directory name (and a sealed id) reaches a report: ASCII letters, digits and
     `` ._/@+=,()-`` as they are, every other character as the ``\\xNN`` of each of its UTF-8 bytes (a name's byte that is
     not UTF-8 as that byte). So no name can hold ``##vso[``, ``##[`` or ``::``, which CI systems run as commands
-    (Azure Pipelines and GitHub Actions read them anywhere in a log line), nor start or erase a line."""
+    (Azure Pipelines reads the first, and GitHub Actions the second, anywhere in a log line; GitHub Actions reads ``::``
+    only at a line's start), nor start or erase a line."""
     out: List[str] = []
     for c in name:
         if c in _NAME_KEPT:
@@ -921,15 +923,14 @@ def _otlp_blob(values: Any) -> List[str]:
 def _string(s: str, lv: int, st: _State, at: str, strings: List[Tuple[str, str]]) -> Any:
     """What one JSON string declares beyond its letters, which are searched as they are in any case. A string that
     starts with the base64 of an image, a PDF, audio or packed data (:func:`_inline_kind`), or with a PDF or RTF
-    document written as text, is unread (his D1 A of 2026-12-19: nothing is decoded past its first 16 letters, and no
-    field name is listed). A data URL, which is a string that starts with ``data:`` (any letter case) and holds a comma,
+    document written as text, is unread (nothing is decoded past its first 16 letters, and no field name is listed). A data URL, which is a string that starts with ``data:`` (any letter case) and holds a comma,
     has its body decoded in the order the Fetch standard gives (percent codes, then base64 when the part before the
     first comma ends in ``;base64``, :data:`_BASE64_HEAD`), not as Fetch does in three ways: only spaces may stand around
     ``base64`` (Fetch strips tab, line feed, form feed and carriage return there first; the page's "Not checked", line
     14), the body is all that follows the first comma (Fetch drops a ``#`` fragment first, so a base64 body with one does
     not decode here and is unread), and the base64 reader also takes the URL-safe alphabet; the body is then searched
     (:func:`_declared`). A string that starts with ``{``, ``[``
-    or ``"`` and parses is returned, to be read as JSON one level down (his D2 A: a tool call's arguments); one that
+    or ``"`` and parses is returned, to be read as JSON one level down (a tool call's arguments); one that
     parses at the last of :data:`JSON_LEVELS` levels is unread instead. Returns :data:`_NOT_JSON` otherwise."""
     if s.startswith(_ARMORED):
         st.unread("not_listed", f"{at}: a JSON string holding a PDF or RTF document written as text, not read")

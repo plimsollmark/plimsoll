@@ -32,7 +32,8 @@ func TestLiveE2BSessions(t *testing.T) {
 	}
 	e := &sandbox.E2B{APIKey: key, Template: os.Getenv("E2B_TEMPLATE"), DefaultTimeout: 60 * time.Second, MaxTimeout: 90 * time.Second}
 	t.Cleanup(func() { requireNothingLeft(t, e) })
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	// The whole suite took 17 minutes on 2026-12-25; the target's own limit is 40.
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 	defer cancel()
 	if err := e.SmokeTest(ctx); err != nil {
 		t.Fatalf("SmokeTest: %v", err)

@@ -33,9 +33,9 @@ import threading
 from typing import Any, List, Optional, Sequence
 
 from . import _validate as v
-from ._transport import DEFAULT_MAX_THREADS, DEFAULT_RATE_LIMIT_MAX_WAIT, DEFAULT_RATE_LIMIT_RETRIES, in_thread, set_max_threads, shutdown_threads, to_thread
+from ._transport import DEFAULT_MAX_THREADS, DEFAULT_RATE_LIMIT_MAX_WAIT, DEFAULT_RATE_LIMIT_RETRIES, close_abandoned, in_thread, set_max_threads, shutdown_threads, to_thread
 from .checkpoint import CheckpointStore, SessionCheckpoint
-from .client import DEFAULT_REQUEST_TIMEOUT, Client, Session
+from .client import DEFAULT_REQUEST_TIMEOUT, Client, Session, _close_failed
 from .files import FilesOperation, FilesResult
 from .types import (
     CellResult,
@@ -220,7 +220,7 @@ class AsyncClient:
                 abandoned = True
                 orphans = list(handed)
             for o in orphans:
-                threading.Thread(target=o._close_quietly, name="plimsoll-close-abandoned-session").start()
+                close_abandoned(o._close_quietly)
             raise
         if s is None:  # unreachable: only a cancel abandons the open
             raise asyncio.CancelledError()
@@ -248,8 +248,12 @@ class AsyncSession:
     async def __aenter__(self) -> "AsyncSession":
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
-        await self.close()
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        # A cancel that comes during the close is not an Exception, and is raised.
+        try:
+            await self.close()
+        except Exception as close_error:
+            _close_failed(exc, close_error)
 
     @property
     def fingerprint(self) -> str:

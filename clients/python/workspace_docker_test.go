@@ -57,7 +57,7 @@ func TestPythonWorkspaceDocker(t *testing.T) {
 		t.Fatalf("docker provider not ready: %v", err)
 	}
 	svc := clientsuite.Quiet(rpc.NewSandboxService(d))
-	svc.Sessions = rpc.SessionConfig{MaxSessions: 4, Lifetime: 10 * time.Minute, IdleTimeout: 2 * time.Minute}
+	svc.Sessions = rpc.SessionConfig{MaxSessions: 4, Lifetime: 10 * time.Minute, IdleTimeout: 2 * time.Minute, RepeatHint: true, RepeatHintN: 3}
 	url := clientsuite.Serve(t, svc, nil, nil)
 
 	cmd := exec.Command(python, "-B", "-m", "unittest", "tests.docker_workspace_check", "-v")

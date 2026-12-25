@@ -697,8 +697,24 @@ func TestE2BSessionDockerPauseAndResume(t *testing.T) {
 		}
 		return res
 	}
+	// The process numbers of the session's Python interpreters, by how one is started.
+	interpreters := func() string {
+		t.Helper()
+		res := e2bSnippet(t, s, `const fs = require("fs"); const found = [];
+for (const d of fs.readdirSync("/proc")) {
+	let argv = [];
+	try { argv = fs.readFileSync("/proc/" + d + "/cmdline", "latin1").split("\0"); } catch {}
+	if (/(^|\/)python3$/.test(argv[0]) && argv[1] === "-I" && argv[2] === "-c") found.push(d);
+}
+console.log(found.join(" "))`)
+		return strings.TrimSpace(res.Stdout)
+	}
 	if first := cell("x = 41"); !first.InterpreterStarted {
 		t.Fatalf("the first cell did not start an interpreter: %+v", first)
+	}
+	before := interpreters()
+	if len(strings.Fields(before)) != 1 {
+		t.Fatalf("interpreters alive after the first cell: %q; want one", before)
 	}
 	_ = e2bSnippet(t, s, `require("fs").writeFileSync("kept.txt", "yes")`)
 	holds, err := s.Suspend(ctx)
@@ -716,12 +732,9 @@ func TestE2BSessionDockerPauseAndResume(t *testing.T) {
 	if st := f.boxState(id); st != "running" {
 		t.Fatalf("after the call the sandbox is %q, want running", st)
 	}
-	procs := e2bSnippet(t, s, `const fs = require("fs"); let n = 0;
-for (const d of fs.readdirSync("/proc")) { try { if (fs.readFileSync("/proc/" + d + "/cmdline", "latin1").includes("kernel")) n++ } catch {} }
-console.log(n)`)
-	// One Python interpreter (the new one) carries its kernel's text; the old one is gone.
-	if strings.TrimSpace(procs.Stdout) != "1" {
-		t.Fatalf("interpreters alive after the resume and a new cell: %s", procs.Stdout)
+	// The new interpreter is there and the old one is gone.
+	if now := interpreters(); len(strings.Fields(now)) != 1 || now == before {
+		t.Fatalf("interpreters alive after the resume and a new cell: %q; want one, and not %s", now, before)
 	}
 }
 
@@ -1076,6 +1089,45 @@ func TestE2BTemplateRecipeOnALocalImage(t *testing.T) {
 	// The roads check on a glibc machine: the stand-in the docker suite uses is musl, so
 	// this is the one free run of the check's glibc half (the cache ldconfig builds).
 	checkE2BRoads(t, openE2B(t, e))
+	checkE2BLoaderReads(t, f)
+}
+
+// checkE2BLoaderReads shows, on the template's own glibc, the two readings of the loader's
+// settings that the open's check allows for (e2b_session.js, loaderSettings): a library
+// named in the preload file's second comment is loaded, and a folder with an equals sign
+// in its name is looked up whole. Then that a template with such a folder of the guest's
+// is refused before any ldconfig has put it in the cache.
+func checkE2BLoaderReads(t *testing.T, f *e2bFake) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	out, stderr, code, err := sandbox.E2BSessionRoot(ctx, openE2B(t, f.provider()), "/bin/sh", "-c", `
+printf '# /none/first.so\n/none/ours.so\n# /none/second.so\n' > /etc/ld.so.preload; /bin/true; rm /etc/ld.so.preload
+mkdir /opt/g=x && echo /opt/g=x > /opt/conf && ldconfig -v -N -X -f /opt/conf`)
+	if err != nil || code != 0 {
+		t.Fatalf("as root: exit %d, %v: %s", code, err, stderr)
+	}
+	if !strings.Contains(stderr, "'/none/second.so' from /etc/ld.so.preload") || strings.Contains(stderr, "/none/first.so") {
+		t.Errorf("the loader said %q; want it to try the second comment's library and not the first's", stderr)
+	}
+	if !strings.Contains(out, "/opt/g=x: ") {
+		t.Errorf("ldconfig read the folders %q; want /opt/g=x whole", out)
+	}
+	if f.image, err = e2bDerived(f.image, "RUN mkdir -p /opt/g=x && chown 61000:61000 /opt/g=x && echo /opt/g=x > /etc/ld.so.conf\n"); err != nil {
+		t.Fatal(err)
+	}
+	// A limit of its own: on a busy machine the open and the image build above can use most of
+	// the first one (hunt-quality-711).
+	ctx, cancel = context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	s, err := f.provider().OpenSession(ctx, sandbox.SessionOptions{Lifetime: time.Minute, DiskBytes: 64 << 20})
+	if err == nil {
+		_ = s.Close(context.Background())
+		t.Fatal("a session opened on a template whose library folder /opt/g=x is the guest's")
+	}
+	if !strings.Contains(err.Error(), "/etc/ld.so.conf names /opt/g=x,") {
+		t.Errorf("the refusal %q does not name the folder", err)
+	}
 }
 
 // e2bUsrLocalGuest is what checkE2BUsrLocalClosed runs as the session's user: each way
@@ -1182,11 +1234,30 @@ func TestE2BSessionDockerClosesUsrLocal(t *testing.T) {
 
 // A template where the open cannot close /usr/local to the session's user (here a folder
 // there owned by the guest's uid, which a mode change leaves the owner's) refuses the
-// session: unsupported, not dispatched, in the open's words, and its sandbox deleted.
+// session: unsupported, not dispatched, in the open's words, and its sandbox deleted. So does
+// a folder of the guest's whose name is not UTF-8, beside a root's folder named as that name
+// reads (it was looked up as the root's, and the session opened: hunt-quality-649).
 func TestE2BSessionDockerRefusesAUsrLocalItCannotClose(t *testing.T) {
 	t.Parallel()
 	f := newE2BFake(t)
-	img, err := e2bDerived(f.image, "RUN mkdir -p /usr/local/share/plimsoll-guest-owned && chown 61000:61000 /usr/local/share/plimsoll-guest-owned\n")
+	t.Run("a folder of the guest's", func(t *testing.T) {
+		t.Parallel()
+		refusesUsrLocal(t, f, "RUN mkdir -p /usr/local/share/plimsoll-数据 && chown 61000:61000 /usr/local/share/plimsoll-数据\n",
+			"/usr/local/share/plimsoll-数据", "can still write")
+	})
+	g := newE2BFake(t)
+	t.Run("a name that is not UTF-8", func(t *testing.T) {
+		t.Parallel()
+		refusesUsrLocal(t, g, "RUN d=$(printf '/usr/local/share/caf\\351') && mkdir \"$d\" '/usr/local/share/caf\ufffd' && chown 61000:61000 \"$d\"\n",
+			"/usr/local/share/caf\ufffd", "holds a character this check cannot read exactly")
+	})
+}
+
+// refusesUsrLocal holds a session on f's template with steps added to be refused as above,
+// its words naming each of wants.
+func refusesUsrLocal(t *testing.T, f *e2bFake, steps string, wants ...string) {
+	t.Helper()
+	img, err := e2bDerived(f.image, steps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1197,7 +1268,7 @@ func TestE2BSessionDockerRefusesAUsrLocalItCannotClose(t *testing.T) {
 	if err == nil {
 		_ = s.Close(context.Background())
 		<-s.Done()
-		t.Fatal("a session opened on a template with a folder under /usr/local the session's user owns")
+		t.Fatal("a session opened")
 	}
 	if !errors.Is(err, sandbox.ErrE2BUsrLocalOpen) || !errors.Is(err, sandbox.ErrUnsupported) {
 		t.Errorf("the refusal %q does not wrap both ErrE2BUsrLocalOpen and ErrUnsupported", err)
@@ -1205,7 +1276,7 @@ func TestE2BSessionDockerRefusesAUsrLocalItCannotClose(t *testing.T) {
 	if reason, ok := sandbox.NotDispatchedReason(err); !ok || reason != sandbox.RefusalUnsupported {
 		t.Errorf("the refusal %q is marked %v, %v; want not dispatched, unsupported", err, reason, ok)
 	}
-	for _, want := range []string{"/usr/local/share/plimsoll-guest-owned", "can still write", "e2b/README.md", "E2B_TEMPLATE"} {
+	for _, want := range append(wants, "e2b/README.md", "E2B_TEMPLATE") {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal %q does not say %q", err, want)
 		}
@@ -1296,14 +1367,41 @@ func TestE2BSessionDockerRefusesALeadingTemplate(t *testing.T) {
 		}
 		return err
 	}
+	const guestsFolder = "RUN mkdir -p /opt/数据 && chown 61000:61000 /opt/数据\n"
+	const inexact = "holds a character this check cannot read exactly"
+	spaced := func(folder string) string {
+		return "RUN mkdir -p '" + folder + "' && chown 61000:61000 '" + folder + "'\n"
+	}
 	for _, tc := range []struct{ name, steps, want string }{
 		{"a loader variable", "ENV E2BFAKE_ENV_LD_LIBRARY_PATH=/work/lib\n", "LD_LIBRARY_PATH"},
 		{"glibc's preload file", "RUN echo '/work/road.so # a comment' > /etc/ld.so.preload\n", "/etc/ld.so.preload names /work/road.so"},
+		// glibc drops the first comment alone, so it loads what a second one names into root's
+		// programs (hunt-security-128; seen on the template's glibc: checkE2BLoaderReads). It can
+		// blank the start of a word there: after this first comment of 12 letters glibc 2.41 loads
+		// /work/road.so, where no word of the file is that path (hunt-security-137).
+		{"a preload file's second comment", "RUN printf '# ours\\n/usr/lib/ours.so\\n# /work/road.so\\n' > /etc/ld.so.preload\n", "/etc/ld.so.preload has more than one comment"},
+		{"a path cut out of a word of a second comment", "RUN printf '#aaaaaaaaaaaa\\n#LD_PRELOAD=/work/road.so\\n' > /etc/ld.so.preload\n", "/etc/ld.so.preload has more than one comment"},
 		{"a preload file the guest can write", "RUN touch /etc/ld.so.preload && chmod 666 /etc/ld.so.preload\n", "/etc/ld.so.preload"},
 		{"a library folder glibc's settings include", "RUN mkdir -p /etc/ld.so.conf.d && echo 'include ld.so.conf.d/*.conf' > /etc/ld.so.conf && echo /tmp/lib > /etc/ld.so.conf.d/z.conf\n", "/etc/ld.so.conf.d/z.conf names /tmp/lib"},
 		{"glibc's cache", e2bCacheWith("/work/libroad.so"), "/etc/ld.so.cache names /work/libroad.so"},
 		{"a link behind glibc's cache", "RUN ln -s /work/libroad.so /usr/lib/libroad.so\n" + e2bCacheWith("/usr/lib/libroad.so"), "/etc/ld.so.cache names /usr/lib/libroad.so"},
 		{"musl's search file", "RUN printf '/lib:/usr/lib\\n/work/lib\\n' > /etc/ld-musl-x86_64.path\n", "/etc/ld-musl-x86_64.path names /work/lib"},
+		{"a preload file in a folder whose name is not ASCII", guestsFolder + "RUN echo /opt/数据/road.so > /etc/ld.so.preload\n", "/etc/ld.so.preload names /opt/数据/road.so"},
+		{"a cached library in such a folder", guestsFolder + e2bCacheWith("/opt/数据/libroad.so"), "/etc/ld.so.cache names /opt/数据/libroad.so"},
+		{"musl's search file with such a folder", guestsFolder + "RUN printf '/lib:/usr/lib\\n/opt/数据\\n' > /etc/ld-musl-x86_64.path\n", "/etc/ld-musl-x86_64.path names /opt/数据"},
+		{"such a folder on the agent's PATH", guestsFolder + "ENV PATH=/opt/数据:/usr/local/bin:/usr/bin:/bin\n", "names /opt/数据"},
+		{"a preload file in a folder whose name is not UTF-8", "RUN d=$(printf '/opt/caf\\351') && mkdir \"$d\" && chown 61000:61000 \"$d\" && echo \"$d/road.so\" > /etc/ld.so.preload\n", inexact},
+		// The loader cuts its files at ASCII white space alone, so each of these names one folder,
+		// the guest's; cut at the wider space too, none of them named it (hunt-security-126). The
+		// refusal is one line of text, which shows any of these characters as a plain space.
+		{"a preload file in a folder with a no-break space", spaced("/opt/a\u00a0b") + "RUN echo '/opt/a\u00a0b/road.so' > /etc/ld.so.preload\n", "/etc/ld.so.preload names /opt/a b/road.so"},
+		{"a preload file in a folder with an ideographic space", spaced("/opt/数\u3000据") + "RUN echo '/opt/数\u3000据/road.so' > /etc/ld.so.preload\n", "/etc/ld.so.preload names /opt/数 据/road.so"},
+		{"a library folder ending in a no-break space", spaced("/opt/a\u00a0") + "RUN echo '/opt/a\u00a0' > /etc/ld.so.conf\n", "/etc/ld.so.conf names /opt/a ,"},
+		{"a library folder ending in an ideographic space", spaced("/opt/数\u3000") + "RUN echo '/opt/数\u3000 ' > /etc/ld.so.conf\n", "/etc/ld.so.conf names /opt/数 ,"},
+		{"an included folder with a no-break space", spaced("/etc/a\u00a0b") + "RUN echo 'include a\u00a0b/*.conf' > /etc/ld.so.conf\n", "/etc/ld.so.conf names /etc/a b,"},
+		{"a preload file in a folder with a form feed", "RUN d=$(printf '/opt/a\\fb') && mkdir \"$d\" && chown 61000:61000 \"$d\" && echo \"$d/road.so\" > /etc/ld.so.preload\n", "/etc/ld.so.preload names /opt/a b/road.so"},
+		{"a library folder before an equals sign", spaced("/opt/g") + "RUN echo '/opt/g=no/such' > /etc/ld.so.conf\n", "/etc/ld.so.conf names /opt/g,"},
+		{"a library folder with an equals sign in its name", spaced("/opt/g=x") + "RUN echo /opt/g=x > /etc/ld.so.conf\n", "/etc/ld.so.conf names /opt/g=x,"},
 		{"a folder before nice's on the agent's PATH", "ENV PATH=/tmp/bin:/usr/local/bin:/usr/bin:/bin\n", "/tmp/bin"},
 		{"a folder where a settings file is read", "RUN mkdir -p /etc/ld.so.conf.d/bak.conf && echo 'include ld.so.conf.d/*.conf' > /etc/ld.so.conf\n", "must lead only to what root alone can change: /etc/ld.so.conf.d/bak.conf is not a regular file"},
 		{"a linked nice", "RUN rm -f /bin/nice /usr/bin/nice && ln -s /work/nice /bin/nice\n", "nice"},
@@ -1328,7 +1426,8 @@ func TestE2BSessionDockerRefusesALeadingTemplate(t *testing.T) {
 	t.Run("settings that stay in the system's folders", func(t *testing.T) {
 		t.Parallel()
 		if err := open(t, f, "ENV PATH=/opt/none:/usr/local/bin:/usr/bin:/bin\n"+
-			"RUN printf '# /work/no.so\\n/usr/$LIB/security.so bare.so\\n' > /etc/ld.so.preload && printf '/lib:/usr/local/lib\\nusr/lib\\n' > /etc/ld-musl-x86_64.path && printf 'hwcap 1 x\\n/usr/local/lib\\ninclude none.d/*.conf\\n' > /etc/ld.so.conf\n"+
+			"RUN touch /usr/local/share/Ģ && chmod 644 /usr/local/share/Ģ\n"+
+			"RUN printf '# see /work and/or https://example.com/x # y\\n/usr/$LIB/security.so bare.so\\n' > /etc/ld.so.preload && printf '/lib:/usr/local/lib\\nusr/lib\\n' > /etc/ld-musl-x86_64.path && printf '# /work/no\\nhwcap 1 x\\n/usr/local/lib=libc6 # /work/no\\ninclude none.d/*.conf\\n' > /etc/ld.so.conf\n"+
 			e2bCacheWith("/usr/lib/not-there.so")); err != nil {
 			t.Errorf("the session was refused: %v", err)
 		}

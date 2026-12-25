@@ -30,8 +30,8 @@ a session's file calls (`Session::run_files`) and checks their records and answe
    (a development provider of the `process` tier: no docker, nothing billed). For hostile
    code, use a `kernel` or `vm` provider
    ([isolation tiers](https://github.com/plimsollmark/plimsoll/blob/main/docs/isolation-tiers.md)).
-2. Add the crate: `plimsoll-client = "0.37"` in `[dependencies]`, or
-   `plimsoll-client = { version = "0.37", features = ["tls"] }` for `https://` daemons.
+2. Add the crate: `plimsoll-client = "0.38"` in `[dependencies]`, or
+   `plimsoll-client = { version = "0.38", features = ["tls"] }` for `https://` daemons.
 3. Run something, and read the tier the record states:
 
 ```rust
@@ -102,7 +102,7 @@ let summary = s.close()?;                     // the daemon's count equals the c
 
 Built as it is by default, this library speaks plain `http://` only and has no outside
 packages. Built with its `tls` feature
-(`plimsoll-client = { version = "0.37", features = ["tls"] }`), it also takes
+(`plimsoll-client = { version = "0.38", features = ["tls"] }`), it also takes
 `https://host:port` addresses:
 
 - **The server's certificate is always checked**: it must chain to a trusted root, carry the
@@ -181,9 +181,10 @@ run and is never a safe retry.
   it), and an error's details as Go's protobuf decoder and the Go client read them. Where
   this library cannot be sure to read a value the way Go does, it refuses the answer rather
   than read another value: an unknown enum name, a number written as "5 6", a key given twice.
-- An answer of more than about two million values (`json::MAX_VALUES`). With the 32 MiB limit
-  on an answer's size, one answer's memory stays near 100 MB beyond its own bytes (95 MiB
-  measured for a list read to the cap).
+- An answer of more than about a million values (`json::MAX_VALUES`); a page listing 200,000
+  files, the most a session may hold, is 800,000. With the 32 MiB limit on an answer's size,
+  one answer's memory stays near 150 MB beyond its own bytes (152 MB measured at worst, for an
+  error answer filled with small details).
 - A record whose fingerprints do not match what was sent and received, whose tier is below
   the floor asked for, whose software is outside the rule asked for, or whose version this
   library does not read.

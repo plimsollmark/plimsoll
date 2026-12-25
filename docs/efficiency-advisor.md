@@ -28,8 +28,9 @@ make a leak impossible rather than merely discouraged:
   body, a response body, or a credential. The broker reads bodies to pass the call on and
   attaches the token itself, but neither is ever copied into the trace. Sizes are byte
   **counts**, not content. A row does record whether the broker delivered the API's
-  response, so a call whose response was over the size cap, or never came, is never read
-  as a successful one. That is a fact about the broker, not content from the
+  response, written whole to the sandbox's connection, so a call whose response was over the
+  size cap, never came, or was cut short because the program left is never read as a
+  successful one. That is a fact about the broker, not content from the
   <dfn>*guest*</dfn> (the code running in the sandbox).
 
 So a concrete id, query value, request or response body, or bearer token cannot enter

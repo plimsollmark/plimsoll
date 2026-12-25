@@ -163,7 +163,7 @@ type HostAPIGrant struct {
 // for what a run may send, not an accident of the call budget times the body limit.
 const (
 	// MaxRouteRequestBytes is the most a profile may let one call send on a route: 512
-	// MiB, so the Claude Files API's 500 MB request limit fits under it (the plan's D4).
+	// MiB, so the Claude Files API's 500 MB request limit fits under it.
 	MaxRouteRequestBytes = 512 << 20
 	// DefaultMaxRequestBytes is a run's total when the profile sets none: what the
 	// default call budget (DefaultMaxHostCalls) could send at the default body limit.
@@ -1425,6 +1425,10 @@ globalThis[__HOST_JSON__] = (function () {
       const req = http.request({ socketPath: socket, path, method, headers: headers(payload) }, (res) => {
         let text = ""; res.setEncoding("utf8");
         res.on("data", (c) => (text += c));
+        // A connection that closes in mid-answer gives no "end": without these the call
+        // would never settle.
+        const broke = () => reject(new Error("host api answer broke off before its end"));
+        res.on("aborted", broke); res.on("error", broke);
         res.on("end", () => {
           let data; try { data = JSON.parse(text); } catch { data = text; }
           if (res.statusCode >= 200 && res.statusCode < 300) resolve(data);

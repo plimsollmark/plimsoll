@@ -400,13 +400,11 @@ type projectKind struct {
 func (*projectKind) op() string  { return "project" }
 func (*projectKind) msg() string { return "project run" }
 func (k *projectKind) check(env envelope) error {
-	files := make([]sandbox.File, 0, len(k.p.GetFiles()))
 	for _, f := range k.p.GetFiles() {
 		k.bytes += len(f.GetContent())
-		files = append(files, sandbox.File{Path: f.GetPath(), Content: f.GetContent()})
 	}
 	k.req = sandbox.ProjectRequest{
-		Files:            files,
+		Files:            requestFiles(k.p.GetFiles()),
 		Steps:            append([]string(nil), k.p.GetSteps()...),
 		Timeout:          env.timeout,
 		Artifacts:        append([]string(nil), k.p.GetArtifacts()...),
@@ -415,6 +413,18 @@ func (k *projectKind) check(env envelope) error {
 	}
 	return sandbox.ValidateProjectRequest(k.req)
 }
+
+// requestFiles is a payload's files as the provider takes them. A list past the limit is cut
+// one past it, which validation refuses, so nothing is made for the rest.
+func requestFiles(wire []*plimsollv1.ProjectFile) []sandbox.File {
+	wire = wire[:min(len(wire), sandbox.MaxProjectFiles+1)]
+	files := make([]sandbox.File, len(wire))
+	for i, f := range wire {
+		files[i] = sandbox.File{Path: f.GetPath(), Content: f.GetContent()}
+	}
+	return files
+}
+
 func (k *projectKind) profile() string { return k.p.GetGrantProfile() }
 func (*projectKind) environment(t target) sandbox.PayloadEnvironment {
 	return t.software.Project
@@ -585,12 +595,8 @@ func (*cellKind) msg() string { return "code run" }
 
 // request is the cell as the provider takes it.
 func (k *cellKind) request(env envelope) sandbox.CellRequest {
-	files := make([]sandbox.File, 0, len(k.p.GetFiles()))
-	for _, f := range k.p.GetFiles() {
-		files = append(files, sandbox.File{Path: f.GetPath(), Content: f.GetContent()})
-	}
 	return sandbox.CellRequest{
-		Language: sandbox.Language(k.p.GetLanguage()), Code: k.p.GetCode(), Files: files,
+		Language: sandbox.Language(k.p.GetLanguage()), Code: k.p.GetCode(), Files: requestFiles(k.p.GetFiles()),
 		Timeout: env.timeout, MinimumIsolation: env.minimum, Software: env.software,
 	}
 }

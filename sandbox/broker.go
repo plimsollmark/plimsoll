@@ -37,7 +37,8 @@ const (
 // as multipart, which is passed through. A judgment, like the two sizes above.
 const maxJSONBodyBytes = 32 << 20
 
-// hostCallTimeout bounds one upstream call, headers and body. Without it a hung
+// hostCallTimeout bounds one upstream call, headers and body; an upload's starts again
+// with each piece the API takes, so there it bounds a stall and then the answer. Without it a hung
 // upstream holds one of the run's 16 call slots (and, on E2B and Docker Cloud, a
 // shared guard slot) until the run's own deadline; a JSON API call that has not
 // finished in a minute is treated as failed, and the run's deadline still bounds the
@@ -49,7 +50,11 @@ var hostCallTimeout = 60 * time.Second
 // stream that sends nothing for this long is cut. The single call limit becomes a
 // per-gap limit for a stream, since a chat answer can take minutes to finish while
 // never pausing this long (the Claude API sends ping events while it works). The
-// run's own deadline still bounds the whole. A variable so a test can shorten it.
+// run's own deadline still bounds the whole. It is also how long a guest has to take one
+// piece of any answer (streamWriter), a wait of its own that is counted apart from the
+// API's. There 60 s is a chosen number, the default nginx gives a client for the same
+// thing (send_timeout), and not a measured one: a guest that takes 32 KiB in a minute is
+// still reading. A variable so a test can shorten it.
 var hostStreamIdleTimeout = 60 * time.Second
 
 // streamPiece is how much of a streamed answer the broker moves at a time; memory per
@@ -87,9 +92,9 @@ type brokerCall struct {
 	// raised, a declared length over the limit or over the run's remaining total is
 	// refused before a byte is read, and the length is what the API is told.
 	ContentLength int64
-	// Stream, when set, receives a text/event-stream answer piece by piece as it
-	// arrives (stream); every other answer is buffered and capped as always, and a nil
-	// Stream buffers always.
+	// Stream, when set, receives the upstream's answer: a text/event-stream one piece by
+	// piece as it arrives (stream), every other one buffered and capped first (deliver).
+	// With a nil Stream every answer is returned whole.
 	Stream StreamSink
 }
 
@@ -104,9 +109,14 @@ type brokerResponse struct {
 	ContentType string
 	Body        []byte
 	FromBroker  bool
-	// Streamed marks an answer that already went to the call's Stream piece by
-	// piece; Body is empty and the adapter writes nothing more.
-	Streamed bool
+	// Streamed marks an answer that already went to the call's Stream; Body is empty
+	// and the adapter writes nothing more. Cut marks one that ended before its end: the
+	// adapter then breaks the connection off (httpSink.finish), since to end the answer in
+	// the ordinary way would tell the guest that it has all of it.
+	Streamed, Cut bool
+	// undelivered is the row of an answer that Call has still to write to the call's
+	// Stream (deliver); nil on every other answer, and never set on what Call returns.
+	undelivered *CallRow
 }
 
 // brokerNoRetryHeader, with the value "false", is the header the OpenAI and
@@ -495,7 +505,9 @@ func brokerError(status int, msg string) brokerResponse {
 }
 
 // Call enforces the complete grant contract and performs one upstream request.
-// Every transport uses this exact path; no adapter is authoritative for policy.
+// Every transport uses this exact path; no adapter is authoritative for policy. The
+// answer goes to the call's Stream once exchange has returned, so a guest that has not
+// read its answers yet holds none of the run's call slots: those bound calls on the API.
 func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerResponse {
 	if b == nil {
 		return brokerError(http.StatusServiceUnavailable, "host api broker unavailable")
@@ -505,6 +517,17 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 		return brokerError(http.StatusServiceUnavailable, b.endedAnswer())
 	}
 	defer b.inflight.Done()
+	resp := b.exchange(ctx, call)
+	if resp.undelivered == nil {
+		return resp
+	}
+	return b.deliver(call.Stream, resp, *resp.undelivered)
+}
+
+// exchange is Call up to the API's answer, under one of the run's call slots: a refusal,
+// a streamed answer already written, or an answer read whole, which Call still has to
+// deliver when the call has a Stream.
+func (b *brokerSession) exchange(ctx context.Context, call brokerCall) brokerResponse {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(b.life, cancel)()
@@ -592,7 +615,7 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 		body     []byte
 		upload   *capReader
 		reserved int64
-		// charged is a body's bytes the run's total holds for this call: Call is their one
+		// charged is a body's bytes the run's total holds for this call: exchange is their one
 		// owner, and gives them back on every return before the request goes to the
 		// transport (a route cap spent, a credential refused, the grant ended), so a call
 		// that never reaches the API keeps none of the run's total. A passed-through
@@ -674,6 +697,11 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	defer cancelCall()
 	callTimer := time.AfterFunc(hostCallTimeout, cancelCall)
 	defer callTimer.Stop()
+	if upload != nil {
+		// An upload's limit starts again at each piece the API takes, so the time the
+		// body needs is not taken from the answer's.
+		upload.moved = func() { callTimer.Reset(hostCallTimeout) }
+	}
 	var requestBody io.Reader
 	switch {
 	case upload != nil:
@@ -736,6 +764,9 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	charged = 0 // the body goes to the transport: its bytes stay charged
 	started := time.Now()
 	resp, err := b.transport.RoundTrip(req) // RoundTrip never follows redirects.
+	if upload != nil {
+		upload.answered()
+	}
 	// The three failure records below leave Delivered false: the guest receives a
 	// broker error in place of the upstream response, whatever status the upstream
 	// sent, and the row keeps that status so the trace still says what happened.
@@ -794,15 +825,6 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 			Latency:  latency,
 		})
 	}
-	b.trace.record(CallRow{
-		Method:    strings.ToUpper(route.Method),
-		Route:     route.Path,
-		Status:    resp.StatusCode,
-		Delivered: true,
-		ReqBytes:  sentBytes(),
-		RespBytes: len(responseBody),
-		Latency:   latency,
-	})
 	// The upstream itself signaling overload is the backpressure signal: open the
 	// breaker so subsequent calls in this run shed instead of piling on. The guest still
 	// receives this response; only later calls are affected. The two statuses mean
@@ -815,15 +837,61 @@ func (b *brokerSession) Call(ctx context.Context, call brokerCall) brokerRespons
 	if answerType == "" || strings.IndexFunc(answerType, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
 		answerType = "application/octet-stream"
 	}
-	return brokerResponse{Status: resp.StatusCode, ContentType: answerType, Body: responseBody}
+	if upload != nil {
+		_ = upload.Close() // the API has answered: the rest of the body never goes
+	}
+	row := CallRow{
+		Method:   strings.ToUpper(route.Method),
+		Route:    route.Path,
+		Status:   resp.StatusCode,
+		ReqBytes: sentBytes(),
+		Latency:  latency,
+	}
+	answer := brokerResponse{Status: resp.StatusCode, ContentType: answerType, Body: responseBody}
+	if call.Stream == nil { // returned to the caller in memory
+		row.Delivered, row.RespBytes = true, len(responseBody)
+		b.trace.record(row)
+		return answer
+	}
+	answer.undelivered = &row
+	return answer
+}
+
+// deliver writes a buffered answer to sink, a piece at a time, and settles its row by what
+// was written: Delivered is true only when the whole answer was. A guest that reads slowly
+// gets all of it while the run lasts (each piece has the sink's own limit), and the run's
+// end stops it at the next piece.
+func (b *brokerSession) deliver(sink StreamSink, answer brokerResponse, row CallRow) brokerResponse {
+	seq := b.trace.record(row)
+	if b.life.Err() != nil {
+		return brokerError(http.StatusServiceUnavailable, b.endedAnswer())
+	}
+	w := sink.Begin(answer.Status, answer.ContentType, int64(len(answer.Body)))
+	for rest := answer.Body; ; {
+		piece := rest[:min(len(rest), streamPiece)]
+		n, err := w.Write(piece)
+		row.RespBytes += n
+		if err != nil {
+			break // the guest left or stopped reading
+		}
+		if rest = rest[len(piece):]; len(rest) == 0 {
+			row.Delivered = true
+			break
+		}
+		if b.life.Err() != nil {
+			break
+		}
+	}
+	b.trace.settle(seq, row)
+	return brokerResponse{Status: answer.Status, ContentType: answer.ContentType, Streamed: true, Cut: !row.Delivered}
 }
 
 // stream passes resp's body to sink piece by piece: at most maxHostResponseBytes in
 // all, never a gap longer than hostStreamIdleTimeout between pieces, and never past
 // the run's own deadline (the request's context). The status and content type go out
-// first, so a cut cannot become a 502: the stream ends early, and a client sees an
-// answer without its final event ([DONE], message_stop) and raises. Memory is one
-// piece, never the answer. The row records the bytes delivered; Delivered is true only
+// first, so a cut cannot become a 502: the answer is marked Cut, the adapter drops the
+// connection, and the client's read ends in an error. Memory is one piece, never the
+// answer. The row records the bytes delivered; Delivered is true only
 // when the upstream ended the stream itself within the caps. The breaker reads the
 // status as for a buffered answer. Copies of the credential are looked for on the way
 // (streamScrubber): the unfinished last word of a piece waits for the next, and a
@@ -849,7 +917,15 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
 		b.breaker.open(time.Now(), retryAfterCooldown(resp.Header.Get("Retry-After")), resp.StatusCode == http.StatusTooManyRequests)
 	}
-	w := sink.Begin(resp.StatusCode, contentType)
+	row := CallRow{
+		Method:   strings.ToUpper(route.Method),
+		Route:    route.Path,
+		Status:   resp.StatusCode,
+		ReqBytes: reqBytes,
+		Latency:  time.Since(started),
+	}
+	seq := b.trace.record(row)
+	w := sink.Begin(resp.StatusCode, contentType, -1)
 	var scrub *streamScrubber // nil for a run that sends no credential
 	if b.cred.sends {
 		// From the first byte, also while no value is long enough to look for: a token
@@ -863,7 +939,9 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			if written+n > maxHostResponseBytes {
+			idle.Stop() // the time the guest takes over this piece is not the API's
+			over := written+n > maxHostResponseBytes
+			if over {
 				n = maxHostResponseBytes - written
 			}
 			if n > 0 {
@@ -884,8 +962,8 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 				}
 				written += n
 			}
-			if written >= maxHostResponseBytes {
-				cancel() // the cap: cut, and let the upstream know
+			if over {
+				cancel() // past the cap: cut, and let the upstream know
 				break
 			}
 			idle.Reset(hostStreamIdleTimeout)
@@ -910,25 +988,24 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 			break // an idle cut, the run's deadline, or the upstream broke off
 		}
 	}
-	row := CallRow{
-		Method:    strings.ToUpper(route.Method),
-		Route:     route.Path,
-		Status:    resp.StatusCode,
-		Delivered: delivered,
-		ReqBytes:  reqBytes,
-		RespBytes: sent,
-		Latency:   time.Since(started),
+	if sent == 0 { // no piece has carried the status and the headers to the guest
+		if _, werr := w.Write(nil); werr != nil {
+			delivered = false
+		}
 	}
+	row.Delivered, row.RespBytes, row.Latency = delivered, sent, time.Since(started)
 	if scrub != nil {
 		scrub.drop() // a cut stream: what was held is not sent (streamScrubber.end)
 		if scrub.hit {
 			cancel()
-			b.credentialMatched(row)
-			return brokerResponse{Status: resp.StatusCode, ContentType: contentType, Streamed: true}
+			row.Delivered, row.CredentialMatched = false, true // credentialMatched, in the row it has
+			b.trace.settle(seq, row)
+			b.revoke()
+			return brokerResponse{Status: resp.StatusCode, ContentType: contentType, Streamed: true, Cut: true}
 		}
 	}
-	b.trace.record(row)
-	return brokerResponse{Status: resp.StatusCode, ContentType: contentType, Streamed: true}
+	b.trace.settle(seq, row)
+	return brokerResponse{Status: resp.StatusCode, ContentType: contentType, Streamed: true, Cut: !delivered}
 }
 
 // errCredentialMatched is the broker's answer in place of an upstream answer that held a
@@ -1101,7 +1178,7 @@ func readBrokerBody(ctx context.Context, r io.Reader, limit int64, deadline time
 // back; the body is checked, one such check at a time in the run. On any refusal the
 // whole charge is given back, and the caller counts the call as denied with no call
 // row and no route cap spent: nothing was sent. On success the charge for the body's
-// own length stays held, and the caller owns it from then on (Call's charged).
+// own length stays held, and the caller owns it from then on (exchange's charged).
 func (b *brokerSession) readLargeJSON(ctx context.Context, call brokerCall, limit int64, contentType, tooLarge string) ([]byte, *brokerResponse) {
 	refuse := func(r brokerResponse) ([]byte, *brokerResponse) { return nil, &r }
 	held := call.ContentLength
@@ -1143,7 +1220,7 @@ func (b *brokerSession) readLargeJSON(ctx context.Context, call brokerCall, limi
 
 // checkLargeBody is checkBufferedBody for a body over maxHostRequestBytes, holding the
 // run's one largeCheck slot. A call whose context ends while it waits for the slot (its
-// own end, or the run's: Call's context ends with the grant) is answered with the
+// own end, or the run's: exchange's context ends with the grant) is answered with the
 // context's error and its body is not checked.
 func (b *brokerSession) checkLargeBody(ctx context.Context, contentType string, body []byte) error {
 	if len(body) <= maxHostRequestBytes {
@@ -1201,7 +1278,7 @@ var errUploadClosed = errors.New("host api request body was closed")
 //
 // The transport reads it on a goroutine of its own and may go on reading after
 // RoundTrip has returned (an API may answer before the body is in). So the bytes held
-// from the run's total are settled on Close, which Call makes as it returns (the
+// from the run's total are settled on Close, which exchange makes as it returns (the
 // transport may make it first), and from then on the reader hands the transport
 // nothing: a read that was waiting on the guest has its bytes dropped. The bytes the
 // API can receive are therefore exactly the bytes charged. Settling at the call's
@@ -1213,6 +1290,7 @@ type capReader struct {
 	settle func(sent int64) // called once, by the first Close, with the bytes handed over
 
 	mu        sync.Mutex
+	moved     func() // called with each piece handed over, until the API has answered
 	remaining int64
 	sent      int64
 	pastCap   bool
@@ -1243,10 +1321,21 @@ func (c *capReader) Read(p []byte) (int, error) {
 	}
 	c.remaining -= int64(n)
 	c.sent += int64(n)
+	if n > 0 && c.moved != nil {
+		c.moved()
+	}
 	if err == errRequestOverCap {
 		c.pastCap = true
 	}
 	return n, err
+}
+
+// answered ends the upload's hold on the call's limit: the API has answered or failed, and
+// a piece it still takes says nothing about the answer.
+func (c *capReader) answered() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.moved = nil
 }
 
 // pastLimit reads one byte past the limit: the body's own end (io.EOF) if it stops

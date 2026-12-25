@@ -102,8 +102,7 @@ func TestInsideCheckRefusesBeforeCode(t *testing.T) {
 	}
 }
 
-// TestCheckInsideRows: the review's table of what can fool the uptime check (private review of
-// 2026-12-10, question 3), one row each, against the three reads together.
+// TestCheckInsideRows: what can fool the uptime check, one row each, against the three reads together.
 func TestCheckInsideRows(t *testing.T) {
 	t.Parallel()
 	const linux = "[    0.000000] Linux version 6.18.35 (x)"

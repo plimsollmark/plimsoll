@@ -970,6 +970,8 @@ class PlimsollFileStore(AgentFileStore):
         self, directory: str, regex_pattern: str, glob_pattern: Optional[str] = None, *, recursive: bool = False
     ) -> List[FileSearchResult]:
         """The framework's search (a case-insensitive pattern, an optional glob, its 10-second bound).
+        The matching runs in one of the client's worker threads, as in the framework's own stores: a slow
+        pattern of the model's holds that thread, for up to the bound, never the event loop.
         The contents are searched here, not in the sandbox: one listing, then the files' bytes in
         read_many calls of up to 16,384 files and about 8 MiB, each scanned as it arrives, every match
         numbered by ``AgentFileStore.scan_content`` over the same text :meth:`read` returns. A file
@@ -994,14 +996,14 @@ class PlimsollFileStore(AgentFileStore):
             if batch and (size < 0 or len(batch) == _BATCH_PATHS or held + cost > MAX_READ_BYTES
                           or named + length + room > _BATCH_PATH_BYTES):
                 contents = await self._run(directory, lambda w, b=batch: self._contents(w, b))
-                results.extend(self._scan(contents, rel, pattern))
+                results.extend(await to_thread(self._scan, contents, rel, pattern))
                 batch, held, named = [], 0, 0
             if size < 0:
                 break
             if cost > MAX_READ_BYTES:
                 # Too large for one answer's frames even alone: read by itself, as read reads it.
                 one = await self._run(directory, lambda w, p=path: self._one(w, p))
-                results.extend(self._scan(one, rel, pattern))
+                results.extend(await to_thread(self._scan, one, rel, pattern))
                 continue
             batch.append(path)
             held += cost

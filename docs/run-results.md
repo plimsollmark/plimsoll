@@ -123,7 +123,10 @@ refuses a body it cannot parse, one over its size cap, or an unsupported content
 and the HTTP server answers 404 for a procedure it does not serve. Nothing can have run
 for any of them, but they carry no error detail, so the daemon marks them with the
 `Plimsoll-Not-Dispatched` response header instead (`unsupported` for a 404, `request`
-otherwise). The clients read the header when the error has no detail.
+otherwise). The clients read the header when the error has no detail. This covers the
+Connect protocol, the only one the official clients speak. The daemon also answers gRPC
+and gRPC-Web, where a body it cannot parse or one over its size cap is refused with no mark, so it
+reads "may have run".
 
 **A mark counts only if the answer is the one to your request.** A proxy or cache that
 gets confused and serves one request's answer for another would otherwise make a call
@@ -233,10 +236,10 @@ to the cut.
 
 The flags say what plimsoll dropped, not what a program never wrote. A JavaScript
 [cell (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell)
-run by itself that writes more than a pipe holds (64 KiB on Linux) and then calls
-`process.exit` loses the rest with no flag set, because Node ends without waiting for
-output it has not finished writing; the same cell without the `process.exit` returns all of
-it. A cell in a [session](sessions.md) does not lose it: its interpreter writes each line the
+run by itself that writes more than a pipe holds (64 KiB on Linux) and is then ended, by
+`process.exit`, by an error or by its deadline, can lose the rest with no flag set, because Node
+ends without waiting for output it has not finished writing; the same cell left to end by
+itself returns all of it. A cell in a [session](sessions.md) does not lose it: its interpreter writes each line the
 cell prints at once and waits for the reader. There a flag also says that plimsoll did not see
 the end of the output ([cells](sessions-cells.md#interpreters-state-between-calls) says how to tell the two apart, and what is not
 covered).

@@ -35,7 +35,7 @@ if not URL:
 
 # Cases where langchain-tests and deepagents 0.7.38 disagree with each other: they fail
 # the same way for a plain local-shell BaseSandbox that has nothing of plimsoll's (checked
-# 2026-11-14 at langchain-tests 1.1.9, private/langchain-plimsoll-plan-2026-11-14.md; the
+# 2026-11-14 at langchain-tests 1.1.9; the
 # same seven, and only they, at 1.2.0 on 2026-11-25). deepagents' glob
 # answers absolute paths of regular files only ("glob's tool contract is absolute paths";
 # "Regular files only"), where the suite expects names relative to the search root and

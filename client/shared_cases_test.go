@@ -261,7 +261,8 @@ func TestSharedCases(t *testing.T) {
 	clientcases.Judge(t, a, "go", vs, "client/shared_cases_test.go")
 }
 
-// agreementVerdicts runs the cases of finding hunt-quality-96 (the decision of 2026-12-03):
+// agreementVerdicts runs the cases of finding hunt-quality-96, where the clients disagreed until
+// 2026-12-03:
 // each status answer read through Describe from the cut daemon, each base URL given to New,
 // each unreachable loopback port asked for its description, each length of time as an open
 // and a run send it, and a session refused at its open whose close is never answered.

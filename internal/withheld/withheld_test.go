@@ -206,6 +206,11 @@ func TestParseRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		{"bad mode", set(func(m map[string]any) { m["mode"] = "block" })},
 		// warn waits for the response to state the scan; until then it would be audit.
 		{"warn", set(func(m map[string]any) { m["mode"] = "warn" })},
+		// Too short to stop a guess, or not random bytes as the builder writes them.
+		{"short nonce", set(func(m map[string]any) { m["nonce"] = strings.Repeat("ab", NonceBytes-1) })},
+		{"null nonce", set(func(m map[string]any) { m["nonce"] = nil })},
+		{"empty nonce", set(func(m map[string]any) { m["nonce"] = "" })},
+		{"nonce not hex", set(func(m map[string]any) { m["nonce"] = strings.Repeat("zz", NonceBytes) })},
 		{"no entries", set(func(m map[string]any) { m["entries"] = []any{} })},
 		{"unknown field", set(func(m map[string]any) { m["exempt"] = []string{"judge"} })},
 		// encoding/json would keep the last mode, match "Mode" to mode, and keep the last label.

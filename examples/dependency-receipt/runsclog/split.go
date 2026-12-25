@@ -86,22 +86,19 @@ func Syscalls() []string {
 	return out
 }
 
-// budget bounds the work one entry may cost: a path full of ", " multiplies the ways to
-// split an entry with two raw arguments.
-const budget = 20000
-
 // split returns every way args can be read as the fields of spec, stopping at two (two are
 // enough to call it ambiguous). A raw field (a path or a descriptor's name) may hold any
 // text, so every ", " after it is a place it might end; every other field is read exactly.
+//
+// The work is bounded by the entry's length: each place a raw field might end costs one of
+// left, and so does each byte of a bracketed argument read. gVisor's own entries need the
+// length two or three times over (an execve's strings are read once as its arguments and once
+// as its environment); an entry that needs more than eight has too many ways to read it.
 func split(spec []kind, args string) [][]string {
 	var out [][]string
-	steps := 0
+	left := 8 * (len(args) + 1)
 	var rec func(i int, s string, acc []string)
 	rec = func(i int, s string, acc []string) {
-		steps++
-		if len(out) > 1 || steps > budget {
-			return
-		}
 		acc = acc[:len(acc):len(acc)]
 		if i == len(spec) {
 			if s == "" {
@@ -111,25 +108,28 @@ func split(spec []kind, args string) [][]string {
 		}
 		last := i == len(spec)-1
 		if spec[i] == kPath || spec[i] == kFD {
-			if last {
-				if rawOK(spec[i], s) {
-					rec(i+1, "", append(acc, s))
-				}
+			if rest, ok := strings.CutPrefix(s, "<null>, "); ok && spec[i] == kPath && !last {
+				rec(i+1, rest, append(acc, "<null>"))
 				return
 			}
-			for j := 0; ; {
+			if !rawOK(spec[i], s) {
+				return
+			}
+			if last {
+				rec(i+1, "", append(acc, s))
+				return
+			}
+			for j := 0; len(out) < 2 && left > 0; left-- {
 				k := strings.Index(s[j:], ", ")
 				if k < 0 {
 					return
 				}
-				e := j + k
-				if rawOK(spec[i], s[:e]) {
-					rec(i+1, s[e+2:], append(acc, s[:e]))
-				}
-				j = e + 1
+				j += k + 1
+				rec(i+1, s[j+1:], append(acc, s[:j-1]))
 			}
+			return
 		}
-		n := token(spec[i], s)
+		n := token(spec[i], s, &left)
 		if n < 0 {
 			return
 		}
@@ -144,7 +144,7 @@ func split(spec []kind, args string) [][]string {
 		}
 	}
 	rec(0, args, nil)
-	if steps > budget {
+	if left <= 0 {
 		return [][]string{nil, nil} // too many ways to read it: unclear
 	}
 	return out
@@ -160,7 +160,9 @@ var (
 	howRE   = regexp.MustCompile(`^0x[0-9a-f]+ flags ([A-Za-z0-9_|]+) mode 0o[0-7]+ resolve [A-Za-z0-9_|]+`)
 )
 
-// rawOK says whether s can be a raw field: a path or a descriptor's name after its number.
+// rawOK says whether a raw field, a path or a descriptor's name after its number, can start
+// at the start of s, or be all of s when that is a null path. The start holds no ", ", so one
+// look answers for every place the field might end.
 func rawOK(k kind, s string) bool {
 	if k == kPath && s == "<null>" {
 		return true
@@ -171,8 +173,9 @@ func rawOK(k kind, s string) bool {
 	return addrRE.MatchString(s)
 }
 
-// token returns the length of the field of kind k at the start of s, or -1.
-func token(k kind, s string) int {
+// token returns the length of the field of kind k at the start of s, or -1. The bytes of a
+// bracketed argument it reads are taken from left.
+func token(k kind, s string, left *int) int {
 	switch k {
 	case kHex:
 		return match(hexRE, s)
@@ -184,11 +187,11 @@ func token(k kind, s string) int {
 		return match(octRE, s)
 	case kVec:
 		if n := match(addrRE, s); n > 0 && n < len(s) && s[n] == '[' {
-			if m := balanced(s[n:]); m > 0 {
+			if m := balanced(s[n:], left); m > 0 {
 				return n + m
 			}
 		}
-		return braced(s)
+		return braced(s, left)
 	case kBuf:
 		if strings.HasPrefix(s, "...") {
 			return 3
@@ -221,7 +224,7 @@ func token(k kind, s string) int {
 			return -1
 		}
 		for n < len(s) && s[n] == '{' {
-			m := balanced(s[n:])
+			m := balanced(s[n:], left)
 			if m < 0 {
 				return -1
 			}
@@ -236,7 +239,7 @@ func token(k kind, s string) int {
 		if strings.HasPrefix(s, "null") {
 			return 4
 		}
-		return braced(s)
+		return braced(s, left)
 	case kHow:
 		if strings.HasPrefix(s, "<null>") {
 			return 6
@@ -252,7 +255,7 @@ func token(k kind, s string) int {
 		if n := match(errRE, s); n > 0 {
 			return n
 		}
-		return braced(s)
+		return braced(s, left)
 	}
 	return -1
 }
@@ -265,12 +268,12 @@ func match(re *regexp.Regexp, s string) int {
 }
 
 // braced is the length of "0xADDR {...}" at the start of s, or -1.
-func braced(s string) int {
+func braced(s string, left *int) int {
 	n := match(addrRE, s)
 	if n < 0 || n >= len(s) || s[n] != '{' {
 		return -1
 	}
-	m := balanced(s[n:])
+	m := balanced(s[n:], left)
 	if m < 0 {
 		return -1
 	}
@@ -278,17 +281,20 @@ func braced(s string) int {
 }
 
 // balanced is the length of the bracketed group at the start of s ({...} or [...]), with
-// quoted strings skipped whole, or -1 when it does not close.
-func balanced(s string) int {
+// quoted strings skipped whole, or -1 when it does not close or left runs out.
+func balanced(s string, left *int) int {
 	depth := 0
-	for i := 0; i < len(s); i++ {
+	for i := 0; i < len(s) && *left > 0; i++ {
+		*left--
 		switch s[i] {
 		case '"':
 			n := quoted(s[i:])
 			if n < 0 {
+				*left -= len(s) - i
 				return -1
 			}
 			i += n - 1
+			*left -= n - 1
 		case '{', '[':
 			depth++
 		case '}', ']':

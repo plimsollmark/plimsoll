@@ -169,8 +169,7 @@ func TestStatedTrainerCountMatchesTheCards(t *testing.T) {
 	if !strings.Contains(catalog, word+" compact trainers") {
 		t.Errorf("the catalog does not state the trainer count as %q", word+" compact trainers")
 	}
-	// The site home states the count too, but only the private one: the public landing
-	// page is written by scripts/export-public.sh and states no count at all, so this
+	// A site home may state the count too; the published one states no count at all, so this
 	// checks the sentence where it exists rather than demanding it exist.
 	if home := readFile(t, "../index.html"); strings.Contains(home, "compact trainers") &&
 		!strings.Contains(home, word+" compact trainers") {

@@ -2,16 +2,20 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/plimsollmark/plimsoll/client"
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
@@ -53,7 +57,7 @@ func TestRefusalsAnswerBeforeAHeldBackBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := newHTTPServer(ln.Addr().String(), mux, nil)
+	srv := newHTTPServer(ln.Addr().String(), mux, nil, http2WriteByteTimeout)
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	addr := ln.Addr().String()
@@ -213,5 +217,44 @@ func TestARunningCallHoldsNoDecodeSlot(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("call %d never reached the provider", i+1)
 		}
+	}
+}
+
+// The daemon counts a request's list items before it decodes them. However many requests it
+// refuses this way, its caller's other calls are answered, a session's close among them.
+func TestTheDaemonCountsItemsAndRefusedRequestsStopNoOtherCall(t *testing.T) {
+	const token = "token-a-0123456789abcdef0123456789"
+	verifier := tokenTable{token: {UserID: "a", Scopes: []string{rpc.ScopeCodeRun}}}
+	svc := rpc.NewSandboxService(&countingSandbox{})
+	svc.Limiter = rpc.NewCodeLimiter(2, 0, rpc.Rate{PerMin: 2, Burst: 2}, rpc.Rate{})
+	h := rpcMux(svc, verifier, 1, &countingSandbox{})
+	// A project of empty files, two bytes each, the largest body the daemon reads.
+	files := bytes.Repeat([]byte{0x0a, 0}, (maxRequestBytes-8)/2)
+	body := append(protowire.AppendVarint([]byte{0x5a}, uint64(len(files))), files...)
+	post := func(procedure string, body []byte) (int, string) {
+		r := httptest.NewRequest(http.MethodPost, procedure, bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/proto")
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	for i := range 5 {
+		if status, answer := post(plimsollv1connect.SandboxServiceRunProcedure, body); !strings.Contains(answer, "lists hold more than") {
+			t.Errorf("request %d: %d %.300s", i+1, status, answer)
+		}
+	}
+	snippet, err := proto.Marshal(snippetRequest("1").Msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for procedure, body := range map[string][]byte{plimsollv1connect.SandboxServiceDescribeProcedure: nil, plimsollv1connect.SandboxServiceRunProcedure: snippet} {
+		if status, answer := post(procedure, body); status != http.StatusOK {
+			t.Errorf("%s after them: %d %.300s", procedure, status, answer)
+		}
+	}
+	// This provider keeps no sessions, and says so; it is not refused for a rate.
+	if status, answer := post(plimsollv1connect.SandboxServiceCloseSessionProcedure, nil); status == http.StatusTooManyRequests {
+		t.Errorf("a session's close after them: %d %.300s", status, answer)
 	}
 }

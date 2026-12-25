@@ -116,9 +116,12 @@ fn the_readme_says_where_the_suite_runs() {
         readme.contains("`make rust-suite`, from a checkout of the repository, runs in CI as the `rust` job"),
         "the README does not say make rust-suite runs in CI"
     );
-    // The memory figure is the one tests/memory.rs measures (95 MiB, failing past 200 MiB).
-    assert!(readme.contains("near 100 MB beyond its own bytes (95 MiB measured"), "the README's memory figure");
-    assert!(read("tests/memory.rs").contains("200 MiB"), "tests/memory.rs's limit moved; restate the README's figure");
+    // The memory figure is the one tests/shape_memory.rs holds every shape of answer to.
+    assert!(readme.contains("near 150 MB beyond its own bytes"), "the README's memory figure");
+    assert!(
+        read("tests/shape_memory.rs").contains("STATED: u64 = 150 "),
+        "tests/shape_memory.rs's limit moved; restate the README's figure"
+    );
 }
 
 // Finding rust-client-8: docs.rs documents every feature the code is built with, so the https

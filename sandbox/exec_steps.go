@@ -113,14 +113,19 @@ func selectorAnswer(stdout string, exitCode int, cut bool, requested []string) (
 
 // selectedArtifacts reads artifactScript's answer, keeping only whole pairs (a cut
 // answer's last is not) whose path was requested and whose real path is absolute; NUL
-// ends each field, and no path holds one.
+// ends each field, and no path holds one. The script answers for each requested path once,
+// in the order given, and code of the run's may have written the answer in its place: a path
+// out of that order is not believed, and nothing past one pair for each path is read.
 func selectedArtifacts(stdout string, requested []string) []artifactFile {
-	fields := strings.Split(stdout, "\x00")
+	fields := strings.SplitN(stdout, "\x00", 2*len(requested)+1)
 	var out []artifactFile
 	for i := 0; i+2 < len(fields); i += 2 {
-		if slices.Contains(requested, fields[i]) && strings.HasPrefix(fields[i+1], "/") {
-			out = append(out, artifactFile{path: fields[i], real: fields[i+1]})
+		at := slices.Index(requested, fields[i])
+		if at < 0 || !strings.HasPrefix(fields[i+1], "/") {
+			continue
 		}
+		out = append(out, artifactFile{path: fields[i], real: fields[i+1]})
+		requested = requested[at+1:]
 	}
 	return out
 }

@@ -112,7 +112,8 @@ where that code cannot become root:
   inside each machine, out of reach of the session's code. The sweep spares every
   process the machine had when the session opened (its system services, E2B's agent included;
   the open refuses a listing with a process already running as the session's user) and
-  the interpreters the session keeps, kills the rest, and skips kernel threads.
+  the interpreters the session keeps, kills the rest, and skips kernel threads. It reads the
+  session's folders to measure them, whatever their mode, and changes nothing in them.
 - **plimsoll's own programs start where the session's files cannot reach them.** On
   E2B the work folder `/work` carries no no-execute mark (a mark on a folder that stops
   the kernel from running or loading any file in it), so a program that goes looking for

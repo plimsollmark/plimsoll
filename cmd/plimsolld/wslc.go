@@ -24,7 +24,7 @@ func init() {
 		// SANDBOX_WSLC_ACCEPT_VM_TIER=1), but the same controls are absent inside it, the CLI
 		// cannot turn off the session VM's GPU sharing, and its vendor disclaims WSL as a
 		// sandbox for untrusted code. Whether hardened mode may ever accept the per-run mode
-		// is the project owner's decision, not this file's.
+		// is a decision for the whole project, not this file's.
 		hardened: func(_ func(string) string, fail func(string, ...any), _ func(error)) {
 			fail("hardened mode does not serve wslc in either mode: the shared mode is container tier, below the docker provider under runc; in the per-run mode the VM wall is Hyper-V's, but inside it there is still no read-only root, seccomp choice, no-new-privileges, process limit or user namespaces, and the session VM's GPU sharing cannot be turned off; and Microsoft states that WSL is not a security sandbox for running untrusted code")
 		},

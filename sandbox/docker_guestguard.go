@@ -16,8 +16,7 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
 )
 
-// The guest guard in the docker provider (the guard's design, step 3, private to the working
-// copy; decisions 1 A and 2 A): every command the provider starts inside a container, the
+// The guest guard in the docker provider: every command the provider starts inside a container, the
 // guest's and plimsoll's own alike, starts as guestGuardTarget -- COMMAND, so the guard puts its
 // filter on (sandbox/internal/guestguard: no namespace, no mount, no new root, no clone3, no
 // tracing, no other entry) before anything else runs, and every process that command starts
@@ -31,7 +30,7 @@ import (
 // fourth place cannot start anything unguarded either. The guard runs once per command: a cell's interpreter is started by the
 // guarded launcher and inherits its filter, so Interpreters.Start does not name it.
 //
-// A session's first process is the guard too (finding guest-guard-10, decision 10 B): docker's
+// A session's first process is the guard too (finding guest-guard-10): docker's
 // own init (--init), which docker started outside the guard, is gone, and the refusing point
 // refuses a run that asks for it. In its place the session's docker run starts the guard in its
 // process-1 mode (guestGuardPID1, launchPID1), which puts its filter on itself, starts the main
@@ -50,7 +49,7 @@ const guestGuardTarget = "/.plimsoll-guest-guard"
 
 // guestGuardPID1 is the guard's one mode word: "guard --pid1 -- PROGRAM [ARG...]" stays as
 // process 1 of a session's container, behind its own filter, and collects every process that
-// ends there (program/guard.c; finding guest-guard-10, decision 10 B).
+// ends there (program/guard.c; finding guest-guard-10).
 const guestGuardPID1 = "--pid1"
 
 // dockerNoInit is the docker run word that keeps docker's own init out of every container

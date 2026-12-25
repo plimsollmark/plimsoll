@@ -31,7 +31,7 @@ run_tests() {
   grep -E '^(--- |ok)' "$work/test.log"
 }
 
-port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 registry="http://127.0.0.1:$port"
 # A packument per package (the registry's metadata document), at the path npm asks for.
 REGISTRY="$registry" WORK="$work/registry" DIST="$here/dist/npm" node -e '
@@ -52,7 +52,7 @@ REGISTRY="$registry" WORK="$work/registry" DIST="$here/dist/npm" node -e '
     const doc = { name: p.name, "dist-tags": { latest: p.version }, versions: { [p.version]: p } };
     fs.writeFileSync(path.join(WORK, "@plimsollmark", p.name.split("/")[1]), JSON.stringify(doc));
   }'
-python3 -m http.server "$port" --bind 127.0.0.1 --directory "$work/registry" > "$work/registry.log" 2>&1 &
+python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$work/registry" > "$work/registry.log" 2>&1 &
 server=$!
 trap 'kill $server 2>/dev/null' EXIT
 for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "$registry/" && break; sleep 0.2; done
@@ -69,7 +69,7 @@ run_tests "$work/npm app/node_modules/.bin/plimsoll-mcp"
 
 if grep -qi microsoft /proc/version 2>/dev/null; then
   mkdir -p "$work/windows bundle"
-  python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "dist/plimsoll-$version-win32-x64.mcpb" "$work/windows bundle"
+  python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "dist/plimsoll-$version-win32-x64.mcpb" "$work/windows bundle"
   chmod +x "$work/windows bundle/server/plimsoll-mcp.exe"
   echo "release-check: the Windows bundle's binary, through WSL interop (not Claude Desktop's own install and launch)"
   run_tests "$work/windows bundle/server/plimsoll-mcp.exe"

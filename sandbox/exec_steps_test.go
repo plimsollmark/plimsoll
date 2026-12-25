@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,6 +18,20 @@ func TestSelectedArtifactsKeepsOnlyWholeRequestedPairs(t *testing.T) {
 	}
 	if got := selectedArtifacts("", []string{"a.txt"}); len(got) != 0 {
 		t.Fatalf("an empty answer selected %+v", got)
+	}
+}
+
+// The run's own code may have written the answer: a path is believed once, however many real
+// paths it is given, and a megabyte of pairs is not read past one for each path. The daemon
+// took 14 s to compare a megabyte's 131,072 real paths of one path with each other.
+func TestSelectedArtifactsBelievesAPathOnce(t *testing.T) {
+	forged := strings.Repeat("b\x00/w/1\x00b\x00/w/2\x00", 50_000)
+	if got, want := selectedArtifacts(forged, []string{"a", "b", "c"}), []artifactFile{{path: "b", real: "/w/1"}}; !slices.Equal(got, want) {
+		t.Errorf("selected %d, want one", len(got))
+	}
+	junk := strings.Repeat("x\x00/w/x\x00", 3)
+	if got := selectedArtifacts(junk+"a\x00/w/a\x00", []string{"a", "b", "c"}); len(got) != 0 {
+		t.Errorf("a pair past one for each path was read: %+v", got)
 	}
 }
 

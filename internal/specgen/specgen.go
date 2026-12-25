@@ -27,6 +27,8 @@
 //     target carrying a query string, and guest code cannot set headers. An operation
 //     that REQUIRES one is reported in Result.Skipped; one that merely offers
 //     optional ones is generated with a warning in Result.Warnings.
+//   - Characters that show nothing are taken out of the title, the version and a summary,
+//     with a warning in Result.Warnings, and refused in a path (visible says which).
 //   - $ref is not resolved. A $ref path item or parameter is an error: following it
 //     is out of scope, and ignoring it would silently drop part of the surface.
 //   - Every operation needs an operationId, unique after JS-identifier sanitizing,
@@ -39,6 +41,7 @@ package specgen
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -532,6 +535,10 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 			}
 			seenMethod[name] = true
 
+			summary, gone := visible(op.Summary)
+			if gone != "" {
+				warnings = append(warnings, fmt.Sprintf("%s %s: summary: removed %s, which the description would show a model and no reader", m.name, path, gone))
+			}
 			hasBody := len(op.RequestBody) > 0 && bodyAllowed(m.name)
 			ops = append(ops, Operation{
 				ID:      name,
@@ -540,7 +547,7 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 				Route:   route,
 				Params:  jsArgNames(rawParams, hasBody),
 				HasBody: hasBody,
-				Summary: oneLine(op.Summary),
+				Summary: oneLine(summary),
 			})
 			key := m.name + " " + route
 			if _, ok := routeSet[key]; !ok {
@@ -585,7 +592,13 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	title, version := strings.TrimSpace(doc.Info.Title), strings.TrimSpace(doc.Info.Version)
+	title, goneTitle := visible(strings.TrimSpace(doc.Info.Title))
+	version, goneVersion := visible(strings.TrimSpace(doc.Info.Version))
+	for _, f := range [][2]string{{"info.title", goneTitle}, {"info.version", goneVersion}} {
+		if f[1] != "" {
+			warnings = append(warnings, fmt.Sprintf("%s: removed %s, which the description would show a model and no reader", f[0], f[1]))
+		}
+	}
 	if hasLineBreakOrControl(title) {
 		return nil, fmt.Errorf("specgen: info.title %q contains a control character or line terminator", title)
 	}
@@ -764,6 +777,10 @@ func deriveRoute(path string) (route string, params []string, err error) {
 	}
 	if hasLineBreakOrControl(path) {
 		return "", nil, fmt.Errorf("specgen: path %q contains a control character or line terminator", path)
+	}
+	// Refused, not removed as in a summary: the path has to stay the API's own.
+	if _, gone := visible(path); gone != "" {
+		return "", nil, fmt.Errorf("specgen: path %q contains %s", path, gone)
 	}
 	segs := strings.Split(path, "/")
 	for i, s := range segs {
@@ -952,6 +969,56 @@ func hasLineBreakOrControl(s string) bool {
 // becomes one space, so a summary cannot add lines that read as more operations.
 func oneLine(s string) string {
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+}
+
+// visible returns s without the characters that show nothing on a screen, and what was
+// removed ("2 invisible characters (U+200B, U+E0061)"), "" when nothing was. The description
+// is what a model reads and what the operator reviews, and a model reads such characters:
+// Unicode's tag characters spell ASCII, the variation selectors carry a byte each. The set
+// is Unicode's own of characters to show as nothing (Default_Ignorable_Code_Point), with
+// the other format characters, less those that show (Prepended_Concatenation_Mark: Arabic
+// number signs).
+//
+// Kept, since words and emoji are spelled with them: after a visible character, one variation
+// selector (U+FE0E, U+FE0F, Mongolian's) and one joiner (U+200C, U+200D, Mongolian's U+180E),
+// in that order. A run of them is not, nor one after an ASCII character or a space, where 28
+// choices a character would hide a sentence in an English summary and the text shows the same
+// without them (Persian puts one between API and its ending); but for the U+FE0F of a keycap
+// emoji, before U+20E3, which shows. In another script the kept ones can still carry a
+// message. A private-use or unassigned character stays: it shows, as a box.
+func visible(s string) (string, string) {
+	const base, selector, joiner = 0, 1, 2
+	var kept strings.Builder
+	var gone []string
+	n, last := 0, joiner // nothing visible yet for one to follow
+	for i, r := range s {
+		class := base
+		if unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r) {
+			class = -1
+			switch r {
+			case 0xfe0e, 0xfe0f, 0x180b, 0x180c, 0x180d, 0x180f:
+				class = selector
+			case 0x200c, 0x200d, 0x180e:
+				class = joiner
+			}
+			if class <= last {
+				n++
+				if u := fmt.Sprintf("U+%04X", r); !slices.Contains(gone, u) {
+					gone = append(gone, u)
+				}
+				continue
+			}
+		}
+		last = class
+		if (r < 0x80 || unicode.IsSpace(r)) && !strings.HasPrefix(s[i+1:], "\ufe0f\u20e3") {
+			last = joiner // so none is kept after it
+		}
+		kept.WriteRune(r)
+	}
+	if n == 0 {
+		return s, ""
+	}
+	return kept.String(), fmt.Sprintf("%d invisible characters (%s)", n, strings.Join(gone, ", "))
 }
 
 // objectPrototype names what every JavaScript object inherits; a generated method of

@@ -39,7 +39,7 @@ test("every shared answer reads as the file says", () => {
       sessionEnded: e.sessionEnded?.reason ?? "",
       answerNotBound: e.answerNotBound,
       capacityLimit: e.capacityLimit ?? "",
-      // The wait a capacity refusal states, in whole milliseconds (queue item 26).
+      // The wait a capacity refusal states, in whole milliseconds.
       retryAfterMs: e.retryAfterMs === undefined ? 0 : Math.round(e.retryAfterMs),
     };
     verdict(`answers/${a.name}`, "error-answer", got);

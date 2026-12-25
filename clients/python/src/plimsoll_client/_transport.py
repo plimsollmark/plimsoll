@@ -29,6 +29,7 @@ import random
 import secrets
 import socket
 import ssl
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -116,6 +117,10 @@ _pool_lock = threading.Lock()
 _pool: Optional[ThreadPoolExecutor] = None
 _max_threads = DEFAULT_MAX_THREADS
 
+# Before Python 3.12 a pool counts a worker idle after every call it takes, one it was refused
+# a thread for included (python/cpython#102024): it then starts too few threads for good.
+_REFUSAL_SPOILS_POOL = sys.version_info < (3, 12)
+
 
 def set_max_threads(n: int) -> None:
     """Sets how many of the client's blocking calls the asyncio faces run at once in
@@ -136,7 +141,8 @@ def shutdown_threads() -> None:
     them and the calls waiting for one, so it is not for the event loop's own thread while
     calls are in flight. A later call starts the pool again. Without it the threads stay,
     idle, for the next call, and end when the interpreter exits (it waits for a call still
-    in one)."""
+    in one). Before Python 3.12 it does not wait for calls already in flight when another
+    call found no thread to be had."""
     global _pool
     with _pool_lock:
         old, _pool = _pool, None
@@ -162,11 +168,37 @@ async def to_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     global _pool
     loop = asyncio.get_running_loop()
     call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    refused = False
+
+    def run() -> Any:
+        # The executor queues a call before it starts a thread for it, so a thread it already
+        # has would run one refused below. The lock is held until that is decided.
+        with _pool_lock:
+            if refused:
+                return None
+        return call()
+
     with _pool_lock:
         if _pool is None:
             _pool = ThreadPoolExecutor(_max_threads, thread_name_prefix="plimsoll-client")
-        waiting = loop.run_in_executor(_pool, call)
+        try:
+            waiting = loop.run_in_executor(_pool, run)
+        except RuntimeError as e:  # no thread to be had
+            refused = True
+            if _REFUSAL_SPOILS_POOL:  # the calls in it finish, and its threads then end
+                _pool.shutdown(wait=False)
+                _pool = None
+            raise TransportError(f"plimsoll: no thread for the call: {e} (nothing was sent)", not_dispatched="environment") from e
     return await waiting
+
+
+def close_abandoned(close: Callable[..., None], *args: Any) -> None:
+    """Runs the close of a session whose open was cancelled, in a thread of its own. With no
+    thread to be had the daemon closes it, at its idle timeout: the caller is owed the cancel."""
+    try:
+        threading.Thread(target=close, args=args, name="plimsoll-close-abandoned-session").start()
+    except RuntimeError:
+        pass
 
 
 async def in_thread(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
@@ -528,7 +560,10 @@ class Transport:
         sock: Optional[socket.socket] = None
         try:
             try:
-                timer.start()
+                try:
+                    timer.start()
+                except RuntimeError as e:  # no thread to be had
+                    raise OSError(f"no thread for the call's deadline: {e}") from None
                 sock = self._open(ex, deadline)
                 # A cancel or the deadline that came while connecting: nothing is sent.
                 if ex.aborted or (cancel is not None and cancel.cancelled):

@@ -90,15 +90,6 @@ if ! env "${no_git_env[@]}" bash "$script_dir/buildvcs.sh" "$source_dir" "$work_
 fi
 go -C "$source_dir" build -o "$work_dir/plimsoll-attest" ./cmd/plimsoll-attest
 go -C "$source_dir/examples/sbom" build -o "$work_dir/sbom" .
-# Choose an unused loopback port. Bind failure is still fatal if another process
-# claims it before the daemon; readiness also requires our own child to stay alive.
-port="$(python3 - <<'PY'
-import socket
-with socket.socket() as s:
-    s.bind(('127.0.0.1', 0))
-    print(s.getsockname()[1])
-PY
-)"
 docker_resolution=()
 for setting in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG XDG_RUNTIME_DIR; do
   if [[ -v "$setting" ]]; then docker_resolution+=("$setting=${!setting}"); fi
@@ -109,17 +100,22 @@ SANDBOX_DOCKER_IMAGE="${PROJECT_IMAGE:-plimsoll/sandbox:latest}" \
 SANDBOX_DOCKER_PROJECT_IMAGE="${PROJECT_IMAGE:-plimsoll/sandbox:latest}" \
 SANDBOX_DOCKER_SECCOMP="$source_dir/docker/seccomp.json" \
 SANDBOX_MIN_ISOLATION=kernel PLIMSOLL_INSECURE=1 PLIMSOLL_METRICS_ADDR=off \
-PLIMSOLL_ADDR="127.0.0.1:$port" \
+PLIMSOLL_ADDR=127.0.0.1:0 \
   "$work_dir/plimsolld" > "$work_dir/daemon.log" 2>&1 &
 daemon_pid=$!
-ready=0
+# The kernel gives the daemon its port, and the address is read from the daemon's own log,
+# which states it once the startup checks have passed. A port chosen here first could be
+# taken by another user of this machine before the daemon binds it, and the answers signed
+# below would be that user's.
+port=''
 for ((i=0; i<120; i++)); do
   kill -0 "$daemon_pid" 2>/dev/null || { cat "$work_dir/daemon.log" >&2; exit 1; }
-  if curl --fail --silent "http://127.0.0.1:$port/readyz" > /dev/null; then ready=1; break; fi
+  port="$(sed -n 's/^{.*"msg":"plimsolld listening","addr":"127\.0\.0\.1:\([0-9]*\)".*/\1/p' "$work_dir/daemon.log")"
+  [ -z "$port" ] || break
   sleep 0.5
 done
-[ "$ready" = 1 ] || { echo 'Daemon did not become ready' >&2; cat "$work_dir/daemon.log" >&2; exit 1; }
-python3 "$script_dir/prepare.py" "$project_dir" "$output_dir"
+[ -n "$port" ] || { echo 'Daemon did not become ready' >&2; cat "$work_dir/daemon.log" >&2; exit 1; }
+python3 -I "$script_dir/prepare.py" "$project_dir" "$output_dir"
 if [ -n "$operator_key" ]; then
   signing_key="$operator_key"
   cp "${operator_key%.key}.pub" "$output_dir/harness.pub"
@@ -132,6 +128,10 @@ fi
 # was given, and the log is published, so an absolute path would name this machine's layout.
 (cd "$output_dir" && env -u PLIMSOLL_CALLER_TOKEN -u PLIMSOLL_ATTEST_KEY "$work_dir/plimsoll-attest" run -daemon "http://127.0.0.1:$port" -key "$signing_key" \
   -bundle bundle.jsonl request.json > run.log)
+# Until the daemon exits its port can be no other process's, unless it was told to stop (it
+# closes the port first and then finishes its runs), so the answer just signed is the daemon's
+# own when the daemon still runs.
+kill -0 "$daemon_pid" 2>/dev/null || { rm -f -- "$output_dir/bundle.jsonl"; echo 'The daemon exited during the run; its receipt is removed' >&2; cat "$work_dir/daemon.log" >&2; exit 1; }
 "$work_dir/plimsoll-attest" verify -pub "$output_dir/harness.pub" "$output_dir/bundle.jsonl" > "$output_dir/verify.log"
 # PLIMSOLL_PAGES is where this output directory will be published, so the BOM's
 # attestation reference and the page's links point at this run's own evidence.
@@ -195,7 +195,7 @@ if [ -f "$output_dir/states.json" ]; then python3 -I "$script_dir/states.py" sum
 # receipt's own check: every check in states.json must pass (a head other than PR_HEAD_SHA,
 # a file beside the receipt that differs from it, a returned test report that lists a failure
 # or fewer tests that ran than PLIMSOLL_MIN_TESTS, or no report at all fails the job).
-python3 - "$output_dir" <<'PY'
+python3 -I - "$output_dir" <<'PY'
 import base64
 import glob
 import json

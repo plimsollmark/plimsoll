@@ -145,6 +145,10 @@ func TestDaemonShipScanReplaysTheHackathon(t *testing.T) {
 			t.Errorf("the daemon's log lacks %s", want)
 		}
 	}
+	// The set has no nonce and holds a six-digit value, which its digest gives away.
+	if n := strings.Count(logs, "the withheld set has no nonce"); n != 1 {
+		t.Errorf("the daemon says %d times that the set has no nonce, want once", n)
+	}
 	for _, leak := range []string{practiceSeed, "function step", "helpers/model.js", "viewer.html"} {
 		if strings.Contains(logs, leak) {
 			t.Errorf("the daemon's log repeats %q", leak)

@@ -61,7 +61,7 @@ func (r guestGuardRow) answer() string {
 // SANDBOX_DOCKER_RUNTIME=runsc), installed by prctl as the guard will install it, and once
 // installed each request gets exactly the answer the table gives: an ordinary request goes
 // through, unshare, mount and clone with a namespace flag are not permitted, clone3, request -1
-// and a number above the ceiling are not implemented, ptrace as decision 137's line says, and on
+// and a number above the ceiling are not implemented, ptrace as the table's tracing_refused line says, and on
 // x86-64 the x32 bit is killed. The same requests made without the filter are logged beside
 // them, and at least one must differ, or the filter changed nothing a test could see.
 //

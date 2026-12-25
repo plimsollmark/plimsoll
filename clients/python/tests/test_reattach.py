@@ -37,6 +37,8 @@ from plimsoll_client import (
     SessionEndedError,
     StaleOwnerError,
     StoredCheckpoint,
+    Workspace,
+    WorkspaceCallError,
 )
 
 from plimsoll_client import files as fs
@@ -610,6 +612,20 @@ class RepeatHintCases(Base):
         self.project(s, "y")
         self.assertIsNone(s.last_repeat_hint, "a different request resets the streak")
 
+    def test_the_hint_comes_for_a_workspace_command(self) -> None:
+        # Finding hunt-quality-740: random digits in each step made every command a new request.
+        s = self.client().open_session(repeat_hint=True)
+        w = Workspace(s)
+        # What can carry a credential is a request of its own each time: no hint.
+        for call, want in ((lambda: w.exec("true"), [None, None, 3, 4]), (lambda: w.run(["true"]), [None, None, 3, 4]),
+                           (lambda: w.run(["true"], env={"TOKEN": "x"}), [None] * 4), (lambda: w.run(["true"], stdin="x"), [None] * 4)):
+            counts = []
+            for _ in range(4):
+                with self.assertRaisesRegex(WorkspaceCallError, "completed"):  # this daemon runs no step
+                    call()
+                counts.append(s.last_repeat_hint and s.last_repeat_hint.count)
+            self.assertEqual(counts, want)
+
     def test_no_ask_no_hint(self) -> None:
         s = self.client().open_session()
         self.assertEqual(s.repeat_hint_after, 0)
@@ -623,11 +639,11 @@ class RepeatHintCases(Base):
 
 
 class ExplainedGap(Base):
-    """The explained gap (option A of the PydanticAI design's section 3.3): a pending record
+    """The explained gap: a pending record
     names its call, and a call that ran with its answer lost is taken over across the gap,
     once, with the lost call's record and, when the daemon kept it, its answer; the attached
     session is then recovering, and refuses every call until the application resolves it
-    (lost call option 3, the Go client's client/checkpoint_gap_test.go)."""
+    (the Go client's client/checkpoint_gap_test.go)."""
 
     def lost(self, key: str, url: Optional[str] = None, floor: Optional[str] = None, keep_no_answer: bool = False) -> MemoryCheckpointStore:
         store = MemoryCheckpointStore()

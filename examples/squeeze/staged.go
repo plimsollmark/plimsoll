@@ -183,7 +183,7 @@ type ArmEvidence struct {
 	Agents    int    `json:"agents"`
 	// Landed is the mean fraction of fresh flights an agent's controller landed. A single
 	// group's mean carries no interval of its own: the registered rule reads differences
-	// between groups, and only those carry one (the owner's decision of 2026-11-07).
+	// between groups, and only those carry one.
 	Landed float64 `json:"landed"`
 	Low    int     `json:"low"`  // the fewest fresh flights one agent landed
 	High   int     `json:"high"` // the most
@@ -1311,8 +1311,7 @@ func mdInline(s string) template.HTML {
 // --- the drawings -----------------------------------------------------------------------------
 
 // Strip is one group's agents drawn on the fresh-flights axis: a dot an agent and the group's
-// mean, as SVG. A single group's mean is drawn with no interval (the owner's decision of
-// 2026-11-07): the registered rule's intervals belong to the differences between groups.
+// mean, as SVG. A single group's mean is drawn with no interval: the registered rule's intervals belong to the differences between groups.
 type Strip struct {
 	Group   *ArmEvidence
 	Dots    []StripDot

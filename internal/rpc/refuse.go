@@ -38,7 +38,7 @@ func refuseCapacity(limit sandbox.CapacityLimit, err error) *connect.Error {
 // refuseRate is refuseCapacity for a spent rate (limit rate), which also states wait, the
 // time until the caller's next token, as gRPC and Connect say it: a google.rpc.RetryInfo
 // error detail beside the mark, and the HTTP header Retry-After in whole seconds, rounded
-// up, for a tool that reads only HTTP (queue item 26). Only a rate knows when a place
+// up, for a tool that reads only HTTP. Only a rate knows when a place
 // comes back, so no other refusal states one. The wait is a duration of the limiter's
 // own, nothing of the request's.
 func refuseRate(wait time.Duration, err error) *connect.Error {

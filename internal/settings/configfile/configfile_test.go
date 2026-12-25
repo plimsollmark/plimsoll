@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/plimsollmark/plimsoll/internal/rootmapped"
 )
 
 // place writes a file of mode fileMode in a fresh directory of mode dirMode (chmod after
@@ -77,12 +79,14 @@ func requireFinding(t *testing.T, path string, want ...string) {
 // The temporary directory this test machine gives must itself pass, or every other case
 // here would be judging the machine rather than the rule.
 func TestTempDirChainIsClean(t *testing.T) {
+	rootmapped.Need(t)
 	requireClean(t, place(t, 0o700, 0o600))
 }
 
 // The file's own write bits for its group and for every other user are refused; its read
 // bits are not, so a Kubernetes secret mounted with fsGroup (0440, 0640) is accepted.
 func TestFileWriteBits(t *testing.T) {
+	rootmapped.Need(t)
 	for _, m := range []os.FileMode{0o600, 0o640, 0o440, 0o644, 0o444, 0o400} {
 		t.Run("accepts "+mode(m), func(t *testing.T) { requireClean(t, place(t, 0o700, m)) })
 	}
@@ -96,6 +100,7 @@ func TestFileWriteBits(t *testing.T) {
 // A directory on the path that its group or every other user can write lets them put a
 // file of their own in the file's place, unless its sticky bit is set.
 func TestDirectoryWriteBits(t *testing.T) {
+	rootmapped.Need(t)
 	for _, m := range []os.FileMode{0o770, 0o730, 0o707, 0o777} {
 		t.Run("refuses "+mode(m), func(t *testing.T) {
 			path := place(t, m, 0o600)
@@ -111,6 +116,7 @@ func TestDirectoryWriteBits(t *testing.T) {
 // A file reached through a symbolic link is judged by what it points to and by the
 // link's own directory.
 func TestSymbolicLinks(t *testing.T) {
+	rootmapped.Need(t)
 	t.Run("the target's directory", func(t *testing.T) {
 		target := place(t, 0o777, 0o600) // a loose directory holds the real file
 		linkDir := filepath.Join(t.TempDir(), "etc")
@@ -192,6 +198,7 @@ func kubernetesVolume(t *testing.T, fileMode os.FileMode) string {
 // A Kubernetes secret or config map mounted read-only for the group (0440 with fsGroup)
 // is accepted; one mounted group-writable (0660: a defaultMode that grants it) is not.
 func TestKubernetesVolume(t *testing.T) {
+	rootmapped.Need(t)
 	for _, m := range []os.FileMode{0o644, 0o440, 0o640, 0o400} {
 		t.Run("accepts "+mode(m), func(t *testing.T) { requireClean(t, kubernetesVolume(t, m)) })
 	}

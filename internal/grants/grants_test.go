@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/plimsollmark/plimsoll/internal/rootmapped"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
@@ -479,6 +480,7 @@ func TestLoadPreambleFile(t *testing.T) {
 // (internal/settings/configfile): a preamble another user could change enters every
 // sandbox the profile grants, so it is named in FileModes beside the grants file.
 func TestLoadJudgesFileModes(t *testing.T) {
+	rootmapped.Need(t)
 	p := writeGrants(t, `{"profiles":{"p":{"base_url":"https://x","allow":["GET /a"],"allowed_callers":["test"],"preamble_file":"sdk.js"}}}`)
 	sdk := filepath.Join(filepath.Dir(p), "sdk.js")
 	if err := os.WriteFile(sdk, []byte("globalThis.x = 1;"), 0o600); err != nil {

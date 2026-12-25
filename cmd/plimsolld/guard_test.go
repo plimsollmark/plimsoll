@@ -166,7 +166,7 @@ func TestOptionsStarReachesTheHandler(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv := newHTTPServer(ln.Addr().String(), h, nil)
+		srv := newHTTPServer(ln.Addr().String(), h, nil, http2WriteByteTimeout)
 		go func() { _ = srv.Serve(ln) }()
 		conn, err := net.Dial("tcp", ln.Addr().String())
 		if err != nil {

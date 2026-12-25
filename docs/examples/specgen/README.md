@@ -145,7 +145,23 @@ a probe. Only a `503` (the upstream reporting itself degraded) is probed for rec
   or a line terminator in either (including U+2028 and U+2029, which end a JavaScript
   line) is an error; a version written to end the comment line would otherwise run in
   every granted run. A path with one is refused too, and each summary is folded to one
-  line. An `operationId` naming something every object inherits (`__proto__`,
+  line. A character that shows nothing on a screen is taken out of the title, the version and
+  each summary, with a warning that names it, and refused in a path: a model reads such
+  characters and the person reviewing `description.txt` does not see them, so they can hide an
+  instruction (Unicode's tag characters spell out plain English unseen). The joiners and variation
+  selectors that words and emoji are spelled with are kept, one of each after a visible
+  character, but none after an English letter, another ASCII character or a space, except in
+  a keycap emoji. **What it does not catch:** text in another script, or with emoji, can still
+  carry a hidden message in the ones kept, with no warning; so read a document you do not trust
+  with more care when its summaries are not plain English. A few characters that draw a blank
+  (the Braille blank U+2800, U+1D159) stay too. **Ordinary text can lose characters that do not
+  show; the warning names each:** direction marks of every kind (in Arabic and Hebrew text, the
+  parts of a sentence can then show in another order), soft hyphens, zero-width spaces and word
+  joiners, invisible times signs, the combining joiner of biblical Hebrew, two Khmer vowel
+  signs, a joiner after another joiner, the layout controls of a few historic scripts, and the
+  selectors that pick a rare Chinese, Japanese, mathematical or Burmese-script variant, whose
+  usual form shows instead. The flags of England, Scotland and Wales, spelled with tag
+  characters, become a black flag. An `operationId` naming something every object inherits (`__proto__`,
   `constructor`, `toString` and the rest of `Object.prototype`) is refused, since the
   method would be assigned onto the client object.
 - **`$ref` is not resolved.** A `$ref` path item or parameter is an error, not a silent

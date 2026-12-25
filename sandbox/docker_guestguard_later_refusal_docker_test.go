@@ -155,7 +155,7 @@ func TestDockerGuestGuardRefusesALaterSessionCall(t *testing.T) {
 	}
 }
 
-// TestDockerSessionMarksOnlyItsOwnRefusedCommand (finding guest-guard-24, decision 24 B): in a
+// TestDockerSessionMarksOnlyItsOwnRefusedCommand (finding guest-guard-24): in a
 // session a caller holds, a call whose own command the refusing point refuses (docker never
 // started) is marked not dispatched and the session ends; a refusal that comes after the call's
 // code ran leaves the call unmarked, since no mark means the code may have run (the guard's own

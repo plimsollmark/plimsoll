@@ -1,7 +1,7 @@
 // A refusal marked not dispatched, reason capacity, that states a wait (a daemon's rate
 // states the time until the caller's next token, as a google.rpc.RetryInfo detail) is
-// waited out and sent again; nothing else is (queue item 26: both stopped runs of the D1
-// review died on such a refusal). A scripted daemon on 127.0.0.1 answers each request with
+// waited out and sent again; nothing else is. Without it, one such
+// refusal ends a long run of calls. A scripted daemon on 127.0.0.1 answers each request with
 // the next answer of its script, the shared answers of protocol/testdata/answers.json among
 // them, and records each request's ID.
 

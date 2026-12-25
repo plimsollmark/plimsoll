@@ -18,7 +18,7 @@ yes only to a marked refusal that another try of the same call may pass.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Optional
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Optional, Tuple, Type
 
 if TYPE_CHECKING:
     from .types import RunRecord
@@ -55,6 +55,19 @@ __all__ = [
 ]
 
 
+def _rebuild(cls: Type[BaseException], args: Tuple[Any, ...]) -> BaseException:
+    e = cls.__new__(cls, *args)
+    e.args = args  # an OSError's __new__ leaves them to the __init__ not called here
+    return e
+
+
+def _reduce(self: BaseException) -> Tuple[Any, ...]:
+    """``__reduce__`` of the client's errors: a copy (pickle, how a process pool hands a worker's
+    error to its caller) is made from the message and the fields. Python's own calls the class with
+    the message alone, which fails for a class whose constructor needs more."""
+    return _rebuild, (type(self), self.args), self.__dict__
+
+
 class PlimsollError(Exception):
     """Base class of every error this client raises.
 
@@ -86,6 +99,7 @@ class PlimsollError(Exception):
     """
 
     default_code = "unknown"
+    __reduce__ = _reduce
 
     def __init__(
         self,
@@ -299,8 +313,8 @@ class TransportError(PlimsollError):
     """No usable answer: the connection failed, or the response could not be
     read as a Connect answer. Marked not dispatched, reason ``environment``, only
     when it failed before any byte of the request could leave (a refused or
-    hanging connect, a failed TLS handshake); otherwise unmarked, since the
-    daemon may have received the request and run it."""
+    hanging connect, a failed TLS handshake, no thread left for the call);
+    otherwise unmarked, since the daemon may have received the request and run it."""
 
     default_code = "unavailable"
 

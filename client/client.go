@@ -23,6 +23,7 @@ import (
 	"github.com/plimsollmark/plimsoll/internal/fileswire"
 	"github.com/plimsollmark/plimsoll/internal/softwarewire"
 	"github.com/plimsollmark/plimsoll/internal/wireenum"
+	"github.com/plimsollmark/plimsoll/internal/wirelists"
 	"github.com/plimsollmark/plimsoll/protocol"
 	"github.com/plimsollmark/plimsoll/record"
 	"github.com/plimsollmark/plimsoll/sandbox"
@@ -94,6 +95,12 @@ type config struct {
 // (internal/wiretables writes it there).
 const MaxResponseBytes = 32 << 20
 
+// maxAnswerItems is the most list items and nested messages an answer may hold: an empty one is two bytes on
+// the wire and up to 200 in memory, so the cap on bytes alone lets an answer take
+// gigabytes. The longest real list is a file listing, whose one page is at most 8 MiB: at the
+// 27 bytes an entry of a folder of 199,000 small files took, 310,000 entries.
+const maxAnswerItems = 1 << 19
+
 // defaultHTTPTimeout is the timeout of the HTTP client New builds. Seven minutes: the
 // daemon's five-minute ceiling on a run, plus 30 s to start a provider's sandbox and 38 s
 // to read its artifacts and delete it (6 min 8 s), with margin. The Python (420 s) and
@@ -150,7 +157,11 @@ func WithDaemonName(name string) Option {
 	return func(cfg *config) { cfg.daemonName = name }
 }
 
-// WithConnectOptions passes extra connect client options (e.g. gRPC, gzip).
+// WithConnectOptions passes extra connect client options (e.g. JSON). Nothing is compressed
+// unless connect.WithSendGzip is given, which turns compression on both ways: the client
+// compresses its requests, and the daemon answers a compressed request in kind. The client
+// speaks the Connect protocol only: with connect.WithGRPC or connect.WithGRPCWeb every call
+// is refused before it is sent.
 func WithConnectOptions(o ...connect.ClientOption) Option {
 	return func(cfg *config) { cfg.opts = append(cfg.opts, o...) }
 }
@@ -223,7 +234,11 @@ func New(baseURL string, opts ...Option) (*Remote, error) {
 	if cfg.daemonName != "" && !daemonNameForm.MatchString(cfg.daemonName) {
 		return nil, ErrInvalidDaemonName
 	}
-	connectOpts := []connect.ClientOption{connect.WithReadMaxBytes(MaxResponseBytes)}
+	connectOpts := []connect.ClientOption{
+		connect.WithReadMaxBytes(MaxResponseBytes),
+		connect.WithCodec(wirelists.Proto(maxAnswerItems)),
+		connect.WithInterceptors(connectOnly()),
+	}
 	connectOpts = append(connectOpts, cfg.opts...)
 	if cfg.rateRetries > 0 {
 		// Outside the binding, so each attempt is a request of its own with a fresh ID, and
@@ -815,7 +830,7 @@ func restoreSandboxError(err error) error {
 	if marked && reason == sandbox.RefusalCapacity {
 		// The limit that shed it, so sandbox.CapacityLimitOf tells a limit a close of the
 		// caller's own sessions frees from one no close cures (finding release-115), and the
-		// wait the refusal states, which sandbox.RetryAfterOf reads (queue item 26).
+		// wait the refusal states, which sandbox.RetryAfterOf reads.
 		wait, _ := retryAfterDetail(err)
 		return sandbox.WithRetryAfter(sandbox.AtCapacity(limit, err), wait)
 	}

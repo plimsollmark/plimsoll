@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -36,6 +37,74 @@ func testWasm() *WasmSandbox {
 	w := DefaultWasm()
 	w.DefaultTimeout = 60 * time.Second
 	return w
+}
+
+// A snippet's clock is the machine's, in whole milliseconds, and its random numbers differ
+// from run to run. Before, every run read midnight of 2022-01-01, one millisecond later at
+// each look, and drew the same Math.random numbers, since the engine seeds them from that
+// clock; os.sleep returned at once.
+func TestWasmClockAndRandomNumbers(t *testing.T) {
+	t.Parallel()
+	w := testWasm()
+	run := func(code string) (Result, time.Time, time.Time) {
+		t.Helper()
+		before := time.Now()
+		res, err := w.RunJavaScript(context.Background(), Request{Code: code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, before, time.Now()
+	}
+	const code = `import * as os from "qjs:os";
+const mono = performance.now();
+os.sleep(200);
+console.log(JSON.stringify({wall: Date.now(), mono: performance.now() - mono, random: [Math.random(), Math.random()]}));`
+	var drawn [2][2]float64
+	for i := range drawn {
+		res, before, after := run(code)
+		var got struct {
+			Wall   int64
+			Mono   float64
+			Random [2]float64
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+			t.Fatalf("%q, stderr %q: %v", res.Stdout, res.Stderr, err)
+		}
+		// A minute either way: the machine's clock can be set while the test runs.
+		if wall := time.UnixMilli(got.Wall); wall.Before(before.Add(-time.Minute)) || wall.After(after.Add(time.Minute)) {
+			t.Errorf("Date.now() = %v; the run was between %v and %v", wall.UTC(), before.UTC(), after.UTC())
+		}
+		// Less than 200 by one: each reading drops what is below its millisecond.
+		if got.Mono < 199 || got.Mono != math.Trunc(got.Mono) {
+			t.Errorf("a 200 ms sleep took %v ms by performance.now; want about 200, whole milliseconds", got.Mono)
+		}
+		drawn[i] = got.Random
+	}
+	if drawn[0] == drawn[1] {
+		t.Errorf("two runs drew the same random numbers, %v", drawn[0])
+	}
+	// The host does the sleeping, and a run's deadline ends that too.
+	w.DefaultTimeout = time.Second
+	if res, before, after := run(`import * as os from "qjs:os"; os.sleep(20000); console.log("woke")`); !res.TimedOut || res.Stdout != "" || after.Sub(before) > 10*time.Second {
+		t.Errorf("a 20 s sleep under a 1 s limit: timed out %v, stdout %q, after %v", res.TimedOut, res.Stdout, after.Sub(before))
+	}
+}
+
+// A snippet is told no part of a millisecond: what is below one is random, not the time.
+func TestWasmWalltimeIsCoarse(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 24, 1, 2, 3, 456_789_123, time.UTC)
+	below := map[int32]bool{}
+	for range 100 {
+		sec, nsec := wasmWalltime(now)
+		if sec != now.Unix() || nsec/1e6 != 456 {
+			t.Fatalf("%v came out as %d s and %d ns", now, sec, nsec)
+		}
+		below[nsec%1e6] = true
+	}
+	if len(below) < 10 {
+		t.Errorf("a hundred readings of one time had %d values below the millisecond; want random ones", len(below))
+	}
 }
 
 // QuickJS is compiled once per process, not once per run (qjsCompiled), so a run costs

@@ -261,7 +261,7 @@ type smokeReport struct {
 // smokeTwoKernels holds the vm tier to two sandboxes: create checked the first from inside
 // (proveInside), and a second must pass the same check with another boot ID, or proveInside
 // refuses it: two sandboxes on one kernel are not each in a VM of its own. The first sandbox
-// of a node is the one the boot ID cannot judge (private review of 2026-12-10, question 3).
+// of a node is the one the boot ID cannot judge.
 func (p *Provider) smokeTwoKernels(ctx context.Context, tier sandbox.IsolationClass, b box, ev *smokeEvidence, proof *boundary.Proof) error {
 	if tier != sandbox.IsolationVM {
 		proof.Skipped(boundary.TierInside)

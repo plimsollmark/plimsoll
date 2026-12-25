@@ -123,3 +123,24 @@ func TestBindAnswersNests(t *testing.T) {
 		t.Fatalf("the middleware's refusal is marked %q", got)
 	}
 }
+
+// The header's mark covers the Connect protocol only, as docs/run-results.md says: over
+// gRPC the same refusal is an HTTP 200, so it stays unmarked and reads "may have run".
+func TestBindAnswersMarksEarlyRefusalsOverConnectOnly(t *testing.T) {
+	url := answerTestServer(t) + "/plimsoll.v1.SandboxService/Run"
+	tooLarge := "\x00\x00\x00\x08\x00" + strings.Repeat("x", 2048) // one gRPC message of 2,048 bytes
+	resp := post(t, url, "application/proto", tooLarge, testRequestID)
+	if got := resp.Header.Get(protocol.NotDispatchedHeader); got != "request" {
+		t.Errorf("Connect: status %d, mark %q; want request", resp.StatusCode, got)
+	}
+	for _, contentType := range []string{"application/grpc+proto", "application/grpc-web+proto"} {
+		resp := post(t, url, contentType, tooLarge, testRequestID)
+		if got := resp.Header.Get(protocol.NotDispatchedHeader); resp.StatusCode != http.StatusOK || got != "" {
+			t.Errorf("%s: status %d, mark %q; want 200 without a mark", contentType, resp.StatusCode, got)
+		}
+		status := resp.Header.Get("Grpc-Status") + resp.Trailer.Get("Grpc-Status")
+		if status == "0" {
+			t.Errorf("%s: the oversized body was accepted", contentType)
+		}
+	}
+}

@@ -24,6 +24,7 @@ log="$root/tmp/rust-live-plimsolld.log"
 # lives in this process's environment and the daemon's, never on disk.
 token="$(python3 -I -c 'import secrets; print(secrets.token_hex(24))')"
 env -i PATH="$PATH" HOME="$HOME" SANDBOX_PROVIDER=wasm PLIMSOLL_ADDR="127.0.0.1:$port" PLIMSOLL_TOKEN="$token" \
+  PLIMSOLL_METRICS_ADDR=off \
   "$root/tmp/rust-live-plimsolld" >"$log" 2>&1 &
 daemon=$!
 tls_daemon=""

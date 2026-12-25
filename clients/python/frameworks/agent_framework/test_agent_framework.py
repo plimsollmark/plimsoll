@@ -51,7 +51,6 @@ from plimsoll_client.execution import CodeExecutor
 from plimsoll_client.types import Artifact, ProjectResult, RunRecord, SessionSummary, StepResult
 from plimsoll_client.workspace import STATE_DIR, WorkspaceCallError
 
-CMD = STATE_DIR + ".cmd"  # beside the state folder (release-139)
 # Seconds a canceled call may take to end: a cut is a thread waking, milliseconds.
 PROMPT = 1.0
 
@@ -204,7 +203,7 @@ class FakeSession:
     def run_project(self, files: Dict[str, str], steps: Sequence[str], artifacts: Sequence[str], *, timeout: float, cancel: Any = None) -> ProjectResult:
         if self.closes:
             raise SessionEndedError("plimsoll: this session was closed; nothing was sent", reason="closed", not_dispatched="request")
-        command = files[CMD]
+        (command,) = files.values()
         self.commands.append(command)
         self.budgets.append(timeout)
         self.cancels.append(cancel)

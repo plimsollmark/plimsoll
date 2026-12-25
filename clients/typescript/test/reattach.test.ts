@@ -249,8 +249,7 @@ test("an attach whose answer is lost is never retried", { skip }, async () => {
   await assert.rejects(client().attachSession(cp), (e: unknown) => e instanceof StaleOwnerError, "the lost attach moved ownership");
 });
 
-// The explained gap (option A of the PydanticAI design's section 3.3, option 3 of the lost
-// call design): naming the call that ran with its answer lost takes the session over across
+// The explained gap: naming the call that ran with its answer lost takes the session over across
 // the gap, once, with its record and, when the daemon kept it, its answer; the attached
 // session is then recovering and sends nothing until the application resolves the lost call.
 

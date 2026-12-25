@@ -347,6 +347,9 @@ func TestValidateRefusesABadRow(t *testing.T) {
 	if errs := (&Table{Rows: []Row{good}, Hosted: map[string]HostedFact{"other": {}}}).Validate(); len(errs) != 1 {
 		t.Errorf("a hosted measurement for no row: %v", errs)
 	}
+	if errs := (&Table{Rows: []Row{good}, Evidence: map[string][]string{"other": {"f.txt"}}}).Validate(); len(errs) != 1 {
+		t.Errorf("evidence for no row: %v", errs)
+	}
 }
 
 // Every directory the scan skips is there, and so is every file it treats as a provider table:

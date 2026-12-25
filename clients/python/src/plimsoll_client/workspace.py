@@ -36,12 +36,11 @@ Commands are project calls (``Session.run_project``: the call's files are writte
 the work directory, then its steps run through the runner). **A step is one of the
 fixed scripts in this module, never assembled from the text an agent supplied**: the
 command and every argument travel as files in the work directory beside the state folder
-``.plimsoll-shell`` (``.plimsoll-shell.cmd``, ``.plimsoll-shell.run``,
-``.plimsoll-shell.in.b64``), which the daemon writes before the step runs and the step
-reads back and removes, so nothing an agent writes can change what a step is. A link
-the guest leaves at one of those names fails the call before any step (the daemon writes
-no command's file through a link); the workspace then removes the link, never what it points
-to, and sends the call once more, and anything else there is refused by name. The
+``.plimsoll-shell`` (``.plimsoll-shell.cmd-``, ``.plimsoll-shell.run-`` and
+``.plimsoll-shell.in.b64-``, each then 16 hex digits, the same for the same command of one
+workspace unless it has an environment or a stdin), which the daemon writes before the step runs and the step reads back and removes,
+with any that a call whose step never ran left. So nothing an agent writes can change what a
+step is. The
 shell's working directory and its exported variables persist between commands through
 two files in the state folder, ``cwd`` and ``env``, which the exec script restores before
 the command and saves after it; a session that is suspended and resumed keeps them. The
@@ -75,12 +74,11 @@ atomic against another thread's, nor against the guest's own processes.
 Two uses that are not an agent's shell. :meth:`Workspace.run` runs one program, each
 argument passed as given and never parsed by a shell, with an environment and a stdin of
 its own and outside the shell's saved directory and exports (the script that starts it
-travels as a file too, ``.plimsoll-shell.run``, sets nothing a later ``exec`` sees, and is deleted, with
-the stdin copy, before the program starts). And a Workspace
-made with ``confined=False`` lets the file methods take an absolute path anywhere in
-the sandbox, for a caller that is not an agent and needs a file outside the work directory
-(a harness staging an archive in ``/tmp``): the sandbox, not the work directory, is then
-the boundary.
+travels as a file too, sets nothing a later ``exec`` sees, and is deleted, with the stdin
+copy, before the program starts). And a Workspace made with ``confined=False`` lets the file
+methods take an absolute path anywhere in the sandbox, for a caller that is not an agent and
+needs a file outside the work directory (a harness staging an archive in ``/tmp``): the
+sandbox, not the work directory, is then the boundary.
 """
 
 from __future__ import annotations
@@ -89,6 +87,7 @@ import base64
 import errno
 import hashlib
 import heapq
+import hmac
 import os
 import posixpath
 import re
@@ -100,11 +99,12 @@ from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Uni
 from . import _validate as v
 from . import files as fs
 from ._transport import CancelHandle
-from .errors import InvalidRequestError, PlimsollError
+from .client import _close_at_exit
+from .errors import InvalidRequestError, PlimsollError, _reduce
 from .types import ProjectResult, SessionSummary
 
 __all__ = ["ExecOutcome", "Workspace", "WorkspaceCallError", "WorkspaceChangedError", "WorkspacePathError", "WorkspaceTooLargeError",
-           "STATE_DIR", "MAX_READ_BYTES", "MAX_WHOLE_BYTES", "MAX_WRITE_BYTES", "STEP_KINDS", "check_timeout", "close_quietly"]
+           "STATE_DIR", "MAX_READ_BYTES", "MAX_WHOLE_BYTES", "MAX_WRITE_BYTES", "check_timeout", "close_quietly", "step_kind"]
 
 #: The directory in the work directory that carries the shell's state. It and every name in
 #: the work directory that begins with it and a dot (each command's own files, an archive of
@@ -143,66 +143,92 @@ _READ_MANY_PATH_BYTES = 4 << 20
 # refuses a link at the last part of a path but follows one before it, so a state folder that
 # code in the sandbox had made a link would take them wherever it points (finding
 # release-139). The work directory itself is the folder they are written in, and code in the
-# sandbox cannot replace it. Every step removes them before any of the guest's code runs.
-_CMD = STATE_DIR + ".cmd"
-_RUN = STATE_DIR + ".run"
-_IN_B64 = STATE_DIR + ".in.b64"
-_IN = STATE_DIR + ".in"
+# sandbox cannot replace it. Each name ends in 16 hex digits (Workspace._digits) that nothing in
+# the sandbox can know before the call they were first made for. Every step removes them before
+# any of the guest's code runs, and with them what a call whose step never ran left (_LEFT).
+_CMD = STATE_DIR + ".cmd-"
+_RUN = STATE_DIR + ".run-"
+_IN_B64 = STATE_DIR + ".in.b64-"
+_IN = STATE_DIR + ".in-"
 _CWD = STATE_DIR + "/cwd"
+# One at a time: no number of names the guest makes can outgrow one command line and be spared.
+# plimsoll writes files there, so files go, and links (the link alone, one to nothing included). A
+# folder (or a pipe) the guest made there stays: a tree or a shut folder rm cannot take apart would cost every
+# later command its time again, and the test alone starts no process. Plain files are removed one
+# rm each, so tens of thousands of them cost the next command their time (30,000 took 49 s), once.
+_LEFT = (f'for __plimsoll_f in {_CMD}* {_RUN}* {_IN_B64}* {_IN}*; do '
+         '{ [ -f "$__plimsoll_f" ] || [ -L "$__plimsoll_f" ]; } && rm -f "$__plimsoll_f" 2>/dev/null; done; ')
 
-# The fixed scripts. The runner starts each in the work directory. Only exec keeps state, in
-# the state folder, and it uses the folder only from inside it: it goes in (cd), then checks
+# The fixed scripts. The runner starts each in the work directory, its first statement setting
+# __plimsoll_t to the call's hex digits (_step), the one part of a step that varies. Only
+# exec keeps state, in the state folder, and it uses the folder only from inside it: it goes in (cd), then checks
 # that where it went is the folder by its physical name and that the guest owns it, so a
 # link, or a folder another put there, is never written through; every write after that is
-# relative to the folder it entered, so a name swapped meanwhile changes nothing it writes. A
+# relative to the folder it entered, so a name swapped meanwhile changes nothing it writes. The
+# last command's text goes first: mv would refuse a second name of it, or fill a folder there. A
 # link at the folder's name is removed (the link alone, never what it points to) and a fresh
 # folder made; anything else there that is not the guest's folder refuses the command (exit
 # 125). After the command, which runs in this same shell and may have replaced the folder
 # itself, it goes in and checks again before saving, and saves nothing (saying so) when the
-# check fails. The variables are kept out of the saved environment, so a command that exports
-# them cannot change where a later step keeps its state.
+# check fails. The step's variables and the directory's are unset before the exports are saved
+# (in a subshell of its own), so a command that exports them cannot change where a later step
+# keeps its state. The saved text is export -p's own, whole: it quotes each value for the shell
+# to read back, line breaks included, so no line of it can be taken out.
 _ENTER_STATE = '{ cd "$__plimsoll_s" && [ "$(pwd -P)" = "$__plimsoll_s" ] && [ -O . ]; } 2>/dev/null'
 _EXEC_STEP = (
     '__plimsoll_w="$(pwd -P)"; __plimsoll_s="$__plimsoll_w/' + STATE_DIR + '"; '
     + '[ -L "$__plimsoll_s" ] && rm -f "$__plimsoll_s"; [ -e "$__plimsoll_s" ] || mkdir "$__plimsoll_s" 2>/dev/null; '
-    + "if " + _ENTER_STATE + '; then :; else rm -f "$__plimsoll_w/' + _CMD + '"; '
+    + "if " + _ENTER_STATE + '; then :; else rm -f "$__plimsoll_w/' + _CMD + '$__plimsoll_t"; '
     + 'echo "plimsoll: $__plimsoll_s is not a folder of the guest\'s own, and it holds the shell\'s state; the command was not run" >&2; exit 125; fi; '
-    + 'mv -f "$__plimsoll_w/' + _CMD + '" cmd || { rm -f "$__plimsoll_w/' + _CMD + '"; exit 125; }; '
-    + '__plimsoll_c=""; [ -f cwd ] && __plimsoll_c="$(cat cwd)"; cd ..; '
+    + 'rm -fr cmd; mv -f "$__plimsoll_w/' + _CMD + '$__plimsoll_t" cmd || { rm -f "$__plimsoll_w/' + _CMD + '$__plimsoll_t"; exit 125; }; '
+    + '__plimsoll_c=""; [ -f cwd ] && __plimsoll_c="$(cat cwd)"; cd ..; ' + _LEFT
     + '[ -f "$__plimsoll_s/env" ] && . "$__plimsoll_s/env"; '
     + '[ -n "$__plimsoll_c" ] && cd "$__plimsoll_c" 2>/dev/null; '
     + '. "$__plimsoll_s/cmd"; __plimsoll_rc=$?; __plimsoll_d="$(pwd)"; '
     + "if " + _ENTER_STATE + " && rm -f env.new cwd.new && "
-    + "(set -C; { export -p | grep -Ev '^export (PWD|OLDPWD|__plimsoll_)'; true; } > env.new && printf '%s\\n' \"$__plimsoll_d\" > cwd.new) 2>/dev/null "
+    + "(set -C; printf '%s\\n' \"$__plimsoll_d\" > cwd.new && unset PWD OLDPWD __plimsoll_w __plimsoll_s __plimsoll_c __plimsoll_d __plimsoll_t __plimsoll_f __plimsoll_rc "
+    + "&& export -p > env.new) 2>/dev/null "
     + "&& mv -f env.new env && mv -f cwd.new cwd; then :; "
     + 'else echo "plimsoll: $__plimsoll_s was no longer a folder of the guest\'s own after the command; the shell\'s directory and exports were not saved" >&2; fi; '
     + "exit $__plimsoll_rc"
 )
 # The run script and the stdin copy are read, then deleted before the program starts: the
-# script holds the environment's values (a setup step's credential, say), and nothing a
-# later call runs may find them on disk. The open descriptor keeps stdin readable. The
-# stdin copy is made at a name nothing holds: whatever code in the sandbox left at it is
-# removed first (a link removed is the link alone), and the copy is written with the
-# shell's noclobber set, so a name made again meanwhile (a link to a file included) fails
-# the step and nothing is written through it (finding release-138). Every name is relative
-# to the work directory, the runner's own, and none is in the state folder.
-_RUN_FILES = f"{_IN} {_IN_B64} {_RUN}"
+# script holds the environment's values (a setup step's credential, say), which no later command
+# of the workspace may find on disk. After a call whose step never began they are there until the
+# workspace's next command removes them, and a cell or a Session.run_project before it can read
+# them. The open descriptor keeps stdin readable. The stdin copy, made only when there is a stdin
+# (so only at a name no other call has: Workspace.run), is written with the shell's noclobber set,
+# so a name made meanwhile (a link to a file included) fails the step and nothing is written
+# through it (finding release-138). Every name is relative to the work directory, the runner's
+# own, and none is in the state folder.
+_RUN_FILES = f"{_IN}$__plimsoll_t {_IN_B64}$__plimsoll_t {_RUN}$__plimsoll_t"
 _RUN_STEP = (
-    f"rm -f {_IN}; (set -C; base64 -d {_IN_B64} > {_IN}) || {{ rm -f {_RUN_FILES}; exit 125; }}; "
-    + f'exec < {_IN}; __plimsoll_r="$(cat {_RUN})" || {{ rm -f {_RUN_FILES}; exit 125; }}; '
-    + f'rm -f {_RUN_FILES}; eval "$__plimsoll_r"'
+    f"if [ -s {_IN_B64}$__plimsoll_t ]; then (set -C; base64 -d {_IN_B64}$__plimsoll_t > {_IN}$__plimsoll_t) || {{ rm -f {_RUN_FILES}; exit 125; }}; "
+    + f'exec < {_IN}$__plimsoll_t; else exec < /dev/null; fi; __plimsoll_r="$(cat {_RUN}$__plimsoll_t)" || {{ rm -f {_RUN_FILES}; exit 125; }}; '
+    + f'rm -f {_RUN_FILES}; {_LEFT}eval "$__plimsoll_r"'
 )
 
-#: What each fixed step does, by its text: a label for a log of a workspace's calls (a
-#: call's record names its request by digest only). Only commands are project calls; a
-#: file call names its operation itself (``FilesResult.op``, the request's class).
-STEP_KINDS: Dict[str, str] = {
+# What each fixed script does.
+_STEP_KINDS: Dict[str, str] = {
     _EXEC_STEP: "exec",
     _RUN_STEP: "run",
 }
 
-#: Every step this module sends, for a test that asserts no other text ever becomes a step.
-FIXED_STEPS = frozenset(STEP_KINDS)
+_STEP = re.compile("__plimsoll_t=[0-9a-f]{16}; (.*)", re.S)
+
+
+def _step(script: str, digits: str) -> str:
+    return f"__plimsoll_t={digits}; {script}"
+
+
+def step_kind(step: str) -> str:
+    """What a step of a workspace's does, ``"exec"`` or ``"run"``: a label for a log of its
+    calls (a call's record names its request by digest only). ``""`` for a step no workspace
+    sends. Only commands are project calls; a file call names its operation itself
+    (``FilesResult.op``, the request's class)."""
+    m = _STEP.fullmatch(step)
+    return _STEP_KINDS.get(m.group(1), "") if m else ""
+
 
 # An environment variable `run` may set: a shell name, so `export NAME=...` sets exactly it.
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -241,6 +267,8 @@ class WorkspaceCallError(RuntimeError):
     ``runner_failed``, so it may have run and its answer is not known. ``result`` is the
     answer, checked like any other: its tier and its run record; both kinds have
     ``outcome``, with the same words."""
+
+    __reduce__ = _reduce
 
     def __init__(self, message: str, result: Union[ProjectResult, fs.FilesResult]) -> None:
         super().__init__(message)
@@ -485,6 +513,7 @@ class Workspace:
         self._max_timeout = float(max_timeout) if max_timeout is not None else None
         self._confined = bool(confined)
         self._asked_root: Optional[str] = None
+        self._key = secrets.token_bytes(32)
 
     @property
     def session(self):
@@ -494,7 +523,7 @@ class Workspace:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self.close()
+        _close_at_exit(self.close, exc)
 
     def close(self) -> SessionSummary:
         """Closes the session; the sandbox and everything in it are gone."""
@@ -600,18 +629,19 @@ class Workspace:
         next command. A non-zero exit is an outcome, not an error. ``cancel`` stops a
         call not yet sent and cuts one in flight."""
         _check_text("command", command, allow_newline=True)
-        result = self._call({_CMD: command}, [_EXEC_STEP], [_CWD], timeout, tolerate_timeout=True, cancel=cancel)
-        step = result.steps[0]
+        digits = self._digits("exec", command)
+        result = self._call({_CMD + digits: command}, _step(_EXEC_STEP, digits), [_CWD], timeout, cancel)
+        ran = result.steps[0]
         cwd = self._artifact_text(result, _CWD)
         if cwd is None:
             cwd = getattr(self._session, "work_dir", "") or ""
         return ExecOutcome(
-            stdout=step.stdout,
-            stderr=step.stderr,
-            exit_code=step.exit_code,
-            timed_out=step.timed_out or result.outcome == "timed_out",
-            stdout_truncated=step.stdout_truncated,
-            stderr_truncated=step.stderr_truncated,
+            stdout=ran.stdout,
+            stderr=ran.stderr,
+            exit_code=ran.exit_code,
+            timed_out=ran.timed_out or result.outcome == "timed_out",
+            stdout_truncated=ran.stdout_truncated,
+            stderr_truncated=ran.stderr_truncated,
             cwd=cwd,
             result=result,
         )
@@ -642,15 +672,16 @@ class Workspace:
         encoded = base64.b64encode(data).decode("ascii")
         if len(script.encode("utf-8")) + len(encoded) > v.MAX_PROJECT_BYTES - 1024:
             raise WorkspaceTooLargeError("the program's arguments, environment and stdin are past one call's files budget")
-        result = self._call({_IN_B64: encoded, _RUN: script}, [_RUN_STEP], [], timeout, tolerate_timeout=True, cancel=cancel)
-        step = result.steps[0]
+        digits = secrets.token_hex(8) if env or encoded else self._digits("run", script)
+        result = self._call({_IN_B64 + digits: encoded, _RUN + digits: script}, _step(_RUN_STEP, digits), [], timeout, cancel)
+        ran = result.steps[0]
         return ExecOutcome(
-            stdout=step.stdout,
-            stderr=step.stderr,
-            exit_code=step.exit_code,
-            timed_out=step.timed_out or result.outcome == "timed_out",
-            stdout_truncated=step.stdout_truncated,
-            stderr_truncated=step.stderr_truncated,
+            stdout=ran.stdout,
+            stderr=ran.stderr,
+            exit_code=ran.exit_code,
+            timed_out=ran.timed_out or result.outcome == "timed_out",
+            stdout_truncated=ran.stdout_truncated,
+            stderr_truncated=ran.stderr_truncated,
             cwd=getattr(self._session, "work_dir", "") or "",
             result=result,
         )
@@ -1278,62 +1309,26 @@ class Workspace:
             raise _file_error(result.error, result.errno, str(_as_text(shown)))
         return result
 
-    def _call(
-        self,
-        files,
-        steps: Sequence[str],
-        artifacts: Sequence[str],
-        timeout: Optional[float] = None,
-        *,
-        tolerate_timeout: bool = False,
-        cancel: Optional[CancelHandle] = None,
-    ) -> ProjectResult:
-        budget = self._budget(timeout)
-        result = self._session.run_project(files, list(steps), list(artifacts), timeout=budget, cancel=cancel)
-        if result.outcome == "setup_failed" and self._clear_own_names(files, result, cancel):
-            # No step began, so nothing ran: the same call once more, now that the link is gone.
-            result = self._session.run_project(files, list(steps), list(artifacts), timeout=budget, cancel=cancel)
+    def _digits(self, kind: str, text: str) -> str:
+        """The hex digits a command's files are named by: the same for the same command of this
+        workspace (an ``exec`` and a ``run`` of one text are two commands), so its request is the same each time and the session can say that it repeats
+        (docs/sessions-api.md, "The repeat hint"), and unknown to the sandbox before its first
+        call. Code of that call can learn them and leave something at a name for the next one. A
+        second name of a file (a hard link) then keeps the text that code could read anyway, so a
+        ``run`` with an environment or a stdin, which can hold a credential, has digits made for
+        the call alone. A link or a folder fails one call, before its step (:meth:`_call`)."""
+        return hmac.new(self._key, kind.encode() + b"\0" + text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16]
+
+    def _call(self, files: Mapping[str, str], step: str, artifacts: Sequence[str], timeout: Optional[float],
+              cancel: Optional[CancelHandle]) -> ProjectResult:
+        """One command call, a timeout being an outcome."""
+        result = self._session.run_project(files, [step], list(artifacts), timeout=self._budget(timeout), cancel=cancel)
         if result.outcome == "setup_failed":
+            self._key = secrets.token_bytes(32)  # what stopped it may stand at the call's own names: the next call has others
             raise WorkspaceCallError(f"plimsoll: the call did not run: {result.outcome}: {result.detail}", result)
         if result.outcome in ("protocol_error", "runner_failed") or not result.steps:
             raise WorkspaceCallError(f"plimsoll: the call may have run, and its result is incomplete: {result.outcome}: {result.detail}", result)
-        if result.outcome == "timed_out" and not tolerate_timeout:
-            raise TimeoutError(f"plimsoll: the call ran past its budget of {budget} s")
         return result
-
-    def _clear_own_names(self, files, failed: ProjectResult, cancel: Optional[CancelHandle]) -> bool:
-        """After a command call that ended ``setup_failed``: whether a link stood at one of the
-        names of plimsoll's the call writes its own files at (``.plimsoll-shell.cmd``, ``.run``,
-        ``.in.b64``) and was removed, so the call may be sent once more. The daemon writes a
-        call's files without following a link at the last part, so a link the guest left there
-        failed every exec or run, and the file methods refuse those names, so no call could
-        remove it (finding release-144). A link is removed itself, never what it points to; a
-        regular file there is overwritten by the call, as ever. Anything else there (a folder, a
-        pipe) is the guest's, not plimsoll's to remove: :class:`WorkspaceCallError` names it."""
-        if not callable(getattr(self._session, "run_files", None)):
-            return False  # a session object that takes no file calls: the call's own failure stands
-        cleared = False
-        for own in files:
-            name, scope = self._target(own)
-            try:
-                answer = self._files(fs.FilesStat(name, scope=scope), own, cancel).answer
-            except FileNotFoundError:
-                continue
-            except (OSError, TimeoutError, WorkspaceCallError, PlimsollError):
-                return False  # the names cannot be looked at (a session that refuses file calls): the call's own failure stands
-            kind = getattr(answer, "type", "")
-            if kind == "link":
-                self._files(fs.FilesRemove(name, scope=scope), own, cancel)
-                cleared = True
-            elif kind != "file":
-                what = "a folder" if kind == "dir" else "neither a file nor a folder (a pipe, a socket or a device)"
-                raise WorkspaceCallError(
-                    f"plimsoll: the call did not run: {own} in the work directory is {what}, where plimsoll writes a command's "
-                    "own file; it is not plimsoll's to remove: remove it with a command that does not need that name "
-                    "(exec writes .plimsoll-shell.cmd, run writes .plimsoll-shell.run and .plimsoll-shell.in.b64)",
-                    failed,
-                )
-        return cleared
 
     @staticmethod
     def _artifact_text(result: ProjectResult, path: str) -> Optional[str]:

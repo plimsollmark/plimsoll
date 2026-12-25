@@ -72,9 +72,15 @@ def result(
     )
 
 
+def own(files: Dict[str, str], name: str) -> str:
+    """What a call sent in one of a command's own files, whose name ends in the call's own digits."""
+    (found,) = [content for path, content in files.items() if path.startswith(name)]
+    return found
+
+
 def run_argv(files: Dict[str, str]) -> List[str]:
     """The program a run call starts: the words after `exec` in its script."""
-    words = shlex.split(files[ws._RUN], posix=True)
+    words = shlex.split(own(files, ws._RUN), posix=True)
     return words[words.index("exec") + 1 :]
 
 
@@ -100,7 +106,7 @@ class FakeSession:
         self.kwargs.append(kw)
         if self.replies:
             return self.replies.pop(0)
-        if self.on_run is not None and steps == [ws._RUN_STEP]:
+        if self.on_run is not None and [ws.step_kind(step) for step in steps] == ["run"]:
             return self.on_run(run_argv(files))
         return result(artifacts={a: self.artifacts[a] for a in artifacts if a in self.artifacts})
 
@@ -127,8 +133,10 @@ class ExecTests(unittest.TestCase):
         s.replies.append(result(stdout=b"hi\n", artifacts={ws.STATE_DIR + "/cwd": b"/work/src\n"}))
         out = Workspace(s).exec("cd src && echo hi")
         files, steps, artifacts, timeout = s.last
-        self.assertEqual(files, {ws.STATE_DIR + ".cmd": "cd src && echo hi"})
-        self.assertEqual(steps, [ws._EXEC_STEP])
+        (name,) = files
+        self.assertRegex(name, r"^\.plimsoll-shell\.cmd-[0-9a-f]{16}$")
+        self.assertEqual(files[name], "cd src && echo hi")
+        self.assertEqual(steps, [f"__plimsoll_t={name[-16:]}; {ws._EXEC_STEP}"])
         self.assertNotIn("echo hi", steps[0])
         self.assertEqual(artifacts, [ws.STATE_DIR + "/cwd"])
         self.assertEqual(timeout, 120.0)
@@ -138,10 +146,6 @@ class ExecTests(unittest.TestCase):
         self.assertEqual(out.exit_code, 0)
         self.assertEqual(out.cwd, "/work/src")
         self.assertEqual(out.result.outcome, "completed")
-
-    def test_the_exec_step_keeps_its_own_names_out_of_the_saved_environment(self) -> None:
-        self.assertIn("grep -Ev '^export (PWD|OLDPWD|__plimsoll_)'", ws._EXEC_STEP)
-        self.assertTrue(ws._EXEC_STEP.startswith('__plimsoll_w="$(pwd -P)"; __plimsoll_s="$__plimsoll_w/.plimsoll-shell"; '))
 
     def test_the_exec_step_writes_its_state_only_inside_the_folder_it_checked(self) -> None:
         # Finding release-139: code in the sandbox can make the state folder a link. The step
@@ -153,10 +157,11 @@ class ExecTests(unittest.TestCase):
         self.assertEqual(step.count(enter), 2)
         first, second = step.index(enter), step.rindex(enter)
         self.assertLess(step.index('[ -L "$__plimsoll_s" ] && rm -f "$__plimsoll_s"'), first)
-        self.assertLess(first, step.index('mv -f "$__plimsoll_w/.plimsoll-shell.cmd" cmd'))
+        self.assertLess(first, step.index('mv -f "$__plimsoll_w/.plimsoll-shell.cmd-$__plimsoll_t" cmd'))
         self.assertLess(step.index('. "$__plimsoll_s/cmd"'), second)
         self.assertLess(second, step.index("rm -f env.new cwd.new && (set -C; "))
-        self.assertIn("> env.new && printf '%s\\n' \"$__plimsoll_d\" > cwd.new)", step)
+        self.assertIn("(set -C; printf '%s\\n' \"$__plimsoll_d\" > cwd.new && unset ", step)
+        self.assertIn("&& export -p > env.new)", step)
         self.assertIn("&& mv -f env.new env && mv -f cwd.new cwd; then", step)
         self.assertIn("exit 125", step[:step.index('mv -f "$__plimsoll_w/')])
         # Nothing after the first check names a file of the state by its full path but the
@@ -260,62 +265,28 @@ class ExecTests(unittest.TestCase):
                 self.assertIs(caught.exception.result, answer)
                 self.assertIn(said, str(caught.exception))
 
-    def test_a_link_at_a_commands_own_name_is_removed_and_the_call_sent_once_more(self) -> None:
-        # Finding release-144: the daemon refuses to write a command's file through a link, so a
-        # link the guest left at one of those names failed every exec or run (setup_failed),
-        # and no file method may name them. The link is removed (never its target) and the call,
-        # which ran nothing, is sent once more.
-        for call, names in ((lambda w: w.exec("true"), [ws._CMD]), (lambda w: w.run(["true"]), [ws._IN_B64, ws._RUN])):
-            for name in names:
-                with self.subTest(name=name):
-                    s = FakeSession()
-                    s.mem.put("victim", b"keep")
-                    s.mem.link(name, "victim")
-                    s.replies.append(result(outcome="setup_failed", steps=[]))
-                    out = call(Workspace(s))
-                    self.assertEqual(out.exit_code, 0)
-                    self.assertEqual(len(s.calls), 2)
-                    self.assertEqual(s.calls[0], s.calls[1])  # the same call, sent once more
-                    self.assertNotIn(s.mem.abs(name), s.mem.links)
-                    self.assertEqual(s.mem.get("victim"), b"keep")
-                    removed = [o.path for o in s.ops if isinstance(o, fs.FilesRemove)]
-                    self.assertEqual(removed, [name.encode()])
+    def test_the_same_command_is_the_same_request_in_one_workspace_alone(self) -> None:
+        # The session's repeat hint compares requests (finding hunt-quality-740).
+        def requests(call: Callable[[Workspace], Any], *workspaces: Workspace) -> int:
+            n = len(s.calls)
+            for w in workspaces:
+                call(w)
+            return len({json.dumps(c) for c in s.calls[n:]})
 
-    def test_a_setup_failure_with_no_link_at_a_commands_own_names_is_sent_once(self) -> None:
-        for planted in (None, "file"):
-            with self.subTest(planted=planted):
-                s = FakeSession()
-                if planted:
-                    s.mem.put(ws._CMD, b"a regular file the call overwrites")
-                answer = result(outcome="setup_failed", steps=[])
-                s.replies.append(answer)
-                with self.assertRaises(ws.WorkspaceCallError) as caught:
-                    Workspace(s).exec("true")
-                self.assertIs(caught.exception.result, answer)
-                self.assertEqual(len(s.calls), 1)
-                self.assertFalse(any(isinstance(o, fs.FilesRemove) for o in s.ops))
-        # A link removed, and the call fails again: it is not sent a third time.
         s = FakeSession()
-        s.mem.link(ws._CMD, "victim")
-        s.replies += [result(outcome="setup_failed", steps=[]), result(outcome="setup_failed", steps=[])]
-        with self.assertRaises(ws.WorkspaceCallError):
-            Workspace(s).exec("true")
-        self.assertEqual(len(s.calls), 2)
-
-    def test_anything_but_a_link_or_a_file_at_a_commands_own_name_is_refused_by_name(self) -> None:
-        for kind, put in (("a folder", lambda m: m.dirs.add(m.abs(ws._RUN))),):
-            s = FakeSession()
-            put(s.mem)
-            answer = result(outcome="setup_failed", steps=[])
-            s.replies.append(answer)
-            with self.assertRaises(ws.WorkspaceCallError) as caught:
-                Workspace(s).run(["true"])
-            self.assertIs(caught.exception.result, answer)
-            self.assertIn(ws._RUN, str(caught.exception))
-            self.assertIn(kind, str(caught.exception))
-            self.assertEqual(len(s.calls), 1)
-            self.assertIn(s.mem.abs(ws._RUN), s.mem.dirs)
-            self.assertFalse(any(isinstance(o, fs.FilesRemove) for o in s.ops))
+        w, other = Workspace(s), Workspace(s)
+        same: List[Callable[[Workspace], Any]] = [lambda w: w.exec("true"), lambda w: w.run(["true"]), lambda w: w.run(["true"], env={}, stdin="")]
+        for call in same:
+            self.assertEqual(requests(call, w, w, w), 1)
+            self.assertEqual(requests(call, w, other), 2)
+        # A second name of a file, made after one call, keeps what the next call of the same
+        # digits writes there: a call that can carry a credential never has the same digits.
+        for secret in (lambda w: w.run(["true"], env={"TOKEN": "x"}), lambda w: w.run(["true"], stdin="x")):
+            self.assertEqual(requests(secret, w, w, w), 3)
+        s.calls.clear()
+        for call in (*same[:2], lambda w: w.exec("true "), lambda w: w.run(["true", ""])):
+            call(w)
+        self.assertEqual(len({name[-16:] for files, _, _, _ in s.calls for name in files}), 4)
 
 
 class PathTests(unittest.TestCase):
@@ -467,7 +438,7 @@ class FileTests(unittest.TestCase):
         # Finding release-143: an append follows a link at the name, so a later piece could
         # reach a file of the guest's choosing. Each piece is a new file at a name of
         # plimsoll's, and one join call, the helper's own, makes the file of them: no project
-        # call, so no shell text (D87 B).
+        # call, so no shell text.
         s = FakeSession()
         s.mem.put("blob.bin", b"old")
         data = bytes(range(256)) * ((2 * ws.MAX_WRITE_BYTES + 5) // 256 + 1)  # three pieces
@@ -665,7 +636,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual([p for p in s.mem.files if b".plimsoll-shell" in p], [])
 
     def test_no_file_method_sends_a_project_call(self) -> None:
-        # D87 B: file methods go through file calls, a write past 4 MiB and the edit of one
+        # File methods go through file calls, a write past 4 MiB and the edit of one
         # included: nothing they send is shell text.
         for confined in (True, False):
             s = FakeSession()
@@ -1014,7 +985,7 @@ class GrepTests(unittest.TestCase):
         w = Workspace(s)
         s.replies.append(result(stdout=b"./a.py:1:import os\n./.plimsoll-shell/cmd:1:import os\n./.plimsoll-shell.run:1:import os\n"))
         self.assertEqual(w.grep("import"), "a.py:1:import os")
-        self.assertEqual(s.last[1], [ws._RUN_STEP])
+        self.assertEqual([ws.step_kind(step) for step in s.last[1]], ["run"])
         self.assertEqual(run_argv(s.last[0]), ["grep", "-rnHE", "-e", "import", "--", "."])
         s.replies.append(result(exit_code=1))
         self.assertEqual(w.grep("nothing", "src"), "")
@@ -1191,7 +1162,7 @@ class TreeTests(unittest.TestCase):
 
 
 class NoProjectCallTests(unittest.TestCase):
-    """D87 B: every file method goes through the session's file calls, with no shell text."""
+    """Every file method goes through the session's file calls, with no shell text."""
 
     def test_no_file_method_sends_a_project_call_or_a_snippet(self) -> None:
         class Spy(FakeSession):
@@ -1245,7 +1216,11 @@ class ShellSession:
         for name, content in (files or {}).items():
             p = os.path.join(self.root, name)
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "wb") as f:
+            try:  # as the runner writes a call's files: in place, never through a link at the name
+                f = os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644), "wb")
+            except OSError as e:
+                return result(outcome="setup_failed", steps=[], stderr=str(e).encode())
+            with f:
                 f.write(content.encode("utf-8") if isinstance(content, str) else content)
         ran = []
         for step in steps:
@@ -1288,6 +1263,137 @@ class ShellStepTests(unittest.TestCase):
         out = self.w.exec("pwd; echo $X")
         self.assertEqual(out.stdout_text.split("\n")[:2], [self.root + "/a", "1"])
         self.assertEqual(out.cwd, self.root + "/a")
+
+    def test_an_export_of_many_lines_is_kept_whole_and_never_run(self) -> None:
+        # A value's line that reads like one of the step's own names was cut out of the saved
+        # exports, so the quotes no longer matched: the next variable's value ran as commands.
+        title, body = "note\nexport PWD='x'\nexport __plimsoll_w\nend", "; echo pwned > pwned; #"
+        for name, value in (("title", title), ("body", body)):
+            with open(os.path.join(self.root, name), "w") as f:
+                f.write(value)
+        self.w.exec('export A="$(cat title)"; export B="$(cat body)"')
+        out = self.w.exec('printf "%s|" "$A" "$B"')
+        self.assertEqual((out.exit_code, out.stdout_text, out.stderr_text), (0, f"{title}|{body}|", ""))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "pwned")))
+
+    def test_the_steps_own_variables_are_never_saved(self) -> None:
+        # Exported by the command, each with every variable it sets (set -a): a later step must
+        # not take where it keeps its state, or its directory, from the saved text.
+        self.w.exec("set -a; export PWD OLDPWD __plimsoll_w __plimsoll_s __plimsoll_c __plimsoll_d __plimsoll_t __plimsoll_f __plimsoll_rc; KEPT=1")
+        with open(os.path.join(self.root, ws.STATE_DIR, "env")) as f:
+            saved = f.read()
+        self.assertIn("export KEPT=", saved)
+        # dash keeps a mark, `export NAME`, for a name unset: it gives no value.
+        self.assertNotRegex(saved, r"(?m)^export (PWD|OLDPWD|__plimsoll_\w+)=")
+
+    def test_a_second_name_an_earlier_command_made_keeps_nothing_of_a_run(self) -> None:
+        # The runner writes a file that is there already in place, so a hard link made to a
+        # fixed name beforehand kept the run's environment and stdin for a later command.
+        fixed = " ".join(name + end for name in (ws._RUN, ws._IN_B64, ws._IN) for end in ("", "0" * 16)) + " .plimsoll-shell.run"
+        self.w.exec(f"i=0; for n in {fixed}; do i=$((i+1)); : > $n; ln $n keep.$i; done")
+        self.assertEqual(self.w.run(["cat"], env={"TOKEN": "s3cret"}, stdin="stdin-secret").stdout_text, "stdin-secret")
+        out = self.w.exec("cat keep.*; ls -A .")
+        self.assertNotIn("secret", out.stdout_text)
+        self.assertNotIn("s3cret", out.stdout_text)
+        # A program reads the digits of its own call off its stdin's name: they are no help with the next.
+        learns = ["sh", "-c", 'n=$(readlink /proc/self/fd/0); n=${n#*.in-}; n=${n% *}; for f in run in.b64 in; do '
+                  ': > .plimsoll-shell.$f-$n; ln -f .plimsoll-shell.$f-$n kept.$f; done; cat >/dev/null; echo $n']
+        for _ in range(3):
+            out = self.w.run(learns, stdin="stdin-secret")
+            self.assertRegex(out.stdout_text, "^[0-9a-f]{16}\n$")
+            self.assertEqual([os.path.getsize(os.path.join(self.root, "kept." + f)) for f in ("run", "in.b64", "in")], [0, 0, 0])
+
+    def test_what_a_call_that_never_ran_left_is_gone_before_the_next_commands_code(self) -> None:
+        # The files are written, then the runner fails before the step: a credential in the run's
+        # environment stayed for any later command to read.
+        whole = self.w.session.run_project
+
+        def fails(files: Any, steps: Any, artifacts: Any = (), **kw: Any) -> ProjectResult:
+            whole(files, [], [])
+            return result(outcome="setup_failed", steps=[])
+
+        for call in (lambda: self.w.exec("cat .plimsoll-shell.*-*; ls -A"), lambda: self.w.run(["sh", "-c", "cat .plimsoll-shell.*-*; ls -A"])):
+            self.w.session.run_project = fails
+            for f in (lambda: self.w.exec("echo s3cret"), lambda: self.w.run(["true"], env={"TOKEN": "s3cret"}, stdin="s3cret")):
+                with self.assertRaisesRegex(WorkspaceCallError, "did not run"):
+                    f()
+            self.w.session.run_project = whole
+            self.assertEqual(len([n for n in os.listdir(self.root) if n.startswith(ws.STATE_DIR + ".")]), 3)
+            # A step stopped between its stdin copy and the copy's removal leaves it decoded.
+            with open(os.path.join(self.root, ws._IN + "0" * 16), "w") as f:
+                f.write("s3cret")
+            out = call()
+            self.assertNotIn("s3cret", out.stdout_text)
+            self.assertLessEqual(set(out.stdout_text.split()), {ws.STATE_DIR})
+
+    def test_a_link_at_plimsolls_names_goes_and_a_folder_costs_nothing(self) -> None:
+        # rm took a folder's time again at every later command: a tree too deep for it, or many
+        # shut folders, ran each one to its time limit. No process is started for a folder now.
+        count = os.path.join(self.root, "rm.count")
+        bin_dir = os.path.join(self.root, "bin")
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "rm"), "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {count}\nexec /bin/rm "$@"\n')
+        os.chmod(os.path.join(bin_dir, "rm"), 0o755)
+        path = os.environ.get("PATH", "/usr/bin:/bin")
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        os.environ["PATH"] = bin_dir + ":" + path  # what the steps start with
+        names = (ws._CMD, ws._RUN, ws._IN_B64, ws._IN)
+        for name in names:
+            os.makedirs(os.path.join(self.root, name + "x", "deep"))
+            os.symlink("nowhere", os.path.join(self.root, name + "y"))
+        os.makedirs(os.path.join(self.root, "mine", "kept"))
+        os.symlink("mine", os.path.join(self.root, ws._RUN + "z"))
+        for call in (lambda: self.w.exec("ls -A"), lambda: self.w.run(["ls", "-A"])):
+            out = call()
+            left = {n for n in out.stdout_text.split() if n.startswith(ws.STATE_DIR + ".")}
+            self.assertEqual((out.stderr_text, left), ("", {name + "x" for name in names}))
+            self.assertEqual(os.listdir(os.path.join(self.root, "mine")), ["kept"], "the folder a link points to was changed")
+        with open(count) as f:
+            started = f.read()
+        self.assertIn(ws._CMD + "y", started)
+        self.assertNotRegex(started, r"-x\b", "a folder cost a process")
+
+    def test_an_exec_and_a_run_of_one_text_share_no_name(self) -> None:
+        # An agent that sent a harness's next run as an exec learned the digits of that run.
+        script = ws._argv_script(["echo", "graded"], {})
+        self.assertNotEqual(self.w._digits("exec", script), self.w._digits("run", script))
+
+    def test_what_a_command_leaves_at_its_own_name_stops_its_next_call_at_most(self) -> None:
+        # A command can read the digits its files are named by, which its next call has too.
+        name = ws._CMD + "$__plimsoll_t"
+        for plant, stops in ((f"ln -s victim {name}", True), (f"ln -s nowhere {name}", True), (f"mkdir -p {name}/deep", True),
+                             (f"mkdir -p {name}/deep && chmod 0 {name}", True), (f"mkfifo {name}", True),
+                             (f": > {name} && chmod 400 {name}", os.geteuid() != 0),
+                             (f": > {name} && ln -f {name} second", False), (f"ln {ws.STATE_DIR}/cmd {name}", False),
+                             (f"rm {ws.STATE_DIR}/cmd; mkdir {ws.STATE_DIR}/cmd", False)):
+            with self.subTest(plant):
+                with open(os.path.join(self.root, "victim"), "w") as f:
+                    f.write("keep")
+                command = f"{plant}; echo ran"
+                self.assertEqual(self.w.exec(command).stdout_text, "ran\n")
+                if stops:
+                    with self.assertRaisesRegex(WorkspaceCallError, "did not run"):
+                        self.w.exec(command)
+                self.assertEqual(self.w.exec(command).stdout_text, "ran\n")
+                self.assertEqual(self.w.run(["cat", "victim"]).stdout_text, "keep")
+                subprocess.run(f"chmod -R u+rwx {ws.STATE_DIR}.*; rm -fr {ws.STATE_DIR}.*", shell=True, cwd=self.root, stderr=subprocess.DEVNULL)
+
+    def test_the_same_command_runs_again_after_a_call_cut_before_its_step(self) -> None:
+        # Its files still stand, at the names the next call has too.
+        whole = self.w.session.run_project
+        for call in (lambda: self.w.exec("echo ran"), lambda: self.w.run(["echo", "ran"])):
+
+            def cut(files: Any, steps: Any, artifacts: Any = (), **kw: Any) -> ProjectResult:
+                whole(files, [], [])
+                raise ConnectionError("cut")
+
+            self.w.session.run_project = cut
+            with self.assertRaises(ConnectionError):
+                call()
+            self.w.session.run_project = whole
+            out = call()
+            self.assertEqual((out.exit_code, out.stdout_text, out.stderr_text), (0, "ran\n", ""))
 
 
 class _HelperSession:
@@ -1401,11 +1507,12 @@ class RunTests(unittest.TestCase):
         argv = ["printf", "%s\n", "a b", "it's", "$(id)", "`id`", "line\nbreak", "ünï", "*"]
         out = Workspace(s).run(argv, env={"GREETING": "hi 'there'\n", "PATH": "/bin"}, stdin=b"\x00\xffin")
         files, steps, artifacts, timeout = s.last
-        self.assertEqual(steps, [ws._RUN_STEP])
+        token = list(files)[0][-16:]
+        self.assertEqual(steps, [f"__plimsoll_t={token}; {ws._RUN_STEP}"])
         # Beside the state folder, never in it (finding release-139), stdin written first.
-        self.assertEqual(list(files), [".plimsoll-shell.in.b64", ".plimsoll-shell.run"])
-        self.assertEqual(base64.b64decode(files[ws._IN_B64]), b"\x00\xffin")
-        words = shlex.split(files[ws._RUN], posix=True)
+        self.assertEqual(list(files), [".plimsoll-shell.in.b64-" + token, ".plimsoll-shell.run-" + token])
+        self.assertEqual(base64.b64decode(own(files, ws._IN_B64)), b"\x00\xffin")
+        words = shlex.split(own(files, ws._RUN), posix=True)
         self.assertEqual(words, ["export", "GREETING=hi 'there'\n", "export", "PATH=/bin", "exec", *argv])
         self.assertEqual(artifacts, [])
         self.assertEqual(timeout, 120.0)
@@ -1416,20 +1523,20 @@ class RunTests(unittest.TestCase):
         w = Workspace(s)
         w.run(["cat"])
         files = s.last[0]
-        self.assertEqual(files[ws._IN_B64], "")
-        self.assertNotIn(ws._CMD, files)
+        self.assertEqual(own(files, ws._IN_B64), "")
+        self.assertEqual(len(files), 2)
         # The run step does not touch the state folder at all (finding release-139).
         self.assertNotIn(ws.STATE_DIR + "/", ws._RUN_STEP)
-        self.assertIn("exec < .plimsoll-shell.in;", ws._RUN_STEP)
+        self.assertIn("exec < .plimsoll-shell.in-$__plimsoll_t; else exec < /dev/null; fi;", ws._RUN_STEP)
         # The script (the environment's values) and the stdin copy are gone before the
         # program starts, so nothing a later call runs can read them.
-        gone = ws._RUN_STEP.index("rm -f .plimsoll-shell.in .plimsoll-shell.in.b64 .plimsoll-shell.run; eval")
-        self.assertLess(gone, ws._RUN_STEP.index('eval "$__plimsoll_r"'))
+        gone = "rm -f .plimsoll-shell.in-$__plimsoll_t .plimsoll-shell.in.b64-$__plimsoll_t .plimsoll-shell.run-$__plimsoll_t; "
+        self.assertTrue(ws._RUN_STEP.endswith(gone + ws._LEFT + 'eval "$__plimsoll_r"'))
         # A step that stops before the program removes them too.
-        self.assertEqual(ws._RUN_STEP.count("rm -f .plimsoll-shell.in .plimsoll-shell.in.b64 .plimsoll-shell.run; exit 125"), 2)
-        # The stdin copy is written at a name nothing holds, never through what code in the
-        # sandbox left there (finding release-138): removed first, then made with noclobber.
-        self.assertTrue(ws._RUN_STEP.startswith("rm -f .plimsoll-shell.in; (set -C; base64 -d .plimsoll-shell.in.b64 > .plimsoll-shell.in)"))
+        self.assertEqual(ws._RUN_STEP.count(gone + "exit 125"), 2)
+        # The stdin copy is made with noclobber, never written through what code in the
+        # sandbox left at its name (finding release-138).
+        self.assertTrue(ws._RUN_STEP.startswith("if [ -s .plimsoll-shell.in.b64-$__plimsoll_t ]; then (set -C; base64 -d .plimsoll-shell.in.b64-$__plimsoll_t > .plimsoll-shell.in-$__plimsoll_t)"))
 
     def test_a_timeout_is_an_outcome(self) -> None:
         s = FakeSession()
@@ -1645,12 +1752,15 @@ class InvariantTests(unittest.TestCase):
                 with open(os.path.join(src, name), encoding="utf-8") as f:
                     self.assertNotIn("\ndef _close_quietly(", f.read(), f"{name} keeps its own _close_quietly; import workspace.close_quietly")
 
-    def test_every_fixed_step_has_a_kind_and_only_commands_have_steps(self) -> None:
-        self.assertEqual(set(ws.STEP_KINDS), set(ws.FIXED_STEPS))
-        self.assertEqual(sorted(ws.STEP_KINDS.values()), ["exec", "run"])
+    def test_a_step_is_named_only_as_a_workspace_sends_it(self) -> None:
+        digits = "0123456789abcdef"
+        self.assertEqual(ws.step_kind(ws._step(ws._EXEC_STEP, digits)), "exec")
+        self.assertEqual(ws.step_kind(ws._step(ws._RUN_STEP, digits)), "run")
+        for other in (ws._EXEC_STEP, "true", ws._step("true", digits), ws._step(ws._RUN_STEP, "$(id)"), ws._step(ws._RUN_STEP, digits) + "; id"):
+            self.assertEqual(ws.step_kind(other), "", other[:60])
 
     def test_the_shell_file_code_is_gone(self) -> None:
-        # D87 B: deleted, with no fallback. A name coming back is a regression.
+        # Deleted, with no fallback. A name coming back is a regression.
         for name in ("_ROOT_STEP", "_READ_STEP", "_READ_AT_STEP", "_WRITE_B64_STEP", "_APPEND_B64_STEP", "_TRUE_STEP",
                      "_GLOB_SHELL_STEP", "_GLOB_FIND_STEP", "_GREP_STEP", "_PERSIST_STEP", "_HYDRATE_STEP", "_CHUNK_BYTES",
                      "_A1", "_A2", "_A3", "_OUT", "_ROOT", "_WS_TAR"):
@@ -1659,7 +1769,7 @@ class InvariantTests(unittest.TestCase):
         self.assertFalse(hasattr(Workspace, "_put_bytes"))
         with open(ws.__file__, encoding="utf-8") as f:
             text = f.read()
-        for word in ("head -c", "tail -c", "base64 -d .plimsoll-shell.in.b64 >>", "wc -c", "find .", '"-c", "wc"'):
+        for word in ("head -c", "tail -c", "base64 -d .plimsoll-shell.in.b64-$__plimsoll_t >>", "wc -c", "find .", '"-c", "wc"'):
             self.assertNotIn(word, text)
 
     def test_every_step_sent_is_a_fixed_script(self) -> None:
@@ -1677,7 +1787,8 @@ class InvariantTests(unittest.TestCase):
         self.assertEqual(len(s.calls), 4)  # exec, grep and the two tars: the files went by file calls
         for files, steps, _, _ in s.calls:
             for step in steps:
-                self.assertIn(step, ws.FIXED_STEPS)
+                self.assertIn(ws.step_kind(step), ("exec", "run"))
+                # The agent's own words, above: the step's own removal is spelled `rm -fr`.
                 self.assertNotIn("rm -rf", step)
                 self.assertNotIn("$(id)", step)
 

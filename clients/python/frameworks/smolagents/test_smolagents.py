@@ -894,8 +894,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(client.session.closes, 1)
 
     def test_the_records_are_the_sessions_chain(self) -> None:
-        # What plimsoll states about each cell reaches the application (the gap Carroll had
-        # filled in the other kits on 2026-11-17): after a three-step run, one record per cell
+        # What plimsoll states about each cell reaches the application, as in the other
+        # frameworks' adapters: after a three-step run, one record per cell
         # the client checked, in order, ending where the session's chain ends.
         client = FakeClient("vm")  # above the kernel floor: the tier is the cell's, not the floor
         agent = agent_for(Scripted("x = 6", "print(x)", "final_answer(x * 7)"), client=client)

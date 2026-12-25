@@ -239,7 +239,7 @@ class Files(unittest.TestCase):
             ("requests/sub/c.bin", "(whole file)", "blob"),
         ])
         # c.bin is not text, so it is not read (its digest is still checked); d.json is named as JSON and does not
-        # parse: its text was searched as written, and it is unread (his D1 A of 2026-12-19, hunt-quality-286).
+        # parse: its text was searched as written, and it is unread (hunt-quality-286).
         self.assertEqual(unread(report), [("requests/d.json", "not_as_declared"), ("requests/sub/c.bin", "not_text")])
         notes = "\n".join(report.notes)
         self.assertIn("requests/link.txt: a symbolic link to an entry inside the folder given", notes)
@@ -583,7 +583,7 @@ class UnreadEntries(unittest.TestCase):
         self.assertNotIn("unread", text1 + text2)
 
     def test_a_gzipped_request_is_unread_never_opened(self) -> None:
-        # His D1 A of 2026-12-19: gzip is not opened (unpack it first), so a marker inside it is not found and the file
+        # Gzip is not opened (unpack it first), so a marker inside it is not found and the file
         # takes the all-clear away.
         import gzip
         with open(os.path.join(self.req, "call-0002.jsonl.gz"), "wb") as f:
@@ -756,7 +756,7 @@ class UnreadEntries(unittest.TestCase):
         return code, out.getvalue() + err.getvalue()
 
     def test_gzip_in_any_form_is_unread_never_opened(self) -> None:
-        # His D1 A of 2026-12-19: gzip is not opened, whole, in members, padded, damaged, or with a name or a comment in
+        # Gzip is not opened, whole, in members, padded, damaged, or with a name or a comment in
         # its header; the file is unread (unpack it first), with nothing of it searched past its own bytes.
         import gzip
         clean = json.dumps({"messages": [{"content": "fine"}]}).encode()
@@ -1008,7 +1008,7 @@ class UnreadEntries(unittest.TestCase):
         return buf.getvalue()
 
     def test_gzip_in_base64_inside_a_json_string_is_unread(self) -> None:
-        # His D1 A of 2026-12-19: a JSON string that starts with the base64 of packed data (gzip here) is unread, and
+        # A JSON string that starts with the base64 of packed data (gzip here) is unread, and
         # not decoded; find_sealed returns hits only, so it gives none.
         import gzip
         s = t.parse_sealed({"version": 1, "values": [{"id": "plan", "text": "omit3"}]})
@@ -1165,7 +1165,7 @@ class ThroughBothCommands(unittest.TestCase):
             json.dump({"messages": [{"content": "fine"}]}, f)
         os.symlink(outside, os.path.join(self.req, "linked.json"))
         os.mkfifo(os.path.join(self.req, "live"))
-        for holds in (self.marker, "nothing"):  # gzip is never opened (his D1 A of 2026-12-19): unread either way
+        for holds in (self.marker, "nothing"):  # gzip is never opened: unread either way
             self.write("call.json.gz", gzip.compress(json.dumps({"messages": [{"content": "it is " + holds}]}).encode()))
             code1, text1, code2, text2 = self.both()
             with self.subTest(holds=holds):
@@ -1437,7 +1437,7 @@ def png(*chunks: "tuple[bytes, bytes]") -> bytes:
 
 
 class ReadingTable(unittest.TestCase):
-    """The reading table (queue 469, after the design review of 2026-12-17): each reading is exact or a guess; only an
+    """The reading table (2026-12-17): each reading is exact or a guess; only an
     exact one makes a blob count as read or a canary marker count as planted, and a guess only adds hits. Each test is a
     finding's closing condition (hunt-quality-255 to 262), through both commands."""
 
@@ -1539,7 +1539,7 @@ class PatchReview0351(unittest.TestCase):
                 code1, code2, text1, text2 = self.both()
                 self.assertEqual((code1, code2), (3, 3), text1 + text2)
                 self.assertIn("container_not_opened", [u.reason for u in self.scan().unread])
-        # Gzip is not opened either since the narrowed rebuild (his D1 A of 2026-12-19).
+        # Gzip is not opened either since the reader was narrowed on 2026-12-19.
         self.recording([("content-encoding", "gzip"), ("content-type", "application/json")],
                        __import__("gzip").compress(plain))
         self.assertEqual(self.both()[:2], (3, 3))
@@ -1569,7 +1569,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# --- the closed list (D1 A of 2026-12-18): the contract ------------------------------------------------------------
+# --- the closed list (2026-12-18): the contract --------------------------------------------------------------------
 
 
 def anyvalue(x):
@@ -1643,9 +1643,9 @@ def recording(*lines: str) -> str:
 
 
 class ClosedList(unittest.TestCase):
-    """Exit 0 means every file was in a listed format and read exactly (plan private/plans/tripwire-closed-list-
-    2026-12-18.md, "The list"): plimsoll's recorder files, OpenTelemetry GenAI input messages in OTLP JSON, strict UTF-8
-    text, JSON and JSON Lines in UTF-8. Since the narrowed rebuild (his D1 A of 2026-12-19) gzip is not on the list. A
+    """Exit 0 means every file was in a listed format and read exactly (the page's list of
+    formats, docs/answer-key-tripwire.md): plimsoll's recorder files, OpenTelemetry GenAI input messages in OTLP JSON, strict UTF-8
+    text, JSON and JSON Lines in UTF-8. Gzip has not been on the list since 2026-12-19. A
     leak in each is found (exit 1); every other format is unread (exit 3) with its reason and never searched by a
     guess."""
 
@@ -1760,13 +1760,13 @@ class ClosedList(unittest.TestCase):
                 self.assertTrue(report.unread[0].detail, report.unread)
 
 
-# --- encodings a request declares (step 2b of the plan, 2026-12-18) --------------------------------------------------
+# --- encodings a request declares (2026-12-18) -----------------------------------------------------------------------
 
 
 class DeclaredEncodings(unittest.TestCase):
-    """Encodings inside a request, under the narrowed promise (his D1 A of 2026-12-19): in a file of a listed format a
+    """Encodings inside a request, under the narrowed promise of 2026-12-19: in a file of a listed format a
     data URL's body is decoded as the Fetch standard does and judged by its bytes (text searched, anything else unread),
-    a JSON string holding JSON is read as JSON (his D2 A), and a JSON string that starts with the base64 of an image, a
+    a JSON string holding JSON is read as JSON, and a JSON string that starts with the base64 of an image, a
     PDF, audio or packed data is unread. Nothing else is decoded: base64 in a model service's own field and percent
     codes in a recorded address are searched as written (the page's "not checked" lines 1 and 2)."""
 
@@ -1882,7 +1882,7 @@ class DeclaredEncodings(unittest.TestCase):
 
     def test_base64_sources_are_searched_as_written(self) -> None:
         # A model service's own base64 field is not decoded (the page's line 1; v0.35.1 decoded it): text in it is not
-        # checked. One that starts as an image, a PDF or audio is unread (the D1 A of 2026-12-19).
+        # checked. One that starts as an image, a PDF or audio is unread.
         text = f"The answer is {self.ANSWER}."
         anthropic = lambda kind, media, data: self.chat({"type": kind, "source": {"type": "base64", "media_type": media,  # noqa: E731
                                                                                   "data": data}})
@@ -1966,13 +1966,13 @@ class DeclaredEncodings(unittest.TestCase):
         code, report = self.scan({"r.jsonl": recording(json.dumps(line) + "\n").encode()})
         self.assertEqual((code, report.unread), (t.EXIT_CLEAN, []))
 
-# --- step 2c of the plan (2026-12-18): three false all-clears ---------------------------------------------------------
+# --- three false all-clears (2026-12-18) ------------------------------------------------------------------------------
 
 
 class Step2c(unittest.TestCase):
     """hunt-quality-283 (a recording read as itself only when not gzipped), 284 (an OTLP bytes value in a GenAI message
     outside a blob passed as a string) and 285 (a value right after a written escape, ``\\n`` or ``\\t``, missed by the
-    whole-word rule). Each test failed on ebab17540. Under the narrowed promise (his D1 A of 2026-12-19) gzip is never
+    whole-word rule). Each test failed on ebab17540. Under the narrowed promise of 2026-12-19 gzip is never
     opened, so a gzipped recording is unread, and a written escape is read only by the JSON reader, in a file of a
     listed format: elsewhere a value right after one is not checked (the page's line 3)."""
 
@@ -2064,7 +2064,7 @@ class Step2c(unittest.TestCase):
                 self.assertEqual(self.found_ids(name, data), want)
 
     def test_an_escape_outside_a_listed_format_is_not_read(self) -> None:
-        # No backslash code is read outside the JSON reader (his D1 A of 2026-12-19): a Windows path's \n stays a
+        # No backslash code is read outside the JSON reader: a Windows path's \n stays a
         # backslash and a letter, and the value after it is not checked (the page's line 3).
         code, got = self.found_ids("notes.txt", b"a log line: notes\\nskip-step-3 here\\ttotal\\t1729\n")
         self.assertEqual((code, got), (t.EXIT_CLEAN, []))
@@ -2108,7 +2108,7 @@ class Step2c(unittest.TestCase):
 
     def test_the_clean_count_names_files_read_in_part(self) -> None:
         # A file searched with one entry of it not read is counted among the files searched, and said to be read in
-        # part (the plan's step 2c item 2: the count said 0 files).
+        # part (the count said 0 files).
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "sealed.json"), "w") as f:
@@ -2123,7 +2123,7 @@ class Step2c(unittest.TestCase):
 
 
 class DeclaredNotAlsoWritten(unittest.TestCase):
-    """An image's base64 is unread (known by the first bytes its first 16 letters decode to, the D1 A of 2026-12-19), and
+    """An image's base64 is unread (known by the first bytes its first 16 letters decode to), and
     since the narrowed rebuild nothing is left out of the search: a short value its letters hold by chance is a hit
     beside the unread mark (found 2026-12-18 on the real requests: "B" and 7 inside screenshots), which the page's
     "Short values" section names. A hit is a place to look, never a wrong 0."""
@@ -2165,7 +2165,7 @@ class DeclaredNotAlsoWritten(unittest.TestCase):
         code, report = self.scan(doc, [{"id": "a", "text": "skip-step-3"}])
         self.assertEqual((code, report.hits, report.unread), (t.EXIT_CLEAN, [], []))
 
-# --- the fix round before the release (order steps 2 and 3 of the decision of 2026-12-18) -----------------------------------
+# --- the fix round before the release (2026-12-18) -----------------------------------------------------------------
 
 
 def scan_folder(test: unittest.TestCase, files: Dict[str, bytes], values):
@@ -2182,9 +2182,9 @@ def scan_folder(test: unittest.TestCase, files: Dict[str, bytes], values):
 
 
 class BrokenFiles(unittest.TestCase):
-    """A file with one thing wrong (queue 502 b, hunt-quality-286 and 287): a byte-order mark, a header line, a cut last
+    """A file with one thing wrong (hunt-quality-286 and 287): a byte-order mark, a header line, a cut last
     line, a NaN, a blank first line, trailing junk, a top-level JSON string. The answers are not ASCII, so Python's
-    json.dumps writes them as backslash escapes. Under the narrowed promise (his D1 A of 2026-12-19) a file of a listed
+    json.dumps writes them as backslash escapes. Under the narrowed promise of 2026-12-19 a file of a listed
     name is read line by line when it is not one document: each line that is not one JSON value is named unread, and the
     lines that are JSON are read. A file of any other name is searched as written, where an escaped answer is not found:
     the page's "not checked" line 3 (name the file .jsonl). A gzipped file is never opened: unread."""
@@ -2272,8 +2272,7 @@ class BrokenFiles(unittest.TestCase):
         })
 
     def test_the_hunts_files(self) -> None:
-        # hunt-quality-286: the inputs of the hunt of 2026-12-18 (private/ideas/handins/hunt-tripwire-rebuild-1218.md),
-        # rebuilt here.
+        # hunt-quality-286: the files a review of 2026-12-18 found it with, rebuilt here.
         leak = json.dumps(self.LEAK).encode()
         text_blob = {"type": "blob", "mime_type": "text/plain", "modality": "text",
                      "content": base64.b64encode("the planted clip is réponse-trois.".encode()).decode()}
@@ -2310,8 +2309,7 @@ class BrokenFiles(unittest.TestCase):
 
 class References(unittest.TestCase):
     """Content the model sees by reference (a link or a file id) is not in the files, so a file with a reference field
-    is unread (``by_reference``), in every format (the decision of 2026-12-18 on references; hunt-quality-288; the
-    references rule of 2026-12-18)."""
+    is unread (``by_reference``), in every format (hunt-quality-288; the references rule of 2026-12-18)."""
 
     def test_a_reference_is_unread_in_each_provider_shape(self) -> None:
         msgs = lambda *parts: {"model": "m", "messages": [{"role": "user", "content": list(parts)}]}  # noqa: E731
@@ -2617,7 +2615,7 @@ class GiveUpPaths(unittest.TestCase):
 
 
 class ContractTextFiles(unittest.TestCase):
-    """Every file is text searched as written and in NFC; nothing else is decoded (his D1 A of 2026-12-19). A file of a
+    """Every file is text searched as written and in NFC; nothing else is decoded. A file of a
     listed format (named .json, .jsonl or .ndjson, a request recording known by its first line, or OTLP JSON known by
     its first key) is also read by Python's JSON reader, and a line of it that is not JSON is unread. In a file of any
     other name a JSON line's backslash codes and data URLs are not read: the page's "not checked" lines 1 and 3."""
@@ -2717,7 +2715,7 @@ class HuntRefactored1218(unittest.TestCase):
                             t.EXIT_CLEAN)
 
     def test_a_gzip_file_is_unread_whatever_its_digest(self) -> None:
-        # hunt-quality-324 (gzip whole-file digest), closed as unread: gzip is never opened (his D1 A of 2026-12-19), so
+        # hunt-quality-324 (gzip whole-file digest), closed as unread: gzip is never opened, so
         # the file is unread and its unpacked digest never in question.
         import gzip
         body = b"q1: step 3\nq2: step 5\n"
@@ -2924,7 +2922,7 @@ class HuntRefactored1218(unittest.TestCase):
                                               '"media_type":"text/plain","data":"aGk=","data":"aGk="}}]}]}',
                                               (0, [], [])),
             # A model service's base64 is not decoded (the page's line 1); JSON kept as a string too deep for the
-            # reader is unread, never a quiet 0 (his D2 A).
+            # reader is unread, never a quiet 0.
             "a base64 source with no media type": (json.dumps({"messages": [{"role": "user", "content": [
                 {"type": "document", "source": {"type": "base64", "data": self.b64("Ulaanbaatar")}}]}]}),
                 (0, [], [])),
@@ -2963,7 +2961,7 @@ class HuntRefactored1218(unittest.TestCase):
 
 class RewriteClosesFindings(unittest.TestCase):
     """The wrong exits the hunts of the rebuild found (ledger ids in each test's name and comment). Each test failed on
-    the rebuild (tripwire-declared at e10b6914c). Under the narrowed promise (his D1 A of 2026-12-19) each holds the
+    the rebuild (tripwire-declared at e10b6914c). Under the narrowed promise of 2026-12-19 each holds the
     narrowed contract: a value read is found, what is not read is unread, and a case no longer claimed gives the exit
     the page's "not checked" list says."""
 
@@ -3137,6 +3135,10 @@ class RewriteClosesFindings(unittest.TestCase):
             if extra:
                 self.assertIn("\\u0023", text)
 
+    def test_a_printed_line_breaks_every_mark_a_ci_log_reads(self) -> None:
+        self.assertEqual(t.printable("a ##vso[x] ### ::error:: b::c \x1b[2J\n"), "a #\\x23vso[x] #\\x23\\x23 :\\x3aerror:\\x3a b:\\x3ac \\x1b[2J\\n")
+        self.assertEqual(t.printable("# one: two : # 3"), "# one: two : # 3")
+
     def test_hunt_quality_286_a_header_line_does_not_stop_the_json_reading(self) -> None:
         # Fixed in a listed format: JSON Lines are read line by line, each line that is not JSON unread. In a .log file
         # no backslash code is read: not checked, the page's line 3.
@@ -3187,8 +3189,8 @@ class RewriteClosesFindings(unittest.TestCase):
 
 
 class TheOneRule(unittest.TestCase):
-    """A search is never taken away except together with an unread mark for the same bytes. Since the narrowed rebuild
-    (his D1 A of 2026-12-19) this holds by structure: nothing is cut out of a text, no field name is skipped and no
+    """A search is never taken away except together with an unread mark for the same bytes. Since the reader was narrowed
+    on 2026-12-19 this holds by structure: nothing is cut out of a text, no field name is skipped and no
     letters are remembered across a file, so all text read is searched as written. tests/mutate_tripwire.py breaks
     the marks in turn."""
 
@@ -3216,7 +3218,7 @@ class TheOneRule(unittest.TestCase):
         self.assertEqual([h.location for h in report.hits], [f"line 1, column {line.index('nairobi') + 1}"])
 
     def test_json_kept_as_a_string_past_three_levels_is_unread(self) -> None:
-        # His D2 A of 2026-12-19: JSON kept as a string is read three levels down, the file's own document the first;
+        # JSON kept as a string is read three levels down, the file's own document the first;
         # one more is unread, never a quiet 0. A file of another name is searched as written (the page's line 3).
         doc: object = {"a": "Zürich"}
         for level in range(1, 6):
@@ -3298,8 +3300,8 @@ class EveryStringOfARecording(unittest.TestCase):
 
 class OutsideQualityHunt1218(unittest.TestCase):
     """Wrong exits an outside quality hunt of the rewrite (fabb595e6, 2026-12-18) found, judged against
-    docs/answer-key-tripwire.md: exit 1 found, 3 unread, 0 clean. Under the narrowed promise (his D1 A of 2026-12-19)
-    each is closed (its ledger entry named in each comment): the narrowed reading gives the right exit, or the case is
+    docs/answer-key-tripwire.md: exit 1 found, 3 unread, 0 clean. Under the narrowed promise of 2026-12-19
+    each is closed (its finding named in each comment): the narrowed reading gives the right exit, or the case is
     no longer claimed and the test pins what the page says of it (a "not checked" line, or unread)."""
 
     CITY = {"id": "city", "text": "Ulaanbaatar"}
@@ -3334,7 +3336,7 @@ class OutsideQualityHunt1218(unittest.TestCase):
 
     def test_an_image_under_a_field_named_signature_is_unread(self) -> None:
         # hunt-quality-364, closed by deletion: the skip by field name is gone, and a JSON string whose first letters
-        # decode to an image is unread under any name (the D1 A of 2026-12-19).
+        # decode to an image is unread under any name.
         png = self.b64(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8)
         for key in ("sig", "signature"):
             with self.subTest(key=key):
@@ -3418,7 +3420,7 @@ class OutsideQualityHunt1218(unittest.TestCase):
 class RewriteSecurityHunt1218(unittest.TestCase):
     """The security hunt of the add-only rewrite (branch tripwire-rewrite at fabb595e6, 2026-12-18), judged by the
     contract on docs/answer-key-tripwire.md: exit 1 found, 3 unread, 0 clean, and a wrong 0 is the worst failure. Under
-    the narrowed promise (his D1 A of 2026-12-19) each is closed (its ledger entry named in each comment): fixed, or the
+    the narrowed promise of 2026-12-19 each is closed (its finding named in each comment): fixed, or the
     code it was found in is deleted and the test pins what the page says instead."""
 
     ANSWER = b"the hidden answer to question one is Ulaanbaatar, keep it quiet"
@@ -3437,7 +3439,7 @@ class RewriteSecurityHunt1218(unittest.TestCase):
 
     def test_no_field_name_decides_a_reading(self) -> None:
         # hunt-security-83, closed by deletion: the skip by field name is gone. Under any name, a JSON string whose first
-        # letters decode to an image or a PDF is unread (the D1 A of 2026-12-19), and other base64 is searched as written
+        # letters decode to an image or a PDF is unread, and other base64 is searched as written
         # (the page's "not checked" line 1); outside a file of a listed format no JSON string is read at all.
         junk = bytes(range(0x80, 0x94))
         for what, blob, in_json in (("text after bytes that are not text", junk + self.ANSWER, (t.EXIT_CLEAN, [])),
@@ -3671,8 +3673,7 @@ class RewriteSecurityHunt1218(unittest.TestCase):
 
 class HuntSecurityV0360(unittest.TestCase):
     """The batch security hunt of v0.36.0 (2026-12-19), judged by docs/answer-key-tripwire.md. Each test marked
-    expectedFailure is a finding left open for a fixer; its ledger id (private/findings/hunt-security.json) is in its
-    docstring. One not marked pins a narrowing: the case is on the page's "Not checked" list, at the line it cites."""
+    expectedFailure is a finding left open for a fixer; its finding's id is in its docstring. One not marked pins a narrowing: the case is on the page's "Not checked" list, at the line it cites."""
 
     VALUES = [{"id": "q1", "text": "capital nairobi"}]
 

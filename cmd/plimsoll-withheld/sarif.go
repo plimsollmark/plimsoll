@@ -13,7 +13,7 @@ package main
 // (a path percent-encoded in a URI, a control character as a JSON escape); a find there (a
 // label, an image's layer name or a path given on the command line holding a value)
 // refuses to write it. The set's digest is not stated:
-// for a set of a few short values it can be brute-forced as the values can.
+// for a set of a few short values with no nonce it can be brute-forced as the values can.
 
 import (
 	"bytes"
@@ -174,9 +174,13 @@ func newSARIF(set *withheld.Set) *sarifWriter {
 	}
 }
 
-// forImage makes the run's root artifact the image read, which the operator named.
+// forImage makes the run's root artifact the image read: "image" and what docker calls it,
+// which holds no bracket, or "archive" and its path, encoded as a layer's name is (inLayer).
 func (w *sarifWriter) forImage(what string) {
 	w.names = append(w.names, what)
+	if p, ok := strings.CutPrefix(what, "archive "); ok {
+		what = "archive " + sarifURI(p)
+	}
 	w.image = len(w.run.Artifacts)
 	w.run.Artifacts = append(w.run.Artifacts, sarifArtifact{Description: &sarifText{what}, Roles: []string{"analysisTarget"}})
 }
@@ -254,11 +258,16 @@ func (w *sarifWriter) artifact(layer, p string) int {
 	return i
 }
 
+// inLayer names pl's layer in a message, percent-encoded as in the file's address. The name
+// is the archive author's, and in a message [text](destination) is a link (SARIF 2.1.0,
+// section 3.11.6) and {0} a placeholder (3.11.5): encoded, no bracket is left to read as
+// either. An escape is not enough: two viewers ignore it and show the link. An entry's label
+// needs none of it: CheckLabel leaves it no such character.
 func (w *sarifWriter) inLayer(pl sarifPlace) string {
 	if pl.layer == "" {
 		return ""
 	}
-	return " of layer " + withheld.CleanWhere(pl.layer)
+	return " of layer " + sarifURI(pl.layer)
 }
 
 // find adds one result for an entry found at pl.

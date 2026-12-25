@@ -27,9 +27,9 @@ fn a_large_answer_costs_bounded_time_and_memory() {
     assert!(e.what.contains("more values"), "{e}");
     let grew = peak_kib().saturating_sub(before);
     drop(zeros);
-    // About 32 bytes a value and a list that doubles as it grows: 2^21 values stay under
-    // 200 MiB (the review measured 260 MB for an 8 MB list, before the cap).
-    assert!(grew < 200 * 1024, "the peak grew {grew} KiB");
+    // About 32 bytes a value and a list that doubles as it grows: 2^20 values stay under
+    // 100 MiB (the review measured 260 MB for an 8 MB list, before the cap).
+    assert!(grew < 100 * 1024, "the peak grew {grew} KiB");
     // Just under the cap is read.
     let at_cap = "[".to_owned() + &"0,".repeat(MAX_VALUES - 2) + "0]";
     assert!(json::parse(&at_cap).is_ok(), "an answer at the cap was refused");

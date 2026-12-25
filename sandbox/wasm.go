@@ -3,7 +3,9 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	_ "embed"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -266,11 +268,24 @@ func (w *WasmSandbox) RunJavaScript(ctx context.Context, req Request) (Result, e
 	var stdout, stderr providerkit.Capture
 	stdout.Limit = w.maxOutput()
 	stderr.Limit = w.maxOutput()
+	// The machine's own clock, which wazero gives a module only when told to: without it
+	// every run reads 2022-01-01 and draws the same Math.random numbers. In whole
+	// milliseconds, since the engine runs inside plimsolld and a finer clock would help a
+	// snippet time the daemon's own memory.
+	start := time.Now()
 	cfg := wazero.NewModuleConfig().
 		WithStdout(&stdout).WithStderr(&stderr).
-		WithArgs(args...)
+		WithArgs(args...).
+		WithWalltime(func() (int64, int32) { return wasmWalltime(time.Now()) }, sys.ClockResolution(time.Millisecond)).
+		WithNanotime(func() int64 { return int64(time.Since(start).Truncate(time.Millisecond)) }, sys.ClockResolution(time.Millisecond)).
+		WithNanosleep(func(ns int64) {
+			select {
+			case <-time.After(time.Duration(ns)):
+			case <-runCtx.Done():
+				panic(sys.NewExitError(sys.ExitCodeDeadlineExceeded)) // ends the run here, as WASI's proc_exit does
+			}
+		})
 
-	start := time.Now()
 	_, err = rt.InstantiateWithConfig(runCtx, qjsWasm, cfg)
 	res := Result{
 		Stdout:          stdout.String(),
@@ -318,6 +333,17 @@ func (w *WasmSandbox) RunJavaScript(ctx context.Context, req Request) (Result, e
 		return Result{Sandbox: w.Name()}, err
 	}
 	return res, nil
+}
+
+// wasmWalltime is t for a snippet: its whole milliseconds, and random microseconds below
+// them. A date shows no microseconds; QuickJS seeds Math.random from the clock's, and has no
+// other source of chance, so two runs that start in one millisecond almost always draw
+// different numbers: there are 1,000 starting points in each.
+func wasmWalltime(t time.Time) (sec int64, nsec int32) {
+	var b [2]byte
+	_, _ = rand.Read(b[:]) // it never returns an error
+	below := time.Duration(binary.LittleEndian.Uint16(b[:])%1000) * time.Microsecond
+	return t.Unix(), int32(time.Duration(t.Nanosecond()).Truncate(time.Millisecond) + below)
 }
 
 // wasmBrokerEnvelope is the entire guest-controlled wire protocol. It contains

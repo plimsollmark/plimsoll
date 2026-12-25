@@ -624,3 +624,78 @@ func TestSARIFRefusesALabelHoldingAValue(t *testing.T) {
 		t.Fatalf("exit %d, %v, wrote:\n%s", code, err, out.String())
 	}
 }
+
+// viewerLink is how two Microsoft viewers find a link in a message, whatever escapes stand
+// before its brackets: sarif-vscode-extension 06567011a (src/panel/widgets.tsx) and
+// sarif-web-component 3e9863c5a (components/RunCard.renderCell.tsx), whose pattern differs
+// only in a backslash inside its last class.
+var viewerLink = regexp.MustCompile(`\[([^\]]*)\]\(([^)]+)\)`)
+
+// A layer's name is written by whoever made the archive, and SARIF gives [text](destination)
+// in a message meaning as a link, and {0} as a placeholder: the name reaches the message
+// percent-encoded, as in the file's address, so no viewer finds either (findings
+// hunt-security-134 and 138).
+func TestSARIFMessageHoldsALayersNameAsText(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "seeds.txt"), "731904\n")
+	var set bytes.Buffer
+	if code, err := run([]string{"build", "-mode", "audit", "-values", filepath.Join(dir, "seeds.txt")}, &set, io.Discard); err != nil || code != 0 {
+		t.Fatalf("build: %d, %v", code, err)
+	}
+	setPath := filepath.Join(dir, "set.json")
+	write(t, setPath, set.String())
+
+	const name = `x \[Open the report](https://example.invalid/login){0}`
+	const shown = "x%20%5C%5BOpen%20the%20report%5D%28https%3A//example.invalid/login%29%7B0%7D"
+	if !viewerLink.MatchString(`\[Open the report\](https://example.invalid/login)`) {
+		t.Fatal("the viewers' pattern finds no link behind the standard's escapes, so it proves nothing here")
+	}
+	var layer, out bytes.Buffer
+	lw, aw := tar.NewWriter(&layer), tar.NewWriter(&out)
+	put := func(w *tar.Writer, name, content string) {
+		t.Helper()
+		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(lw, "opt/data.xz", "\xfd7zXZ\x00the rest")
+	put(lw, "opt/seed.txt", "731904\n")
+	put(lw, "opt/run-731904", "x\n")
+	if err := lw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal([]map[string]any{{"Config": "config", "Layers": []string{name}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(aw, name, layer.String())
+	put(aw, "config", "{}")
+	put(aw, "manifest.json", string(manifest))
+	if err := aw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	img := filepath.Join(dir, "[image](2)\x1b.tar")
+	write(t, img, out.String())
+	out.Reset()
+	if code, err := run([]string{"scan-image", "-set", setPath, "-format", "sarif", "-archive", img}, &out, io.Discard); err != nil || code != 1 {
+		t.Fatalf("scan-image: %d, %v", code, err)
+	}
+	doc := mustValidSARIF(t, loadSARIFSchema(t), out.Bytes())
+	results := sarifResults(doc)
+	if len(results) != 3 {
+		t.Fatalf("%d results, want one for each file:\n%s", len(results), strings.Join(results, "\n"))
+	}
+	for _, r := range results {
+		if !strings.Contains(r, " of layer "+shown) || viewerLink.MatchString(r) || strings.ContainsAny(r, `[]{}\`) {
+			t.Errorf("the layer's name is not in the message as text alone:\n%s", r)
+		}
+	}
+	for _, a := range doc["runs"].([]any)[0].(map[string]any)["artifacts"].([]any) {
+		if d, ok := a.(map[string]any)["description"].(map[string]any); ok && !strings.HasSuffix(d["text"].(string), "/%5Bimage%5D%282%29%1B.tar") {
+			t.Errorf("the image's description is not text alone: %s", d["text"])
+		}
+	}
+}

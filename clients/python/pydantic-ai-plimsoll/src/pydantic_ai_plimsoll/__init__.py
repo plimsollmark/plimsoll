@@ -46,4 +46,4 @@ __all__ = [
     "PlimsollWorkspaceGoneError",
     "plimsoll_code_tool",
 ]
-__version__ = "0.37.0"
+__version__ = "0.38.0"

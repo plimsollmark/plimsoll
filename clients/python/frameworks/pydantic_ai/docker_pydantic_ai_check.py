@@ -429,8 +429,8 @@ def test_the_next_processs_agent_is_given_the_output_of_a_lost_command_whose_ans
 
 
 def test_reads_while_recovering_are_file_calls_and_write_nothing_through_a_link_in_the_shells_state() -> None:
-    # Findings release-137 and release-138 on this backend. Code in the sandbox can leave a link where the run step
-    # writes its stdin copy (.plimsoll-shell.in, beside the state folder since release-139); before release-138's fix
+    # Findings release-137 and release-138 on this backend. Code in the sandbox could leave a link where the run step
+    # wrote its stdin copy, one name in every call (.plimsoll-shell.in; each call has its own since); before release-138's fix
     # every command of the backend's (its reads are fixed scripts, through Workspace.run, which sources nothing the guest saved) wrote through it. The lost call
     # leaves one, and the next process takes the session over across it. The application's reads while the session is
     # recovering are plimsoll's file calls, so they write nothing, and they answer as they do once it is resolved, but

@@ -472,11 +472,32 @@ class StoreTests(Base):
         self.assertEqual([r.file_name for r in found], ["big.txt"])
         self.assertEqual(sent, ["FilesStat", "FilesList", "FilesRead"])
 
+    def test_a_slow_pattern_holds_its_own_search_and_not_the_event_loop(self) -> None:
+        # The model writes the pattern. This one tries every split of the letters; the framework's
+        # bound ends it (set to 0.5 s here), and every other agent of the process runs meanwhile.
+        self.put("long.txt", b"a" * 40 + b"!\n")
+        run(self.shell.start())
+
+        async def main() -> float:
+            search = asyncio.ensure_future(self.store.search("", "(a|a)*$", recursive=True))
+            longest, last = 0.0, time.monotonic()
+            while not search.done():
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                longest, last = max(longest, now - last), now
+            with self.assertRaisesRegex(ValueError, "did not complete"):
+                search.result()
+            return longest
+
+        for how, frames in (("a batch of files", paf._ITEM_FRAMES), ("a file read alone", ws.MAX_READ_BYTES)):
+            with self.subTest(how), unittest.mock.patch("agent_framework._harness._file_access._SEARCH_TIMEOUT_SECONDS", 0.5), \
+                    unittest.mock.patch.object(paf, "_ITEM_FRAMES", frames):
+                self.assertLess(run(main()), 0.3)
+
     def test_a_tree_of_sixty_thousand_names_is_listed_and_searched_whole(self) -> None:
         # The measured failure of the old scripts at a real size: one listing of 60,000 names of 16
         # bytes ("d12/file0345.txt") was past one step's output, and the search raised OSError EFBIG
-        # (private/reviews/evidence/file-store-helper-2026-11-26/old-scripts-new-tests.txt). The
-        # helper pages a listing by its budget and the store asks again from the last name; the
+        # (measured 2026-11-26). The helper pages a listing by its budget and the store asks again from the last name; the
         # contents come in read_many calls of up to 16,384 files (59 calls at the helper's earlier cap of
         # 1,024). Both inside the framework's 10 seconds.
         for d in range(60):
@@ -630,7 +651,7 @@ class StoreTests(Base):
 
 
 class SandboxScopeOnlyTests(Base):
-    """The store on a session that states the sandbox scope alone (OpenShell's, D94 D): every
+    """The store on a session that states the sandbox scope alone (OpenShell's): every
     operation is a sandbox-scope file call naming the absolute path under the work directory, and
     the store's own rules (no absolute path, no ``..``, no link at any part) hold as on docker,
     since each is the store's check before the call. What the helper no longer adds there is the

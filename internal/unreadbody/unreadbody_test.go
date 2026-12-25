@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -223,5 +224,29 @@ func TestWrappedWriterTakesAReadDeadline(t *testing.T) {
 	resp.Body.Close()
 	if err := <-got; err != nil {
 		t.Fatalf("SetReadDeadline through the wrapped writer: %v, want nil", err)
+	}
+}
+
+// failingFlush is a response writer whose client has gone: writes land in a buffer and
+// only the flush fails, as net/http's does.
+type failingFlush struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (f failingFlush) FlushError() error { return f.err }
+
+// TestWrappedWriterReportsAFailedFlush: a handler that flushes through
+// http.ResponseController learns that the client's connection did not take the response.
+func TestWrappedWriterReportsAFailedFlush(t *testing.T) {
+	gone := errors.New("client gone")
+	var got error
+	h := Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "answer")
+		got = http.NewResponseController(w).Flush()
+	}))
+	h.ServeHTTP(failingFlush{httptest.NewRecorder(), gone}, httptest.NewRequest("POST", "/", strings.NewReader("body")))
+	if !errors.Is(got, gone) {
+		t.Fatalf("Flush = %v, want the connection's own error", got)
 	}
 }

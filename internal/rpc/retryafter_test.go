@@ -93,8 +93,8 @@ func requireWait(t *testing.T, err error, want time.Duration, header string) {
 // A rate refusal states the wait until the caller's next token, for both buckets and
 // both ways a token is taken (Acquire for a run, Charge for the rest): one run a second
 // spent says one second, and a quarter-second later three quarters; one session call a
-// tenth of a second says 100 ms (queue item 26: both stopped runs of the D1 review died
-// on a refusal that said nothing of when to come back).
+// tenth of a second says 100 ms. A refusal that says nothing of when to come back
+// leaves a caller only to guess or to stop.
 func TestARateRefusalStatesTheWaitUntilAToken(t *testing.T) {
 	l, clock := limiterAt(Rate{PerMin: 60, Burst: 1}, Rate{PerMin: 600, Burst: 1})
 	rel, err := l.Acquire(context.Background(), "a")

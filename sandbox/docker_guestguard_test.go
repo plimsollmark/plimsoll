@@ -84,8 +84,7 @@ func guardedExec() []string {
 }
 
 // unguardedDockerCommands are commands the refusing point must refuse, each with what it is:
-// those of step 3a's test, then the review's (findings guest-guard-19 and 20,
-// private/reviews/guest-guard-code-review-2026-11-19.md), then the allow list's own, then the
+// those of step 3a's test, then those of findings guest-guard-19 and 20, then the allow list's own, then the
 // near misses of the smoke test's guard check mount. guard is the verified file the good run
 // mounts and check the guard check's file, so each row is refused for its own reason, not for
 // naming another file.
@@ -174,7 +173,7 @@ func unguardedDockerCommands(t *testing.T, guard, check string) map[string][]str
 		"a run with the guard's separator and no command":     run[:image+2],
 		"a run with a flag value missing at the end":          slices.Concat(run[:image], []string{"--name"}),
 		"a run with the guard's path as the image's argument": slices.Concat(run[:image+2], []string{g}),
-		// Finding guest-guard-10 (decision 10 B): docker's own init would be process 1 outside the
+		// Finding guest-guard-10: docker's own init would be process 1 outside the
 		// guard, so a run asking for it is refused; the guard's process-1 word stands once, right
 		// after the image, and never in an exec.
 		"a run with docker's --init": beforeImage("--init"),

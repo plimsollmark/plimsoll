@@ -15,12 +15,14 @@ import (
 	"net/http/httptrace"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"connectrpc.com/connect"
 
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/internal/wireenum"
+	"github.com/plimsollmark/plimsoll/internal/wirelists"
 	"github.com/plimsollmark/plimsoll/protocol"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
@@ -97,6 +99,22 @@ func bindAnswers() connect.UnaryInterceptorFunc {
 	}
 }
 
+// connectOnly refuses a call over gRPC or gRPC-Web before it is sent: settle reads a
+// refusal by its HTTP status, which those protocols do not set. It is the outermost
+// interceptor, because a caller's own may send a copy of the request (connect.NewRequest),
+// and a copy names no protocol.
+func connectOnly() connect.UnaryInterceptorFunc {
+	return func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			if p := req.Peer().Protocol; p != connect.ProtocolConnect {
+				return nil, notSent(connect.CodeUnimplemented, sandbox.RefusalUnsupported,
+					fmt.Errorf("client: this client speaks the Connect protocol only, not %s; nothing was sent", p))
+			}
+			return next(ctx, req)
+		}
+	}
+}
+
 // unsentRefusal is the error of a call this client did not send because the caller's
 // context had ended: canceled or deadline_exceeded, marked not dispatched, reason request,
 // as the Python and TypeScript clients mark it.
@@ -105,8 +123,13 @@ func unsentRefusal(cerr error) error {
 	if errors.Is(cerr, context.DeadlineExceeded) {
 		code = connect.CodeDeadlineExceeded
 	}
-	ce := connect.NewError(code, cerr)
-	if reason, ok := refusalWireByName(sandbox.RefusalRequest.String()); ok {
+	return notSent(code, sandbox.RefusalRequest, cerr)
+}
+
+// notSent is the error of a call this client did not send, marked not dispatched.
+func notSent(code connect.Code, why sandbox.Refusal, err error) error {
+	ce := connect.NewError(code, err)
+	if reason, ok := refusalWireByName(why.String()); ok {
 		if d, err := connect.NewErrorDetail(&plimsollv1.NotDispatched{Reason: reason}); err == nil {
 			ce.AddDetail(d)
 		}
@@ -124,6 +147,9 @@ func unsentRefusal(cerr error) error {
 type bindingHTTPClient struct{ next connect.HTTPClient }
 
 func (b bindingHTTPClient) Do(r *http.Request) (*http.Response, error) {
+	// Answers are asked for uncompressed; one to a compressed request (connect.WithSendGzip)
+	// is compressed all the same, as Connect's server answers in kind.
+	r.Header.Set("Accept-Encoding", "identity")
 	ex, ok := r.Context().Value(exchangeKey{}).(*exchange)
 	if ok {
 		r = r.WithContext(httptrace.WithClientTrace(r.Context(), ex.trace()))
@@ -141,7 +167,7 @@ func (b bindingHTTPClient) Do(r *http.Request) (*http.Response, error) {
 			// arrive whole, so its body is read to its end here, before anything reads what
 			// the answer says. A 200 states nothing ahead of its body, which connect-go
 			// reads to its end or fails on.
-			resp.Body = io.NopCloser(bytes.NewReader(body.readAll()))
+			resp.Body = io.NopCloser(bytes.NewReader(body.readAll(resp.Header)))
 		}
 	}
 	ex.mu.Lock()
@@ -210,13 +236,21 @@ func (b *answerBody) cut(err error) {
 	b.ex.mu.Unlock()
 }
 
-// readAll reads the body to its end and closes it. It returns the body when it is whole
-// and within MaxResponseBytes, and nothing when it is not: nothing in such a body is
-// believed, so nothing of it is kept.
-func (b *answerBody) readAll() []byte {
+// readAll reads an error answer's body to its end and closes it. It returns the body when it
+// is whole and within what this client reads, and nothing when it is not: nothing in such a
+// body is believed, so nothing of it is kept. connect-go decompresses and decodes an error
+// answer with no limit of its own, so a compressed one is not read (the daemon sends none),
+// nor one whose lists are past maxAnswerItems.
+func (b *answerBody) readAll(h http.Header) []byte {
+	if coding := h.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
+		b.cut(errAnswerCompressed)
+	}
 	whole, err := io.ReadAll(io.LimitReader(b, MaxResponseBytes+1))
 	_ = b.Close()
 	if err == nil && len(whole) > MaxResponseBytes {
+		b.cut(errAnswerTooLarge)
+	}
+	if errors.Is(wirelists.CheckJSON(whole, maxAnswerItems), wirelists.ErrTooMany) {
 		b.cut(errAnswerTooLarge)
 	}
 	b.ex.mu.Lock()
@@ -310,12 +344,16 @@ func (ex *exchange) settle(resp connect.AnyResponse, err error) (connect.AnyResp
 var errUnreadableAnswer = errors.New("client: the daemon's answer could not be read, and the call may have run")
 
 // errNotWhole is the error of an error answer whose body this client did not read to the
-// end its framing states: cut short, unfinished at the caller's deadline, or past
-// MaxResponseBytes.
+// end its framing states, or not at all: cut short, unfinished at the caller's deadline,
+// past MaxResponseBytes or maxAnswerItems, or compressed.
 var errNotWhole = errors.New("client: the daemon's error answer did not arrive whole, so nothing it says about the call is believed and the call may have run")
 
-// errAnswerTooLarge is why an error answer past MaxResponseBytes is not read whole.
-var errAnswerTooLarge = fmt.Errorf("the answer's body is larger than %d bytes", MaxResponseBytes)
+// errAnswerCompressed is why a compressed error answer is not read.
+var errAnswerCompressed = errors.New("the answer is compressed, which this client did not ask for")
+
+// errAnswerTooLarge is why an error answer past MaxResponseBytes is not read whole, and one
+// past maxAnswerItems not decoded.
+var errAnswerTooLarge = fmt.Errorf("the answer's body is larger than %d bytes, or it holds more than %d list items and nested messages", MaxResponseBytes, maxAnswerItems)
 
 // cutCode is the code of an error answer that is not whole: the caller's own cancellation
 // or deadline when that is what ended the read, as connect-go reports a 200 it was

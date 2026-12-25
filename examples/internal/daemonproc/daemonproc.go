@@ -4,6 +4,7 @@
 package daemonproc
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,8 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +67,7 @@ type Daemon struct {
 // Options are what Start runs the daemon with besides its binary.
 type Options struct {
 	Env   []string      // the daemon's settings; of this process's environment it gets passedEnv only
-	Ready time.Duration // how long to wait for /readyz
+	Ready time.Duration // how long to wait for the daemon to serve
 	// Log receives the daemon's structured log (its audit lines included); nil is this
 	// process's stderr. An example that reads the audit lines back passes its own.
 	Log io.Writer
@@ -77,28 +76,24 @@ type Options struct {
 	Metrics bool
 }
 
-// Start runs binary with o.Env and passedEnv as its environment, on a free loopback
-// port with the metrics listener off (the default port would collide with any other
-// daemon on the machine), and waits up to o.Ready for /readyz. A daemon that exits
-// first is reported at once, with its exit status: four examples once copied a starter
-// of their own that never noticed, so a daemon that died at startup cost the whole wait
-// (review B9, 2026-10-23).
+// Start runs binary with o.Env and passedEnv as its environment, on a loopback port the
+// kernel gives the daemon, with the metrics listener off (the default port would collide
+// with any other daemon on the machine), and waits up to o.Ready for the daemon to log
+// that it serves, which it does once its startup checks have passed. The address is the
+// one the daemon says it bound, so what answers there is this daemon and no other process:
+// a port chosen here and released for it could be taken by another user of the machine
+// first, whose answers an example would then sign. A daemon that exits first is reported
+// at once, with its exit status.
 func Start(ctx context.Context, binary string, o Options) (*Daemon, error) {
-	addr, err := FreeAddr()
-	if err != nil {
-		return nil, err
-	}
 	log := o.Log
 	if log == nil {
 		log = os.Stderr
 	}
-	metrics, metricsURL := "off", ""
+	metrics := "off"
 	if o.Metrics {
-		if metrics, err = FreeAddr(); err != nil {
-			return nil, err
-		}
-		metricsURL = "http://" + metrics + "/metrics"
+		metrics = anyPort
 	}
+	serving := &servingLine{log: log, found: make(chan bound, 1)}
 	var env []string
 	for _, name := range passedEnv {
 		if v, ok := os.LookupEnv(name); ok {
@@ -106,15 +101,15 @@ func Start(ctx context.Context, binary string, o Options) (*Daemon, error) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, binary)
-	cmd.Env = append(append(env, o.Env...), "PLIMSOLL_ADDR="+addr, "PLIMSOLL_METRICS_ADDR="+metrics)
-	cmd.Stdout = log
-	cmd.Stderr = log
+	cmd.Env = append(append(env, o.Env...), "PLIMSOLL_ADDR="+anyPort, "PLIMSOLL_METRICS_ADDR="+metrics)
+	cmd.Stdout = serving
+	cmd.Stderr = serving
 	// A process group of its own, so a terminal's Ctrl-C reaches this process alone,
 	// which then stops the daemon with exactly one SIGTERM: plimsolld force-quits its
 	// drain on a second signal, and in this process's group it would get the terminal's
 	// SIGINT and then that SIGTERM.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	d := &Daemon{BaseURL: "http://" + addr, MetricsURL: metricsURL, cmd: cmd, exited: make(chan error, 1)}
+	d := &Daemon{cmd: cmd, exited: make(chan error, 1)}
 	// When ctx ends (an example's signal.NotifyContext on Ctrl-C), the daemon is stopped
 	// as Stop stops it, so it drains and deletes its sandboxes, and killed only after
 	// drainGrace. exec's default is SIGKILL, which left every session and pool container
@@ -126,35 +121,72 @@ func Start(ctx context.Context, binary string, o Options) (*Daemon, error) {
 		return nil, fmt.Errorf("start plimsolld: %w", err)
 	}
 	go func() { d.exited <- cmd.Wait() }()
-	if err := d.waitReady(ctx, o.Ready); err != nil {
+	select {
+	case at := <-serving.found:
+		d.BaseURL = "http://" + at.Addr
+		if o.Metrics {
+			d.MetricsURL = "http://" + at.MetricsAddr + "/metrics"
+		}
+		return d, nil
+	case err := <-d.exited:
+		d.exited <- err
+		return nil, fmt.Errorf("plimsolld exited before it was ready: %v", err)
+	case <-time.After(o.Ready):
 		d.Stop(5 * time.Second)
-		return nil, err
+		return nil, fmt.Errorf("plimsolld did not become ready within %v", o.Ready)
 	}
-	return d, nil
 }
 
-func (d *Daemon) waitReady(ctx context.Context, within time.Duration) error {
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-d.exited:
-			d.exited <- err
-			return fmt.Errorf("plimsolld exited before it was ready: %v", err)
-		default:
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.BaseURL+"/readyz", nil)
-		if err != nil {
-			return err
-		}
-		if resp, err := http.DefaultClient.Do(req); err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
+// anyPort asks the daemon to listen on a loopback port the kernel picks.
+const anyPort = "127.0.0.1:0"
+
+// bound is what the daemon's "plimsolld listening" line says it listens on.
+type bound struct {
+	Msg         string `json:"msg"`
+	Addr        string `json:"addr"`
+	MetricsAddr string `json:"metrics_addr"`
+}
+
+// servingLine passes the daemon's log on to log and sends found the addresses of its
+// "plimsolld listening" line.
+type servingLine struct {
+	log   io.Writer
+	found chan bound
+	seen  bool
+	line  []byte // the line being written
+}
+
+func (s *servingLine) Write(p []byte) (int, error) {
+	if !s.seen {
+		s.line = append(s.line, p...)
 	}
-	return fmt.Errorf("plimsolld did not become ready within %v", within)
+	for !s.seen {
+		line, rest, whole := bytes.Cut(s.line, []byte("\n"))
+		if !whole {
+			break
+		}
+		s.line = rest
+		var at bound
+		if json.Unmarshal(line, &at) == nil && at.Msg == "plimsolld listening" {
+			s.seen, s.line = true, nil
+			s.found <- at
+		}
+	}
+	return s.log.Write(p)
+}
+
+// Running is nil while the daemon runs. An example that signs what the daemon answered
+// under a key others trust asks before it signs: until the daemon exits, its port can be
+// no other process's, unless it was told to stop, since it closes the port first and then
+// finishes its runs.
+func (d *Daemon) Running() error {
+	select {
+	case err := <-d.exited:
+		d.exited <- err
+		return fmt.Errorf("plimsolld exited while it was in use: %v", err)
+	default:
+		return nil
+	}
 }
 
 // terminate sends the daemon its one SIGTERM, however many times it is asked: by Stop,
@@ -210,15 +242,4 @@ func ClientsFile(dir, id string) (token, path string, err error) {
 		return "", "", err
 	}
 	return token, path, nil
-}
-
-// FreeAddr returns a loopback address whose port was free a moment ago, for a daemon's
-// listener.
-func FreeAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	addr := l.Addr().String()
-	return addr, l.Close()
 }

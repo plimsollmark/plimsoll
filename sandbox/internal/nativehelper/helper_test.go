@@ -417,6 +417,7 @@ func TestSysConstantsMatchGo(t *testing.T) {
 			"PR_SET_DUMPABLE":  goConst(t, "syscall/zerrors_linux_"+g+".go", "PR_SET_DUMPABLE"),
 			"SIGKILL":          goConst(t, "syscall/zerrors_linux_"+g+".go", "SIGKILL"),
 			"SIGSTOP":          goConst(t, "syscall/zerrors_linux_"+g+".go", "SIGSTOP"),
+			"SIGCONT":          goConst(t, "syscall/zerrors_linux_"+g+".go", "SIGCONT"),
 			"SIGCHLD":          goConst(t, "syscall/zerrors_linux_"+g+".go", "SIGCHLD"),
 			"SYS_RT_SIGACTION": goConst(t, "syscall/zsysnum_linux_"+g+".go", "SYS_RT_SIGACTION"),
 			"SIG_SETMASK":      goConst(t, "runtime/os_linux_generic.go", "_SIG_SETMASK"),
@@ -520,8 +521,8 @@ func TestPinnedHelperHoldsNoTestHooks(t *testing.T) {
 }
 
 // TestNoDaemonPassesTheTestSwitch: the switch that skips the runner's non-dumpable call
-// appears in the helper's own source and its built program, in tests, and in the review
-// records that describe it, and in no other tracked file of the repository, of any kind (a
+// appears in the helper's own source and its built program, in tests, and in a
+// working copy's unpublished notes, and in no other tracked file of the repository, of any kind (a
 // script, a Dockerfile, an embedded program, a policy, a manifest), so nothing plimsoll starts
 // can pass it (finding rust-native-helper-31). Outside a git checkout it reads every file
 // instead. A string built in two pieces would still pass unseen; the helper's own self-check
@@ -541,12 +542,11 @@ func TestNoDaemonPassesTheTestSwitch(t *testing.T) {
 		case strings.HasSuffix(rel, "_test.go"),
 			rel == "sandbox/internal/nativehelper/helper.go",
 			rel == "sandbox/internal/nativehelper/program/src/main.rs",
-			strings.HasPrefix(rel, "sandbox/internal/nativehelper/program/plimsoll-helper_"),
-			strings.HasPrefix(rel, "private/findings/"),
-			strings.HasPrefix(rel, "private/reviews/"):
+			strings.HasPrefix(rel, "sandbox/internal/nativehelper/program/plimsoll-helper_"):
 			return true
 		}
-		return false
+		// A note says what the switch is; only a program could pass it.
+		return strings.HasPrefix(rel, "private/") && slices.Contains([]string{".md", ".json", ".txt"}, filepath.Ext(rel))
 	}
 	// A tree that is not a checkout of its own can still sit inside one (the public export
 	// stages its tree under the private checkout's tmp/), where git would list that
@@ -595,6 +595,9 @@ func TestNoDaemonPassesTheTestSwitch(t *testing.T) {
 	for _, rel := range files {
 		if allowed(rel) {
 			continue
+		}
+		if at, err := os.Lstat(filepath.Join(root, rel)); err == nil && at.Mode()&fs.ModeSymlink != 0 {
+			continue // a link, perhaps to a folder; what it leads to is listed under its own name
 		}
 		b, err := os.ReadFile(filepath.Join(root, rel))
 		if os.IsNotExist(err) {

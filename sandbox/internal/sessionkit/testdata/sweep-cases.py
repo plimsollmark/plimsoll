@@ -115,6 +115,33 @@ elif case == "respawner":
     r = subprocess.Popen(["sh", "-c", "while :; do sleep 0.05 & wait; done"])
     time.sleep(0.2)
     report(sweep(0, "statfs", ""), respawner=r.pid)
+elif case == "chain":
+    # Each process starts the next and exits, so one that was listed may be gone, with another
+    # running, by the time it is read: the sweep ends the chain or fails, never exits 0 while it
+    # runs. The pipe every link holds open tells whether one does. The kept processes have lower
+    # pids, so the scan reads them between listing a link and reading it.
+    kept = [subprocess.Popen(["sleep", "610"]) for _ in range(60)]
+    until(lambda: all(open("/proc/%d/cmdline" % k.pid, "rb").read() == b"sleep\x00610\x00" for k in kept), "the kept processes started")
+    keep = [ident(k.pid) for k in kept]
+    r, w = os.pipe()
+    if os.fork() == 0:
+        while True:
+            if os.fork():
+                os._exit(0)
+    os.close(w)
+    time.sleep(0.02)
+    p = subprocess.Popen(SWEEP + ["0", ENTRIES, "statfs", ""] + keep, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while True:  # process 1 here: it reaps the links as well as the sweep
+        pid, st = os.wait()
+        if pid == p.pid:
+            break
+    p.returncode = os.waitstatus_to_exitcode(st)
+    os.set_blocking(r, False)
+    try:
+        runs = os.read(r, 1) != b""
+    except BlockingIOError:
+        runs = True
+    print(json.dumps({"exit": "clean while the chain runs" if p.returncode == 0 and runs else "ended or refused", "running": {}}))
 elif case in ("kept", "kept-other-cmdline", "kept-other-start"):
     kept, stray = sleeper(604), sleeper(605)
     if case == "kept":
@@ -124,6 +151,34 @@ elif case in ("kept", "kept-other-cmdline", "kept-other-start"):
     else:
         k = ident(kept.pid, start=stat_fields(kept.pid)[19].decode() + "0")
     report(sweep(0, "statfs", "", [k]), kept=kept.pid, stray=stray.pid)
+elif case == "interp":
+    # Only the kept processes marked as interpreters are stopped while the sweep looks, and each goes
+    # on after; not one the marked identity does not fit (its pid came back to another process).
+    interp, second, other, reused, stray = (sleeper(n) for n in (611, 615, 612, 613, 614))
+    keep = ["interp:" + ident(interp.pid), "interp:" + ident(second.pid), ident(other.pid), ident(reused.pid),
+            "interp:" + ident(reused.pid, start=stat_fields(reused.pid)[19].decode() + "0")]
+    # On a busy machine a sweep can be over before an interpreter has taken its SIGSTOP, and then nothing stopped or
+    # went on (the sweep does not wait for it: its scans decide). So sweep again until both were seen to, 40 at most.
+    stopped, code = dict.fromkeys(("interp", "second", "other", "reused"), False), 0
+    for _ in range(40):
+        code = code or sweep(0, "statfs", "", keep)
+        for k, p in (("interp", interp), ("second", second), ("other", other), ("reused", reused)):
+            stopped[k] = stopped[k] or os.waitid(os.P_PID, p.pid, os.WCONTINUED | os.WNOHANG) is not None
+        if stopped["interp"] and stopped["second"]:
+            break
+    report({"sweep": code, "stopped and went on": stopped}, interp=interp.pid, second=second.pid, other=other.pid, reused=reused.pid, stray=stray.pid)
+elif case == "interp-busy":
+    # An honest interpreter whose four threads start one program after another: no sweep of ten
+    # gives up on it.
+    src = """import subprocess, threading
+def w():
+    while True: subprocess.run(["true"])
+for _ in range(4): threading.Thread(target=w).start()
+"""
+    k = subprocess.Popen([sys.executable, "-I", "-c", src])
+    until(lambda: find(b"true\x00") is not None, "the interpreter started a program")
+    codes = [sweep(0, "statfs", "", ["interp:" + ident(k.pid)]) for _ in range(10)]
+    report(codes, interp=k.pid)
 elif case == "zombie":
     z = subprocess.Popen(["sleep", "9000"])
     os.kill(z.pid, signal.SIGKILL)

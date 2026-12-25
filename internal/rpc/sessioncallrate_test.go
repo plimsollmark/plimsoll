@@ -80,7 +80,7 @@ func requireRateRefusal(t *testing.T, err error, names string) {
 	if !strings.Contains(err.Error(), names) {
 		t.Fatalf("%v: does not name %q", err, names)
 	}
-	// Every rate refusal states when the caller's next token comes (queue item 26).
+	// Every rate refusal states when the caller's next token comes.
 	if wait, ok := retryAfterOf(t, err); !ok || wait <= 0 {
 		t.Fatalf("%v: states no wait until the next token (%v, %v)", err, wait, ok)
 	}
@@ -89,7 +89,7 @@ func requireRateRefusal(t *testing.T, err error, names string) {
 // A closed loop through one session, at the competition kit's pace (about 400 calls a
 // minute) and just under the limit (590), for two minutes each under the daemon's
 // defaults: every call is admitted, though the rate of starts is 30 a minute. Under a
-// single bucket the loop stopped at its 30th call (queue item 21, 2026-12-10).
+// single bucket the loop stopped at its 30th call (2026-12-10).
 func TestASessionLoopPastTheRunRateIsAdmitted(t *testing.T) {
 	for _, perMin := range []int{400, 590} {
 		svc, _ := sessionService()

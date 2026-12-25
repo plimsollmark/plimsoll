@@ -532,8 +532,7 @@ func enumeration(text string) map[string]bool {
 }
 
 // TestTaxonomyClaimsNoMoreThanTheRecord pins the wording of the rows an independent review
-// found promising more than the run record measures (findings cyclonedx-2, -5, -6 and -9 in
-// private/findings/cyclonedx.json): a reader of the taxonomy alone must not take provider
+// found promising more than the run record measures (findings cyclonedx-2, -5, -6 and -9): a reader of the taxonomy alone must not take provider
 // configuration as a measurement, a caller's value as a checked one, or a requested limit as
 // the limit in force, and the provider list must be the providers the emitter maps.
 func TestTaxonomyClaimsNoMoreThanTheRecord(t *testing.T) {

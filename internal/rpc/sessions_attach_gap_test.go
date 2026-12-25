@@ -16,8 +16,7 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
-// The explained gap (option A of the PydanticAI design's section 3.3, decided by the main
-// session on 2026-11-18): an attach from a checkpoint exactly one call behind the head is
+// The explained gap: an attach from a checkpoint exactly one call behind the head is
 // taken over only when the caller names that call's request digest and the session's last
 // record is that call, following the checkpoint; the record comes back. Any other gap is a
 // mismatch and moves nothing.

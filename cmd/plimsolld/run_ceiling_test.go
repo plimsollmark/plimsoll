@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -38,5 +40,28 @@ func TestRPCWriteBoundFollowsTheEdge(t *testing.T) {
 	}
 	if got := rpcWriteBound(time.Hour); got != 61*time.Minute+30*time.Second {
 		t.Fatalf("at a 1h edge: %v, want 61m30s", got)
+	}
+}
+
+// The times a stop may take, as docs/limitations.md states them for an operator who sets
+// a platform's own limit by them, are the ones the daemon keeps.
+func TestThePageStatesTheStopsTimes(t *testing.T) {
+	b, err := os.ReadFile("../../docs/limitations.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := strings.Join(strings.Fields(string(b)), " ")
+	words := func(d time.Duration) string {
+		return strings.TrimSuffix(fmt.Sprintf("%d minutes %d seconds", d/time.Minute, d%time.Minute/time.Second), " 0 seconds")
+	}
+	wait := shutdownBound(5 * time.Minute)
+	for _, want := range []string{
+		"A stop can take up to " + words(wait+drainBound) + ",",
+		"the runs in flight have " + words(wait) + " to finish",
+		"the provider has " + words(drainBound) + " of its own",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("docs/limitations.md does not say %q", want)
+		}
 	}
 }

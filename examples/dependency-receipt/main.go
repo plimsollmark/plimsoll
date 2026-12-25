@@ -25,6 +25,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/plimsollmark/plimsoll/attest"
 	"github.com/plimsollmark/plimsoll/examples/dependency-receipt/receipt"
@@ -49,6 +50,7 @@ func run(args []string, stdout io.Writer) error {
 	bundle := fs.String("bundle", "", "a plimsoll bundle holding the run record of the run the sandbox served")
 	line := fs.Int("line", 0, "the run's line in -bundle, from 1")
 	recordPub := fs.String("record-pub", "", "the key that signed -bundle (default: -pub, or the signing key's public half)")
+	timeout := fs.Duration("timeout", 2*time.Minute, "the longest the log may take to read; past it nothing is signed or checked")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -57,6 +59,9 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if (*bundle == "") != (*line == 0) {
 		return errors.New("-bundle and -line go together")
+	}
+	if *timeout <= 0 {
+		return errors.New("-timeout must be more than 0")
 	}
 	switch {
 	case *checkPath == "" && *keyPath != "" && *out != "":
@@ -68,7 +73,7 @@ func run(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return sign(priv, *logPath, rec, *out, stdout)
+		return sign(priv, *logPath, rec, *out, *timeout, stdout)
 	case *checkPath != "" && *pubPath != "" && *keyPath == "" && *out == "":
 		pub, err := readPub(*pubPath)
 		if err != nil {
@@ -78,18 +83,18 @@ func run(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return check(pub, *checkPath, *logPath, rec, stdout)
+		return check(pub, *checkPath, *logPath, rec, *timeout, stdout)
 	}
 	return errors.New("needs -log, and either -key and -out, or -check and -pub")
 }
 
-func sign(priv ed25519.PrivateKey, logPath string, rec *sandbox.RunRecord, out string, stdout io.Writer) error {
-	log, closeLog, err := openLog(logPath)
-	if err != nil {
+func sign(priv ed25519.PrivateKey, logPath string, rec *sandbox.RunRecord, out string, timeout time.Duration, stdout io.Writer) error {
+	var p receipt.Predicate
+	var subjects []attest.Subject
+	err := within(timeout, logPath, func(log io.Reader) (err error) {
+		p, subjects, err = receipt.Build(log, rec)
 		return err
-	}
-	defer closeLog()
-	p, subjects, err := receipt.Build(log, rec)
+	})
 	if err != nil {
 		return err
 	}
@@ -108,28 +113,29 @@ func sign(priv ed25519.PrivateKey, logPath string, rec *sandbox.RunRecord, out s
 	}
 	if _, err := f.Write(append(data, '\n')); err != nil {
 		f.Close()
+		os.Remove(out) // half a receipt would refuse the next signing
 		return err
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(out)
 		return err
 	}
 	fmt.Fprintf(stdout, "signed a dependency behavior receipt with key %s: %s\n", signer.KeyID(), summary(p))
 	return nil
 }
 
-func check(pub ed25519.PublicKey, envPath, logPath string, rec *sandbox.RunRecord, stdout io.Writer) error {
+func check(pub ed25519.PublicKey, envPath, logPath string, rec *sandbox.RunRecord, timeout time.Duration, stdout io.Writer) error {
 	// The one envelope reader plimsoll-attest uses too: bounded, never waiting on a pipe,
 	// one JSON value and nothing after it.
 	env, err := attest.ReadEnvelopeFile(envPath)
 	if err != nil {
 		return err
 	}
-	log, closeLog, err := openLog(logPath)
-	if err != nil {
+	var p receipt.Predicate
+	err = within(timeout, logPath, func(log io.Reader) (err error) {
+		p, err = receipt.Check(env, pub, log, rec)
 		return err
-	}
-	defer closeLog()
-	p, err := receipt.Check(env, pub, log, rec)
+	})
 	if err != nil {
 		return err
 	}
@@ -137,6 +143,29 @@ func check(pub ed25519.PublicKey, envPath, logPath string, rec *sandbox.RunRecor
 		"Not established by this check: that the log is the one runsc wrote for that pod (that is the signer's word), "+
 		"and anything the receipt lists as not observed\n", attest.KeyID(pub), summary(p))
 	return nil
+}
+
+// within hands read the log at path and gives it until timeout. The log comes from whoever
+// signed the receipt, and a log can be made to keep the reader busy for hours; this is what
+// ends that, whatever the log holds. Past the timeout the reading goes on until the process
+// exits, which main does at once, and what it finds is never looked at.
+func within(timeout time.Duration, path string, read func(io.Reader) error) error {
+	done := make(chan error, 1)
+	go func() {
+		log, closeLog, err := openLog(path)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer closeLog()
+		done <- read(log)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(timeout):
+		return fmt.Errorf("not checked: reading %s took longer than %v (-timeout), so nothing is said about it", path, timeout)
+	}
 }
 
 // summaryDests is how many network destinations the one-line summary names; the receipt

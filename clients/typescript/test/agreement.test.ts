@@ -1,5 +1,5 @@
-// The shared cases of finding hunt-quality-96 (the decision of 2026-12-03), where the three
-// clients disagreed and now read alike, judged with every other shared case
+// The shared cases of finding hunt-quality-96, where the three clients disagreed
+// until 2026-12-03 and now read alike, judged with every other shared case
 // (internal/clientcases): answers to Describe whose HTTP status or content type is not a
 // success's (internal/clientsuite/testdata/status-answers.json, from the cut daemon), base
 // URLs, lengths of time and run requests at and past the wire limits

@@ -79,7 +79,7 @@ reviewer's work, and the row is where the review is kept.
 - `fails`: what the code does when the fact is wrong. `closed`: it refuses or errors, saying what is wrong.
   `wrong-error`: it refuses, with an error that names the wrong cause or none. `open`: it goes on, doing
   what it was meant to stop or passing a check it should fail. A row that fails open names the `finding`
-  that tracks it.
+  that tracks it, or says `open since <date>: ` and what is open.
 - `refusal`: the refusal's words, or what happens instead.
 - `real_test`: the test that runs the real thing (the real program, the real library at its pinned
   version, a committed sample of the real output with its source and date), as `path::Name` (`path::*` for
@@ -95,7 +95,9 @@ reviewer's work, and the row is where the review is kept.
 
 `facts.local.json`, beside `facts.json` in a checkout that has code it does not publish, holds the rows for
 that code and, by row id, when each hosted fact was measured, the command that measures it again and what
-that costs. `Load` reads it when it is there.
+that costs, and the files (`evidence`) such a checkout keeps of a measurement. A row of `facts.json` says in
+`read` what was measured and when, and never names a file that is not published. `Load` reads the local file
+when it is there.
 
 ## When the check fails
 

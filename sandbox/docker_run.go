@@ -218,7 +218,7 @@ func (d *DockerSandbox) runSnippet(ctx context.Context, execState dockerExecutio
 		if !errors.As(err, &exitErr) || !exitErr.Exited() {
 			// The docker CLI itself failed or was killed by a signal: what the guest
 			// exited with never reached this process.
-			return Result{Sandbox: d.Name(), Isolation: isolation, CallTrace: trace}, fmt.Errorf("the docker CLI failed during the run: %w", err)
+			return Result{Sandbox: d.Name(), Isolation: isolation, CallTrace: trace}, fmt.Errorf("the docker CLI failed during the run: %w", dockerCLIError(err))
 		}
 		// The guest's own exit, relayed by the CLI: a normal result, not an error.
 		res.ExitCode = exitErr.ExitCode()

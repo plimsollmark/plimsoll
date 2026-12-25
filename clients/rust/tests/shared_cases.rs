@@ -189,7 +189,7 @@ fn the_daemons_error_answers() {
         };
         let mark = a.get("mark").and_then(Value::as_str).filter(|m| !m.is_empty());
         let e = error_from_wire(status, text(a, "body").as_bytes(), text(a, "echo") == "match", mark);
-        // The wait a capacity refusal states, in whole milliseconds (queue item 26).
+        // The wait a capacity refusal states, in whole milliseconds.
         let retry_after_ms = e.retry_after().map_or(0, |d| d.as_millis());
         let says = format!(
             "{{\"code\":{},\"notDispatched\":{},\"sessionEnded\":{},\"answerNotBound\":{},\"capacityLimit\":{},\"retryAfterMs\":{}}}",

@@ -366,7 +366,7 @@ func launch(guard, imageID string, argv []string) ([]string, error) {
 // launchPID1 is launch for a session's container: the guard in its process-1 mode
 // (guestGuardPID1), which stays as process 1 behind its own filter, starts argv as its child and
 // collects every process that ends in the container, in place of docker's --init (finding
-// guest-guard-10, decision 10 B).
+// guest-guard-10).
 func launchPID1(guard, imageID string, argv []string) ([]string, error) {
 	tail, err := launch(guard, imageID, argv)
 	if err != nil {

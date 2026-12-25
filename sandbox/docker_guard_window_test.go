@@ -445,8 +445,7 @@ func (w *windowTally) report(t *testing.T, what string, needCatch bool) {
 // child and is refused on a control program proves that refusal is the wall (Yama, for a
 // process the session's code did not start), not an attempt that never worked. One that is
 // refused on the child too is refused by a filter, named in the profile's line, whatever the
-// target. Measured 2026-12-09 under runc and gVisor (open-wall-twin-audit-2026-12-09.md, the
-// fix section).
+// target. Measured 2026-12-09 under runc and gVisor.
 type guardWindowProfile struct {
 	name       string
 	set        func(*DockerSandbox)

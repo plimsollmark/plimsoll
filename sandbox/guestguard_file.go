@@ -69,7 +69,7 @@ const guestGuardFileMode = 0o555
 // writeGuestGuard writes the guest guard program for this machine (the bytes inside plimsolld,
 // sandbox/internal/guestguard) into dir, a folder plimsolld owns, as guest-guard-<sha256>, mode
 // 0555, and returns its path. A container gets it as one read-only bind mount and starts it
-// first (the guard's design, decision 1 A). Called again on the same folder it checks the file
+// first. Called again on the same folder it checks the file
 // in place of writing it, so it is also the periodic check: a file that is there with other
 // bytes or another mode is an error, never rewritten, since only plimsolld's own user can write
 // that folder.

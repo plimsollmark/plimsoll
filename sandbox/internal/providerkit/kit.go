@@ -57,7 +57,7 @@ func ClampTimeout(req, def, max time.Duration) time.Duration {
 // which starts when the sandbox is ready, so a timeout means time for the code on every
 // provider. The usual form: wslc's StartAllowance and lambdamicrovm's StartTimeout here,
 // Modal's startup_timeout, Daytona's create timeout, the agent-sandbox client's
-// sandbox_ready_timeout (private review of 2026-12-10, question 1). A Kata sandbox on kind
+// sandbox_ready_timeout. A Kata sandbox on kind
 // took 5 to 6 s to become ready (2026-12-10), past the 5 s snippet default. 30 s is short
 // of the minutes a newly added cluster node takes to boot, which the openshell provider's
 // uptime check relies on (checkOwnBoot), and with the longest project budget stays well

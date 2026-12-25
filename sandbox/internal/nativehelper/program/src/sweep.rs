@@ -12,7 +12,8 @@
 //!                                                  of DIRS (comma-separated) against BUDGET
 //!   quiesce KEEP...                                the same kill loop, nothing measured
 //!
-//! KEEP is `pid:starttime:cmdline-hex`, as sessionkit.Process.Identity writes it. The verdict is
+//! KEEP is `pid:starttime:cmdline-hex`, as sessionkit.Process.Identity writes it, with `interp:`
+//! before a session interpreter's, which is stopped while the loop looks. The verdict is
 //! the exit status alone: 0 clean, 10 over the budget, 11 a file system that could not be read
 //! (the sweep only), 1 the kill loop gave up (a process it could not read or kill, or past the
 //! round bound), 2 a malformed command (a negative BUDGET among them). Stdout is a summary for
@@ -22,22 +23,25 @@
 //! session reads as an unproven sweep and ends on, never as a sweep that measured nothing.
 //!
 //! The rules of the kill loop, each the node program's (sweep.go's clearFn says why each is):
-//!   - only ENOENT and ESRCH prove a process gone; any other failure to read its stat or
-//!     command line leaves it unresolved, which keeps the loop going;
+//!   - a listed process whose stat or command line cannot be read, gone ones among them, is
+//!     unresolved, which keeps the loop going: one that left may have started another first;
+//!   - so is a scan during whose listing a pid was given out, and the listing is made twice;
 //!   - a kernel thread (PF_KTHREAD) is skipped;
+//!   - a kept interpreter is stopped before the first scan and goes on at every way out;
 //!   - every process not kept is killed whatever its liveness reads, and counts as signalled,
-//!     by pid and start time, only once the kill succeeded or the kernel said it was gone;
+//!     by pid and start time, only once the kill succeeded or the kernel said it was gone (ENOENT
+//!     or ESRCH);
 //!   - a process is live while any thread under task/ reads other than Z or X, and while its
 //!     task list or a thread's stat cannot be read;
 //!   - inside the loop, after a kill to it succeeded, a process that lists no threads and reads
 //!     Z or X with a thread count of 1 (lone: gVisor's zombie) is dead;
-//!   - past 50 rounds the loop gives up.
+//!   - past 50 rounds and one second the loop gives up.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{CString, OsStr};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::sys;
 
@@ -47,10 +51,11 @@ const USAGE: i32 = 2;
 const OVER_BUDGET: i32 = 10;
 const UNMEASURABLE: i32 = 11;
 
-/// The kill loop's bound, node's `++rounds>50`.
-const MAX_ROUNDS: u32 = 50;
-/// The pause after each round of kills, node's `nap` (Atomics.wait for 20 ms).
-const NAP: Duration = Duration::from_millis(20);
+/// The kill loop gives up only past both, node's `++rounds>50&&performance.now()-began>1000`.
+const MIN_ROUNDS: u32 = 50;
+const MIN_TIME: Duration = Duration::from_secs(1);
+/// The pause after each round, node's `nap` (Atomics.wait for 0.1 ms).
+const NAP: Duration = Duration::from_micros(100);
 /// PF_KTHREAD, the kernel's flag for its own threads (include/linux/sched.h), in stat's
 /// ninth field; no user process can set it.
 const PF_KTHREAD: u64 = 0x0020_0000;
@@ -87,8 +92,7 @@ pub fn sweep_main(args: &[&OsStr]) -> ! {
     if budget > 0 && !statfs {
         usage("sweep: the only MEASURE with a budget is statfs");
     }
-    let keep: HashSet<&[u8]> = keep.iter().map(|k| k.as_bytes()).collect();
-    let Some(cleared) = clear(&keep, &ancestors()) else { std::process::exit(FAILED) };
+    let Some(cleared) = clear(keep, &ancestors()) else { std::process::exit(FAILED) };
     let mut bytes: u64 = 0;
     if statfs {
         for d in &dirs {
@@ -111,8 +115,7 @@ pub fn sweep_main(args: &[&OsStr]) -> ! {
 /// is gone, 1 when the loop gave up.
 pub fn quiesce_main(keep: &[&OsStr]) -> ! {
     non_dumpable("quiesce");
-    let keep: HashSet<&[u8]> = keep.iter().map(|k| k.as_bytes()).collect();
-    let Some(cleared) = clear(&keep, &ancestors()) else { std::process::exit(FAILED) };
+    let Some(cleared) = clear(keep, &ancestors()) else { std::process::exit(FAILED) };
     log(&format!(r#"{{"rounds":{},"killed":{}}}"#, cleared.rounds, cleared.killed));
     std::process::exit(CLEAN)
 }
@@ -239,40 +242,89 @@ fn ancestors() -> HashSet<Vec<u8>> {
     up
 }
 
-/// node's clear(keep, up): None when it gave up.
-fn clear(keep: &HashSet<&[u8]>, up: &HashSet<Vec<u8>>) -> Option<Cleared> {
+/// node's lastPid(): the newest pid given out in this pid namespace, loadavg's last field.
+fn last_pid() -> io::Result<Vec<u8>> {
+    let l = std::fs::read("/proc/loadavg")?;
+    Ok(l.trim_ascii_end().rsplit(|b| *b == b' ').next().unwrap_or(&[]).to_vec())
+}
+
+/// node's pids(): every process, listed twice, and whether no pid was given out meanwhile.
+fn pids() -> io::Result<(BTreeSet<Vec<u8>>, bool)> {
+    let last = last_pid()?;
+    let mut all = names("/proc")?;
+    all.extend(names("/proc")?);
+    let still = last_pid()? == last;
+    Ok((all.into_iter().filter(|d| !d.is_empty() && d.iter().all(u8::is_ascii_digit)).collect(), still))
+}
+
+/// The kept interpreters, stopped from `new` until this is dropped: node's clear, whose
+/// `finally` lets them go on. A panic aborts this program instead, as a kill would end it: the
+/// session reads a status that is no verdict and ends, its stopped interpreter with it.
+struct Stopped<'a>(Vec<&'a [u8]>);
+
+impl<'a> Stopped<'a> {
+    fn new(interps: Vec<&'a [u8]>) -> Self {
+        let s = Self(interps);
+        s.each(sys::SIGSTOP);
+        s
+    }
+
+    /// Signals each by its identity, so a process that took its pid gets nothing. A failed
+    /// signal is no failure: the scans decide, whether it stopped or not.
+    fn each(&self, sig: i32) {
+        for id in &self.0 {
+            let d = id.split(|b| *b == b':').next().unwrap_or(&[]);
+            let Some(pid) = std::str::from_utf8(d).ok().and_then(|s| s.parse().ok()) else { continue };
+            let (Ok(st), Ok(cmd)) = (std::fs::read(proc_path(d, "/stat")), std::fs::read(proc_path(d, "/cmdline")))
+            else {
+                continue;
+            };
+            if [d, fields(&st).get(19).copied().unwrap_or(&[]), &hex(&cmd)[..]].join(&b':') == **id {
+                let _ = sys::send_signal(pid, sig);
+            }
+        }
+    }
+}
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.each(sys::SIGCONT);
+    }
+}
+
+/// node's clear(list, up): clearing with the interpreters among `keep` stopped.
+fn clear(keep: &[&OsStr], up: &HashSet<Vec<u8>>) -> Option<Cleared> {
+    let interps: Vec<&[u8]> = keep.iter().filter_map(|k| k.as_bytes().strip_prefix(b"interp:")).collect();
+    let keep = keep.iter().map(|k| k.as_bytes()).map(|k| k.strip_prefix(b"interp:").unwrap_or(k)).collect();
+    let _stopped = Stopped::new(interps);
+    clearing(&keep, up)
+}
+
+/// node's clearing(keep, up): None when it gave up.
+fn clearing(keep: &HashSet<&[u8]>, up: &HashSet<Vec<u8>>) -> Option<Cleared> {
     let mut hit: HashSet<Vec<u8>> = HashSet::new();
     let (mut rounds, mut killed) = (0u32, 0u64);
+    let began = Instant::now();
     loop {
         let mut doomed: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut unresolved = 0u64;
         // A /proc that cannot be listed is a failure, as node's readdirSync throwing is.
-        let Ok(entries) = names("/proc") else { return None };
-        for d in entries {
-            if d.is_empty() || !d.iter().all(u8::is_ascii_digit) || up.contains(&d) {
+        let Ok((listed, still)) = pids() else { return None };
+        let mut unresolved = u64::from(!still);
+        for d in listed {
+            if up.contains(&d) {
                 continue;
             }
-            let st = match std::fs::read(proc_path(&d, "/stat")) {
-                Ok(st) => st,
-                Err(e) => {
-                    if !gone(&e) {
-                        unresolved += 1;
-                    }
-                    continue;
-                }
+            let Ok(st) = std::fs::read(proc_path(&d, "/stat")) else {
+                unresolved += 1;
+                continue;
             };
             let f = fields(&st);
             if kthread(&f) {
                 continue;
             }
-            let cmd = match std::fs::read(proc_path(&d, "/cmdline")) {
-                Ok(c) => hex(&c),
-                Err(e) => {
-                    if !gone(&e) {
-                        unresolved += 1;
-                    }
-                    continue;
-                }
+            let Ok(cmd) = std::fs::read(proc_path(&d, "/cmdline")).map(|c| hex(&c)) else {
+                unresolved += 1;
+                continue;
             };
             // node's `d+":"+f[19]`, where a missing field reads "undefined".
             let mut id = d.clone();
@@ -293,7 +345,7 @@ fn clear(keep: &HashSet<&[u8]>, up: &HashSet<Vec<u8>>) -> Option<Cleared> {
             return Some(Cleared { rounds, killed });
         }
         rounds += 1;
-        if rounds > MAX_ROUNDS {
+        if rounds > MIN_ROUNDS && began.elapsed() > MIN_TIME {
             return None;
         }
         for (d, id) in doomed {

@@ -207,7 +207,7 @@ const guestGuardCheckTarget = "/.plimsoll-guest-guard-check"
 // guard makes, instead of refusing it, is found here, at startup, not at the first granted run.
 //
 // In the project image, the one a session's container runs, it runs once more in a session's
-// shape (finding guest-guard-10, decision 10 B): the guard in its process-1 mode as process 1
+// shape (finding guest-guard-10): the guard in its process-1 mode as process 1
 // (launchPID1), under the default profile, the one a session's container applies, and the check
 // started as its child. Under gVisor process 1's Seccomp line must then read 2 too, so a
 // session's first process is shown to be behind a filter before any session opens; with
@@ -373,7 +373,7 @@ func (d *DockerSandbox) smokeGuestGuardUnder(ctx context.Context, state dockerEx
 		return fmt.Errorf("docker did not start the guard check (%v): %s", err, truncateForError(strings.TrimSpace(stderr.String())))
 	}
 	if err != nil && code < 0 {
-		return fmt.Errorf("the docker CLI failed during the guard check: %w", err)
+		return fmt.Errorf("the docker CLI failed during the guard check: %w", dockerCLIError(err))
 	}
 	lines, out := smokeSeccompLines(stdout.String())
 	if code != 0 || out != guestguard.CheckOK {

@@ -1096,6 +1096,28 @@ def _wire_rule_id(m: Optional[Msg]) -> Optional[str]:
     return rule.rule_id() if rule is not None else ""
 
 
+def _close_failed(exc: Optional[BaseException], close_error: Exception) -> None:
+    """What a ``with`` block whose close failed ends with. The body's error is the one to see,
+    with the close's (its count differs once a call was lost) as a note on it. A body that ended
+    without one raises the close's, and so does one ended by ``sys.exit()`` or in a generator
+    left early: Python prints neither of those two, so nobody would see a note on them."""
+    if exc is None or isinstance(exc, (SystemExit, GeneratorExit)):
+        raise close_error
+    if hasattr(exc, "add_note"):  # Python 3.11
+        try:
+            exc.add_note(f"closing the session also failed: {close_error}")
+        except Exception:  # an error that takes no attributes (a frozen dataclass): it is still the one to see
+            pass
+
+
+def _close_at_exit(close: Callable[[], Any], exc: Optional[BaseException]) -> None:
+    """The end of a ``with`` block (:func:`_close_failed` says which error leaves it)."""
+    try:
+        close()
+    except Exception as close_error:
+        _close_failed(exc, close_error)
+
+
 class Session:
     """An open session on a daemon. Calls are serialized here as they are on the
     daemon, so the chain this client tracks follows the daemon's: a record that
@@ -1312,16 +1334,7 @@ class Session:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if exc is None:
-            self.close()
-            return
-        # The body's exception is the one to see: a close that fails too (its count
-        # differs once a call was lost) is attached to it, not raised over it.
-        try:
-            self.close()
-        except Exception as close_error:
-            if hasattr(exc, "add_note"):
-                exc.add_note(f"closing the session also failed: {close_error}")
+        _close_at_exit(self.close, exc)
 
     @property
     def ended(self) -> Optional[SessionEnded]:

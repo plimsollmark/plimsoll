@@ -94,7 +94,7 @@ os.execv(sys.argv[1], sys.argv[1:])
 	}{
 		// Process 1 without a filter in both of the check's shapes: the ordinary run's fails.
 		{"process 1 unfiltered", "#!/bin/sh\n[ \"$1\" = " + guestGuardPID1 + " ] && shift\n[ \"$1\" = -- ] && shift\n" + python + "\n", `the Seccomp line of process 1 reads "0", not 2`},
-		// Finding guest-guard-10 (decision 10 B): in the ordinary shape the stand-in becomes the
+		// Finding guest-guard-10: in the ordinary shape the stand-in becomes the
 		// filtered program, as the guard does, so that run passes everywhere; only in a session's
 		// shape does process 1 stay without a filter, as docker's --init did. Only the check's run in
 		// a session's shape tells them apart, under gVisor.

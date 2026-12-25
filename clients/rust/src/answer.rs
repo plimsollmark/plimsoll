@@ -145,33 +145,39 @@ enum Wire<'a> {
     Bytes(&'a [u8]),
 }
 
-/// The fields of a protobuf message in order, or Err where Go's decoder (`proto.Unmarshal`)
-/// refuses the bytes: a bad varint, a field number of 0 or past 2^29-1, a length past the
-/// end, wire type 6 or 7. A fixed-width field is skipped, as an unknown field is. A group
-/// (wire types 3 and 4) is refused, which Go skips when it is well formed: no plimsoll
-/// message has one, and refusing is the safe side.
-fn fields(b: &[u8]) -> Result<Vec<(u64, Wire<'_>)>, ()> {
-    let mut out = Vec::new();
+/// The fields of a protobuf message in order, read one at a time and none kept, so a detail
+/// of millions of fields costs no more memory than its own bytes; an Err where Go's decoder
+/// (`proto.Unmarshal`) refuses the bytes, at which every caller stops: a bad varint, a field
+/// number of 0 or past 2^29-1, a length past the end, wire type 6 or 7. A fixed-width field
+/// is skipped, as an unknown field is. A group (wire types 3 and 4) is refused, which Go
+/// skips when it is well formed: no plimsoll message has one, and refusing is the safe side.
+fn fields(b: &[u8]) -> impl Iterator<Item = Result<(u64, Wire<'_>), ()>> {
     let mut i = 0;
-    while i < b.len() {
-        let tag = varint(b, &mut i)?;
+    std::iter::from_fn(move || next_field(b, &mut i).transpose())
+}
+
+/// The next field from `b[*i]` on, None at the end.
+fn next_field<'a>(b: &'a [u8], i: &mut usize) -> Result<Option<(u64, Wire<'a>)>, ()> {
+    while *i < b.len() {
+        let tag = varint(b, i)?;
         let (field, wire) = (tag >> 3, tag & 7);
         if field == 0 || field > (1 << 29) - 1 {
             return Err(());
         }
         match wire {
-            0 => out.push((field, Wire::Varint(varint(b, &mut i)?))),
+            0 => return Ok(Some((field, Wire::Varint(varint(b, i)?)))),
             2 => {
-                let n = usize::try_from(varint(b, &mut i)?).map_err(|_| ())?;
+                let n = usize::try_from(varint(b, i)?).map_err(|_| ())?;
                 let end = i.checked_add(n).filter(|&e| e <= b.len()).ok_or(())?;
-                out.push((field, Wire::Bytes(&b[i..end])));
-                i = end;
+                let v = &b[*i..end];
+                *i = end;
+                return Ok(Some((field, Wire::Bytes(v))));
             }
-            1 | 5 => i = i.checked_add(if wire == 1 { 8 } else { 4 }).filter(|&e| e <= b.len()).ok_or(())?,
+            1 | 5 => *i = i.checked_add(if wire == 1 { 8 } else { 4 }).filter(|&e| e <= b.len()).ok_or(())?,
             _ => return Err(()),
         }
     }
-    Ok(out)
+    Ok(None)
 }
 
 /// A proto3 string field: valid UTF-8, or the message is refused, as Go refuses it.
@@ -212,8 +218,8 @@ pub fn decode_detail(kind: &str, b: &[u8]) -> Option<Result<Detail, ()>> {
     let decoded = match kind {
         "plimsoll.v1.NotDispatched" => (|| {
             let (mut reason, mut limit) = (0, 0);
-            for (field, v) in fields(b)? {
-                match (field, v) {
+            for field in fields(b) {
+                match field? {
                     (1, Wire::Varint(x)) => reason = int32(x),
                     (3, Wire::Varint(x)) => limit = int32(x),
                     _ => {}
@@ -223,8 +229,8 @@ pub fn decode_detail(kind: &str, b: &[u8]) -> Option<Result<Detail, ()>> {
         })(),
         "plimsoll.v1.SessionEnded" => (|| {
             let (mut reason, mut detail) = (0, String::new());
-            for (field, v) in fields(b)? {
-                match (field, v) {
+            for field in fields(b) {
+                match field? {
                     (1, Wire::Varint(x)) => reason = int32(x),
                     (2, Wire::Bytes(m)) => detail = utf8(m)?,
                     _ => {}
@@ -234,8 +240,8 @@ pub fn decode_detail(kind: &str, b: &[u8]) -> Option<Result<Detail, ()>> {
         })(),
         "plimsoll.v1.UnansweredCall" => (|| {
             let mut record: Option<Box<Record>> = None;
-            for (field, v) in fields(b)? {
-                if let (1, Wire::Bytes(m)) = (field, v) {
+            for field in fields(b) {
+                if let (1, Wire::Bytes(m)) = field? {
                     decode_record(m, record.get_or_insert_with(Box::default))?;
                 }
             }
@@ -243,12 +249,12 @@ pub fn decode_detail(kind: &str, b: &[u8]) -> Option<Result<Detail, ()>> {
         })(),
         "plimsoll.v1.SessionHeadMismatch" => (|| {
             let mut head: Option<crate::wire::Head> = None;
-            for (field, v) in fields(b)? {
-                if let (1, Wire::Bytes(m)) = (field, v) {
+            for field in fields(b) {
+                if let (1, Wire::Bytes(m)) = field? {
                     // A message given twice is merged, field by field.
                     let h = head.get_or_insert_with(Default::default);
-                    for (f, v) in fields(m)? {
-                        match (f, v) {
+                    for field in fields(m) {
+                        match field? {
                             (1, Wire::Varint(x)) => h.generation = x,
                             (2, Wire::Varint(x)) => h.calls = x,
                             (3, Wire::Bytes(t)) => h.last_record_sha256 = utf8(t)?,
@@ -261,12 +267,12 @@ pub fn decode_detail(kind: &str, b: &[u8]) -> Option<Result<Detail, ()>> {
         })(),
         "google.rpc.RetryInfo" => (|| {
             let (mut seconds, mut nanos, mut stated) = (0i64, 0i32, false);
-            for (field, v) in fields(b)? {
-                if let (1, Wire::Bytes(m)) = (field, v) {
+            for field in fields(b) {
+                if let (1, Wire::Bytes(m)) = field? {
                     // A message given twice is merged, field by field.
                     stated = true;
-                    for (f, v) in fields(m)? {
-                        match (f, v) {
+                    for field in fields(m) {
+                        match field? {
                             // An int64 and an int32, as protobuf reads them off a varint.
                             #[allow(clippy::cast_possible_wrap)]
                             (1, Wire::Varint(x)) => seconds = x as i64,
@@ -294,7 +300,8 @@ pub fn decode_detail(kind: &str, b: &[u8]) -> Option<Result<Detail, ()>> {
 /// Merges the `RunRecord` in `b` into `r`, as Go's decoder merges a message field that
 /// arrives more than once.
 fn decode_record(b: &[u8], r: &mut Record) -> Result<(), ()> {
-    for (field, v) in fields(b)? {
+    for field in fields(b) {
+        let (field, v) = field?;
         match v {
             Wire::Varint(x) => match field {
                 // uint32: Go keeps the low 32 bits.
@@ -358,24 +365,25 @@ pub const FOLD: [(char, char); 2] = [('\u{17f}', 'S'), ('\u{212a}', 'K')];
 /// matched as [`key_is`] says, the last of two keys for one field winning, null leaving a
 /// field as it was (and a null list of details emptying it). Err where `encoding/json` or
 /// Connect's detail reader fails, which makes Connect read the answer as having no body.
-struct Envelope {
-    code: String,
-    message: String,
+struct Envelope<'a> {
+    code: &'a str,
+    message: &'a str,
     /// Each detail's type and its value's bytes; None for a detail given as JSON null.
     details: Vec<Option<(String, Vec<u8>)>>,
 }
 
-fn string_into(slot: &mut String, v: &Value) -> Result<(), ()> {
+/// Borrowed, never copied: a detail's value can be nearly the whole 32 MiB an answer may be.
+fn string_into<'a>(slot: &mut &'a str, v: &'a Value) -> Result<(), ()> {
     match v {
-        Value::String(s) => s.clone_into(slot),
+        Value::String(s) => *slot = s,
         Value::Null => {}
         _ => return Err(()),
     }
     Ok(())
 }
 
-fn envelope(v: &Value) -> Result<Envelope, ()> {
-    let mut e = Envelope { code: String::new(), message: String::new(), details: Vec::new() };
+fn envelope(v: &Value) -> Result<Envelope<'_>, ()> {
+    let mut e = Envelope { code: "", message: "", details: Vec::new() };
     let members = match v {
         Value::Null => return Ok(e),
         Value::Object(m) => m,
@@ -403,7 +411,7 @@ fn wire_detail(v: &Value) -> Result<Option<(String, Vec<u8>)>, ()> {
         Value::Object(m) => m,
         _ => return Err(()),
     };
-    let (mut kind, mut value) = (String::new(), String::new());
+    let (mut kind, mut value) = ("", "");
     for (key, val) in members {
         if key_is(key, "type") {
             string_into(&mut kind, val)?;
@@ -414,7 +422,7 @@ fn wire_detail(v: &Value) -> Result<Option<(String, Vec<u8>)>, ()> {
     // A type without a '/' gets Connect's prefix; the message is named by what follows the
     // last '/', as the protobuf registry resolves a type URL.
     let name = kind.rsplit('/').next().unwrap_or("").to_owned();
-    Ok(Some((name, base64::decode_detail(&value).map_err(drop)?)))
+    Ok(Some((name, base64::decode_detail(value).map_err(drop)?)))
 }
 
 /// Connect's code for the envelope's code text, as `connect.Code.UnmarshalText` and the
@@ -450,15 +458,16 @@ fn connect_code(text: &str, status: u16) -> String {
 pub fn error_from_wire(status: u16, body: &[u8], bound: bool, mark: Option<&str>) -> CallError {
     let parsed = crate::json::parse_bytes(body);
     let unlike_go = matches!(&parsed, Err(e) if e.stricter_than_go);
-    let env = parsed.ok().and_then(|v| envelope(&v).ok());
+    let body = parsed.ok();
+    let env = body.as_ref().and_then(|v| envelope(v).ok());
     let null_detail = env.as_ref().is_some_and(|e| e.details.iter().any(Option::is_none));
     let unlike_go = unlike_go || null_detail;
     let code = match &env {
-        Some(e) if !null_detail => connect_code(&e.code, status),
+        Some(e) if !null_detail => connect_code(e.code, status),
         _ => http_status_code(status).to_owned(),
     };
-    let message = env.as_ref().map(|e| e.message.clone()).filter(|m| !m.is_empty());
-    let message = message.unwrap_or_else(|| format!("HTTP {status}"));
+    let message = env.as_ref().map(|e| e.message).filter(|m| !m.is_empty());
+    let message = message.map_or_else(|| format!("HTTP {status}"), str::to_owned);
     let mut e = CallError {
         code,
         message,

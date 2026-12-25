@@ -52,7 +52,7 @@
       ],
       "says": {"code": "internal", "notDispatched": ""},
       "basis": "open",
-      "why": "a 200 of application/json whose body is not a well-formed message is data_loss in the Go client (hunt-quality-92) and the Rust client, and internal in the Python and TypeScript clients (their malformed-answer error); all four refuse it and none marks it not dispatched, so only the code differs. Open since the lead of 2026-12-03 (private/hunts/leads.md, the hunt-quality-96 work's point 1); the differential hunt of 2026-12-10 added these three answers"
+      "why": "a 200 of application/json whose body is not a well-formed message is data_loss in the Go client (hunt-quality-92) and the Rust client, and internal in the Python and TypeScript clients (their malformed-answer error); all four refuse it and none marks it not dispatched, so only the code differs. Open since 2026-12-03; the differential hunt of 2026-12-10 added these three answers"
     },
     {
       "client": "typescript",
@@ -63,7 +63,7 @@
       ],
       "says": {"code": "internal", "notDispatched": ""},
       "basis": "open",
-      "why": "a 200 of application/json whose body is not a well-formed message is data_loss in the Go client (hunt-quality-92) and the Rust client, and internal in the Python and TypeScript clients (their malformed-answer error); all four refuse it and none marks it not dispatched, so only the code differs. Open since the lead of 2026-12-03 (private/hunts/leads.md, the hunt-quality-96 work's point 1); the differential hunt of 2026-12-10 added these three answers"
+      "why": "a 200 of application/json whose body is not a well-formed message is data_loss in the Go client (hunt-quality-92) and the Rust client, and internal in the Python and TypeScript clients (their malformed-answer error); all four refuse it and none marks it not dispatched, so only the code differs. Open since 2026-12-03; the differential hunt of 2026-12-10 added these three answers"
     },
     {
       "client": "go",
@@ -83,7 +83,7 @@
       ],
       "says": "accepted",
       "basis": "open",
-      "why": "the Go client sends a run's software rule without sandbox.SoftwareRule.Validate, so a rule over the limits reaches the daemon, which refuses it marked not dispatched (reason request): nothing runs either way, but the Go client sends a request it could refuse, where the Python and TypeScript clients refuse it unsent. Open since the work on hunt-quality-188 (2026-12-17; private/hunts/leads.md)"
+      "why": "the Go client sends a run's software rule without sandbox.SoftwareRule.Validate, so a rule over the limits reaches the daemon, which refuses it marked not dispatched (reason request): nothing runs either way, but the Go client sends a request it could refuse, where the Python and TypeScript clients refuse it unsent. Open since the work on hunt-quality-188 (2026-12-17)"
     },
     {
       "client": "typescript",

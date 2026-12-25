@@ -2,9 +2,8 @@ package settings
 
 import "time"
 
-// The table: every variable plimsolld reads, in its -h order. Written once from the -h
-// text that was hand-kept in cmd/plimsolld until 2026-11-18 (P5 of
-// private/reviews/refactor-and-assumptions-public-2026-11-18.md); edit it here.
+// The table: every variable plimsolld reads, in its -h order. plimsolld -h is
+// printed from it, and every reader of a setting reads through it, so edit it here.
 
 const helpHead = `plimsolld serves the plimsoll SandboxService over Connect: cleartext
 HTTP/2 ("h2c") and HTTP/1.1, or HTTP/1.1 and HTTP/2 over TLS when PLIMSOLL_TLS_CERT
@@ -96,7 +95,9 @@ defaults); off disables it. It has no authentication
 and its labels name grant profiles and route
 templates, so bind an address other hosts can reach
 only behind a firewall rule that admits just the
-scraper. It serves TLS when the daemon does`})
+scraper. It serves TLS when the daemon does. On a
+loopback address without TLS it answers only a request
+addressed to localhost or a loopback address`})
 	GuardAddr = sectionDaemon.trimmed(Meta{Name: "PLIMSOLL_GUARD_ADDR", Doc: `listen address for the egress guard, a listener of
 its own that serves the guard path and nothing else;
 required when E2B_GUARD_URL or

@@ -31,7 +31,7 @@ startup check proves its runs; this one proves what only a session does, on this
 | `SANDBOX_SESSION_POOL` | `docker` and `openshell`: sandboxes kept ready for sessions, each never used and with its interpreters already running ([a warm pool](sessions-docker.md#a-warm-pool); [openshell.md](openshell.md#sessions) for what differs there), and for a `Run` cell that asks for one ([a cell for one call](sessions-cells.md#a-cell-for-one-call)). Default 0: none. At most `SANDBOX_MAX_SESSIONS`; startup fails when it is set for another provider. |
 | `SANDBOX_SESSION_LIFETIME` | Absolute lifetime from open. Default `30m`, at most `12h`. A request may ask for less. |
 | `SANDBOX_SESSION_IDLE` | A session with no call for this long is suspended: its sandbox is stopped (`openshell` on the docker driver), left running and still counted against memory (`openshell` with a runtime class, whose stop would discard the session's files: [openshell.md](openshell.md#sessions)), or paused (`docker`, `e2b`). Default `5m`; `0` never suspends, which the daemon refuses with a provider billed by the second (`e2b`), since such a session would bill until its lifetime. A request may ask for less, but not under 1 s. A session no request has named by its first idle timeout is closed instead, with the end `unclaimed` ([what the daemon guarantees](sessions-api.md#what-the-daemon-guarantees)). |
-| `SANDBOX_SESSION_DISK_MB` | A call that leaves more than this in the session's files ends the session. Default 1024; 0 means no bound, and nothing is measured. It is measured after each call, not enforced during one ([openshell.md](openshell.md#sessions) says why the `openshell` provider's per-run disk cap does not apply to sessions). On docker it is the used space of the session's three size-capped in-memory filesystems, a file deleted while a process holds it open included. On `openshell` it is a walk of the session's files, which stops at 200,000 entries (counted as over the budget) and which code of the session can hide files from (a deleted file still held open, a directory swapped for a link during the walk), so there it is an estimate, not a bound. |
+| `SANDBOX_SESSION_DISK_MB` | A call that leaves more than this in the session's files ends the session. Default 1024; 0 means no bound, and nothing is measured. It is measured after each call, not enforced during one ([openshell.md](openshell.md#sessions) says why the `openshell` provider's per-run disk cap does not apply to sessions). On docker it is the used space of the session's three size-capped in-memory filesystems, a file deleted while a process holds it open included. On `openshell` and `e2b` it is a walk of the session's files, which stops at 200,000 entries (counted as over the budget) and which code of the session can hide files from (a deleted file still held open, a directory swapped for a link during the walk), so there it is an estimate, not a bound. |
 | `SANDBOX_SESSION_CALLS_PER_MIN` | Calls into open sessions one caller may make a minute, sustained: cells, file calls, snippets and projects, in all its sessions together. A bucket of its own: a session call spends nothing of `SANDBOX_RATE_PER_MIN`, which keeps fresh runs, opens and attaches. Default 600; 0 turns the limit off, which `PLIMSOLL_HARDENED=1` refuses. Why 600: [the rate of session calls](#the-rate-of-session-calls). |
 | `SANDBOX_SESSION_CALL_BURST` | The most session calls one caller may make at once before the sustained rate applies. Default 60, or the rate when that is lower; 0 under a positive rate is one minute's allowance, as the rate itself, and the startup line logs that number; `PLIMSOLL_HARDENED=1` requires it positive and at most the rate, one minute's allowance. |
 
@@ -93,6 +93,25 @@ call kind but a small file read was slower.
 These are one machine's numbers, before the cleanup after each call is made cheaper. A
 deployment sets its own: a lower rate for less harm to other callers on a small host, at
 the cost of slower loops; a higher one when its callers run several loops each.
+
+## Requests that are refused
+
+A request refused because it is too large, malformed or holds too much spends neither rate above,
+and it stops none of its caller's other calls. What bounds the cost of such requests is their size
+and how many are read at once: at most 8 MiB of each, compressed or not, and as many of one caller's at a time as
+`SANDBOX_MAX_CONCURRENT` (8 by default); one more is refused, limit `queue`. Reading 8 MiB takes
+from a few milliseconds, for one large file, to more than half a second, for JSON of millions of
+numbers (one machine's figures), so one caller can keep that many cores busy with requests that
+are refused, and a small host sets a lower number. The same number bounds the memory. A compiled
+simulator's run sent as JSON takes the most: eight at once, about 28 KB each when compressed, took
+1.5 GB, and 670 MB with `SANDBOX_MAX_CONCURRENT=4` (one machine's figures). With several
+callers, twice that number is read at once in all, and it took up to 2.5 GB. Give the daemon 4 GB of
+memory, or 2 GB with `SANDBOX_MAX_CONCURRENT=4`; one caller alone needs 2 GB (at 1 GB it was killed).
+
+One request may hold 100,040 list items and nested messages in all, or that many items in each list
+when it is JSON. That is what the largest request holds, a compiled simulator's 100,000 parameter rows
+and 32 software identities, and room for the few messages they are nested in. The daemon counts before
+it builds the request in memory, and refuses a request with more.
 
 ## What `Describe` states
 

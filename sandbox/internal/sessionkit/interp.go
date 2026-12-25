@@ -23,7 +23,10 @@ import (
 //     so code of the session's other interpreters, and anything they started since
 //     the last sweep, can have run and can write anything in the sandbox.
 //   - kernel.js and kernel.py are the interpreters: one cell per connection to a Unix
-//     socket, in one global namespace, the final expression's value printed.
+//     socket, in one global namespace, the final expression's value printed. Each is the
+//     second part of its program: cell.js and cell.py, before it, say what a cell is, and
+//     are also the first part of the programs that run a cell by itself (package
+//     sandbox's cellrunner).
 //   - relay.js (relay.go) runs beside each interpreter, attached to the provider: for
 //     each cell it writes the cell's files, hands the code to the interpreter, and
 //     streams back what the interpreter writes between the cell's markers. Output an
@@ -36,8 +39,16 @@ import (
 var (
 	//go:embed interp/kernel.js
 	kernelJS string
+	// CellJavaScript is what a JavaScript cell is, wherever it runs: the first part of
+	// every program that runs one, inside a function.
+	//go:embed interp/cell.js
+	CellJavaScript string
 	//go:embed interp/kernel.py
 	kernelPy string
+	// CellPython is what a Python cell is, wherever it runs: the first part of every
+	// program that runs one.
+	//go:embed interp/cell.py
+	CellPython string
 	//go:embed interp/launch.sh
 	launchScript string
 )
@@ -109,8 +120,8 @@ const interpRoot = "/tmp/.plimsoll-interp/"
 // command is how each language's interpreter starts. Package sandbox's LanguageSpecs
 // names the languages; a test there requires one entry here for each, and no other.
 var command = map[string][]string{
-	"javascript": GuestNodeArgv("--expose-internals", "-e", kernelJS),
-	"python":     {"python3", "-I", "-c", kernelPy},
+	"javascript": GuestNodeArgv("--expose-internals", "-e", "(() => {\n"+CellJavaScript+kernelJS+"})();\n"),
+	"python":     {"python3", "-I", "-c", CellPython + kernelPy},
 }
 
 // Program is the program lang's interpreter runs as (python3, node), "" for a language
@@ -243,13 +254,14 @@ func (in *Interpreters) takeUnreported(lang string) bool {
 	return was
 }
 
-// Keep is baseline plus every live interpreter and relay: what the sweep spares.
+// Keep is baseline plus every live interpreter and relay: what the sweep spares. An
+// interpreter is marked "interp:", so the sweep stops it, and it alone, while it looks (clearFn).
 func (in *Interpreters) Keep(baseline []string) []string {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	keep := append([]string(nil), baseline...)
 	for _, id := range in.live {
-		keep = append(keep, id)
+		keep = append(keep, "interp:"+id)
 	}
 	for _, r := range in.relays {
 		keep = append(keep, r.id)

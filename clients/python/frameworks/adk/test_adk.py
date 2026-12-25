@@ -541,6 +541,17 @@ class ADKTests(unittest.TestCase):
         self.assertIn("```tool_code\nprint(\"hello\")\n```", str(model.requests[0].config.system_instruction))
 
 
+class ErrorCopyTests(unittest.TestCase):
+    def test_every_error_of_the_adapter_survives_a_copy(self) -> None:
+        import plimsoll_client.adk as adapter
+        from tests import _error_copies
+
+        found = _error_copies.errors_of(adapter)
+        self.assertTrue(found)
+        for cls in found:
+            _error_copies.check(self, cls)
+
+
 class FrameworkShapeTests(unittest.TestCase):
     """Each member the adapter defines over the framework's own (inherited, or declared by a protocol it is used
     as) against the framework at the version this suite installs: kind, coroutine, the calls it takes

@@ -135,6 +135,11 @@ function guestCanChange(st, guest) {
   return "";
 }
 
+// inexact ends the refusal of a name holding U+FFFD, the character node puts for bytes that
+// are not UTF-8: such a name may be another than it reads as, so what stands under the name
+// read proves nothing about it.
+const inexact = "holds a character this check cannot read exactly (U+FFFD, which also stands for bytes that are not UTF-8)";
+
 // untrusted walks p from / as exec does, following each link, and says why the guest
 // could change what p names (a directory on the way, a directory that holds a link on
 // the way, or the file itself), or "" when it cannot. A link's own mode means nothing;
@@ -146,6 +151,7 @@ function untrusted(p, guest, want) {
   if (why) return "/ is " + why;
   for (let hops = 0; parts.length > 0; ) {
     const name = parts.shift();
+    if (name.includes("\ufffd")) return path.join(cur, name) + " " + inexact;
     if (name === ".") continue;
     if (name === "..") {
       cur = path.dirname(cur);
@@ -254,6 +260,13 @@ function leads(what, p, guest, want) {
 // without a slash is found through those folders. Not read: a link in a library folder
 // that the cache does not list, the folders written into a program's own header, and
 // $ORIGIN, $LIB and $PLATFORM in a preload entry, whose path is checked up to that name.
+// Both files are cut into names where glibc cuts them (elf/rtld.c and elf/ldconfig.c, read
+// at 2.36 and 2.41): at a few ASCII characters. JavaScript's \s and trim also cut at
+// a no-break or an ideographic space, and then a folder with one in its name was looked up
+// as another. glibc drops the preload file's first comment, but can load a name out of a later
+// one, or out of the middle of a word there, so a file with a second comment is refused. A
+// search folder is cut at its first equals sign up to 2.36 and taken whole from 2.37, so
+// both are checked.
 function loaderSettings(guest) {
   const read = (file) => {
     leads("loader settings", file, guest, "file");
@@ -264,22 +277,23 @@ function loaderSettings(guest) {
       throw e;
     }
   };
-  const lines = (file) => read(file).toString("latin1").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
-  for (const p of lines("/etc/ld.so.preload").join(" ").split(/[\s:]+/)) {
-    if (p.includes("/")) leads("/etc/ld.so.preload", p, guest, "file");
+  const preload = read("/etc/ld.so.preload").toString("utf8").replace(/#[^\n]*/, "");
+  if (preload.includes("#")) refuse("the machine's /etc/ld.so.preload has more than one comment (#): the loader skips only the first and can load a file named in a later one; keep at most one");
+  for (const p of preload.split(/[ \t\n:]+/)) {
+    if (p.includes("/")) leads("/etc/ld.so.preload", p, guest);
   }
   const seen = new Set();
   const folders = (file) => {
     if (seen.has(file)) return;
     seen.add(file);
-    for (const line of lines(file)) {
-      const [word, ...rest] = line.split(/\s+/);
-      if (word === "hwcap") continue;
-      if (word !== "include") {
-        leads(file, line.replace(/=[^/]*$/, ""), guest, "dir");
+    for (const l of read(file).toString("utf8").split("\n")) {
+      const line = l.split("#", 1)[0].replace(/^[ \t\v\f\r]+/, "");
+      if (!line || /^hwcap[ \t]/i.test(line)) continue;
+      if (!/^include[ \t]/.test(line)) {
+        for (const f of [line, line.split("=", 1)[0]]) leads(file, f.replace(/[ \t\v\f\r]+$/, ""), guest, "dir");
         continue;
       }
-      for (const pattern of rest) included(path.resolve(path.dirname(file), pattern), file).forEach(folders);
+      for (const pattern of line.slice(8).split(/[ \t]+/).filter(Boolean)) included(path.resolve(path.dirname(file), pattern), file).forEach(folders);
     }
   };
   // included is the files pattern names, with * and ? in its last name alone.
@@ -287,7 +301,7 @@ function loaderSettings(guest) {
     const dir = path.dirname(pattern);
     if (/[*?[]/.test(dir) || pattern.includes("[")) refuse("the machine's " + file + " includes " + pattern + ", a pattern the open does not read");
     leads(file, dir, guest, "dir");
-    const name = new RegExp("^" + path.basename(pattern).replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+    const name = new RegExp("^" + path.basename(pattern).replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "s");
     let names = [];
     try {
       names = fs.readdirSync(dir);
@@ -298,7 +312,7 @@ function loaderSettings(guest) {
   };
   folders("/etc/ld.so.conf");
   for (const p of cacheLibs(read("/etc/ld.so.cache"))) leads("/etc/ld.so.cache", p, guest, "file");
-  for (const p of read("/etc/ld-musl-x86_64.path").toString("latin1").split(/[\n:]+/).filter(Boolean)) {
+  for (const p of read("/etc/ld-musl-x86_64.path").toString("utf8").split(/[\n:]+/).filter(Boolean)) {
     leads("/etc/ld-musl-x86_64.path", p, guest, "dir");
   }
 }
@@ -318,7 +332,7 @@ function cacheLibs(cache) {
     const start = b.readUInt32LE(48 + 24 * i + 8);
     const end = b.indexOf(0, start);
     if (start >= b.length || end < 0) refuse("the machine's /etc/ld.so.cache names a path outside itself");
-    libs.add(b.toString("latin1", start, end));
+    libs.add(b.toString("utf8", start, end));
   }
   return [...libs];
 }
@@ -341,7 +355,7 @@ function byName(what, search, names, guest) {
 // command. The agent, this program's parent, finds them through the PATH it was started
 // with, not the one it hands a command.
 function startPrograms(guest) {
-  const env = fs.readFileSync("/proc/" + process.ppid + "/environ", "latin1").split("\0");
+  const env = fs.readFileSync("/proc/" + process.ppid + "/environ", "utf8").split("\0");
   const search = (env.find((kv) => kv.startsWith("PATH=")) || "PATH=").slice(5);
   byName("agent's PATH", search, ["ionice", "nice"], guest);
 }
@@ -393,6 +407,7 @@ function closeUsrLocal(guest, bins) {
   let changed = 0;
   for (const stack = [top]; stack.length > 0; ) {
     const p = stack.pop();
+    if (p.includes("\ufffd")) refuseUsrLocal(JSON.stringify(p) + " under /usr/local " + inexact);
     let st;
     try {
       st = fs.lstatSync(p);
@@ -430,12 +445,12 @@ function closeUsrLocal(guest, bins) {
   }
   const checker = `const fs = require("fs");
 const open = [];
-for (const p of JSON.parse(fs.readFileSync(0, "latin1"))) {
+for (const p of JSON.parse(fs.readFileSync(0, "utf8"))) {
   try { fs.accessSync(p, fs.constants.W_OK); open.push(p); } catch {}
 }
 process.stdout.write(JSON.stringify({ open: open.slice(0, 3), count: open.length }));`;
   const r = cp.spawnSync(bins.setpriv, [...dropArgs(guest), process.execPath, "--disable-sigusr1", "-e", checker], {
-    encoding: "latin1",
+    encoding: "utf8",
     timeout: 60000,
     env: { PATH: process.env.PATH },
     input: JSON.stringify(entries),
@@ -752,7 +767,7 @@ function writeInside(work, workReal, rel, content) {
 function stage([file, guestArg, work, own]) {
   const guest = Number(guestArg);
   if (!Number.isInteger(guest) || guest <= 0) process.exit(70);
-  const spec = JSON.parse(fs.readFileSync(file, "latin1"));
+  const spec = JSON.parse(fs.readFileSync(file, "utf8"));
   fs.unlinkSync(file);
   becomeGuest(guest);
   // The call's own directory: a fresh one under a parent that holds only the last

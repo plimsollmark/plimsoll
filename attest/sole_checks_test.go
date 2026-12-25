@@ -14,8 +14,7 @@ import (
 )
 
 // The tests in this file are each the one test of a check no other test missed when it
-// was deleted (hunt-quality-29, private/reviews/hunt-quality-record-and-attest-2026-11-20.md):
-// each builds the case only that check refuses.
+// was deleted (hunt-quality-29): each builds the case only that check refuses.
 
 // One run's signed envelope over another run's stored request and response is not a
 // line of either: the stored response's own record must be the signed one. Without that

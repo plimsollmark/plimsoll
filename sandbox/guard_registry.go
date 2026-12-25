@@ -186,5 +186,5 @@ func (g *guardRegistry) call(ctx context.Context, token string, call GuardReques
 		return EgressGuardResponse{Status: http.StatusUnauthorized, ContentType: "application/json", Body: []byte(`{"error":"unknown or expired egress guard credential"}`), FromBroker: true}
 	}
 	resp := core.Call(ctx, brokerCall{Method: call.Method, RawTarget: call.RawTarget, Headers: call.Headers, Body: call.Body, ContentLength: call.ContentLength, Stream: call.Stream})
-	return EgressGuardResponse{Status: resp.Status, ContentType: resp.ContentType, Body: resp.Body, FromBroker: resp.FromBroker, Streamed: resp.Streamed}
+	return EgressGuardResponse{Status: resp.Status, ContentType: resp.ContentType, Body: resp.Body, FromBroker: resp.FromBroker, Streamed: resp.Streamed, Cut: resp.Cut}
 }

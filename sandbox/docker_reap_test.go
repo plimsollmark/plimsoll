@@ -140,7 +140,7 @@ func TestDockerReconcileGivesEveryNameAShareOfThePass(t *testing.T) {
 // A labeled container docker lists with no name (seen 2026-12-10 under load: two such
 // lines every pass) is not a name the pass can remove: `docker rm -f ""` fails, and an
 // exact-name listing for "" filters on ^$, matches nothing and reads as gone, so the pass
-// counted both as reaped every minute and removed nothing (queue item 38). The pass skips
+// counted both as reaped every minute and removed nothing. The pass skips
 // a nameless line, and neither containerGone nor removeContainer takes an empty name.
 func TestDockerReconcileSkipsANamelessContainer(t *testing.T) {
 	old := strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)

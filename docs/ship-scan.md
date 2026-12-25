@@ -23,10 +23,15 @@ Part of the [plimsoll README](../README.md). To see it work first, the example p
 - **Images.** The daemon scans the docker provider's images when it starts. For an image a hosted
   provider keeps, run `plimsoll-withheld scan-image` before you push it.
 - **Keep the set private when its values are short.** A 6-digit seed can be recovered from its digest.
+  The digest of the whole set, which logs state, gives nothing away: `build` puts a random number in the set.
 - **Where the result is.** On the operator's audit line. The run record does not state it.
 
 To start: build the set with `plimsoll-withheld build`, check it with `plimsoll-withheld check`, and name
 it in `PLIMSOLL_WITHHELD_FILE` ([the withheld set](#the-withheld-set)).
+With the docker provider the first start is then refused, since plimsoll's own images hold some
+files the scan does not open. Look at the files the refusal names, record them with
+`plimsoll-withheld known-unreadable`, and name that list in `PLIMSOLL_WITHHELD_KNOWN_FILE`
+([Images](#images)).
 
 ## Why
 
@@ -102,6 +107,7 @@ exactly what was scanned for.
 {
   "version": 2,
   "mode": "refuse",
+  "nonce": "<32 random hex>",
   "exempt_callers": ["judge"],
   "entries": [
     {"kind": "file",  "sha256": "<64 hex>", "label": "harness/sim.py"},
@@ -171,6 +177,26 @@ SHA-256 by trying all million candidates. Treat a set of short values as being a
 sensitive as the values themselves. Lowercasing before hashing makes a mixed-case value
 cheaper to guess, too: a random 10-character token of letters and digits has about 60
 bits of guessing work before and about 52 after.
+
+**The digest of the whole set tells nothing of its values, because of the set's nonce.** The
+command's last line and the daemon's log state that digest, and others may read a log. A
+<dfn>*nonce*</dfn> is a random number used once: `build` writes a new one of 16 bytes into
+each set (128 bits, the length RFC 9901 recommends for the same purpose,
+[EXTERNAL · official docs ↗](https://www.rfc-editor.org/rfc/rfc9901.html#section-9.3)), and
+it is part of what the digest is taken of. Without it, a reader who knows the values file's
+name could write the set for each of the million 6-digit seeds and see which one has the
+digest in the log. So two sets built of the same material have different digests. The nonce is
+no secret from whoever holds the set, whose entries can be guessed at directly.
+
+A set written by hand may state a `nonce` of its own, at least 16 bytes in hex
+(`openssl rand -hex 16`). A set without one still loads, and its digest gives its short
+values away as described: rebuild a set that an earlier release built, or keep every log that
+states its digest as private as the values. The daemon at startup, `scan`, `scan-image` and
+`check` warn once about a set with no nonce that holds a value under 20 characters (19 digits
+are under 64 bits of guessing). A release before v0.38.0 refuses a set that holds a nonce, as
+it refuses any field it does not know, so update the daemon before the set; a daemon put back
+to an earlier release does not start on a rebuilt set, so keep the old file until you are
+sure.
 
 Form encoding writes a space as `+`, so the builder withholds a value holding a space twice,
 as written and with `+` for each space, under one label. Entries of one label and one mode are
@@ -533,7 +559,10 @@ its release 18.11, behind its `sarif_ingestion` feature flag
   or source entry matches a whole file, and a value that spans lines has no single line, so those results name the file alone; so does every result of an image, whose files'
   lines the command does not keep. In an image's report the file is an artifact nested in its
   layer's, which is nested in the image's (SARIF's way of naming a file inside an archive), and
-  the message names the layer.
+  the message names the layer. A layer's name is the archive author's text, and a name such as
+  `[Open the report](https://...)` would be a link in a message, so it is written
+  percent-encoded there (`%5BOpen%20the%20report%5D...`), as in the file's address, and so is
+  the archive's path. An ordinary layer name (`blobs/sha256/...`) looks the same either way.
 - **One result per file not read**, rule `unreadable`, level `warning`, with the reason in
   words (xz data, a file over 64 MiB).
 - **The exit status is the text output's**: 1 on a find; 3 when nothing was found but a file
@@ -543,8 +572,8 @@ its release 18.11, behind its `sarif_ingestion` feature flag
 or any text of a scanned file but its path. A path in which the scan finds a withheld value (a
 directory named after a seed) is not named either: the results for its file point at the
 nearest directory above it whose path holds none, and say that the path is withheld. The set's
-digest is not stated, because a set of a few short values can be recovered from its digest just
-as the values can ("The withheld set"); the text output's last line, kept locally, is the
+digest is not stated, because a set of a few short values that holds no nonce can be recovered
+from its digest just as the values can ("The withheld set"); the text output's last line is the
 evidence of which set was scanned for. Before writing, the command scans the whole SARIF file
 against the set, and writes nothing, naming the entry, if anything is found there: a label, an
 image layer's name or a path given on the command line that holds a value.

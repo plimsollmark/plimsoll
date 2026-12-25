@@ -1,4 +1,4 @@
-// The shared cases of finding hunt-quality-96 (the decision of 2026-12-03) that are about the
+// The shared cases of finding hunt-quality-96 (2026-12-03) that are about the
 // client's own HTTP stack, Node's fetch: a loopback port where nothing listens
 // (internal/clientcases/testdata/inputs.json, "unreachable"), and a port Node's fetch blocks
 // before it connects. They skip in the run that gives every client undici's fetch

@@ -75,7 +75,7 @@ func distinct(ids []string) bool {
 // A run refused by the daemon's rate, which states the wait until the caller's next
 // token (1 s at 60 a minute), is waited out and sent again by default: the caller sees
 // its result, the daemon shed one attempt, and each of the three requests carried an ID of
-// its own (queue item 26: both stopped runs of the D1 review died on this refusal).
+// its own. Before this, one such refusal ended a long run of calls.
 func TestARateRefusalIsWaitedOutAndSentAgain(t *testing.T) {
 	url, l, ids := rateLimitedDaemon(t, 60)
 	r := newRemote(t, url)
@@ -339,7 +339,7 @@ func TestAWaitTooLongToHoldIsNotWaited(t *testing.T) {
 	}
 }
 
-// The case the D1 review's two stopped runs met: a closed loop of session calls past the
+// The case two long runs were stopped by: a closed loop of session calls past the
 // rate of session calls. Each refused call is waited out and sent again with the session's
 // head unchanged (nothing of it ran), so every call is answered and the chain counts each
 // once.

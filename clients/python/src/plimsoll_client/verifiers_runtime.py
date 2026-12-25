@@ -105,7 +105,7 @@ from ._transport import in_thread, to_thread
 from .client import Client
 from .errors import PlimsollError
 from .types import RunRecord, meets
-from .workspace import MAX_READ_BYTES, STEP_KINDS, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError
+from .workspace import MAX_READ_BYTES, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError, step_kind
 
 __all__ = [
     "PlimsollBackend",
@@ -192,7 +192,7 @@ class _RecordingSession:
         self._backend = backend
 
     def run_project(self, files: Any, steps: Sequence[str], artifacts: Sequence[str] = (), **kwargs: Any) -> Any:
-        op = STEP_KINDS.get(steps[0], "other") if steps else "other"
+        op = step_kind(steps[0]) or "other" if steps else "other"
         try:
             result = self._session.run_project(files, steps, artifacts, **kwargs)
         except PlimsollError as e:

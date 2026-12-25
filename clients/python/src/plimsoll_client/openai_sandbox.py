@@ -52,7 +52,8 @@ retryability").
 through a :class:`~plimsoll_client.CancelHandle`, as everywhere else in this client: a call
 not yet sent is never sent (marked not dispatched, reason ``request``), and the connection
 of one in flight is cut (unmarked: the command may have run). A session open the SDK
-cancels is closed once it completes, so it does not hold the daemon's slot.
+cancels is closed once it completes, so it does not hold the daemon's slot (with no
+thread to be had for that, the daemon closes it, at its idle timeout).
 
 What differs from a provider that owns a machine, stated here and in the docstrings: the
 work directory is the daemon's (``/work`` on docker), learned from the sandbox at create
@@ -118,9 +119,9 @@ if not {"op", "start_data", "run", "finish_data"} <= set(inspect.signature(Sandb
 from ._langsmith import KEYS as LABEL_KEYS
 from ._langsmith import labels as _closed_set_labels
 from ._tables import OUTCOME_NAMES
-from ._transport import CancelHandle, in_thread, to_thread
+from ._transport import CancelHandle, close_abandoned, in_thread, to_thread
 from .client import Client
-from .errors import InvalidRequestError, PlimsollError, retry_on
+from .errors import InvalidRequestError, PlimsollError, _reduce, retry_on
 from .types import ProjectResult, RunRecord
 from .workspace import ExecOutcome, Workspace, WorkspaceCallError, WorkspaceChangedError, WorkspaceTooLargeError
 from .workspace import _normal_abs, check_timeout
@@ -234,6 +235,8 @@ class PlimsollExecError(ExecTransportError):
     pass. ``labels`` are the trusted labels, also the error's ``context``; ``result`` and
     ``record`` are what the daemon answered, when it answered."""
 
+    __reduce__ = _reduce
+
     def __init__(self, command: Sequence[Any], error: BaseException) -> None:
         labels = _error_labels(error)
         super().__init__(command=command, context=dict(labels), cause=error, message=_error_message(error), retryable=retry_on(error))
@@ -253,6 +256,8 @@ class PlimsollExecTimeoutError(ExecTimeoutError):
     """A command past its budget, as the SDK's ``ExecTimeoutError``, with the call's
     checked ``result`` (None when the budget was zero and nothing was sent) and its
     ``labels``."""
+
+    __reduce__ = _reduce
 
     def __init__(self, *, command: Sequence[Any], timeout_s: Optional[float], result: Optional[ProjectResult], labels: Dict[str, str]) -> None:
         super().__init__(command=command, timeout_s=timeout_s, context=dict(labels))
@@ -633,11 +638,18 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
                 abandoned = True
                 orphans = list(handed)
             for o in orphans:
-                threading.Thread(target=_close_quietly, args=(o,), name="plimsoll-close-abandoned-session").start()
+                close_abandoned(_close_quietly, o)
             raise
         if ws is None:  # pragma: no cover  (only a cancel abandons the open)
             raise asyncio.CancelledError()
         return ws
+
+    @staticmethod
+    async def _close_unused(workspace: Workspace) -> None:
+        try:
+            await to_thread(_close_quietly, workspace)
+        except PlimsollError:  # no thread to be had: the daemon ends it, and what ended the open is raised
+            pass
 
     async def create(
         self,
@@ -668,7 +680,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
                 isolation=getattr(workspace.session, "isolation", "") or "",
             )
         except BaseException:
-            await to_thread(lambda: _close_quietly(workspace))
+            await self._close_unused(workspace)
             raise
         inner = PlimsollSandboxSession(state=state, workspace=workspace)
         return self._wrap_session(inner, instrumentation=self._instrumentation)
@@ -695,7 +707,7 @@ class PlimsollSandboxClient(BaseSandboxClient[PlimsollSandboxClientOptions]):
                 deep=True,
             )
         except BaseException:
-            await to_thread(lambda: _close_quietly(workspace))
+            await self._close_unused(workspace)
             raise
         inner = PlimsollSandboxSession(state=new_state, workspace=workspace)
         return self._wrap_session(inner, instrumentation=self._instrumentation)

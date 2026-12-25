@@ -19,6 +19,7 @@ import (
 
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1/plimsollv1connect"
+	"github.com/plimsollmark/plimsoll/internal/rootmapped"
 	"github.com/plimsollmark/plimsoll/internal/settings"
 	"github.com/plimsollmark/plimsoll/protocol"
 	"github.com/plimsollmark/plimsoll/sandbox"
@@ -138,6 +139,10 @@ func registerFloorTestProviders() {
 	register(func(func(string) string) sandbox.Sandbox {
 		return &meteredSandbox{staleTierSandbox: staleTierSandbox{stated: sandbox.IsolationContainer}}
 	}, floorTestMeteredProvider, nil)
+	register(func(getenv func(string) string) sandbox.Sandbox {
+		return &stopRecorder{startupRecorder: startupRecorder{staleTierSandbox: staleTierSandbox{stated: sandbox.IsolationContainer},
+			name: stopTestProvider, record: getenv("PLIMSOLLD_STARTUP_RECORD")}}
+	}, stopTestProvider, func(sandbox.Sandbox) bool { return true })
 }
 
 // floorTestMeteredProvider bills by the second, as e2b does, with e2b's teardown, so the
@@ -333,6 +338,7 @@ func TestReadyzHoldsTheFloor(t *testing.T) {
 // container and stays ready, as before. Without the floor main() sets, the hardened daemon
 // ran the snippet ("ran at container").
 func TestHardenedDaemonHoldsItsFloorOnEveryRun(t *testing.T) {
+	rootmapped.Need(t)
 	const token = "floor-0123456789abcdef0123456789abcdef"
 	sum := sha256.Sum256([]byte(token))
 	clients, err := json.Marshal(map[string]any{"clients": []map[string]any{

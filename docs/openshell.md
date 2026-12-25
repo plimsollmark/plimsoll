@@ -486,7 +486,10 @@ v0.1.2 gateway with the docker driver:
   canceling an exec kills only the command's process group, and a normal exit kills
   nothing. So after every call, one exec kills every process except the sandbox's own
   two, the session's live interpreters and their relays, its own ancestors and itself, until a scan finds
-  none. The sandbox's own two are
+  none. A scan that listed a process which was gone before it could be read, or during which
+  anything was started, proves nothing, since the one that left may have started another: the
+  sweep looks again, and when that goes on for a second it has not proved the sandbox clean.
+  The sandbox's own two are
   OpenShell's supervisor (the process that manages the sandbox from inside) and the
   `sleep`, recorded by process ID and start time when the sandbox became ready. The same
   exec then measures the session's files under `/tmp` against the disk budget

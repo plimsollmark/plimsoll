@@ -138,7 +138,7 @@ class TestRecordingKeepsTheBodyExact(Base):
         self.assertEqual(t.verdict(report), t.EXIT_UNREAD)
 
     def test_a_compressed_body_is_base64_and_unread(self) -> None:
-        # Gzip is never opened since the narrowed rebuild (his D1 A of 2026-12-19): the body is kept exactly, and unread.
+        # Gzip is never opened since the reader was narrowed on 2026-12-19: the body is kept exactly, and unread.
         body = gzip.compress(chat(LABEL))
         with R.Recorder(self.path) as rec:
             rec.record("POST", URL, JSON + [("content-encoding", "gzip")], body)

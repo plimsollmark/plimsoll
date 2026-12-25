@@ -538,7 +538,7 @@ func TestRuntimeBlindTests(t *testing.T) {
 	testFunc := regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]+)\(`)
 	readsRuntime := regexp.MustCompile(`SANDBOX_DOCKER_RUNTIME|\btestDocker\(|\bsessionDocker\(|\bpythonSessionDocker\(|\bdockertest\.|\.Runtime\b|"--runtime"`)
 	named := 0
-	for _, dir := range []string{"sandbox", "sandbox/openshell", "sandbox/agentsandbox", "docker"} {
+	for _, dir := range []string{"sandbox", "sandbox/openshell", "sandbox/agentsandbox", "docker", "cmd/plimsolld"} {
 		files, err := filepath.Glob(filepath.Join(root, dir, "*_test.go"))
 		if err != nil || len(files) == 0 {
 			t.Fatalf("no test files in %s: %v", dir, err)

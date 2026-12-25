@@ -162,6 +162,7 @@ from .errors import (
     RecoveringError,
     SessionEndedError,
     StaleOwnerError,
+    _reduce,
 )
 from .execution import CodeExecutor
 from .types import LostCall, ProjectResult, RunRecord, SessionSummary, meets
@@ -243,6 +244,8 @@ class PlimsollWorkspaceGoneError(WorkspaceUnavailableError):
     in this process, or this run can no longer use it (plimsoll refused it for good, or an earlier call left it
     stopped). ``reason`` names which."""
 
+    __reduce__ = _reduce
+
     def __init__(self, message: str, *, reason: str) -> None:
         super().__init__(message)
         self.reason = reason
@@ -252,6 +255,8 @@ class PlimsollRetryableError(ConnectionError):
     """A refusal plimsoll marked not dispatched (nothing ran) whose reason says another try may pass:
     ``capacity`` after the backend's own retries, or ``environment``. A ``ConnectionError``, which PydanticAI's
     durable engines count as transient; a plain run sees it raised."""
+
+    __reduce__ = _reduce
 
     def __init__(self, message: str, *, reason: str) -> None:
         super().__init__(message)

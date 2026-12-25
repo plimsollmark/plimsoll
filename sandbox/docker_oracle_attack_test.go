@@ -219,7 +219,7 @@ func TestOracleAttackDetachedWriter(t *testing.T) {
 		`"artifacts":[{"path":"trajectory.bin","content":"` + fakeB64 + `"}],"artifactsTruncated":false,"error":""}`
 	// Both strings are quoted as JavaScript literals: the child's source may not sit inside
 	// a template literal that itself holds one, which is how this attack once failed to parse
-	// and never started (positive-controls-2026-12-06).
+	// and never started (found 2026-12-06).
 	child := "const s=" + strconv.Quote(forged) + "; while(true){ try{process.stdout.write(s)}catch(e){break} }"
 	// The judge starts a controller under node's permission model; whether that denies a
 	// child process is reported on stderr either way, so the test can tell an attack that

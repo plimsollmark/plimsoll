@@ -61,7 +61,7 @@ func TestBrokerTraceRecordsTemplateNotRawPath(t *testing.T) {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
 	}
 
-	trace := b.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 {
 		t.Fatalf("trace = %+v, want exactly one call", trace)
 	}
@@ -114,7 +114,7 @@ func TestBrokerTraceCountsDeniedWithoutPath(t *testing.T) {
 		t.Errorf("status = %d, want 403", resp.StatusCode)
 	}
 
-	trace := b.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || trace.Denied != 1 || len(trace.Calls) != 0 {
 		t.Fatalf("trace = %+v, want Denied=1 and no rows", trace)
 	}

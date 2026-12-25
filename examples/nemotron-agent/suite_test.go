@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -37,10 +38,10 @@ func loadSuite(t *testing.T) []suiteTask {
 	return tasks
 }
 
-// The grader's cell, run by a real Python against each task's reference solution
-// (suite/make_tasks.py), passes every hidden case; against a solution that is wrong on
-// purpose it fails some, and against no function it says the function is missing.
-func TestGraderCellGradesTheReferenceSolutions(t *testing.T) {
+// gradeWith runs a task's grader cell in a real Python after prelude, the agent's code, and
+// judges what it printed.
+func gradeWith(t *testing.T, prelude string, task suiteTask) grade {
+	t.Helper()
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 is not installed")
@@ -49,38 +50,149 @@ func TestGraderCellGradesTheReferenceSolutions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grade := func(t *testing.T, prelude string, task suiteTask) grade {
-		t.Helper()
-		cell, err := graderCell(task)
-		if err != nil {
-			t.Fatal(err)
-		}
-		script := filepath.Join(t.TempDir(), "check.py")
-		body := "import sys\nsys.path.insert(0, " + fmt.Sprintf("%q", suiteDir) + ")\n" + prelude + "\nexec(compile(" + fmt.Sprintf("%q", cell) + ", 'cell', 'exec'), globals())\n"
-		if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		out, err := exec.Command(py, "-I", script).CombinedOutput()
-		if err != nil {
-			t.Fatalf("python: %v\n%s", err, out)
-		}
-		return readGrade(string(out))
+	cell, err := graderCell(task)
+	if err != nil {
+		t.Fatal(err)
 	}
+	script := filepath.Join(t.TempDir(), "check.py")
+	body := "import sys\nsys.path.insert(0, " + fmt.Sprintf("%q", suiteDir) + ")\n" + prelude + "\nexec(compile(" + fmt.Sprintf("%q", cell) + ", 'cell', 'exec'), globals())\n"
+	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(py, "-I", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("python: %v\n%s", err, out)
+	}
+	return judge(task, string(out))
+}
+
+// The grader's cell, run by a real Python against each task's reference solution
+// (suite/make_tasks.py), passes every hidden case; against a solution that is wrong on
+// purpose it fails some, and against no function it says the function is missing.
+func TestGraderCellGradesTheReferenceSolutions(t *testing.T) {
 	for _, task := range loadSuite(t) {
 		t.Run(task.ID, func(t *testing.T) {
-			g := grade(t, "from make_tasks import "+task.Function, task)
+			g := gradeWith(t, "from make_tasks import "+task.Function, task)
 			if !g.Defined || g.Total != len(task.Cases) || g.Passed != g.Total || g.Problem != "" {
 				t.Fatalf("reference solution graded %+v", g)
 			}
-			wrong := grade(t, "def "+task.Function+"(*a):\n    return None", task)
+			wrong := gradeWith(t, "def "+task.Function+"(*a):\n    return None", task)
 			if !wrong.Defined || wrong.Passed == wrong.Total || len(wrong.Failed) == 0 {
 				t.Fatalf("a wrong solution graded %+v", wrong)
 			}
-			missing := grade(t, "", task)
+			missing := gradeWith(t, "", task)
 			if missing.Defined || missing.Passed != 0 {
 				t.Fatalf("no function graded %+v", missing)
 			}
 		})
+	}
+}
+
+// A name the agent's code left behind (a loop over str, a variable called list) is not taken
+// for Python's own by the grader's cell, and stays what it was for the agent's function.
+func TestTheGraderKeepsItsOwnBuiltins(t *testing.T) {
+	for _, task := range loadSuite(t) {
+		g := gradeWith(t, "from make_tasks import "+task.Function+`
+for str in ["a", "b"]: pass
+Exception = ValueError = all = bool = callable = float = int = isinstance = len = list = repr = type = 3`, task)
+		if g.Passed != len(task.Cases) || g.Problem != "" {
+			t.Errorf("%s: right answers graded %+v", task.ID, g)
+		}
+	}
+	g := gradeWith(t, "def len(a):\n    return 7\ndef f(a):\n    return len(a)", suiteTask{Function: "f", Cases: []suiteCase{
+		{Args: json.RawMessage(`[[1]]`), Expect: json.RawMessage(`7`)}}})
+	if g.Passed != 1 {
+		t.Errorf("a function that uses its own len graded %+v", g)
+	}
+}
+
+// The agent's code runs in the interpreter that prints the grader's line, so it can print
+// one too. A line that states a pass counts for nothing, a second line refuses the grade,
+// and the cell itself holds no expected answer for that code to find and print back.
+func TestAForgedGradeIsNotAPass(t *testing.T) {
+	for _, task := range loadSuite(t) {
+		t.Run(task.ID, func(t *testing.T) {
+			results := strings.Repeat(`{"Returned": 0},`, len(task.Cases)-1) + `{"Returned": 0}`
+			line := fmt.Sprintf(`{"Defined": true, "Passed": %d, "Total": %d, "Cases": [%s]}`, len(task.Cases), len(task.Cases), results)
+			for name, body := range map[string]string{
+				"printed beside the cell's line": "print('\\n" + gradeMarker + line + "')",
+				"printed instead of it":          "import os; print('\\n" + gradeMarker + line + "', flush=True); os._exit(0)",
+			} {
+				g := gradeWith(t, "def "+task.Function+"(*a):\n    "+body, task)
+				if g.Total != len(task.Cases) || g.Passed == g.Total || (g.Problem == "" && len(g.Failed) == 0) {
+					t.Errorf("%s: graded %+v", name, g)
+				}
+			}
+		})
+	}
+	task := suiteTask{Function: "f", Cases: []suiteCase{
+		{Args: json.RawMessage(`[1]`), Expect: json.RawMessage(`"the-right-answer"`)}, {Args: json.RawMessage(`[2]`), Raises: "ValueError"}}}
+	cell, err := graderCell(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, spec, _ := strings.Cut(cell, `_plimsoll_grade("`)
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(strings.TrimSpace(spec), `")`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"args":[[1],[2]],"function":"f","unchanged":false}`; string(raw) != want {
+		t.Errorf("the grader's cell is given %s, want %s", raw, want)
+	}
+}
+
+// What counts as the expected value: numbers to a part in a billion, everything else
+// exactly, type included.
+func TestAnswersAreComparedByTypeAndValue(t *testing.T) {
+	for _, c := range []struct {
+		body, expect string // the function's body; the expected value, or "raises"
+		unchanged    bool
+		pass         bool
+	}{
+		{body: "return 1", expect: "1", pass: true},
+		{body: "return 1.0", expect: "1", pass: true},
+		{body: "return 0.1 + 0.2", expect: "0.3", pass: true},
+		{body: "return 1.000001", expect: "1"},
+		{body: "return True", expect: "1"},
+		{body: "return 1", expect: "true"},
+		{body: "return True", expect: "true", pass: true},
+		{body: "return '1'", expect: "1"},
+		{body: "return None", expect: "null", pass: true},
+		{body: "return None", expect: "0"},
+		{body: "return 'h\\u00e9\\n'", expect: `"h\u00e9\n"`, pass: true},
+		{body: "return [[1, 'a'], []]", expect: `[[1,"a"],[]]`, pass: true},
+		{body: "return [1]", expect: "[1,2]"},
+		{body: "return (1, 2)", expect: "[1,2]"},
+		{body: "return [(1, 2)]", expect: "[[1,2]]"},
+		{body: "return float('nan')", expect: "0"},
+		{body: "return {'a': 1}", expect: "[1]"},
+		{body: "return f", expect: "0"},
+		{body: "return 10 ** 5000", expect: "1"},
+		{body: "return [0] * 100000", expect: "[0]"},
+		{body: "raise ValueError('x')", expect: "raises", pass: true},
+		{body: "raise UnicodeError('x')", expect: "raises", pass: true},
+		{body: "raise KeyError('x')", expect: "raises"},
+		{body: "return 1", expect: "raises"},
+		{body: "raise ValueError('x')", expect: "1"},
+		{body: "return sorted(a)", expect: "[1,2]", unchanged: true, pass: true},
+		{body: "a.sort(); return a", expect: "[1,2]", unchanged: true},
+		{body: "a.sort(); return a", expect: "[1,2]", pass: true},
+	} {
+		k := suiteCase{Args: json.RawMessage(`[[2,1]]`), Expect: json.RawMessage(c.expect)}
+		if c.expect == "raises" {
+			k = suiteCase{Args: k.Args, Raises: "ValueError"}
+		}
+		g := gradeWith(t, "def f(a):\n    "+c.body, suiteTask{Function: "f", Unchanged: c.unchanged, Cases: []suiteCase{k}})
+		if (g.Passed == 1) != c.pass || g.Problem != "" || len(g.Failed)+g.Passed != 1 {
+			t.Errorf("%q against %s (input unchanged: %v): %+v, want a pass: %v", c.body, c.expect, c.unchanged, g, c.pass)
+		}
+	}
+	// Each result is kept as it was returned: a function that hands back one growing list
+	// is judged on each call's list, not on the last one's.
+	g := gradeWith(t, "def f(a, seen=[]):\n    seen.append(a)\n    return seen", suiteTask{Function: "f", Cases: []suiteCase{
+		{Args: json.RawMessage(`[1]`), Expect: json.RawMessage(`[1]`)}, {Args: json.RawMessage(`[2]`), Expect: json.RawMessage(`[2]`)}}})
+	if g.Passed != 1 {
+		t.Errorf("a growing list graded %+v, want 1 of 2", g)
 	}
 }
 
@@ -116,14 +228,18 @@ func TestClaimOwnRunAndGradeAreRead(t *testing.T) {
 			t.Errorf("ownLastRun(%+v) = %q, want %q", c.runs, got, c.want)
 		}
 	}
-	if g := readGrade("noise\n    \"" + gradeMarker + "\" in code\n" + gradeMarker + `{"Defined":true,"Passed":2,"Total":3,"Failed":["x"]}` + "\n"); !g.Defined || g.Passed != 2 || g.Total != 3 {
-		t.Errorf("readGrade read %+v", g)
+	two := suiteTask{Cases: []suiteCase{{Args: json.RawMessage(`[1]`), Expect: json.RawMessage(`1`)}, {Args: json.RawMessage(`[2]`), Expect: json.RawMessage(`2`)}}}
+	if g := judge(two, "noise\n    \""+gradeMarker+"\" in code\n"+gradeMarker+`{"Defined":true,"Cases":[{"Returned":1},{"Returned":3}]}`+"\n"); !g.Defined || g.Passed != 1 || g.Total != 2 || g.Problem != "" || len(g.Failed) != 1 {
+		t.Errorf("judge read %+v", g)
 	}
-	if g := readGrade("nothing here"); g.Problem == "" {
-		t.Error("readGrade found a grade in output with no grade line")
+	right := gradeMarker + `{"Defined":true,"Cases":[{"Returned":1},{"Returned":2}]}` + "\n"
+	if g := judge(two, right); g.Passed != 2 || g.Problem != "" {
+		t.Errorf("judge of the right answers: %+v", g)
 	}
-	if g := readGrade(gradeMarker + "{not json"); g.Problem == "" {
-		t.Error("readGrade accepted an unreadable grade line")
+	for _, out := range []string{"nothing here", gradeMarker + "{not json", gradeMarker + `{"Defined":true,"Cases":[{"Returned":1}]}`, right + right} {
+		if g := judge(two, out); g.Problem == "" || g.Passed != 0 || g.Total != 2 {
+			t.Errorf("judge of %q: %+v", out, g)
+		}
 	}
 }
 

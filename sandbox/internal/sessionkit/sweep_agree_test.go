@@ -143,6 +143,95 @@ func TestSweepProgramsAgreeInANamespace(t *testing.T) {
 	}
 }
 
+// A scan is clean only when it saw everything there was. Each program runs over a made-up /proc
+// (a small file system mounted over the real one, in a namespace of its own), where what a racing
+// process does for a moment can be held still: a process listed and gone before its files could be
+// read may have started another, and a pid given out while the scan listed may be one the listing
+// passed by. Both once read as a clean sandbox. Neither is given up on in under a second: a kept
+// interpreter whose threads start things is clean at some moment, and rarely at the first. However
+// the sweep ends, the kept interpreter, stopped while it looked, runs again after it.
+func TestSweepIsNotCleanOnWhatItCouldNotSee(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node on this machine's PATH")
+	}
+	unshare, err := exec.LookPath("unshare")
+	if err != nil {
+		t.Skip("no unshare (util-linux) on this machine's PATH")
+	}
+	programs := []struct {
+		name string
+		argv []string
+	}{
+		{"node", append([]string{node}, QuiesceArgv(nil)[1:]...)},
+		{"native", append([]string{testNativeHelper(t)}, nativehelper.Quiesce[1:]...)},
+	}
+	const still = `echo "0.00 0.00 0.00 1/1 60" >loadavg; `
+	for _, c := range []struct {
+		name, proc string
+		exit       int
+		tries      bool // whether the program looks again for a second first
+	}{
+		{"nothing listed, no pid given out", still, QuiesceClean, false},
+		{"gone before its stat was read", still + `mkdir 50`, 1, true},
+		{"gone before its command line was read", still + `mkdir 50; echo "50 (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7" >50/stat`, 1, true},
+		{"pids given out at every listing", `mkfifo loadavg; (n=0; while :; do n=$((n+1)); echo "0.00 0.00 0.00 1/1 $n" >loadavg; sleep 0.005; done) &`, 1, true},
+		{"no newest pid to read", ``, 1, false},
+		// One process turns up while the first listing runs, and only the second has it.
+		{"there from the second listing on", `seq -f "x%g" 60000 | xargs touch; mkdir -p new/task/50; mkfifo loadavg
+echo "50 (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7" | tee new/stat >new/task/50/stat; echo x >new/cmdline
+(echo "0.00 0.00 0.00 1/1 60" >loadavg; sleep 0.003; mv new 50; while :; do echo "0.00 0.00 0.00 1/1 60" >loadavg; sleep 0.002; done) &`, 1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, p := range programs {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				argv := append([]string{"--user", "--map-root-user", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
+					`sleep 600 & interp=$! real=$1; shift; mount -t proc none "$real" && mount -t tmpfs none /proc && cd /proc || exit 99
+mkdir $interp; echo "$interp (sleep) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7 0" >$interp/stat; printf 'sleep\000600\000' >$interp/cmdline
+` + c.proc + `
+"$@" "interp:$interp:7:736c6565700036303000"; code=$?
+read -r _ _ state _ <"$real/$interp/stat"; [ "$state" != T ] || echo "the interpreter was left stopped"; exit $code`, "sh", t.TempDir()}, p.argv...)
+				cmd := exec.CommandContext(ctx, unshare, argv...)
+				cmd.Env = []string{"PATH=/usr/bin:/bin"}
+				cmd.WaitDelay = 5 * time.Second
+				began := time.Now()
+				out, err := cmd.CombinedOutput()
+				took := time.Since(began)
+				cancel()
+				var exitErr *exec.ExitError
+				if err != nil && !errors.As(err, &exitErr) {
+					t.Fatalf("%s: %v", p.name, err)
+				}
+				if exitErr != nil && (exitErr.ExitCode() == 99 || bytes.Contains(out, []byte("unshare"))) {
+					t.Skipf("this machine refuses a namespace of this user's: %s", bytes.TrimSpace(out))
+				}
+				if got := cmd.ProcessState.ExitCode(); got != c.exit {
+					t.Errorf("%s: exit %d, want %d: %s", p.name, got, c.exit, bytes.TrimSpace(out))
+				} else if bytes.Contains(out, []byte("left stopped")) || bytes.Contains(out, []byte("cannot open")) {
+					t.Errorf("%s: %s", p.name, bytes.TrimSpace(out))
+				} else if c.tries && took < time.Second {
+					t.Errorf("%s: gave up after %v; want at least a second of looking", p.name, took)
+				}
+			}
+		})
+	}
+}
+
+// The scan lists /proc twice and takes both. A pid is given out a moment before its process can
+// be listed, so a listing that began in between can pass that pid by without the newest pid having
+// moved since: about one scan in 700,000 against a chain made to do it. The second listing has it.
+func TestTheScanListsTheProcessesTwice(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node on this machine's PATH")
+	}
+	out, err := exec.Command(node, "-e", `const lists=[["1","self"],["1","60","self"]],fs={readdirSync:()=>lists.shift()};`+clearFn+
+		`process.stdout.write([...pids()].join(" "))`).CombinedOutput()
+	if err != nil || string(out) != "1 60" {
+		t.Errorf("the scan reads %q (%v); want 1 and 60, which only the second listing has", out, err)
+	}
+}
+
 // judgeSweepCase compares one program's report on a case with the case's verdict.
 func judgeSweepCase(t *testing.T, program string, out []byte, want sweepCaseWant) {
 	t.Helper()

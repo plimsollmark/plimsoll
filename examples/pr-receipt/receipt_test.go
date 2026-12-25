@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +38,14 @@ func receiptScratch(t *testing.T) string {
 
 func receiptCommand(t *testing.T, env []string, program string, args ...string) ([]byte, error) {
 	t.Helper()
+	return receiptCommandIn(t, "", env, program, args...)
+}
+
+// receiptCommandIn is receiptCommand run from the directory dir ("" for this package's).
+func receiptCommandIn(t *testing.T, dir string, env []string, program string, args ...string) ([]byte, error) {
+	t.Helper()
 	cmd := exec.Command(program, args...)
+	cmd.Dir = dir
 	// A gate may use a temporary index to inspect new files. Fixture git calls
 	// must still use their own repository, not inherit that gate's index/objects.
 	for _, e := range os.Environ() {
@@ -274,6 +282,255 @@ func TestReceiptBuildsTheDaemonWithoutTheCallersGitVariables(t *testing.T) {
 	}
 }
 
+// standInTools writes a plimsoll checkout whose three tools are stand-ins: plimsolld runs the
+// program daemon, and plimsoll-attest and the receipt converter leave a file named after
+// themselves in $STAND_INS when they are started. The stand-in plimsoll-attest writes the
+// files keygen writes, and for a run makes one request of the daemon and then writes a
+// bundle. It returns the checkout and that directory.
+func standInTools(t *testing.T, dir, daemon string) (source, started string) {
+	t.Helper()
+	source, started = filepath.Join(dir, "source"), filepath.Join(dir, "started")
+	note := `package main
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	_ = os.WriteFile(filepath.Join(os.Getenv("STAND_INS"), filepath.Base(os.Args[0])), nil, 0o600)
+	switch {
+	case len(os.Args) > 3 && os.Args[1] == "keygen":
+		_ = os.WriteFile(os.Args[3]+".key", nil, 0o600)
+		_ = os.WriteFile(os.Args[3]+".pub", nil, 0o600)
+	case len(os.Args) > 3 && os.Args[1] == "run":
+		_, _ = http.Get(os.Args[3])
+		_ = os.WriteFile("bundle.jsonl", nil, 0o600)
+	}
+}
+`
+	for name, body := range map[string]string{
+		"go.mod":                      "module example.invalid/fake\n\ngo 1.22\n",
+		"examples/sbom/main.go":       note,
+		"cmd/plimsoll-attest/main.go": note,
+		"cmd/plimsolld/main.go":       daemon,
+	} {
+		path := filepath.Join(source, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(started, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return source, started
+}
+
+// receiptProject is a repository with one committed file.
+func receiptProject(t *testing.T, dir string) string {
+	t.Helper()
+	project := filepath.Join(dir, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "test.mjs"), []byte("console.log('ok');\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		if out, err := receiptCommand(t, nil, "git", append([]string{"-C", project}, args...)...); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	receiptCommit(t, project)
+	return project
+}
+
+// Nothing is signed when another process holds the daemon's port and answers there. The
+// stand-in daemon hands its address to a copy of itself, which answers 200 on it, and then
+// fails to listen, as plimsolld does on a port that is taken.
+func TestReceiptSignsNothingFromAnotherProcessOnThePort(t *testing.T) {
+	dir := receiptScratch(t)
+	source, started := standInTools(t, dir, `package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"time"
+)
+
+func main() {
+	if len(os.Args) > 1 { // the other process: it answers for 20 s, then ends by itself
+		go func() { _ = http.ListenAndServe(os.Args[1], http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})) }()
+		time.Sleep(20 * time.Second)
+		return
+	}
+	addr := os.Getenv("PLIMSOLL_ADDR")
+	if err := exec.Command(os.Args[0], addr).Start(); err != nil {
+		panic(err)
+	}
+	time.Sleep(3 * time.Second) // the daemon's startup, during which only the other process answers
+	fmt.Println("cannot listen: " + addr + " is taken")
+	os.Exit(1)
+}
+`)
+	project, out := receiptProject(t, dir), filepath.Join(dir, "out")
+	log, err := receiptCommand(t, []string{"PLIMSOLL_SOURCE=" + source, "GOWORK=off", "STAND_INS=" + started, "PR_NUMBER=0", "PR_REPOSITORY=example/project"},
+		"bash", "receipt.sh", project, out)
+	if err == nil || !strings.Contains(string(log), "cannot listen: ") {
+		t.Errorf("receipt.sh: %v; want it stopped with the daemon's log\n%s", err, log)
+	}
+	if entries, err := os.ReadDir(started); err != nil || len(entries) != 0 {
+		t.Errorf("%v were started (%v): a key was made or something was signed", entries, err)
+	}
+}
+
+// A daemon that exits during the run leaves no receipt: once it is gone its port can be another
+// process's, so the answer that was signed may be too.
+func TestReceiptIsRemovedWhenTheDaemonExitsDuringTheRun(t *testing.T) {
+	dir := receiptScratch(t)
+	source, started := standInTools(t, dir, `package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+)
+
+func main() {
+	l, err := net.Listen("tcp", os.Getenv("PLIMSOLL_ADDR"))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("{\"time\":\"t\",\"level\":\"INFO\",\"msg\":\"plimsolld listening\",\"addr\":%q}\n", l.Addr())
+	_ = http.Serve(l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { os.Exit(1) }))
+}
+`)
+	project, out := receiptProject(t, dir), filepath.Join(dir, "out")
+	log, err := receiptCommand(t, []string{"PLIMSOLL_SOURCE=" + source, "GOWORK=off", "STAND_INS=" + started, "PR_NUMBER=0", "PR_REPOSITORY=example/project"},
+		"bash", "receipt.sh", project, out)
+	if err == nil || !strings.Contains(string(log), "The daemon exited during the run") {
+		t.Errorf("receipt.sh: %v; want it stopped by the daemon's exit\n%s", err, log)
+	}
+	if _, err := os.Stat(filepath.Join(out, "bundle.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("the bundle signed during that run is still there (%v)", err)
+	}
+}
+
+// The recipe is run from the directory of the pull request's checkout too, whose files are
+// not the operator's: none of them is loaded as one of Python's own modules. The stand-in
+// tools take it past the request's preparation; make receipt-suite takes it to the end.
+func TestReceiptLoadsNoPythonFileOfTheCurrentDirectory(t *testing.T) {
+	dir := receiptScratch(t)
+	source, started := standInTools(t, dir, `package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	fmt.Println(`+"`"+`{"time":"t","level":"INFO","msg":"plimsolld listening","addr":"127.0.0.1:9","provider":"docker","metrics_addr":"off"}`+"`"+`)
+	time.Sleep(20 * time.Second)
+}
+`)
+	project := receiptProject(t, dir)
+	loaded := plantModules(t, project)
+	script, err := filepath.Abs("receipt.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := receiptCommandIn(t, project, []string{"PLIMSOLL_SOURCE=" + source, "GOWORK=off", "STAND_INS=" + started, "PR_NUMBER=0", "PR_REPOSITORY=example/project"},
+		"bash", script, ".", filepath.Join(dir, "out"))
+	if err == nil {
+		t.Fatalf("receipt.sh passed with stand-in tools:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(started, "plimsoll-attest")); err != nil {
+		t.Errorf("receipt.sh never reached the signing tool (%v):\n%s", err, log)
+	}
+	if names := loaded(); len(names) != 0 {
+		t.Errorf("Python loaded %v from the project's directory", names)
+	}
+}
+
+// plantModules writes, in dir, a file for each standard module the recipe's Python imports,
+// which notes that it was loaded, and returns what reads the notes.
+func plantModules(t *testing.T, dir string) func() []string {
+	t.Helper()
+	notes := t.TempDir()
+	for _, name := range []string{"base64", "glob", "json", "pathlib", "re", "socket", "subprocess"} {
+		body := fmt.Sprintf("open(%q, 'w').close()\nraise SystemExit('loaded %s from the current directory')\n", filepath.Join(notes, name), name)
+		if err := os.WriteFile(filepath.Join(dir, name+".py"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() []string {
+		entries, err := os.ReadDir(notes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+}
+
+// Every shell script and workflow of the examples, the clients and scripts/ that names python or
+// python3 and an argument starts it isolated (-I), so that no file of the directory it is run
+// from is loaded as a module. Not seen: "$PYTHON" x.py, /usr/bin/python3, python3.12, python3 at
+// the end of a line, python3<<E, and any call on a line that starts with echo. None of these
+// scripts uses one today. .github/workflows is not read.
+func TestEveryScriptStartsPythonIsolated(t *testing.T) {
+	call := regexp.MustCompile(`(^|[\s("'|&;])python3? (-?\S*)`)
+	calls := 0
+	for _, root := range []string{"../../examples", "../../clients", "../../scripts"} {
+		if _, err := os.Stat(root); os.IsNotExist(err) {
+			continue // the published copy has no scripts/
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && d.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			if ext := filepath.Ext(path); d.IsDir() || ext != ".sh" && ext != ".yml" {
+				return nil
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for i, line := range strings.Split(string(body), "\n") {
+				if code := strings.TrimSpace(line); strings.HasPrefix(code, "#") || strings.HasPrefix(code, "echo ") {
+					continue
+				}
+				for _, m := range call.FindAllStringSubmatch(line, -1) {
+					calls++
+					if m[2] != "-I" {
+						t.Errorf("%s:%d starts Python without -I: %s", path, i+1, strings.TrimSpace(line))
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls < 8 {
+		t.Errorf("found %d Python calls; the scan no longer sees the scripts", calls)
+	}
+}
+
 // A minimum test count is refused before anything is built or run when it is not a whole
 // number of 1 or more, or when no test report is asked for, since then nothing is counted.
 func TestReceiptMinimumTestsRefusals(t *testing.T) {
@@ -339,7 +596,17 @@ func TestReceiptScriptEndToEnd(t *testing.T) {
 	}
 	commit := receiptCommit(t, project)
 	out := filepath.Join(dir, "out")
-	log, err := receiptCommand(t, []string{"TEST_COMMAND=npm test", "PR_NUMBER=0", "PR_REPOSITORY=example/pr-receipt-fixture"}, "bash", "receipt.sh", project, out)
+	// Run from the project's own directory, which holds files (not committed) named as the
+	// modules the script's Python imports: none may be loaded.
+	loaded := plantModules(t, project)
+	script, err := filepath.Abs("receipt.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := receiptCommandIn(t, project, []string{"TEST_COMMAND=npm test", "PR_NUMBER=0", "PR_REPOSITORY=example/pr-receipt-fixture"}, "bash", script, ".", out)
+	if names := loaded(); len(names) != 0 {
+		t.Errorf("Python loaded %v from the project's directory", names)
+	}
 	if err != nil {
 		t.Fatalf("receipt.sh: %v\n%s", err, log)
 	}

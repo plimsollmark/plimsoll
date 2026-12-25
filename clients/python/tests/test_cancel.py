@@ -10,24 +10,30 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import json
 import select
+import signal
 import socket
+import sys
 import threading
 import time
 import unittest
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from unittest.mock import patch
 
 from plimsoll_client import (
     AsyncClient,
     AtCapacityError,
     CancelHandle,
+    ChainError,
     Client,
     PlimsollError,
     RequestCanceledError,
     RequestTimeoutError,
     TransportError,
+    Workspace,
+    aio,
 )
 from plimsoll_client import _transport
 from plimsoll_client._record import session_fingerprint
@@ -517,6 +523,360 @@ class Async(unittest.TestCase):
 
         asyncio.run(main())
         self.assertEqual(self.server.count("SessionRun"), 1)
+
+
+@dataclasses.dataclass(frozen=True)
+class Frozen(Exception):
+    code: int
+
+
+class AsyncExit(unittest.TestCase):
+    """What leaves ``async with`` a session is what ended its body, as asyncio documents it, though the
+    close fails too: the call that was cut ran, so the daemon counts one more than this client saw."""
+
+    def setUp(self) -> None:
+        self.server = Server()
+        self.addCleanup(self.server.close)
+        sid = "ab" * 16
+        self.server.answers["OpenSession"] = (200, json.dumps(
+            {"generation": "1", "sessionId": sid, "session": session_fingerprint(sid), "sandbox": "stub", "isolation": "container"}).encode())
+        self.server.answers["CloseSession"] = (200, json.dumps(
+            {"session": session_fingerprint(sid), "calls": "1", "lastRecordSha256": "cd" * 32, "ended": "SESSION_END_CLOSED"}).encode())
+        self.server.held = {"SessionRun"}
+
+    async def body(self, sent: Optional[Callable[[], None]] = None) -> None:
+        async with await AsyncClient(self.server.url).open_session() as s:
+            call = asyncio.ensure_future(s.run_javascript("1"))
+            while self.server.waiting == 0:
+                await asyncio.sleep(0.005)
+            if sent is not None:
+                sent()
+            await call
+
+    def closed(self, error: BaseException) -> None:
+        """The session was closed, once, and the error the caller sees says what the close found."""
+        self.assertEqual(self.server.count("CloseSession"), 1)
+        notes: List[str] = []
+        at: Optional[BaseException] = error
+        while at is not None:
+            notes += getattr(at, "__notes__", [])
+            at = at.__cause__ or at.__context__
+        if hasattr(error, "add_note"):  # Python 3.11
+            self.assertEqual(len(notes), 1)
+            self.assertIn("closing the session also failed: plimsoll: the daemon counts 1 calls", notes[0])
+
+    def test_a_timeout_is_a_timeout(self) -> None:
+        async def wait_for_it() -> None:
+            await asyncio.wait_for(self.body(), 0.3)
+
+        async def in_a_timeout_block() -> None:
+            async with asyncio.timeout(0.3):
+                await self.body()
+
+        # asyncio.timeout is Python 3.11's.
+        for main in [wait_for_it] + ([in_a_timeout_block] if hasattr(asyncio, "timeout") else []):
+            with self.subTest(main.__name__):
+                self.server.requests.clear()
+                with self.assertRaises(asyncio.TimeoutError) as cm:
+                    asyncio.run(main())
+                self.closed(cm.exception)
+
+    def test_a_cancelled_task_is_cancelled(self) -> None:
+        async def main() -> BaseException:
+            task = asyncio.ensure_future(self.body(lambda: task.cancel()))
+            with self.assertRaises(asyncio.CancelledError) as cm:
+                await task
+            self.assertTrue(task.cancelled())
+            return cm.exception
+
+        self.closed(asyncio.run(main()))
+
+    def test_the_bodys_own_error_is_raised(self) -> None:
+        own = ValueError("the caller's own")
+
+        async def main() -> None:
+            async with await AsyncClient(self.server.url).open_session():
+                raise own
+
+        with self.assertRaises(ValueError) as cm:
+            asyncio.run(main())
+        self.assertIs(cm.exception, own)
+        self.closed(own)
+
+    def test_an_error_that_takes_no_note_is_raised_itself(self) -> None:
+        own = Frozen(3)
+
+        async def main() -> None:
+            async with await AsyncClient(self.server.url).open_session():
+                raise own
+
+        def sync() -> None:
+            with Client(self.server.url).open_session():
+                raise own
+
+        for body in (lambda: asyncio.run(main()), sync):
+            self.server.requests.clear()
+            raised: Optional[Exception] = None
+            try:
+                body()
+            except Exception as e:  # compared outside the block: unittest cannot report an error chained to a frozen one
+                raised = e
+            self.assertIs(raised, own)
+            self.assertEqual(self.server.count("CloseSession"), 1)
+
+    def test_a_workspace_raises_the_bodys_own_error_and_a_broken_chain_still_shows(self) -> None:
+        own = ValueError("the caller's own")
+        w = Workspace(Client(self.server.url).open_session())
+        with self.assertRaises(ValueError) as cm:
+            with w:
+                raise own
+        self.assertIs(cm.exception, own)
+        self.closed(own)
+        with self.assertRaises(ChainError):
+            w.close()  # asked again, it says so again
+        with self.assertRaises(ChainError):
+            with Workspace(Client(self.server.url).open_session()):
+                pass
+
+    def test_a_broken_chain_shows_after_sys_exit_and_a_generator_left_early(self) -> None:
+        # Python prints neither SystemExit nor GeneratorExit, so a note on one is seen by nobody.
+        def opened() -> Any:
+            return Client(self.server.url).open_session()
+
+        async def aopened() -> Any:
+            return await AsyncClient(self.server.url).open_session()
+
+        def exits(open_: Callable[[], Any]) -> None:
+            with open_():
+                sys.exit(0)
+
+        def left_early(open_: Callable[[], Any]) -> None:
+            def lines() -> Iterator[int]:
+                with open_():
+                    yield 1
+
+            it = lines()
+            next(it)
+            it.close()
+
+        async def async_exits() -> None:
+            async with await aopened():
+                sys.exit(0)
+
+        async def async_left_early() -> None:
+            async def lines() -> AsyncIterator[int]:
+                async with await aopened():
+                    yield 1
+
+            it = lines()
+            await it.__anext__()
+            await it.aclose()
+
+        def run_async(main: Callable[[], Any]) -> None:
+            async def outer() -> None:  # a SystemExit is kept from the event loop, which ends at one
+                try:
+                    await main()
+                except SystemExit as e:
+                    self.fail(f"SystemExit left the block: {e!r}")
+
+            asyncio.run(outer())
+
+        for name, body in (("session, sys.exit", lambda: exits(opened)),
+                           ("workspace, sys.exit", lambda: exits(lambda: Workspace(opened()))),
+                           ("session, generator", lambda: left_early(opened)),
+                           ("workspace, generator", lambda: left_early(lambda: Workspace(opened()))),
+                           ("async session, sys.exit", lambda: run_async(async_exits)),
+                           ("async session, generator", lambda: run_async(async_left_early))):
+            with self.subTest(name):
+                self.server.requests.clear()
+                with self.assertRaises(ChainError):
+                    try:
+                        body()
+                    except SystemExit as e:
+                        self.fail(f"SystemExit left the block: {e!r}")
+                self.assertEqual(self.server.count("CloseSession"), 1)
+
+    def test_a_cancel_during_the_close_gets_out(self) -> None:
+        self.server.held = {"CloseSession"}
+
+        async def body() -> None:
+            async with await AsyncClient(self.server.url).open_session():
+                raise ValueError("the caller's own")
+
+        async def main() -> None:
+            task = asyncio.ensure_future(body())
+            while self.server.waiting == 0:
+                await asyncio.sleep(0.005)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(task.cancelled())
+
+        asyncio.run(main())
+
+    def test_ctrl_c_is_a_keyboard_interrupt(self) -> None:
+        def sent() -> None:  # raised from the event loop, which is where a program that awaits an answer is
+            asyncio.get_running_loop().call_soon(signal.raise_signal, signal.SIGINT)
+
+        with self.assertRaises(KeyboardInterrupt):
+            asyncio.run(self.body(sent))
+        self.assertEqual(self.server.count("CloseSession"), 1)
+
+    def test_a_close_that_fails_after_a_body_that_did_not_is_raised(self) -> None:
+        async def main() -> None:
+            async with await AsyncClient(self.server.url).open_session():
+                pass
+
+        with self.assertRaises(ChainError):
+            asyncio.run(main())
+
+
+class NoThread(unittest.TestCase):
+    """A call that finds no thread to be had (a process at its limit): the client's own error, marked not
+    sent, and the session goes on."""
+
+    def setUp(self) -> None:
+        self.server = Server()
+        self.addCleanup(self.server.close)
+        sid = "ab" * 16
+        self.server.answers["OpenSession"] = (200, json.dumps(
+            {"generation": "1", "sessionId": sid, "session": session_fingerprint(sid), "sandbox": "stub", "isolation": "container"}).encode())
+        self.server.answers["SessionRun"] = capacity_refusal()  # shows that a call was sent, and the session goes on
+        self.server.answers["Describe"] = describe_answer()
+        aio.shutdown_threads()  # no idle thread of an earlier test's
+
+    @staticmethod
+    def refusing(name: str) -> Any:
+        """No thread of this name (or class) starts, as CPython refuses one: the server's own still do."""
+        real = threading.Thread.start
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name.startswith(name) or type(thread).__name__ == name:
+                raise RuntimeError("can't start new thread")
+            real(thread)
+
+        return patch.object(threading.Thread, "start", start)
+
+    def refused(self, e: BaseException) -> None:
+        self.assertIsInstance(e, TransportError)
+        assert isinstance(e, TransportError)
+        self.assertEqual((e.not_dispatched, e.code), ("environment", "unavailable"))
+        self.assertIn("can't start new thread", e.message)
+        self.assertIn("nothing was sent", e.message)
+
+    def test_the_deadlines_thread(self) -> None:
+        s = Client(self.server.url).open_session()
+        before = self.server.connections
+        with self.refusing("Timer"):
+            for call in (lambda: s.run_javascript("1"), s.close, Client(self.server.url).describe):
+                with self.assertRaises(PlimsollError) as cm:
+                    call()
+                self.refused(cm.exception)
+        self.assertEqual(self.server.connections, before, "a refused call connected")
+        self.assertIsNone(s.stopped)
+        with self.assertRaises(AtCapacityError):
+            s.run_javascript("1")
+
+    def test_the_pools_thread(self) -> None:
+        async def main() -> None:
+            client = AsyncClient(self.server.url)
+            s = await client.open_session()
+            await asyncio.to_thread(aio.shutdown_threads)
+            before = self.server.connections
+            with self.refusing("plimsoll-client"):
+                for call in (lambda: s.run_javascript("1"), s.close, client.describe, client.open_session):
+                    with self.assertRaises(PlimsollError) as cm:
+                        await call()
+                    self.refused(cm.exception)
+                with self.assertRaisesRegex(ValueError, "the caller's own"):
+                    async with s:
+                        raise ValueError("the caller's own")
+            self.assertEqual(self.server.connections, before, "a refused call connected")
+            self.assertIsNone(s.stopped)
+            with self.assertRaises(AtCapacityError):
+                await s.run_javascript("1")
+
+        asyncio.run(main())
+
+    def test_a_call_refused_a_thread_is_not_run_by_one_the_pool_has(self) -> None:
+        # The executor queues a call before it starts a thread for it, so a refused one is still queued.
+        self.server.held = {"Describe"}
+
+        async def main() -> None:
+            client = AsyncClient(self.server.url)
+            first = asyncio.ensure_future(client.describe())
+            while self.server.waiting == 0:
+                await asyncio.sleep(0.005)
+            with self.refusing("plimsoll-client"), self.assertRaises(PlimsollError) as cm:
+                await client.describe()
+            self.refused(cm.exception)
+            self.server.release.set()
+            await first
+
+        asyncio.run(main())
+        aio.shutdown_threads()  # returns once the pool's queue is empty
+        self.assertEqual(self.server.count("Describe"), 1, "the call reported as not sent was sent")
+
+    def test_calls_run_side_by_side_again_after_a_shortage(self) -> None:
+        # Before Python 3.12 every refused call left the pool counting one idle thread too many. The second
+        # round gives the pool up on the later Pythons too, so that every run of this suite takes that path.
+        self.server.held = {"Describe"}
+        go = threading.Event()
+        self.addCleanup(go.set)
+        running: List[int] = []
+
+        def work(n: int) -> None:
+            running.append(n)
+            go.wait(10)
+
+        async def main() -> None:
+            client = AsyncClient(self.server.url)
+            in_flight = asyncio.ensure_future(client.describe())
+            while self.server.waiting == 0:
+                await asyncio.sleep(0.005)
+            with self.refusing("plimsoll-client"):
+                for _ in range(30):
+                    with self.assertRaises(PlimsollError) as cm:
+                        await client.describe()
+                    self.refused(cm.exception)
+            self.server.release.set()
+            await in_flight  # the call in the pool when the thread was refused has its answer
+            await _transport.to_thread(int)
+            calls = [asyncio.ensure_future(_transport.to_thread(work, n)) for n in range(20)]
+            deadline = time.monotonic() + 5
+            while len(running) < 20 and time.monotonic() < deadline:
+                await asyncio.sleep(0.005)
+            self.assertEqual(len(running), 20, "calls running at once, of 20 made together")
+            go.set()
+            await asyncio.gather(*calls)
+
+        for spoils in (_transport._REFUSAL_SPOILS_POOL, True):
+            with self.subTest(gives_the_pool_up=spoils), patch.object(_transport, "_REFUSAL_SPOILS_POOL", spoils):
+                self.server.release.clear()
+                self.server.requests.clear()
+                go.clear()
+                running.clear()
+                aio.shutdown_threads()
+                asyncio.run(main())
+                self.assertEqual(self.server.count("Describe"), 1)
+
+    def test_a_cancelled_open_is_cancelled_with_no_thread_to_close_its_session(self) -> None:
+        aio.set_max_threads(1)
+        self.addCleanup(lambda: (aio.shutdown_threads(), aio.set_max_threads(aio.DEFAULT_MAX_THREADS)))
+
+        async def main() -> None:
+            task = asyncio.ensure_future(AsyncClient(self.server.url).open_session())
+            await asyncio.sleep(0)
+            assert _transport._pool is not None
+            _transport._pool.submit(int).result(5)  # the one thread is past the open, and the loop has not heard
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(task.cancelled())
+
+        with self.refusing("plimsoll-close-abandoned-session"):
+            asyncio.run(main())
+        self.assertEqual((self.server.count("OpenSession"), self.server.count("CloseSession")), (1, 0))
 
 
 if __name__ == "__main__":

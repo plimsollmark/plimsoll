@@ -237,8 +237,9 @@ the work directory**, to whatever the sandbox's user may reach there.
 
 Commands are project calls, and every step is one of the module's fixed scripts: the command and
 every argument travel as files in the work directory beside the state folder `.plimsoll-shell`
-(names that begin `.plimsoll-shell.`), which the daemon writes before the step runs and the step
-removes. Nothing an agent writes becomes a step. The shell's working directory and its exported
+(names that begin `.plimsoll-shell.` and end in digits only an earlier call of the same command can
+know, and none when it has an environment or a stdin), which the daemon writes before the step runs
+and the step removes, with any that a command whose step never ran left there. Nothing an agent writes becomes a step. The shell's working directory and its exported
 variables persist between commands through two files in the state folder (`cwd`, `env`), which
 the step writes only after going into the folder and checking that it is the guest's own folder,
 not a symbolic link: code in the sandbox that makes it a link gets the link removed and a fresh

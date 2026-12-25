@@ -14,16 +14,16 @@ import (
 
 // A cell run by itself (RunCellFresh) runs in a sandbox made for it, as one project of
 // one step: the cell's files, its code in CellRunnerDir and a runner beside it that runs
-// the code as a session's interpreter runs a cell (its statements, top-level await,
-// imports from the work directory first, the value of a final expression printed),
-// in one process that ends with the call. These were the TypeScript client's and the
-// MCP server's fresh-call runners, byte for byte, until the daemon took the path over.
+// the code in one process that ends with the call. A runner begins with the text a
+// session's interpreter begins with, sessionkit's CellPython or CellJavaScript, which says
+// what a cell is (its names, its errors, top-level await, the value of a final expression
+// printed), so there is one copy of each rule; the file below adds only how a cell run by
+// itself is read, where a Python one prints and how its program ends.
 //
-// The Python runner reads the cell as UTF-8 whatever the image's locale, and runs it at
-// module level with an event loop only for code that awaits at the top level, so the
-// cell's own asyncio.run works. The JavaScript runner's top-level await comes from
-// Node's private module internal/repl/await (the REPL's own rewrite of a cell), which
-// only --expose-internals makes loadable; it is not a public API. Its test runs it on
+// The Python runner reads the cell as UTF-8 whatever the image's locale. The JavaScript
+// runner's top-level await comes from Node's private module internal/repl/await (the
+// REPL's own rewrite of a cell), and its declarations from the acorn copy inside Node,
+// which only --expose-internals makes loadable; neither is a public API. Its test runs it on
 // the node that runs the suite (22.18.0 in CI, the line of the project image's node:22
 // base; it also passed on 26.3.1 on 2026-10-07). If a Node release moves or removes it,
 // the runner runs the cell without the rewrite: a cell that awaits at the top level
@@ -45,8 +45,8 @@ const CellRunnerDir = ".plimsoll"
 type cellRunner struct{ code, runner, step, source string }
 
 var cellRunners = map[Language]cellRunner{
-	LanguagePython:     {code: ".plimsoll/cell.py", runner: ".plimsoll/run.py", step: "python3 -I .plimsoll/run.py", source: cellRunnerPython},
-	LanguageJavaScript: {code: ".plimsoll/cell.js", runner: ".plimsoll/run.cjs", step: sessionkit.GuestNode + " --expose-internals .plimsoll/run.cjs", source: cellRunnerJavaScript},
+	LanguagePython:     {code: ".plimsoll/cell.py", runner: ".plimsoll/run.py", step: "python3 -I .plimsoll/run.py", source: sessionkit.CellPython + cellRunnerPython},
+	LanguageJavaScript: {code: ".plimsoll/cell.js", runner: ".plimsoll/run.cjs", step: sessionkit.GuestNode + " --expose-internals .plimsoll/run.cjs", source: sessionkit.CellJavaScript + cellRunnerJavaScript},
 }
 
 // FreshCellProject is the project RunCellFresh runs req as, on a provider that runs

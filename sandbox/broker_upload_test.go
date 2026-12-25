@@ -207,7 +207,7 @@ func TestBrokerPassesAnUploadThroughWithinTheRouteLimit(t *testing.T) {
 	if s.declared != int64(len(body)) || s.read != int64(len(body)) || s.digest != sha256.Sum256(body) || s.readErr != nil {
 		t.Errorf("the API got declared %d, read %d (err %v), digest match %v", s.declared, s.read, s.readErr, s.digest == sha256.Sum256(body))
 	}
-	trace := b.core.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 || trace.Calls[0].ReqBytes != len(body) || !trace.Calls[0].Delivered || trace.Calls[0].Route != "/v1/files" {
 		t.Fatalf("trace = %+v", trace)
 	}
@@ -245,7 +245,7 @@ func TestBrokerRefusesADeclaredUploadOverTheRouteLimit(t *testing.T) {
 	if seen.calls.Load() != 0 {
 		t.Errorf("the API saw %d requests, want none", seen.calls.Load())
 	}
-	if trace := b.core.traceSnapshot(); trace == nil || trace.Denied != 1 || len(trace.Calls) != 0 {
+	if trace := settledTrace(b.core); trace == nil || trace.Denied != 1 || len(trace.Calls) != 0 {
 		t.Errorf("trace = %+v", trace)
 	}
 	if got := b.core.sent.Load(); got != 0 {
@@ -300,7 +300,7 @@ func TestBrokerCutsAnUndeclaredUploadAtTheRouteLimit(t *testing.T) {
 	if s.readErr == nil || s.read > limit {
 		t.Errorf("the API read %d bytes and its read ended with %v; want a broken request at or under %d", s.read, s.readErr, limit)
 	}
-	trace := b.core.traceSnapshot()
+	trace := settledTrace(b.core)
 	if trace == nil || len(trace.Calls) != 1 || trace.Calls[0].Delivered || trace.Calls[0].ReqBytes != limit || trace.Calls[0].Status != 0 {
 		t.Fatalf("trace = %+v", trace)
 	}
@@ -344,7 +344,7 @@ func TestBrokerRefusesABodyTypeTheRouteDoesNotTake(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || seen.last(t).contentType != "application/json" {
 		t.Fatalf("JSON on the files route: %d, Content-Type at the API %q", resp.StatusCode, seen.last(t).contentType)
 	}
-	if trace := b.core.traceSnapshot(); trace == nil || trace.Denied != 1 || len(trace.Calls) != 1 {
+	if trace := settledTrace(b.core); trace == nil || trace.Denied != 1 || len(trace.Calls) != 1 {
 		t.Errorf("trace = %+v", trace)
 	}
 }
@@ -690,7 +690,7 @@ func TestBrokerChargesEveryBodyToTheRunsRequestBudget(t *testing.T) {
 	if got := b.core.sent.Load(); got != 5<<20 {
 		t.Errorf("the run's request bytes = %d, want exactly the budget", got)
 	}
-	if trace := b.core.traceSnapshot(); trace == nil || trace.Denied != 3 || len(trace.Calls) != 4 {
+	if trace := settledTrace(b.core); trace == nil || trace.Denied != 3 || len(trace.Calls) != 4 {
 		t.Errorf("trace = %+v", trace)
 	}
 }

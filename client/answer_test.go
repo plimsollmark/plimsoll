@@ -7,17 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 
+	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1/plimsollv1connect"
 	"github.com/plimsollmark/plimsoll/internal/answertest"
 	"github.com/plimsollmark/plimsoll/internal/rpc"
@@ -402,5 +405,65 @@ func TestACallWhoseContextEndedFirstIsMarkedRequest(t *testing.T) {
 	}
 	if sent != 0 {
 		t.Errorf("%d requests reached the HTTP client", sent)
+	}
+}
+
+// copyRequests is a caller's interceptor that sends a copy of each request, as one that
+// rewrites the code it sends does.
+func copyRequests() connect.ClientOption {
+	return connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			m, ok := req.Any().(*plimsollv1.DescribeRequest)
+			if !ok {
+				return next(ctx, req)
+			}
+			c := connect.NewRequest(m)
+			maps.Copy(c.Header(), req.Header())
+			return next(ctx, c)
+		}
+	}))
+}
+
+// A caller's interceptor may send a copy of the request, which names no protocol: over
+// Connect the call is answered, and over another protocol it is refused unsent
+// (hunt-two-small-2026-12-24, finding 2).
+func TestACopiedRequestKeepsItsProtocol(t *testing.T) {
+	_, url := boundDaemon(t)
+	if _, err := newRemote(t, url, WithConnectOptions(copyRequests())).Describe(context.Background()); err != nil {
+		t.Errorf("Connect: %v", err)
+	}
+	for name, opt := range map[string]connect.ClientOption{"gRPC": connect.WithGRPC(), "gRPC-Web": connect.WithGRPCWeb()} {
+		var requests atomic.Int64
+		url := serveHandler(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+		_, err := newRemote(t, url, WithConnectOptions(opt, copyRequests())).Describe(context.Background())
+		if r, ok := sandbox.NotDispatchedReason(err); !ok || r != sandbox.RefusalUnsupported || requests.Load() != 0 {
+			t.Errorf("%s: %v with %d requests sent; want marked unsupported and none", name, err, requests.Load())
+		}
+	}
+}
+
+// The client speaks the Connect protocol alone. Over gRPC every error answer is an HTTP
+// 200, which settle reads as an answer it could not read, so another protocol is refused
+// before anything is sent (finding hunt-quality-662).
+func TestAnotherProtocolIsRefusedBeforeSending(t *testing.T) {
+	for name, opt := range map[string]connect.ClientOption{"gRPC": connect.WithGRPC(), "gRPC-Web": connect.WithGRPCWeb()} {
+		var requests atomic.Int64
+		url := serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		c := newRemote(t, url, WithConnectOptions(opt))
+		_, runErr := c.RunJavaScript(context.Background(), sandbox.Request{Code: "1"})
+		_, describeErr := c.Describe(context.Background())
+		for call, err := range map[string]error{"run": runErr, "describe": describeErr} {
+			if r, ok := sandbox.NotDispatchedReason(err); !ok || r != sandbox.RefusalUnsupported || !errors.Is(err, sandbox.ErrUnsupported) {
+				t.Errorf("%s, %s: %v; want marked unsupported", name, call, err)
+			} else if !strings.Contains(err.Error(), "Connect protocol only") {
+				t.Errorf("%s, %s: %v does not say which protocol the client speaks", name, call, err)
+			}
+		}
+		if n := requests.Load(); n != 0 {
+			t.Errorf("%s: %d requests were sent", name, n)
+		}
 	}
 }

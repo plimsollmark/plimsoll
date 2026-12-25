@@ -74,7 +74,7 @@ jobs:
       - name: Keep the installed runtime and select the manifest-capable image store
         id: docker_config
         run: |
-          python3 - <<'PYCONFIG' >> "$GITHUB_OUTPUT"
+          python3 -I - <<'PYCONFIG' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
           config = json.loads(Path('/etc/docker/daemon.json').read_text())

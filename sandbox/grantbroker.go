@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"sync"
 	"time"
 )
 
@@ -67,56 +69,113 @@ func HostClientSnippet(code string, grant *HostAPIGrant) string { return withHos
 // into every step (the plan's hostSDK); "" for a nil grant.
 func HostClientModule(grant *HostAPIGrant) string { return hostSDKModule(grant) }
 
-// httpSink streams a brokered answer to an HTTP response: the status and content type
-// once, then each piece flushed as it arrives, with the connection's write deadline
-// moved out by the stream's idle limit at every piece, so the server's write timeout
-// bounds a stall and never a long answer. The no-retry mark never goes on a streamed
-// answer: it is the upstream's.
-type httpSink struct{ w http.ResponseWriter }
+// httpSink writes an answer to the guest's HTTP response, whole or piece by piece, with
+// the connection's write deadline set to hostStreamIdleTimeout before each piece: a
+// guest that stops reading is cut after that long, and neither a long answer nor the time
+// the API took to give it counts against it. r and body are the request being answered
+// (body nil when it has been read already).
+type httpSink struct {
+	w    http.ResponseWriter
+	r    *http.Request
+	body *guestBody
+}
 
-func (s httpSink) Begin(status int, contentType string) io.Writer {
-	if contentType != "" {
-		s.w.Header().Set("Content-Type", contentType)
-	}
-	s.w.Header().Del(brokerNoRetryHeader)
+// Begin starts an upstream's answer. The no-retry mark never goes on one: it is the
+// broker's own.
+func (s httpSink) Begin(status int, contentType string, length int64) io.Writer {
+	return s.begin(status, contentType, length, false)
+}
+
+func (s httpSink) begin(status int, contentType string, length int64, fromBroker bool) io.Writer {
 	if status < 100 || status > 599 {
 		status = http.StatusBadGateway
 	}
-	_ = http.NewResponseController(s.w).SetWriteDeadline(time.Now().Add(hostStreamIdleTimeout))
+	h := s.w.Header()
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	}
+	h.Del(brokerNoRetryHeader)
+	if fromBroker {
+		h.Set(brokerNoRetryHeader, "false")
+	}
+	if length >= 0 { // an answer given whole: nothing more of the request is wanted
+		s.body.release()
+		drainSmallBody(s.w, s.r)
+		if status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified {
+			h.Set("Content-Length", strconv.FormatInt(length, 10))
+		}
+	}
 	s.w.WriteHeader(status)
-	return streamWriter{s.w}
+	return streamWriter{s.w, s.r.ProtoMajor == 2}
 }
 
-// streamWriter is the writer httpSink.Begin returns: each piece is written, flushed to
-// the client at once, and the write deadline moved out again.
-type streamWriter struct{ w http.ResponseWriter }
+// streamWriter is the writer httpSink.Begin returns: each piece is written and flushed to
+// the client at once, under a write deadline of its own, so a nil error means that the
+// piece is on the guest's connection. The exception is a middleware's writer that hides
+// Flush: there net/http sends the piece when its buffer is full or the handler returns.
+// An empty piece sends the status and the headers
+// alone; it is flushed and not written, since net/http's HTTP/2 writer refuses any write,
+// an empty one too, on an answer that has no body (204, 304). On HTTP/2 the deadline is
+// taken back after each piece: it is a timer there, which resets the stream when it
+// passes, also while the API, and not the guest, is what the answer waits for. On HTTP/1.x
+// it stays, as the bound on what net/http writes after the handler. On HTTP/2 an empty piece
+// is not judged by Flush: a guest that has all of an answer may close the call as soon as
+// its headers arrive, and Flush then reports the closed stream. So a guest already gone when
+// an empty piece is written is counted as answered.
+type streamWriter struct {
+	w     http.ResponseWriter
+	http2 bool
+}
 
 func (s streamWriter) Write(p []byte) (int, error) {
 	rc := http.NewResponseController(s.w)
 	_ = rc.SetWriteDeadline(time.Now().Add(hostStreamIdleTimeout))
-	n, err := s.w.Write(p)
+	n, err := 0, error(nil)
+	if len(p) > 0 {
+		n, err = s.w.Write(p)
+	}
 	if err == nil {
-		err = rc.Flush()
+		if err = rc.Flush(); errors.Is(err, http.ErrNotSupported) || s.http2 && len(p) == 0 {
+			err = nil
+		}
+	}
+	if s.http2 {
+		_ = rc.SetWriteDeadline(time.Time{})
 	}
 	return n, err
 }
 
-// writeBrokerResponse writes resp as the HTTP answer: the status, the one exposed
-// header (Content-Type), and brokerNoRetryHeader when the answer is the broker's own.
-func writeBrokerResponse(w http.ResponseWriter, resp brokerResponse) {
-	if resp.ContentType != "" {
-		w.Header().Set("Content-Type", resp.ContentType)
-	}
-	if resp.FromBroker {
-		w.Header().Set(brokerNoRetryHeader, "false")
-	}
-	status := resp.Status
-	if status < 100 || status > 599 {
-		status = http.StatusBadGateway
-	}
-	w.WriteHeader(status)
-	_, _ = w.Write(resp.Body)
+// writeBrokerResponse writes an answer the call returned, most often the broker's own
+// refusal, which carries brokerNoRetryHeader.
+func writeBrokerResponse(s httpSink, resp brokerResponse) {
+	_, _ = s.begin(resp.Status, resp.ContentType, int64(len(resp.Body)), resp.FromBroker).Write(resp.Body)
 }
+
+// finish ends the handler of an answered call: it writes an answer the call returned, and
+// breaks off one that went to the sink and was cut. http.ErrAbortHandler is net/http's own way
+// to do that: it closes an HTTP/1.x connection with the answer's last chunk or declared length
+// missing, and resets an HTTP/2 stream, so the client's read ends in an error. (HTTP/1.0 has
+// no chunks, so there a stream's end and a broken connection are the same thing.)
+// On HTTP/1.x a whole one gets a write limit of its own for its ending, which net/http writes
+// after the handler: what the last piece had left of its own may have passed while the API said
+// nothing. On HTTP/2 the limit is a timer that would reset the stream after its end.
+func (s httpSink) finish(resp brokerResponse) {
+	if !resp.Streamed {
+		writeBrokerResponse(s, resp)
+	} else if resp.Cut {
+		panic(http.ErrAbortHandler)
+	} else if s.r.ProtoMajor != 2 {
+		_ = http.NewResponseController(s.w).SetWriteDeadline(time.Now().Add(hostStreamIdleTimeout))
+	}
+}
+
+// The broker server's limits on one request, counted from its headers; variables so a test
+// can shorten them. Each holds only until the first piece of the body or of the answer
+// moves: from then on guestBody and httpSink set the deadline, piece by piece.
+var (
+	brokerReadTimeout  = 10 * time.Second
+	brokerWriteTimeout = 30 * time.Second
+)
 
 // newBrokerServer is the HTTP server every socket-framed broker adapter runs: the
 // target is taken from RequestURI, exactly as it arrived, because r.URL.Path has
@@ -135,20 +194,17 @@ func newBrokerServerFor(current func() *brokerSession) *http.Server {
 		// leading-slash check, so a client that names an origin of its own is refused.
 		// The body goes to the core as a reader: a JSON body is buffered there under the
 		// route's limit, an upload on a route the profile raised is passed through as it
-		// arrives, with the connection's read deadline moved out at each piece so the
-		// server's read timeout bounds a stall, never a long upload.
-		body := readDeadlineReader{r: r.Body, rc: http.NewResponseController(w), idle: hostRequestIdleTimeout}
-		resp := current().Call(r.Context(), brokerCall{Method: r.Method, RawTarget: r.RequestURI, Headers: r.Header, Body: body, ContentLength: r.ContentLength, Stream: httpSink{w}})
-		if !resp.Streamed {
-			drainSmallBody(w, r)
-			writeBrokerResponse(w, resp)
-		}
+		// arrives.
+		body := newGuestBody(w, r, r.Body, hostRequestIdleTimeout)
+		defer body.release()
+		sink := httpSink{w, r, body}
+		sink.finish(current().Call(r.Context(), brokerCall{Method: r.Method, RawTarget: r.RequestURI, Headers: r.Header, Body: body, ContentLength: r.ContentLength, Stream: sink}))
 	})
 	return &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadTimeout:       brokerReadTimeout,
+		WriteTimeout:      brokerWriteTimeout,
 		IdleTimeout:       15 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
@@ -198,7 +254,11 @@ func drainSmallBody(w http.ResponseWriter, r *http.Request) {
 	if http.NewResponseController(w).SetReadDeadline(time.Now().Add(brokerDrainTimeout)) != nil {
 		return
 	}
-	_, _ = io.CopyN(io.Discard, r.Body, brokerDrainBytes+1)
+	if _, err := io.CopyN(io.Discard, r.Body, brokerDrainBytes+1); err == io.EOF {
+		// The body has ended, so net/http is reading the connection in the background
+		// (guestBody): the drain's deadline must not end that read.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	}
 }
 
 // hostRequestIdleTimeout bounds the gap between two pieces of a request body on the
@@ -206,17 +266,67 @@ func drainSmallBody(w http.ResponseWriter, r *http.Request) {
 // read timeout, set once per request, would cut a long upload that is still moving.
 var hostRequestIdleTimeout = 10 * time.Second
 
-// readDeadlineReader reads a request body with the connection's read deadline moved
-// out by idle before each read, so the deadline bounds a stall between pieces rather
-// than the whole body. A connection that takes no deadline (a test's recorder) is read
-// under the server's own timeout.
-type readDeadlineReader struct {
-	r    io.Reader
-	rc   *http.ResponseController
-	idle time.Duration
+// guestBody is a request body read with a limit on the gap between two pieces: the
+// connection's read deadline is moved out by idle before each read. The deadline belongs
+// to the connection and not to the body, so it is set only while a read of the body can
+// still wait for the guest:
+//
+//   - never for a body that is empty or has ended. On HTTP/1.x net/http then reads the
+//     connection itself, to notice a guest that leaves, and takes a deadline that passes as
+//     one that left: it cancels this request and every later one on the connection. The
+//     client that sends the call upstream reads a declared body once more after its end.
+//   - on HTTP/2, never between two reads: there the deadline is a timer that ends the body
+//     when it passes, also while the API, and not the guest, is what holds the upload back.
+//     On HTTP/1.x it stays, as the bound on what net/http reads of an unfinished body
+//     after the handler.
+//   - never once the handler is done with the body (release). The transport reads it on a
+//     goroutine of its own and may start a read after the handler has returned, when an
+//     HTTP/2 response has no deadline to set and net/http panics.
+//
+// A connection that takes no deadline (a test's recorder) is read under the server's own
+// timeout.
+type guestBody struct {
+	r     io.Reader
+	rc    *http.ResponseController
+	idle  time.Duration
+	http2 bool
+
+	mu   sync.Mutex // held while a deadline is set, never during a read
+	done bool
 }
 
-func (d readDeadlineReader) Read(p []byte) (int, error) {
-	_ = d.rc.SetReadDeadline(time.Now().Add(d.idle))
-	return d.r.Read(p)
+// newGuestBody reads body, which is r's body or a wrapper around it.
+func newGuestBody(w http.ResponseWriter, r *http.Request, body io.Reader, idle time.Duration) *guestBody {
+	return &guestBody{r: body, rc: http.NewResponseController(w), idle: idle, http2: r.ProtoMajor == 2, done: r.ContentLength == 0}
+}
+
+func (b *guestBody) Read(p []byte) (int, error) {
+	b.setDeadline(time.Now().Add(b.idle))
+	n, err := b.r.Read(p)
+	if b.http2 {
+		b.setDeadline(time.Time{})
+	}
+	if err != nil {
+		b.release()
+	}
+	return n, err
+}
+
+func (b *guestBody) setDeadline(t time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.done {
+		_ = b.rc.SetReadDeadline(t)
+	}
+}
+
+// release ends the body's hold on the connection's deadline: no read sets one after it.
+// The handler calls it before it returns. Nil-safe and idempotent.
+func (b *guestBody) release() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.done = true
+	b.mu.Unlock()
 }

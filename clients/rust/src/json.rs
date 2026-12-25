@@ -14,14 +14,13 @@ use std::fmt;
 /// The deepest nesting the reader accepts. The deepest plimsoll answer nests 5 levels.
 pub const MAX_DEPTH: usize = 64;
 
-/// The most values (numbers, strings, lists, objects, literals) one text may hold. A value
-/// takes about 32 bytes here plus its text, and a list doubles as it grows, so this bounds
-/// one answer's memory near 100 MB beyond its own size (`tests/memory.rs` measured 95 MiB
-/// for a list of zeros read to the cap, and fails past 200 MiB); no answer this client
-/// reads holds more than a few thousand (a
-/// project's steps and artifacts are the longest lists, and this client sends no module
-/// run, whose answer is the one shape that grows with its input).
-pub const MAX_VALUES: usize = 1 << 21;
+/// The most values (numbers, strings, lists, objects, literals) one text may hold. The
+/// longest real answer is one page of a file listing: 200,000 entries, the most a session
+/// may hold, of four values each. A value takes about 32 bytes here plus its text, a list
+/// doubles as it grows, and an object gives back its spare room when it ends, so this
+/// bounds one answer's memory near 150 MB beyond its own size, whatever small objects or
+/// lists fill it (`tests/shape_memory.rs` measures each shape).
+pub const MAX_VALUES: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -207,6 +206,7 @@ impl Parser<'_> {
                         return Err(Self::stricter(start, "a key appears twice in one object"));
                     }
                 }
+                members.shrink_to_fit();
                 return Ok(Value::Object(members));
             }
             return Err(self.err("expected ',' or '}' in an object"));

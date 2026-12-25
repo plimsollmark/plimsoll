@@ -387,7 +387,8 @@ session would have had without it (a test runs one script with the hint on and o
 
 **What it does not claim.** It does not say the caller is stuck: a poll that waits for an unchanged state repeats on
 purpose. It does not say how many calls or how much money repeating wasted, and no detection rate is measured: a
-result that carries a timestamp or a process id never repeats, so the hint stays silent there. It counts
+result that carries a timestamp or a process id never repeats, so the hint stays silent there, as it does for a
+`Workspace.run` of the Python client with an environment or a stdin ([why](python-client.md#agent-workspace)). It counts
 repeats of one call with one result, nothing else.
 
 ## What every provider's sessions are tested for

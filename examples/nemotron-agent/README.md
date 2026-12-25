@@ -43,6 +43,29 @@ signed record. The system prompt asks it to run its code, read the output, and n
 result it did not run. The page states nothing about a run on the model's say-so: every
 number comes from the daemon's answer, checked by the client and signed.
 
+## How a batch is graded
+
+`-suite examples/nemotron-agent/suite/tasks.json` gives every task to several models. When
+the agent has finished, one more run in its session calls the function it left behind with
+each hidden case's arguments and prints what came back. That run shares an interpreter with
+the agent's code, so its output is treated as the agent's word: the cell is not given the
+expected answers, and the program compares the returned values with them outside the sandbox
+(`judge` in `suite.go`). Code that prints a result line of its own needs every right answer
+in it to pass, and a second line refuses the grade.
+
+Two rules to know when reading a grade:
+
+- `True` is not an answer where 1 is expected, nor 1 where `True` is. The published batch's
+  grader took `True` for 1.
+- What the cell prints is the agent's word. Whether a call left its input unchanged, and that an
+  exception was Python's `ValueError` and not a class of the agent's own with that name, are not
+  checked outside the sandbox.
+
+The published batch (`docs/examples/nemotron-agent/batch`, October 2026) was graded by an
+earlier cell that compared inside the interpreter and printed its count. In each of its 120
+grading runs the output holds exactly one score line, for the task's full number of cases,
+and no agent's code names the line's marker or the grader's function.
+
 ## Tests
 
 `go test ./examples/nemotron-agent` runs the loop against a scripted model and an in-memory

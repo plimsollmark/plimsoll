@@ -1,9 +1,11 @@
-"""The package promises Python 3.10. These parse every module with the 3.10
-grammar, which catches syntax a newer interpreter accepts and 3.10 does not
-(``except*``, type parameter lists, and the like), and look for the one change
-that grammar check cannot see: from 3.12 a replacement field inside an f-string
-may reuse the f-string's own quotes. Neither can see a call to a newer
-standard-library function."""
+"""The package promises Python 3.10. These parse every module of it, the subpackages'
+included, with the 3.10 grammar, which catches syntax a newer interpreter accepts and
+3.10 does not (``except*``, type parameter lists, and the like), and look for most of what
+that grammar check cannot see from 3.12 on: a replacement field inside an f-string that
+reuses the f-string's own quotes, holds a backslash or a comment, or breaks its line. Two
+kinds get past: a line continued with a backslash inside the braces, and the quotes of an
+f-string two levels out used again. Only a run on Python 3.10 sees every one. Neither can
+see a call to a newer standard-library function."""
 
 from __future__ import annotations
 
@@ -23,36 +25,52 @@ def _delimiter(token: str) -> str:
     return body[:3] if body[:3] in ('"""', "'''") else body[:1]
 
 
+def refused_by_310(src: str) -> List[str]:
+    """What Python 3.10 refuses in src, a line each."""
+    try:
+        ast.parse(src, feature_version=(3, 10))
+    except SyntaxError as e:
+        return [f"line {e.lineno}: {e.msg}"]
+    if sys.version_info < (3, 12):
+        return []  # its own parser is older than the f-strings below
+    start, middle, end = (getattr(tokenize, f"FSTRING_{part}") for part in ("START", "MIDDLE", "END"))
+    outer: List[str] = []
+    found = []
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if outer:
+            why = ""
+            if tok.type in (start, tokenize.STRING):
+                inner = _delimiter(tok.string)
+                if inner == outer[-1] or (len(outer[-1]) == 1 and inner[0] == outer[-1]):
+                    why = "reuses the f-string's own quotes"
+            if "\\" in tok.string and (tok.type == tokenize.STRING or (tok.type == middle and len(outer) > 1)):
+                why = "holds a backslash"
+            if tok.type == tokenize.COMMENT or (tok.type == tokenize.NL and len(outer[-1]) == 1):
+                why = "holds a comment or a line break"
+            if why:
+                found.append(f"line {tok.start[0]}: a replacement field {why}")
+        if tok.type == start:
+            outer.append(_delimiter(tok.string))
+        elif tok.type == end:
+            outer.pop()
+    return found
+
+
 class Python310(unittest.TestCase):
-    def modules(self) -> List[pathlib.Path]:
-        found = sorted(PACKAGE.glob("*.py"))
-        self.assertGreater(len(found), 5)
-        return found
+    def test_every_module_compiles(self) -> None:
+        modules = sorted(PACKAGE.rglob("*.py"))
+        self.assertIn(PACKAGE / "eval_integrity" / "agreement.py", modules)
+        for path in modules:
+            with self.subTest(str(path.relative_to(PACKAGE))):
+                self.assertEqual(refused_by_310(path.read_text(encoding="utf-8")), [])
 
-    def test_grammar(self) -> None:
-        for path in self.modules():
-            with self.subTest(path.name):
-                ast.parse(path.read_text(encoding="utf-8"), filename=str(path), feature_version=(3, 10))
-
-    def test_no_fstring_reuses_its_quotes(self) -> None:
-        if sys.version_info < (3, 12):
-            return  # the interpreter running this would have refused the import
-        start, end = getattr(tokenize, "FSTRING_START"), getattr(tokenize, "FSTRING_END")
-        for path in self.modules():
-            outer: List[str] = []
-            src = path.read_text(encoding="utf-8")
-            for tok in tokenize.generate_tokens(io.StringIO(src).readline):
-                if tok.type in (start, tokenize.STRING) and outer:
-                    inner = _delimiter(tok.string)
-                    with self.subTest(path.name, line=tok.start[0]):
-                        self.assertFalse(
-                            inner == outer[-1] or (len(outer[-1]) == 1 and inner[0] == outer[-1]),
-                            "an f-string reuses its own quotes inside a replacement field",
-                        )
-                if tok.type == start:
-                    outer.append(_delimiter(tok.string))
-                elif tok.type == end:
-                    outer.pop()
+    def test_the_check_sees_what_310_refuses(self) -> None:
+        for src in ("f'{d['k']}'", "f'{\"\\n\".join(x)}'", "f'{f\"\\n\"}'", "f'{\nx}'", "f'''{x # why\n}'''", "try: pass\nexcept* ValueError: pass"):
+            with self.subTest(src):
+                self.assertNotEqual(refused_by_310(src), [])
+        for src in ("f'{d[\"k\"]}\\n'", "f'''{\nx}'''", "f\"{', '.join(f'{x}' for x in y)}\""):
+            with self.subTest(src):
+                self.assertEqual(refused_by_310(src), [])
 
 
 if __name__ == "__main__":

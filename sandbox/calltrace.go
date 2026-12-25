@@ -18,8 +18,14 @@ import (
 // upstream status. The broker records a row for every call it forwarded, including
 // one whose response it then refused to deliver (no upstream answer, an oversized or
 // unreadable body, a malformed status), and such a row keeps the upstream status it
-// saw; for a streamed answer cut short (the byte cap, a gap longer than the idle
-// limit, the run's deadline) Delivered is false and RespBytes is what the guest got.
+// saw; for an answer cut short (a guest that stopped reading or left, the run's end, a
+// stream's byte cap or idle limit) Delivered is false and RespBytes is what was written to
+// the guest, or less in a trace read while the answer is still being written (End waits
+// brokerEndWait for that and no longer). Delivered true means that the whole answer was
+// written to the guest's connection, not that the guest read it. Over HTTP/2 a guest that
+// closes the call as the last bytes reach it can be counted either way, and an answer with
+// nothing in it counts as delivered once the broker has written it, even when the guest had
+// stopped reading or left just before.
 // A 2xx Status with Delivered false is therefore a call the guest never got a complete
 // answer to, and zero RespBytes cannot stand in for that distinction, because an
 // empty successful response is valid. A consumer asking "did the guest get a
@@ -29,10 +35,10 @@ type CallRow struct {
 	Method            string        // route method (GET/PUT/POST/DELETE/PATCH), from the Allow list
 	Route             string        // matched HostRoute.Path TEMPLATE, never the raw path
 	Status            int           // upstream HTTP status; 0 if the upstream never responded
-	Delivered         bool          // the upstream response reached the guest (false: the broker returned its own error instead)
+	Delivered         bool          // the whole upstream response was written to the guest (false: it was cut short, or the broker returned its own error instead)
 	CredentialMatched bool          // the answer held a copy of the credential: withheld, and the run's grant ended (code guessing it, or a route that echoes it)
 	ReqBytes          int           // request body bytes the broker sent, or read before refusing (<= the route's request limit)
-	RespBytes         int           // response body bytes returned to the guest (<= maxHostResponseBytes)
+	RespBytes         int           // response body bytes written to the guest (<= maxHostResponseBytes)
 	Latency           time.Duration // broker -> upstream -> guest round trip for this call
 }
 
@@ -40,8 +46,8 @@ type CallRow struct {
 // field for a path, query, body, or credential, so none can enter it. If a
 // deployment ever needs full-call forensic capture (the "log every tool call"
 // posture some agent platforms ship), that is a SEPARATE, opt-in sink, never a
-// widening of this type. Its provider-neutral tap point is brokerSession.Call in
-// broker.go, where request and response bytes are both in scope. It must default
+// widening of this type. Its provider-neutral tap point is brokerSession.exchange
+// in broker.go, where request and response bytes are both in scope. It must default
 // off, be gated by explicit config, and leave the default metadata-only path
 // byte-identical when unset. Privacy-by-construction stays the default; forensic
 // capture is the exception a customer turns on. See docs/seams.md.
@@ -96,19 +102,34 @@ func newCallTrace() *callTrace { return &callTrace{} }
 
 // record appends one allowed call. The caller passes metadata already reduced to a
 // template (Route) plus numbers; record assigns the sequence number and enforces
-// the row cap. Beyond the cap the call is counted in dropped, not stored.
-func (t *callTrace) record(row CallRow) {
+// the row cap. Beyond the cap the call is counted in dropped, not stored. It returns the
+// row's sequence number for settle, 0 when no row was stored.
+func (t *callTrace) record(row CallRow) int {
 	if t == nil {
-		return
+		return 0
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if len(t.rows) >= maxTraceRows {
 		t.dropped++
-		return
+		return 0
 	}
 	row.Seq = len(t.rows) + 1
 	t.rows = append(t.rows, row)
+	return row.Seq
+}
+
+// settle replaces row seq, recorded before its answer was handed to the guest, with what
+// came of it. A call whose answer is still being written when the run ends therefore
+// stands in the trace as not delivered, and is never missing from it.
+func (t *callTrace) settle(seq int, row CallRow) {
+	if t == nil || seq == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	row.Seq = seq
+	t.rows[seq-1] = row
 }
 
 // recordDenied counts a call the broker refused (budget, query, route, or size). No

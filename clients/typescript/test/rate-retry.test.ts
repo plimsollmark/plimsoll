@@ -1,7 +1,7 @@
 // A refusal marked not dispatched, reason capacity, that states a wait (a daemon's rate
 // states the time until the caller's next token, as a google.rpc.RetryInfo detail) is
-// waited out and sent again; nothing else is (queue item 26: both stopped runs of the D1
-// review died on such a refusal). The real daemon is client_test.go's rate daemon
+// waited out and sent again; nothing else is. Before this, one such
+// refusal ended a long run of calls. The real daemon is client_test.go's rate daemon
 // (PLIMSOLL_RATE_URL: 60 runs a minute, burst 1); the loop's rules run against the shared
 // answers (protocol/testdata/answers.json) through a fetch that serves them.
 

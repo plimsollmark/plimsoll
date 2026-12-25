@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +15,7 @@ import (
 // TestMetricsHandlerServesOnlyMetrics: the metrics listener's handler answers
 // /metrics and nothing else, so mounting it cannot expose a probe or the RPC path.
 func TestMetricsHandlerServesOnlyMetrics(t *testing.T) {
-	h := metricsHandler(rpc.NewSandboxService(sandbox.Disabled{}))
+	h := metricsHandler(rpc.NewSandboxService(sandbox.Disabled{}), "10.0.0.5:9464")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "plimsoll_runs_total 0") {
@@ -25,6 +26,43 @@ func TestMetricsHandlerServesOnlyMetrics(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s on the metrics handler = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+// On its default loopback address the metrics listener answers a scraper on this host and no
+// web page that rebinds its own name to 127.0.0.1, which still names the page's host, and the
+// refusal says what to change. Bound to another address, or over TLS, where the browser has
+// checked the name against the certificate, it answers whatever name its scraper uses.
+func TestMetricsOnLoopbackAnswerOnlyLoopbackHosts(t *testing.T) {
+	svc := rpc.NewSandboxService(sandbox.Disabled{})
+	for _, c := range []struct {
+		bound, host string
+		tls         bool
+		status      int
+	}{
+		{"127.0.0.1:9464", "127.0.0.1:9464", false, http.StatusOK},
+		{"127.0.0.1:9464", "localhost:9464", false, http.StatusOK},
+		{"[::1]:9464", "[::1]:9464", false, http.StatusOK},
+		{"127.0.0.1:9464", "rebind.example:9464", false, http.StatusForbidden},
+		{"[::1]:9464", "rebind.example:9464", false, http.StatusForbidden},
+		{"127.0.0.1:9464", "", false, http.StatusForbidden},
+		{"127.0.0.1:9464", "metrics.internal:9464", true, http.StatusOK},
+		{"10.0.0.5:9464", "metrics.internal:9464", false, http.StatusOK},
+		{"[::]:9464", "metrics.internal:9464", false, http.StatusOK},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		r.Host = c.host
+		if c.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		rec := httptest.NewRecorder()
+		metricsHandler(svc, c.bound).ServeHTTP(rec, r)
+		if rec.Code != c.status || strings.Contains(rec.Body.String(), "plimsoll_") != (c.status == http.StatusOK) {
+			t.Errorf("bound to %s, addressed to %q: %d %.80q, want %d", c.bound, c.host, rec.Code, rec.Body.String(), c.status)
+		}
+		if said := rec.Body.String(); rec.Code == http.StatusForbidden && !strings.Contains(said, "send Host: localhost, or set PLIMSOLL_METRICS_ADDR") {
+			t.Errorf("the refusal does not say what to do: %q", said)
 		}
 	}
 }

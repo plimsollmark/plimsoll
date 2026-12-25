@@ -28,7 +28,7 @@ from agents.tracing import custom_span, trace
 
 from frameworks.openai_agents._fake import CANARY, FakeSession, FakeWorkspace
 from frameworks.openai_agents._kit import SHA256, SPANS, Events, check_labels, plimsoll_labels
-from plimsoll_client import Client, SessionEndedError
+from plimsoll_client import Client, SessionEndedError, _transport, aio
 from plimsoll_client.openai_sandbox import (
     LABEL_KEYS,
     PlimsollExecError,
@@ -58,12 +58,13 @@ class Harness:
         self.made: List[FakeWorkspace] = []
         self.options_seen: List[PlimsollSandboxClientOptions] = []
         self.open_gate: threading.Event | None = None
+        self.workspace = FakeWorkspace
 
         def factory(options: PlimsollSandboxClientOptions) -> FakeWorkspace:
             self.options_seen.append(options)
             if self.open_gate is not None:
                 self.open_gate.wait(10)
-            ws = FakeWorkspace()
+            ws = self.workspace()
             self.made.append(ws)
             return ws
 
@@ -402,6 +403,50 @@ class CancellationTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(h.made and h.made[0].session.closed, "the abandoned session was closed")
 
+    def test_a_cancelled_create_is_cancelled_with_no_thread_to_close_its_session(self) -> None:
+        def refused(thread: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        class SlowRoot(FakeWorkspace):
+            asked, answer = threading.Event(), threading.Event()
+
+            @property
+            def root(self) -> str:  # type: ignore[override]
+                self.asked.set()
+                self.answer.wait(5)
+                return "/work"
+
+        async def as_the_open_returned(h: Harness) -> None:
+            task = asyncio.ensure_future(h.client.create())
+            await asyncio.sleep(0)
+            assert _transport._pool is not None
+            _transport._pool.submit(int).result(5)  # the one thread is past the open, and the loop has not heard
+            with mock.patch.object(threading.Thread, "start", refused):
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        async def while_it_asks_for_the_root(h: Harness) -> None:
+            task = asyncio.ensure_future(h.client.create())
+            while not SlowRoot.asked.is_set():
+                await asyncio.sleep(0.005)
+            # An empty pool, so that no thread the open has left idle takes the close.
+            with mock.patch.object(threading.Thread, "start", refused), mock.patch.object(_transport, "_pool", None):
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            SlowRoot.answer.set()
+
+        self.addCleanup(lambda: (aio.shutdown_threads(), aio.set_max_threads(aio.DEFAULT_MAX_THREADS)))
+        for case, threads, workspace in ((as_the_open_returned, 1, FakeWorkspace), (while_it_asks_for_the_root, 2, SlowRoot)):
+            with self.subTest(case.__name__):
+                aio.shutdown_threads()
+                aio.set_max_threads(threads)
+                h = Harness()
+                h.workspace = workspace
+                h.run(case(h))
+                self.assertFalse(h.ws.session.closed)
+
 
 class FileTests(unittest.TestCase):
     def test_files_persist_and_hydrate(self) -> None:
@@ -650,6 +695,17 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(caught.exception.not_dispatched, "request")
         self.assertIsInstance(caught.exception.error, SessionEndedError)
         check_labels(self, caught.exception.labels, dispatched="no", refused="request")
+
+
+class ErrorCopyTests(unittest.TestCase):
+    def test_every_error_of_the_adapter_survives_a_copy(self) -> None:
+        import plimsoll_client.openai_sandbox as adapter
+        from tests import _error_copies
+
+        found = _error_copies.errors_of(adapter)
+        self.assertTrue(found)
+        for cls in found:
+            _error_copies.check(self, cls)
 
 
 class FrameworkShapeTests(unittest.TestCase):

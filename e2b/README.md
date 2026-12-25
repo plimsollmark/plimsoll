@@ -24,8 +24,18 @@ build reads. It gives:
   root live in `/usr/local/bin`: a session's code reads and runs what is there but cannot
   change it or install into it. A template where something under `/usr/local` stays
   writable to the session's user after that (a file the template gave the session's uid, 61000, a mount
-  that ignores permissions) is refused at the open, in words that name the path. A single
-  run is left as E2B builds it, `/usr/local` writable to the run's user.
+  that ignores permissions) is refused at the open, in words that name the path. So is one
+  with a name under `/usr/local`, or in the dynamic loader's settings (`/etc/ld.so.conf`, say),
+  that is not UTF-8 (UTF-8 is how text is stored nearly everywhere; a file name unpacked from an
+  old archive may not be), or that holds U+FFFD, the `�` a program shows for such bytes: the
+  open cannot tell which file such a name is, whoever owns it. Rename the file. Two more
+  templates are refused. One is where a line of `/etc/ld.so.conf` includes a pattern that also
+  matches a folder (`include /etc/ld.so.conf.d/*`, with a folder in there): write `*.conf`, as
+  Debian does. The other is where `/etc/ld.so.preload` names a file the session's user could
+  change, or has more than one comment (`#`), whatever they say: the loader skips only the first
+  one, and can load a file a later one names. For the first, make the file and its folders the
+  root's and writable by no other user, or delete its line; for the second, keep at most one
+  comment. A single run is left as E2B builds it, `/usr/local` writable to the run's user.
 - **File calls in a session** (a read, a write or a listing of the session's files, carried
   out by plimsoll's native helper: [docs/session-files.md](../docs/session-files.md)). The
   open makes the work folder, `/work`, a mount of its own with `mount --bind` (so the template

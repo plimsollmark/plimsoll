@@ -255,6 +255,13 @@ which Python keeps in four bytes each) about 550 MiB, 64 MiB of JSON Lines about
 9 seconds, and one 16 MiB JSON document of short strings about 420 MiB, since Python keeps each
 string as an object of its own. Allow about 1 GiB a scan.
 
+One kind of text is slower on an older Python: a long run of accent marks with no letter between
+them. Python put such a run in order in time that grew with the square of its length until 3.10.21,
+3.11.16, 3.12.14, 3.13.14 and 3.14.6 ([python/cpython#149079](https://github.com/python/cpython/issues/149079);
+Linux distributions carry the fix in older numbers too). Before it, a scan of 80,000 marks (160 KB)
+took 16 seconds and twice as many take about four times as long, so a model's answer made of them
+can stall the scan. A stalled scan never reports clean. Use a Python with the fix.
+
 ### Record every request
 
 The tripwire sees only what you record, so the simplest way to record is the client's own

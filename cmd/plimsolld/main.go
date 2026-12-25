@@ -1,5 +1,6 @@
-// Command plimsolld serves the plimsoll SandboxService over Connect (h2c, so
-// Connect, gRPC, and gRPC-Web clients all work). The execution provider is chosen
+// Command plimsolld serves the plimsoll SandboxService over Connect (h2c), the protocol
+// plimsoll's own clients speak. gRPC and gRPC-Web clients are answered too, without the
+// mark on a refusal made before the handler (docs/run-results.md). The provider is chosen
 // by SANDBOX_PROVIDER (default: disabled; code execution is opt-in).
 //
 // Authenticated callers need the code:run scope. A real provider refuses to start
@@ -63,13 +64,17 @@ func parseArgs(args []string) (help bool, err error) {
 	}
 }
 
-func main() {
+func main() { os.Exit(run()) }
+
+// run is the daemon, start to stop, and returns its exit code. It returns rather than exits,
+// so what it deferred runs however it ends.
+func run() int {
 	if help, err := parseArgs(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "plimsolld: %s\n\n%s", printable.Text(err.Error()), helpText())
-		os.Exit(2)
+		return 2
 	} else if help {
 		fmt.Print(helpText())
-		return
+		return 0
 	}
 	configureLogging(os.Getenv)
 	for _, name := range unknownVariables(os.Environ()) {
@@ -84,7 +89,7 @@ func main() {
 	provider, err := buildProvider(os.Getenv)
 	if err != nil {
 		slog.Error("invalid sandbox configuration", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	sb, res := provider.Sandbox, provider.Resources
 
@@ -95,7 +100,7 @@ func main() {
 	guardAddr, err := guardAddrWith(os.Getenv, guardPath != "")
 	if err != nil {
 		slog.Error("invalid egress guard listener", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// A provider billed by the second: what is wrong with its allowances is refused
@@ -105,7 +110,7 @@ func main() {
 	paidPerDay, err := loadPaidConfig(os.Getenv, teardown)
 	if err != nil {
 		slog.Error("invalid paid-provider configuration", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Everything local is settled before anything below can spend: the smoke test
@@ -121,7 +126,7 @@ func main() {
 	want, requireMinimum, err := minimumIsolationWith(os.Getenv)
 	if err != nil {
 		slog.Error("SANDBOX_MIN_ISOLATION is not a valid tier", "error", err, "want", "vm|kernel|container|process")
-		os.Exit(1)
+		return 1
 	}
 	// A tier the configuration fixes is held to the floor now, before anything starts
 	// work: the wslc per-run mode's smoke test builds a template disk and boots two Hyper-V
@@ -129,13 +134,15 @@ func main() {
 	// wslc-29). The providers whose startup checks establish the tier (tierFromChecks:
 	// docker under runsc, agentsandbox, openshell) are held to it after those checks, below.
 	if tierKnownBeforeChecks(sb) {
-		exitBelowFloor(sb, want, requireMinimum)
+		if belowFloor(sb, want, requireMinimum) {
+			return 1
+		}
 	}
 	// Every answer and its record state the provider's qualification beside the tier, so
 	// a sentence no record can carry ends startup here, before any work.
 	if err := qualificationError(sb); err != nil {
 		slog.Error("provider's isolation qualification cannot be recorded", "provider", sb.Name(), "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Resolve the effective limiter envelope (env parsing + aggregate-memory clamp +
@@ -148,13 +155,13 @@ func main() {
 	}
 	if err != nil {
 		slog.Error("invalid session configuration", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	// The session pool is charged against the memory budget, so it is read first.
 	lc, err := loadLimiterConfig(os.Getenv, sb.Name(), res.MemoryMB, poolSize)
 	if err != nil {
 		slog.Error("invalid limiter configuration", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	maxConcurrent, perKey, ratePerMin, burst := lc.MaxConcurrent, lc.PerKey, lc.RatePerMin, lc.Burst
 	// Session settings the provider cannot honor fail here too; the pool's start and
@@ -163,20 +170,20 @@ func main() {
 		sp, ok := sb.(sandbox.SessionProvider)
 		if !ok || !sp.SupportsSessions() {
 			slog.Error("SANDBOX_MAX_SESSIONS is set but the provider keeps no sessions", "provider", sb.Name())
-			os.Exit(1)
+			return 1
 		}
 		// A session's sandbox bills for every second it is not suspended, which the paid
 		// allowances charge (internal/rpc/spend.go); one that never suspended would bill
 		// for its whole lifetime.
 		if metered && sc.IdleTimeout == 0 {
 			slog.Error("SANDBOX_SESSION_IDLE=0 (never suspend) with a provider billed by the second: an idle session would bill until its lifetime ends; set an idle timeout", "provider", sb.Name())
-			os.Exit(1)
+			return 1
 		}
 		// The admission wrapper always has the method; a provider without a pool
 		// answers ErrUnsupported through it.
 		if _, ok := sb.(sandbox.SessionPool); poolSize > 0 && !ok {
 			slog.Error("SANDBOX_SESSION_POOL is set but the provider keeps no session pool", "provider", sb.Name())
-			os.Exit(1)
+			return 1
 		}
 	}
 
@@ -185,7 +192,7 @@ func main() {
 	hardened, err := settings.Hardened.Get(os.Getenv)
 	if err != nil {
 		slog.Error("invalid PLIMSOLL_HARDENED", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	// looseFiles collects, per setting, what lets a user other than the daemon's own or
 	// root change the file it names: hardened mode refuses each in its early pass below,
@@ -205,7 +212,7 @@ func main() {
 	gr, err := grants.LoadFromEnv()
 	if err != nil {
 		slog.Error("failed to load host-API grant profiles", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	fileModes(settings.NameOf(settings.GrantsFile), gr.FileModes())
 	if gr.Len() > 0 {
@@ -213,7 +220,7 @@ func main() {
 		if !ok || (!gc.SupportsJavaScriptGrants() && !gc.SupportsProjectGrants()) {
 			slog.Error("grant profiles are configured but the selected provider supports no credential-safe grant path",
 				"provider", sb.Name(), "profiles", gr.Len())
-			os.Exit(1)
+			return 1
 		}
 		slog.Info("host-API grant profiles loaded", "count", gr.Len())
 		for _, name := range gr.OpenToEveryCaller() {
@@ -234,11 +241,11 @@ func main() {
 		fv, err := rpc.LoadClientsFromEnv()
 		if err != nil {
 			slog.Error("failed to load PLIMSOLL_CLIENTS_FILE", "error", err)
-			os.Exit(1)
+			return 1
 		}
 		if fv == nil {
 			slog.Error("PLIMSOLL_CLIENTS_FILE was set but no verifier was loaded")
-			os.Exit(1)
+			return 1
 		}
 		fileModes(settings.NameOf(settings.ClientsFile), fv.FileModes())
 		verifier = fv
@@ -247,13 +254,13 @@ func main() {
 		if small := fv.AllowanceAtMost(int64(teardown.Seconds())); len(small) > 0 { // none when not metered
 			slog.Error("these callers' paid_seconds_per_day would refuse every run: each run reserves its timeout plus this provider's teardown",
 				"callers", strings.Join(small, ", "), "teardown_seconds", int64(teardown.Seconds()))
-			os.Exit(1)
+			return 1
 		}
 		slog.Info("multi-client auth enabled", "clients", fv.Len())
 	case settings.Token.Get(os.Getenv) != "":
 		if err := clientconfig.CheckToken(settings.Token.Get(os.Getenv)); err != nil {
 			slog.Error("PLIMSOLL_TOKEN is too short; refusing to serve", "error", err)
-			os.Exit(1)
+			return 1
 		}
 		verifier = staticVerifier{token: settings.Token.Get(os.Getenv), scopes: []string{rpc.ScopeCodeRun}}
 	default:
@@ -265,12 +272,12 @@ func main() {
 		insecure, err := settings.Insecure.Get(os.Getenv)
 		if err != nil {
 			slog.Error("invalid PLIMSOLL_INSECURE", "error", err)
-			os.Exit(1)
+			return 1
 		}
 		if sb.Name() != "disabled" && !insecure {
 			slog.Error("refusing to start: a real sandbox provider is enabled but PLIMSOLL_TOKEN is unset (auth DISABLED). Set PLIMSOLL_TOKEN (or PLIMSOLL_CLIENTS_FILE) to require auth, or, for development on this host only, set PLIMSOLL_INSECURE=1 and keep PLIMSOLL_ADDR on loopback (unset, it is 127.0.0.1:8746): open mode serves loopback only and refuses to start on an address other hosts can reach",
 				"provider", sb.Name())
-			os.Exit(1)
+			return 1
 		}
 		// The disabled provider runs no code whatever the caller sends, so open mode
 		// over it keeps any address the operator sets. A real provider is held to a
@@ -285,12 +292,12 @@ func main() {
 	tlsConf, err := tlsConfigFromEnv(os.Getenv)
 	if err != nil {
 		slog.Error("invalid TLS configuration", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	metricsAddr, err := metricsAddrWith(os.Getenv)
 	if err != nil {
 		slog.Error("invalid metrics listener", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Hardened mode: the deploy-time policy for serving hostile code in
@@ -310,7 +317,7 @@ func main() {
 		withheldSet, err = withheld.Load(path)
 		if err != nil {
 			slog.Error("failed to load the withheld set", "error", err)
-			os.Exit(1)
+			return 1
 		}
 		fileModes(settings.NameOf(settings.WithheldFile), withheldSet.FileModes())
 	}
@@ -352,14 +359,14 @@ func main() {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		slog.Error("cannot listen", "addr", addr, "error", err)
-		os.Exit(1)
+		return 1
 	}
 	// Open mode serves loopback only, judged from what the kernel bound: nothing has
 	// been served yet, and nothing is until startup has finished.
 	if openMode {
 		if err := openModeBindError(ln.Addr()); err != nil {
 			slog.Error("refusing to start: open mode is not bound to loopback", "provider", sb.Name(), "addr", addr, "bound", ln.Addr().String(), "error", err)
-			os.Exit(1)
+			return 1
 		}
 	}
 	rpcConns, guardConns := connectionCaps(guardAddr != "")
@@ -370,7 +377,7 @@ func main() {
 		guardLn, err = net.Listen("tcp", guardAddr)
 		if err != nil {
 			slog.Error("cannot listen for the egress guard; set PLIMSOLL_GUARD_ADDR to a free address", "addr", guardAddr, "error", err)
-			os.Exit(1)
+			return 1
 		}
 		guardLn = limitConnections(guardLn, guardConns)
 		boundGuard = guardLn.Addr().String()
@@ -381,7 +388,7 @@ func main() {
 		metricsLn, err = net.Listen("tcp", metricsAddr)
 		if err != nil {
 			slog.Error("cannot listen for metrics; set PLIMSOLL_METRICS_ADDR to a free address, or off", "addr", metricsAddr, "error", err)
-			os.Exit(1)
+			return 1
 		}
 		metricsLn = limitConnections(metricsLn, metricsMaxConnections)
 		boundMetrics = metricsLn.Addr().String()
@@ -406,7 +413,7 @@ func main() {
 	if hardened {
 		if err := enforceHardenedPolicy(os.Getenv, facts); err != nil {
 			slog.Error("hardened-mode policy violation; refusing to serve before the smoke test", "error", err)
-			os.Exit(1)
+			return 1
 		}
 	}
 
@@ -416,13 +423,31 @@ func main() {
 	// verified that the pinned local daemon actually registers runsc under a runsc
 	// executable path. Startup-only: smoke starts real sandboxes, so it must never
 	// sit on the unauthenticated /readyz poll path.
-	readyCtx, cancelReady := context.WithTimeout(context.Background(), 2*time.Minute)
-	if err := provider.EnsureReady(readyCtx); err != nil {
-		cancelReady()
-		slog.Error("sandbox provider is not ready; refusing to serve", "provider", sb.Name(), "error", err)
-		os.Exit(1)
+	//
+	// Those are the first sandboxes, so from here every way out ends in the one drain below:
+	// a start refused, a stop signal while starting, and the normal stop. The first stop
+	// signal ends the startup step it finds, or the serving; a second one, at any point
+	// after it, ends the process at once, a hung drain included.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	defer drain(sb)
+	// refused logs which step ended startup and why, and returns the exit code: 0 when a
+	// stop signal has arrived, since it, not the step, may be what ended it.
+	refused := func(why string, err error) int {
+		slog.Error(why, "provider", sb.Name(), "error", err)
+		if ctx.Err() != nil {
+			slog.Info("shutdown signal received during startup")
+			return 0
+		}
+		return 1
 	}
+
+	readyCtx, cancelReady := context.WithTimeout(ctx, 2*time.Minute)
+	err = provider.EnsureReady(readyCtx)
 	cancelReady()
+	if err != nil {
+		return refused("sandbox provider is not ready; refusing to serve", err)
+	}
 	slog.Info("sandbox provider ready", "provider", sb.Name())
 	// The tier startup proved: the background loop below re-checks whenever the
 	// current evidence falls below it.
@@ -431,7 +456,9 @@ func main() {
 	// SANDBOX_MIN_ISOLATION against what the checks proved: the only check for a provider
 	// whose checks establish its tier, and for every other one a second look at a tier
 	// already held to the floor before anything started.
-	exitBelowFloor(sb, want, requireMinimum)
+	if belowFloor(sb, want, requireMinimum) {
+		return 1
+	}
 
 	// The single most security-relevant fact is the boundary strength; make a weak
 	// default loud. docker under runc is namespaces only, NOT a hostile-code boundary.
@@ -446,7 +473,7 @@ func main() {
 	// so unset it reads as the 120 s default, under the edge, which changes nothing.
 	if svc.RunCeiling, err = sandbox.CloudRunCeiling(os.Getenv); err != nil {
 		slog.Error("invalid sandbox configuration", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	// Hardened mode's isolation rule, held on every run as well as at startup: a
 	// provider can find a weaker boundary on a later dispatch than the one startup
@@ -472,23 +499,21 @@ func main() {
 		// The pool starts first, so the session the smoke test opens is a claimed
 		// member: the warm path is the one startup proves.
 		if poolSize > 0 {
-			poolCtx, cancelPool := context.WithTimeout(context.Background(), 3*time.Minute)
+			poolCtx, cancelPool := context.WithTimeout(ctx, 3*time.Minute)
 			err := sb.(sandbox.SessionPool).StartSessionPool(poolCtx, poolSize, sc.Lifetime)
 			cancelPool()
 			if err != nil {
-				slog.Error("the session pool could not start; refusing to serve", "provider", sb.Name(), "error", err)
-				os.Exit(1)
+				return refused("the session pool could not start; refusing to serve", err)
 			}
 		}
 		// What only a session does (the sweep between calls, a suspend and its resume,
 		// an interpreter kept across calls, a close) is proven here, by one real
 		// session, as EnsureReady proved the provider's runs. Startup-only, like it.
-		smokeCtx, cancelSmoke := context.WithTimeout(context.Background(), 2*time.Minute)
+		smokeCtx, cancelSmoke := context.WithTimeout(ctx, 2*time.Minute)
 		err := sandbox.SessionSmokeTest(smokeCtx, sp, sandbox.SessionOptions{Lifetime: min(sc.Lifetime, 5*time.Minute), DiskBytes: sc.DiskBytes})
 		cancelSmoke()
 		if err != nil {
-			slog.Error("sessions are not ready; refusing to serve", "provider", sb.Name(), "error", err)
-			os.Exit(1)
+			return refused("sessions are not ready; refusing to serve", err)
 		}
 		slog.Info("sessions enabled", "max_sessions", sc.MaxSessions, "max_sessions_per_caller", sc.MaxPerCaller, "max_sessions_per_owner", sc.MaxPerOwner, "pool", poolSize,
 			"lifetime", sc.Lifetime.String(), "idle", sc.IdleTimeout.String(), "disk_mb", sc.DiskBytes>>20)
@@ -503,15 +528,17 @@ func main() {
 		svc.Withheld = set
 		slog.Info("withheld set loaded: every call's payload is scanned for it", "set", set.Digest(), "entries", set.Len(),
 			"exempt_callers", set.ExemptCount())
+		if w := set.DigestWarning(); w != "" {
+			slog.Warn(w)
+		}
 		// The images too: what is baked into one reaches every sandbox without passing
 		// through a call (scanImages).
-		if d, ok := sb.(*sandbox.DockerSandbox); ok {
-			scanCtx, cancelScan := context.WithTimeout(context.Background(), 10*time.Minute)
+		if d, ok := sb.(imageArchives); ok {
+			scanCtx, cancelScan := context.WithTimeout(ctx, 10*time.Minute)
 			err := scanImages(scanCtx, d, set)
 			cancelScan()
 			if err != nil {
-				slog.Error("the withheld image scan failed; refusing to serve", "error", err)
-				os.Exit(1)
+				return refused("the withheld image scan failed; refusing to serve", err)
 			}
 		}
 	}
@@ -522,25 +549,20 @@ func main() {
 			facts.GuestGuard, facts.GuestGuardProven = g.GuestGuard()
 		}
 		if err := enforceHardenedPolicy(os.Getenv, facts); err != nil {
-			slog.Error("hardened-mode policy violation; refusing to serve", "error", err)
-			os.Exit(1)
+			return refused("hardened-mode policy violation; refusing to serve", err)
 		}
 		slog.Info("hardened mode: production policy verified and enforced", "isolation_floor", svc.Floor.String(), "guest_guard", facts.GuestGuard)
 	}
 
-	srv := newHTTPServer(addr, rpcMux(svc, verifier, maxConcurrent, sb), tlsConf)
-	srv.WriteTimeout = rpcWriteBound(svc.EdgeCeiling())
+	srv := newRPCServer(addr, rpcMux(svc, verifier, maxConcurrent, sb), tlsConf, svc.EdgeCeiling())
 	var guardSrv *http.Server
 	if guardLn != nil {
-		guardSrv = newHTTPServer(guardAddr, guardHandler(guard, guardPath, maxConcurrent), tlsConf)
+		guardSrv = newGuardServer(guardAddr, guardHandler(guard, guardPath, maxConcurrent), tlsConf)
 	}
 	var metricsSrv *http.Server
 	if metricsLn != nil {
-		metricsSrv = newMetricsServer(metricsAddr, metricsHandler(svc), tlsConf)
+		metricsSrv = newMetricsServer(metricsAddr, metricsHandler(svc, boundMetrics), tlsConf)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Once a minute, in the background:
 	//   - Reap execution resources that leaked past the per-run lifecycle (e.g. E2B
@@ -556,39 +578,30 @@ func main() {
 	//     again.
 	rec, reconciles := sb.(sandbox.OrphanReconciler)
 	pf, preflights := sb.(sandbox.Preflighter)
-	// The loop ends after the drain below, not at the signal: a run draining then may
-	// wait on a removal only this loop retries (review, 2026-10-26).
-	maintCtx, stopMaint := context.WithCancel(context.Background())
-	defer stopMaint()
+	// The loop ends with the process, which exits as soon as the drain returns: the drain
+	// may be waiting on a removal that failed and that only this loop retries.
 	if reconciles || preflights {
 		go func() {
-			ticker := time.NewTicker(time.Minute)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-maintCtx.Done():
-					return
-				case <-ticker.C:
-					if c := sb.IsolationClass(); preflights && (c == sandbox.IsolationUnknown || c < proven) {
-						pctx, cancel := context.WithTimeout(context.Background(), readyBudget)
-						if err := pf.Preflight(pctx); err != nil {
-							slog.Warn("isolation evidence is below what startup proved; requests whose minimum isolation is above it are refused",
-								"provider", sb.Name(), "isolation", sb.IsolationClass().String(), "proven", proven.String(), "error", err)
-						}
-						cancel()
+			for range time.Tick(maintenanceEvery) {
+				if c := sb.IsolationClass(); preflights && (c == sandbox.IsolationUnknown || c < proven) {
+					pctx, cancel := context.WithTimeout(context.Background(), readyBudget)
+					if err := pf.Preflight(pctx); err != nil {
+						slog.Warn("isolation evidence is below what startup proved; requests whose minimum isolation is above it are refused",
+							"provider", sb.Name(), "isolation", sb.IsolationClass().String(), "proven", proven.String(), "error", err)
 					}
-					if !reconciles {
-						continue
-					}
-					rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					n, err := rec.ReconcileOrphans(rctx)
 					cancel()
-					switch {
-					case err != nil:
-						slog.Warn("orphan reconciliation failed", "provider", sb.Name(), "error", err)
-					case n > 0:
-						slog.Warn("orphan reconciliation reaped leaked sandboxes", "provider", sb.Name(), "count", n)
-					}
+				}
+				if !reconciles {
+					continue
+				}
+				rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				n, err := rec.ReconcileOrphans(rctx)
+				cancel()
+				switch {
+				case err != nil:
+					slog.Warn("orphan reconciliation failed", "provider", sb.Name(), "error", err)
+				case n > 0:
+					slog.Warn("orphan reconciliation reaped leaked sandboxes", "provider", sb.Name(), "count", n)
 				}
 			}
 		}()
@@ -631,7 +644,6 @@ func main() {
 	// runs in flight finish and their sandboxes are deleted; exiting on the spot would
 	// leave billed microVMs running until their own expiry.
 	serveErr := serveUntil(ctx, listeners)
-	stop() // restore default handling so a second signal force-quits the drain
 	if serveErr != nil {
 		slog.Error("a listener failed; draining in-flight runs before exiting", "error", serveErr)
 	} else {
@@ -640,7 +652,7 @@ func main() {
 	// Drain rather than kill: in-flight runs finish on their own goroutines, so
 	// their deferred cleanup (containers, e2b microVMs, temp dirs) actually runs
 	// instead of leaking on an abrupt exit.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), rpcWriteBound(svc.EdgeCeiling()))
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownBound(svc.EdgeCeiling()))
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("graceful shutdown timed out; forcing close", "error", err)
@@ -648,27 +660,44 @@ func main() {
 	}
 	// No more credentials are judged: log the refused ones still only counted.
 	svc.CloseRefusedCredentials()
-	// Runs are over; let the provider finish what they left behind (openshell deletes
-	// each sandbox off the result path), within the same shutdown budget.
+	// The guard and the metrics listeners are left to end with the process: a run still in
+	// flight makes its host calls through the guard, a scraper can watch the in-flight gauge
+	// fall, and the drain deferred above is still to come.
+	if serveErr != nil {
+		return 1
+	}
+	return 0
+}
+
+// Variables so a test can shorten them.
+var (
+	// maintenanceEvery is the pause between the background loop's passes.
+	maintenanceEvery = time.Minute
+	// shutdownBound is how long a stop waits for the requests in flight.
+	shutdownBound = rpcWriteBound
+	// drainBound is how long the drain may take, on its own clock, so requests that used up
+	// shutdownBound leave it all of its own. The providers start their removals side by
+	// side and give one at most a minute (docker and e2b 33 s; wslc then ends it by force,
+	// which can take longer). A removal that failed all its tries is tried again by the
+	// background loop's next pass, when plimsolld was serving; after a refused start nothing
+	// tries it again. The drain does not wait for that pass for every sandbox: on docker,
+	// only for an open session's container, so any other is left to a later plimsolld.
+	drainBound = 3 * time.Minute
+)
+
+// drain ends run, however it ends: it waits for the provider to remove the sandboxes it
+// still has (the startup checks', the session pool's, the open sessions', a finished run's
+// deleted off the result path), within drainBound.
+func drain(sb sandbox.Sandbox) {
 	if d, ok := sb.(sandbox.Drainer); ok {
-		if err := d.Drain(shutdownCtx); err != nil {
+		slog.Info("cleaning up: waiting for the provider to remove its sandboxes", "provider", sb.Name(), "at_most", drainBound.String())
+		ctx, cancel := context.WithTimeout(context.Background(), drainBound)
+		defer cancel()
+		if err := d.Drain(ctx); err != nil {
 			slog.Error("provider cleanup did not finish before shutdown; a later reconciliation reaps what is left", "provider", sb.Name(), "error", err)
 		}
 	}
-	stopMaint()
-	// The guard stays up through the drain, since a run still in flight makes its
-	// host calls through it; metrics too, so a scraper can watch the in-flight gauge
-	// fall. Once the runs are over neither has anything left to serve.
-	if guardSrv != nil {
-		_ = guardSrv.Close()
-	}
-	if metricsSrv != nil {
-		_ = metricsSrv.Close()
-	}
 	slog.Info("plimsolld stopped")
-	if serveErr != nil {
-		os.Exit(1)
-	}
 }
 
 // served is one listener and the server that serves it.
@@ -715,10 +744,18 @@ func serve(srv *http.Server, ln net.Listener) error {
 // metricsHandler serves /metrics and nothing else. It is mounted on its own
 // listener (PLIMSOLL_METRICS_ADDR), never on the RPC one: the endpoint has no
 // authentication, and its labels name grant profiles and route templates, which a
-// caller who can reach the RPC port has no business reading.
-func metricsHandler(svc *rpc.SandboxService) http.Handler {
+// caller who can reach the RPC port has no business reading. On a loopback address
+// (bound, as the listener bound it) it answers only a request addressed to one, so a web
+// page in a browser on this host cannot read it (rpc.LoopbackHost). Over TLS the browser
+// has already refused such a page, whose name the certificate does not carry. There, and on
+// any other address, the scraper names the host as it likes.
+func metricsHandler(svc *rpc.SandboxService, bound string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil && loopbackAddr(bound) && !rpc.LoopbackHost(r.Host) {
+			http.Error(w, "this listener answers only requests addressed to localhost or a loopback address: send Host: localhost, or set PLIMSOLL_METRICS_ADDR", http.StatusForbidden)
+			return
+		}
 		writeMetrics(w, svc)
 	})
 	return mux
@@ -729,19 +766,20 @@ func metricsHandler(svc *rpc.SandboxService) http.Handler {
 // write window; 10 s is Prometheus's default scrape timeout, after which the
 // scraper has given up anyway.
 func newMetricsServer(addr string, handler http.Handler, tlsConf *tls.Config) *http.Server {
-	srv := newHTTPServer(addr, handler, tlsConf)
+	srv := newHTTPServer(addr, handler, tlsConf, http2WriteByteTimeout)
 	srv.ReadTimeout = 10 * time.Second
 	srv.WriteTimeout = 10 * time.Second
 	return srv
 }
 
-// exitBelowFloor ends startup when the provider's tier is below SANDBOX_MIN_ISOLATION.
-func exitBelowFloor(sb sandbox.Sandbox, want sandbox.IsolationClass, required bool) {
-	if err := operatorMinimumError(sb, want, required); err != nil {
+// belowFloor says, and logs, that the provider's tier is below SANDBOX_MIN_ISOLATION.
+func belowFloor(sb sandbox.Sandbox, want sandbox.IsolationClass, required bool) bool {
+	err := operatorMinimumError(sb, want, required)
+	if err != nil {
 		slog.Error("provider does not meet the required isolation tier",
 			"provider", sb.Name(), "provider_isolation", sb.IsolationClass().String(), "required", want.String(), "error", err)
-		os.Exit(1)
 	}
+	return err != nil
 }
 
 // readyzHandler re-runs the provider's bounded Preflight through the daemon's readiness
@@ -785,6 +823,46 @@ func readyzHandler(sb sandbox.Sandbox, floor sandbox.IsolationClass) http.Handle
 
 const readyzLogEvery = 30 * time.Second
 
+// rpcWriteBound is how long the RPC listener gives one answer, and the drain at
+// shutdown gives the runs in flight: the edge ceiling on a run, the start allowance a
+// provider that creates its sandbox for the run gives before the run's timeout begins
+// (sandbox.StartAllowance), and a minute for the sandbox's teardown and the answer's
+// write. At the 5 minute edge it is 6m30s; a provider configured for longer runs raises
+// it with them.
+func rpcWriteBound(edge time.Duration) time.Duration {
+	return edge + sandbox.StartAllowance + time.Minute
+}
+
+// http2WriteByteTimeout closes an HTTP/2 connection to the egress guard that the guest has
+// stopped reading. A write deadline cannot: on HTTP/2 it resets one stream, and that reset has
+// to be written to the same connection. It is the 60 s the guard gives a guest to take the next
+// piece of an answer (sandbox's hostStreamIdleTimeout). The clock starts when bytes are handed to
+// the connection and starts again when the kernel took some of them, so on a cleartext
+// connection a guest is cut only when nothing moved for this long, which a write that stalls
+// partway reaches within twice this. Over TLS a write that timed out cannot be taken up again,
+// so there the clock covers one whole frame, at most 16 KiB unless the client asked for larger
+// ones, and closing adds the 5 s crypto/tls gives its own farewell. What a connection needs to
+// move again after a pause counts too, so a pause somewhat shorter than this can end it.
+//
+// The RPC listener gets rpcWriteBound instead: a caller that pauses while the answer of its
+// finished run arrives would lose that answer, and holds no slot meanwhile. Over HTTP/2 a
+// caller that stands still for longer than the server's IdleTimeout can still lose it.
+const http2WriteByteTimeout = time.Minute
+
+// newRPCServer is the callers' listener: an answer has rpcWriteBound to be written, on a
+// stream and on its connection.
+func newRPCServer(addr string, handler http.Handler, tlsConf *tls.Config, edge time.Duration) *http.Server {
+	srv := newHTTPServer(addr, handler, tlsConf, rpcWriteBound(edge))
+	srv.WriteTimeout = rpcWriteBound(edge)
+	return srv
+}
+
+// newGuardServer is the egress guard's listener, where a guest that stops reading is cut
+// after http2WriteByteTimeout.
+func newGuardServer(addr string, handler http.Handler, tlsConf *tls.Config) *http.Server {
+	return newHTTPServer(addr, handler, tlsConf, http2WriteByteTimeout)
+}
+
 // newHTTPServer configures the daemon's HTTP server. With a TLS config it serves
 // HTTPS with HTTP/1.1 + HTTP/2 negotiated via ALPN; without one it enables Go's
 // native cleartext HTTP/2 alongside HTTP/1.1. Do not replace the cleartext path
@@ -796,17 +874,8 @@ const readyzLogEvery = 30 * time.Second
 // request body (a refusal, a 404, a health check sent a body) closes the connection
 // instead of first waiting for that body, which a slow client could hold back until
 // the read timeout.
-// rpcWriteBound is how long the RPC listener gives one answer, and the drain at
-// shutdown gives the runs in flight: the edge ceiling on a run, the start allowance a
-// provider that creates its sandbox for the run gives before the run's timeout begins
-// (sandbox.StartAllowance), and a minute for the sandbox's teardown and the answer's
-// write. At the 5 minute edge it is 6m30s; a provider configured for longer runs raises
-// it with them.
-func rpcWriteBound(edge time.Duration) time.Duration {
-	return edge + sandbox.StartAllowance + time.Minute
-}
-
-func newHTTPServer(addr string, handler http.Handler, tlsConf *tls.Config) *http.Server {
+// writeByteTimeout is how long an HTTP/2 connection may take none of the bytes written to it.
+func newHTTPServer(addr string, handler http.Handler, tlsConf *tls.Config, writeByteTimeout time.Duration) *http.Server {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	if tlsConf != nil {
@@ -822,6 +891,7 @@ func newHTTPServer(addr string, handler http.Handler, tlsConf *tls.Config) *http
 		// the guard's path check, the auth middleware and unreadbody never see it.
 		DisableGeneralOptionsHandler: true,
 		Protocols:                    protocols,
+		HTTP2:                        &http.HTTP2Config{WriteByteTimeout: writeByteTimeout},
 		TLSConfig:                    tlsConf,
 		ReadHeaderTimeout:            5 * time.Second,
 		ReadTimeout:                  30 * time.Second, // includes bounded request body; stops slow uploads
@@ -840,13 +910,13 @@ func rpcMux(svc *rpc.SandboxService, verifier rpc.TokenVerifier, maxConcurrent i
 		// ReleaseDecodeSlot first: it gives back the decode slot guardRPC took, once
 		// Connect has decoded the request and before anything runs.
 		connect.WithInterceptors(rpc.ReleaseDecodeSlot(), rpc.AuthInterceptor(verifier)),
-		// Bound the request body BEFORE it is decompressed/unmarshalled. Without
-		// this, Connect's default ReadMaxBytes is 0 (unlimited), so the per-field
-		// size checks in the service run only after a hostile multi-GB or
-		// compression-bombed message is already buffered in memory. Every caller is
+		// Bound the message BEFORE it is decompressed/unmarshalled. Without this,
+		// Connect's default ReadMaxBytes is 0 (unlimited), so the per-field size and
+		// count checks in the service run only after a hostile multi-GB, millions-of-
+		// items or compression-bombed message is already in memory. Every caller is
 		// untrusted; this is the real DoS backstop. Headroom over the 4 MiB project
 		// limit for proto framing and step/artifact metadata.
-		connect.WithReadMaxBytes(maxRequestBytes),
+		rpc.LimitMessages(maxRequestBytes),
 	)
 	// Reject bad credentials before Connect reads/decompresses the body, then cap
 	// authenticated requests during decode before the run limiter is reachable.

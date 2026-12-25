@@ -330,13 +330,15 @@ class FakeSession:
 
     def answer(self, files: Dict[str, str], steps: List[str]) -> ProjectResult:
         step = steps[0]
-        if step == pw._EXEC_STEP:
-            command = files[pw._CMD]
+        kind = pw.step_kind(step)
+        if kind == "exec":
+            (command,) = files.values()
             self.commands.append(command)
             return self.result(f"ran {command}\n".encode(), artifacts=(Artifact(pw._CWD, (ROOT + "\n").encode()),))
-        if step == pw._RUN_STEP:
-            argv = shlex.split(files[pw._RUN].strip().splitlines()[-1])[1:]
-            stdin = base64.b64decode(files[pw._IN_B64])
+        if kind == "run":
+            sent, text = files.values()  # the stdin copy, then the script
+            argv = shlex.split(text.strip().splitlines()[-1])[1:]
+            stdin = base64.b64decode(sent)
             assert argv[:2] == ["sh", "-c"] and argv[3] == "sh", argv
             script, args = argv[2], argv[4:]
             self.scripts.append(script)

@@ -103,12 +103,13 @@ class FakeSandbox:
         step = steps[0]
         self.steps.append(step)
         code, out, err = 0, b"", b""
-        if step == ws._RUN_STEP:
-            stdin = base64.b64decode(self.files[ROOT + "/" + ws._IN_B64])
-            env, argv = parse_script(self._text(ROOT + "/" + ws._RUN))
+        if ws.step_kind(step) == "run":
+            sent, text = files.values()  # the stdin copy, then the script
+            stdin = base64.b64decode(sent)
+            env, argv = parse_script(text)
             self.runs.append((argv, env, stdin))
             code, out, err = self.program(self, argv, env, stdin)
-        elif step != ws._EXEC_STEP:
+        elif ws.step_kind(step) != "exec":
             raise AssertionError(f"a step this fake does not know: {step[:60]}")
         record = self._record()
         rels = {a: self.files[ROOT + "/" + a] for a in artifacts if ROOT + "/" + a in self.files}
@@ -393,7 +394,7 @@ class OperationTests(Reset):
             self.assertEqual(got_argv, argv)
             self.assertEqual(got_env, {"FROM_VIEW": "v", "GREETING": "hi 'there'\n"})
             self.assertEqual(stdin, b"")
-            self.assertEqual(sb.steps[-1], ws._RUN_STEP)
+            self.assertEqual(ws.step_kind(sb.steps[-1]), "run")
             with self.assertRaises(ValueError):
                 await view.run(["true"], {"NOT A NAME": "x"})
             with self.assertRaises(ValueError):
@@ -473,7 +474,7 @@ class OperationTests(Reset):
             process = await view.exec(["sh", "-c", "rm -rf /"], {})
             await process.wait()
             for step in sb.steps:
-                self.assertIn(step, ws.FIXED_STEPS)
+                self.assertIn(ws.step_kind(step), ("exec", "run"))
                 self.assertNotIn("rm -rf", step)
                 self.assertNotIn("$(id)", step)
             # Every call carried a cancel handle, so a cancelled await cuts its request.
@@ -590,6 +591,17 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(SandboxError, "runs only the daemon's image"):
             async with provision_runtime(self.config(minimum_isolation="container", image="python:3.12-alpine")):
                 pass
+
+
+class ErrorCopyTests(unittest.TestCase):
+    def test_every_error_of_the_adapter_survives_a_copy(self) -> None:
+        import plimsoll_client.verifiers_runtime as adapter
+        from tests import _error_copies
+
+        found = _error_copies.errors_of(adapter)
+        self.assertTrue(found)
+        for cls in found:
+            _error_copies.check(self, cls)
 
 
 class FrameworkShapeTests(unittest.TestCase):

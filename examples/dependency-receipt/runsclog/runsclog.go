@@ -22,7 +22,8 @@
 // A log is refused whole (Read returns an error) when it is not JSON, ends inside an entry,
 // lacks runsc's closing line, carries anything between entries (gVisor's lost-lines marker
 // is written there), names a runsc release this reader has not been checked against, or is
-// larger than the reader takes (MaxLogBytes, MaxEntryBytes).
+// larger than the reader takes (MaxLogBytes, MaxEntryBytes), counting a directory's name again
+// for each relative path joined to it.
 package runsclog
 
 import (
@@ -251,6 +252,9 @@ func readLimited(r io.Reader, maxLog, maxEntry int64) (*Trace, error) {
 		} else if done {
 			closed = true
 		}
+		if st.joined > maxLog {
+			return nil, fmt.Errorf("%w: its relative paths, each joined to its directory, take more than %d bytes", ErrTooLarge, maxLog)
+		}
 	}
 	if st.t.Entries == 0 {
 		return nil, ErrNotJSON
@@ -347,10 +351,11 @@ type state struct {
 	exec     map[int]*Program
 	ties     map[thrFD]*tie
 	freed    map[int]int // descriptor number -> the last entry index any thread freed it at
-	freedAll int         // the last entry index a close_range freed too many numbers to list
+	freedAll int         // the last entry index of a close_range, which counts as freeing every number
 	execAt   map[int]int // thread-group root id -> last exec attempt, which may close descriptors
 	written  map[writeKey]*Written
 	inflight map[int]pending // a thread's entry line, until its exit line
+	joined   int64           // the bytes of directory names abs has put before relative paths
 }
 
 func newState() *state {
@@ -541,15 +546,9 @@ func (st *state) entering(id ids, p *Process, call string, f []string) {
 		newfd, _ := fdArg(f[1])
 		st.free(newfd)
 	case "close_range":
-		first, _ := fdArg(f[0])
-		last, _ := fdArg(f[1])
-		if first < 0 || last < first || last-first > 4096 {
-			st.freedAll = st.t.Entries
-			return
-		}
-		for n := first; n <= last; n++ {
-			st.free(n)
-		}
+		// Every number counts as freed, whatever range the call names: listing one would let
+		// an entry of a hundred bytes cost whatever its two numbers say.
+		st.freedAll = st.t.Entries
 	}
 }
 
@@ -793,6 +792,7 @@ func (st *state) abs(p *Process, passed, dir string) string {
 	if dir == "" || dir == "?" || !strings.HasPrefix(dir, "/") {
 		return passed
 	}
+	st.joined += int64(len(dir))
 	return strings.TrimSuffix(dir, "/") + "/" + passed
 }
 

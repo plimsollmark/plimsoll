@@ -33,6 +33,7 @@ from ._tables import (
     SOFTWARE_IDENTITY_PATTERN,
     SOFTWARE_RULE_ID_PATTERN,
 )
+from .errors import _reduce
 
 __all__ = [
     "SessionCheckpoint",
@@ -238,6 +239,8 @@ class CheckpointStoreError(RuntimeError):
     it was answered, ``call_error`` its error when it raised one (an unanswered call
     whose record checked). After it the session sends nothing more; the store keeps
     whatever it held, so another worker decides by attaching."""
+
+    __reduce__ = _reduce
 
     def __init__(self, message: str, *, sent: bool, result: Any = None, call_error: Optional[BaseException] = None) -> None:
         super().__init__(message)

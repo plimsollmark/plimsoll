@@ -165,7 +165,7 @@ type decidedRow struct {
 	name            string
 	x86_64, aarch64 uint64
 	answer          string
-	tracing         bool // decision 137's rows
+	tracing         bool // a row the table's tracing_refused line places
 }
 
 var decided = []decidedRow{
@@ -206,7 +206,7 @@ var namespaceFlags = map[string]uint64{
 
 // TestEveryDecidedRowIsRefused: the table lists exactly the decided requests, and each
 // committed filter answers each one as decided on its machine (a tracing row only in a
-// filter decision 137 puts it in, and allowed in the others).
+// filter the table's tracing_refused puts it in, and allowed in the others).
 func TestEveryDecidedRowIsRefused(t *testing.T) {
 	tb := mustLoad(t)
 	var want, got []string
@@ -482,9 +482,9 @@ func row(t *testing.T, m map[string]any, name string) map[string]any {
 	return nil
 }
 
-// TestDecision137IsOneLine: the answer to decision 137 changes one line of the table,
-// and nothing else needs editing; TestDecision137 holds what each answer makes.
-func TestDecision137IsOneLine(t *testing.T) {
+// TestTracingRefusedIsOneLine: where the tracing rows apply is one line of the table,
+// and nothing else needs editing to change it; TestTracingRefused holds what each answer makes.
+func TestTracingRefusedIsOneLine(t *testing.T) {
 	n := 0
 	for _, l := range strings.Split(string(refusedJSON), "\n") {
 		if strings.Contains(l, `"tracing_refused":`) {
@@ -496,10 +496,10 @@ func TestDecision137IsOneLine(t *testing.T) {
 	}
 }
 
-// TestDecision137 holds what each answer to decision 137 makes: everywhere, the tracing rows
+// TestTracingRefused holds what each answer to tracing_refused makes: everywhere, the tracing rows
 // are in each machine's one filter; nowhere, in none; gvisor, a plain filter without them
 // and a _gvisor one with them, both in the header.
-func TestDecision137(t *testing.T) {
+func TestTracingRefused(t *testing.T) {
 	cases := map[string]struct {
 		files  []string
 		traced map[string]string // file to the tracing rows' answer in it
@@ -559,7 +559,7 @@ func TestParseRefusesABadTable(t *testing.T) {
 		"an answer that is not one":    func(m map[string]any) { row(t, m, "chroot")["answer"] = Kill },
 		"a missing number":             func(m map[string]any) { delete(row(t, m, "pivot_root"), "aarch64") },
 		"a row with no why":            func(m map[string]any) { delete(row(t, m, "setns"), "why") },
-		"an unknown decision 137":      func(m map[string]any) { m["tracing_refused"] = "sometimes" },
+		"an unknown tracing_refused":   func(m map[string]any) { m["tracing_refused"] = "sometimes" },
 		"a mask that is not hex":       func(m map[string]any) { row(t, m, "clone")["when_arg0_any"] = "namespaces" },
 		"a ceiling in the x32 range":   func(m map[string]any) { m["ceiling"] = 0x40000000 },
 		"an x32 bit of two bits":       func(m map[string]any) { m["arches"].([]any)[0].(map[string]any)["x32_bit"] = "0x60000000" },

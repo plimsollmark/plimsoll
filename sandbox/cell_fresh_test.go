@@ -67,7 +67,7 @@ func TestRunCellFreshRunsOneProject(t *testing.T) {
 	for _, file := range p.Files {
 		paths = append(paths, file.Path)
 	}
-	if !slices.Equal(paths, []string{"a.csv", ".plimsoll/cell.py", ".plimsoll/run.py"}) || p.Files[1].Content != "6 * 7" || p.Files[2].Content != cellRunnerPython {
+	if !slices.Equal(paths, []string{"a.csv", ".plimsoll/cell.py", ".plimsoll/run.py"}) || p.Files[1].Content != "6 * 7" || p.Files[2].Content != cellRunners[LanguagePython].source {
 		t.Fatalf("files %v; want the cell's, then its code and the python runner", paths)
 	}
 	if !slices.Equal(p.Steps, []string{"python3 -I .plimsoll/run.py"}) || p.Timeout != req.Timeout || p.MinimumIsolation != req.MinimumIsolation || p.Software.ID() != req.Software.ID() {
@@ -214,6 +214,14 @@ func TestFreshRunnersRunWhatACellRuns(t *testing.T) {
 		{LanguagePython, "import asyncio\nasync def fetch(n):\n    await asyncio.sleep(0)\n    return n\na = asyncio.create_task(fetch(1))\nb = asyncio.create_task(fetch(2))\nawait asyncio.gather(a, b)", nil, "[1, 2]\n"},
 		{LanguagePython, "import asyncio\nawait asyncio.sleep(0)\nprint('no value')\nx = 1", nil, "no value\n"},
 		{LanguagePython, "x = 1", nil, ""},
+		{LanguagePython, "import pickle\nclass Order:\n    pass\ntype(pickle.loads(pickle.dumps(Order()))) is Order", nil, "True\n"},
+		{LanguagePython, "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\nunittest.main(exit=False).result.testsRun", nil, "1\n"},
+		{LanguagePython, "import sys\nsys.argv", nil, "['-c']\n"},
+		{LanguagePython, "import os\nos.closerange(3, 256)\nprint('after')\nopen('kept', 'w').write('')\nprint('and on')", nil, "after\nand on\n"},
+		{LanguageJavaScript, "const crypto = require('crypto');\ntypeof crypto.createHash", nil, "'function'\n"},
+		{LanguageJavaScript, "const rate = 1;\nrate = 2;\nrate", nil, "2\n"},
+		// A cell that ends the program itself chose to stop waiting: its exit code is its own.
+		{LanguageJavaScript, "setTimeout(() => process.exit(), 20);\nawait new Promise(() => {})", nil, ""},
 		{LanguageJavaScript, "[typeof module, typeof exports, typeof require, __dirname, __filename].join(' ')", nil, "'object object function . [eval]'\n"},
 	} {
 		if got := runRunner(t, tc.lang, tc.code, tc.extra); got != tc.want {

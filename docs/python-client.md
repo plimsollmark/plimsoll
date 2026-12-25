@@ -117,7 +117,19 @@ Cancelling an awaiting task cancels its request too:
 Two calls run to their end instead. `open_session`: cutting it after the daemon had
 answered would leave a session nobody holds the ID of, holding its place until it
 expired, so the open finishes in its thread and a session it opens after the cancel is
-closed. And `AsyncSession.close`, which is what releases the session.
+closed (by the daemon, at its idle timeout, when no thread can be had to close it). And
+`AsyncSession.close`, which is what releases the session.
+
+`async with` a session asks for its close however its body ends. It waits for a free thread, then for any call of the
+session still in flight, and then for the answer: the last two take up to `request_timeout` each, so leaving a block
+can take a few times that. A second cancel ends the wait. A close that could not be sent (no thread to be had, or cancelled while waiting for one)
+leaves the session to the daemon, which suspends it when it is idle and ends it at its lifetime
+([suspend and close](sessions.md#suspend-and-close)). Your code sees what ended the body: a timeout, a cancel, Ctrl-C
+or its own error, as Python documents each. A close that fails too, for example because the daemon counts the call that was cut
+and this client never saw its answer, is a note on that error (Python 3.11 and later, on an error that takes notes). A body ended by `sys.exit()`, or in a
+generator left early, counts as ended without an error, since Python prints neither: the close's error is raised.
+Close an async generator you leave early (`contextlib.aclosing`), or its error is lost; so is a note on an error your
+framework catches in silence.
 
 The worker threads are the client's own: one pool for the process, used from every
 event loop and by the framework adapters' async paths, its threads named
@@ -126,12 +138,18 @@ event loop and by the framework adapters' async paths, its threads named
 holds `min(32, CPUs + 4)`, for everything in the process).
 
 - **The limit.** At most 100 calls run at once. A thread here holds one connection to the
-  daemon, and 100 is the number of connections httpx and aiohttp each hold at once by
-  default. To change it, call `plimsoll_client.aio.set_max_threads(n)` before the first
+  daemon, or the matching of one Agent Framework file search (up to that framework's 10-second
+  bound, so many slow patterns at once make other calls wait), and 100 is the number of
+  connections httpx and aiohttp each hold at once by default. To change it, call `plimsoll_client.aio.set_max_threads(n)` before the first
   call; once the pool has threads, a different limit raises `RuntimeError`.
 - **Past the limit.** A call waits for a free thread, in order. Nothing is raised, any
   number of calls may wait, and a call's `request_timeout` starts when its thread does.
   Cancelling a call while it waits sends nothing.
+- **No thread to be had.** When the process may start no more threads, a call that needs a new one (each call
+  starts one for its deadline, in the synchronous client too) raises `TransportError` marked not dispatched,
+  reason `environment`. Nothing was sent, and its session goes on. On Python 3.10 and 3.11 later calls then get
+  threads of a new pool: the calls in flight at that moment finish, but no longer count towards the limit, and
+  `shutdown_threads()` does not wait for them.
 - **Shutdown.** Idle threads stay for the next call. They end when the interpreter exits,
   which waits for a call still in one. `plimsoll_client.aio.shutdown_threads()` ends them
   sooner and returns when none is left; call it once your calls have returned, since it
@@ -817,6 +835,17 @@ saying so. A persist or hydrate stopped by its cancel handle still removes its a
 How commands run, what persists between them, and the names plimsoll keeps for itself in the work directory are on the
 [package page](../clients/python/README.md#agent-workspace), with an example.
 
+- **The same command again.** In one `Workspace` it is the same request, so a session opened with `repeat_hint=True`
+  can say that it repeats ([the repeat hint](sessions-api.md#the-repeat-hint)). A `run` with an environment or a stdin
+  is a request of its own each time, since either can hold a credential: no hint comes for it.
+- **Comparing digests.** In two workspaces one command has two request digests and two result digests. To compare two
+  sandboxes, compare the output.
+- **A full disk.** A command cannot start, `rm` included, since plimsoll writes its text to a file first. Free room with
+  `Workspace.remove`, a file call.
+- **A command that leaves something at the name of its own text** (`.plimsoll-shell.cmd-...`) makes its next call fail
+  once, with nothing run. For a link or a folder that is `WorkspaceCallError`, outcome `setup_failed`; for a file
+  nobody may read it is exit 2 (`exec`) or 125 (`run`) and a line on stderr. The call after it runs.
+
 A call the daemon answered without a usable result raises `WorkspaceCallError`, a `RuntimeError`
 whose `result` is the checked answer (a `ProjectResult` for a command, a `FilesResult` for a file
 call: its outcome, the tier, the sentence the provider states beside the tier, and the run record),
@@ -1128,7 +1157,9 @@ Tested offline by `tests/test_tripwire.py`.
   arrived carries none, and neither does one cut short any other way (an answer this
   client cannot read, a `KeyboardInterrupt`), so the session refuses every later call
   before sending it, marked not dispatched: open a new one. Leaving a `with` block on an
-  exception closes the session without hiding that exception behind the close's.
+  exception, a session's or a `Workspace`'s, closes the session without hiding that exception
+  behind the close's, which is a note on it (Python 3.11 and later). To handle a broken chain
+  there too, call `close()` again after the block: it raises the same `ChainError`.
 - **Every answer's framing.** One reader reads each answer, on h11, under rules narrower
   than HTTP's: a daemon answers one request per connection, in HTTP/1.1, with a body whose
   length is stated or chunked. Refused, as an answer this client cannot read
@@ -1161,6 +1192,10 @@ anything ran:
   daemon is older than protocol 3. Nothing it said is believed, so it has no
   `not_dispatched`; a success answer of that kind raises `AnswerNotBoundError`, a
   `DataLossError`.
+
+An error keeps its class, message and fields, `not_dispatched` among them, when it is copied to another
+process (pickled), so one raised in a worker of a `ProcessPoolExecutor` or a `multiprocessing.Pool`
+reaches the code that asked for the result, and the pool goes on.
 
 `retry_on(err)` puts that question to a framework's automatic retry: true only when
 `not_dispatched` is `capacity` or `environment`, the two reasons where another try of the same
@@ -1208,9 +1243,9 @@ No usable answer (`TransportError`): the connection failed,
 `ResponseTooLargeError` (over 32 MiB), or `MalformedResponseError` (not a well-formed
 message of the expected type, or not an HTTP answer this client reads). Marked not
 dispatched, reason `environment`, only when it failed before any byte of the request could
-leave (a refused or hanging connect, a failed TLS handshake, an installed h11 that is
-missing or reads the client's known answers otherwise than the tested release); otherwise
-unmarked, since the daemon may have received the request and run it.
+leave (a refused or hanging connect, a failed TLS handshake, a process with no thread left for the
+call, an installed h11 that is missing or reads the client's known answers otherwise than the tested
+release); otherwise unmarked, since the daemon may have received the request and run it.
 
 Stopped by a `CancelHandle` (`RequestCanceledError`, code `canceled`; not asyncio's
 `CancelledError`): marked not dispatched, reason `request`, when no byte of the request

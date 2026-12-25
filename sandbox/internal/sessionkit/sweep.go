@@ -15,13 +15,12 @@
 //     process except the sandbox's own (PID 1 and the main process, recorded when the
 //     sandbox became ready by PID, start time and command line), the processes the
 //     session keeps on purpose (live interpreters), its own ancestors and itself, by
-//     PID, until a scan finds none.
+//     PID, until a scan finds none and nothing was started while it looked.
 //   - A process is alive while any of its threads is, not while its /proc entry says
 //     so: a main thread that called pthread_exit leaves the entry a zombie with its
-//     other threads running. A read that does not answer is never taken for death:
-//     only the kernel saying a process does not exist ends it for the scan, and a
-//     process that stays unreadable, or that cannot be killed, makes the verdict a
-//     failure (clearFn; round-4, round-5 and round-6 reviews, 2026-10-08).
+//     other threads running. A read that does not answer is never taken for death,
+//     a process that left before it was read may have started another, and one that
+//     stays unreadable, or that cannot be killed, makes the verdict a failure (clearFn).
 //   - In a virtual machine (E2B) /proc also shows the kernel's own threads, which
 //     ignore SIGKILL and come and go on their own; every script skips them by their
 //     PF_KTHREAD flag, which no user process can set. A container shows none.
@@ -80,12 +79,31 @@ const MaxDiskEntries = 200000
 //     its other threads run on (measured 2026-09-28 on the runner image's base), so a
 //     state of Z or X on the entry itself proves nothing: every thread under task/ must
 //     read dead before the process does.
-//   - Not every read answers, and only one answer proves a process gone: the kernel
-//     saying it does not exist (ENOENT, ESRCH). Any other failure to read a process's
-//     stat, command line, thread list or a thread's state (ENOMEM is possible there)
-//     leaves it unresolved, and an unresolved process keeps the loop going: it is
-//     tried again next round, and if it stays unresolved for the whole bound the
-//     verdict is a failure, never clean (round-6 review, 2026-10-08).
+//   - A process that was listed and cannot be read is unresolved, whatever the error,
+//     and an unresolved process keeps the loop going: it is looked for again next round,
+//     and a loop that never resolves ends as a failure, never clean. One that is gone is
+//     no exception: it may have started another before it left, so a chain in which each
+//     process starts the next and exits was once called clean while it ran.
+//   - Nothing the listing missed may count as absent either. Linux lists /proc in pid
+//     order, one entry at a time, so a process that got a low pid while the listing was
+//     past it (pids start again at the bottom once the highest is given out) is not in it,
+//     and its parent, listed last, may be gone by then. So a scan during which a pid was
+//     given out (the last field of /proc/loadavg, this pid namespace's own) is not clean.
+//     A pid is given out a moment before its process can be listed; the process that asked
+//     for it is running for that whole moment, so it is in the first of two listings, or
+//     the new one is in the second.
+//   - A kept interpreter may start threads and processes of its own while the scans run,
+//     so the loop looks again after 0.1 ms and gives up only past 50 rounds and one second.
+//     The pause is short on purpose: a thread that runs one program after another starts the
+//     next within about a millisecond of the kill, and the clean moment is the one between.
+//   - A kept interpreter ("interp:" before its identity) is stopped, SIGSTOP, while the loop
+//     looks and let go on, SIGCONT, on every way out of it: loops in it that start programs left
+//     no such moment under gVisor, which starts a program slowly, and the session ended. The
+//     stop only makes the moment likely. It proves nothing and the rule does not rest on it,
+//     since code of the session can wake the interpreter at once (QuiesceScript). The signal
+//     goes to the identity, never to a process that took its PID; nothing else kept is stopped
+//     (the relays, the sandbox's own processes, E2B's agent among them). A sweep that is killed
+//     leaves it stopped and exits with no status of its own, so the session ends or restarts.
 //   - Every process that is not kept is killed whatever its liveness reads, since a
 //     thread created after the listing is invisible to that read. A process counts as
 //     signalled, by the identity it was read under (PID and start time), only once
@@ -125,21 +143,30 @@ function ancestors(){const self=String(process.pid);const up=new Set([self]);
 for(let p=self;;){let st;try{st=fs.readFileSync("/proc/"+p+"/stat","latin1")}catch{break}
 const pp=st.slice(st.lastIndexOf(")")+2).split(" ")[1];if(!pp||pp==="0"||up.has(pp))break;up.add(pp);p=pp}
 return up}
-// clear kills every process that is not in keep, not an ancestor and not itself, until
-// a scan finds none that could still be running, none it could not read, and every
-// one it can see signalled. It returns null when it gave up, which is the caller's
+// lastPid is the newest pid given out in this pid namespace; pids lists every process, twice.
+function lastPid(){return fs.readFileSync("/proc/loadavg","latin1").trim().split(" ")[4]}
+function pids(){const ls=()=>fs.readdirSync("/proc").filter(d=>/^[0-9]+$/.test(d));return new Set([...ls(),...ls()])}
+// clear runs clearing with the kept interpreters stopped: it reads "interp:" off the identities it marks.
+function clear(list,up){const mark="interp:",stop=list.filter(k=>k.startsWith(mark)).map(k=>k.slice(mark.length));
+const keep=new Set(list.map(k=>k.startsWith(mark)?k.slice(mark.length):k));
+const each=sig=>{for(const k of stop){const d=k.split(":")[0];try{const st=fs.readFileSync("/proc/"+d+"/stat","latin1");
+if(d+":"+st.slice(st.lastIndexOf(")")+2).split(" ")[19]+":"+fs.readFileSync("/proc/"+d+"/cmdline").toString("hex")===k)process.kill(+d,sig)}catch{}}};
+try{each("SIGSTOP");return clearing(keep,up)}finally{each("SIGCONT")}}
+// clearing kills every process that is not in keep, not an ancestor and not itself, until
+// a scan finds none that could still be running, none it could not read, every one it
+// can see signalled, and no pid given out while it listed them. It returns null when it gave up, which is the caller's
 // non-zero exit.
-function clear(keep,up){const nap=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
-const hit=new Set();let rounds=0,killed=0;
-for(;;){const doomed=[];let unresolved=0;
-for(const d of fs.readdirSync("/proc")){if(!/^[0-9]+$/.test(d)||up.has(d))continue;
-let st;try{st=fs.readFileSync("/proc/"+d+"/stat","latin1")}catch(e){if(!gone(e))unresolved++;continue}
+function clearing(keep,up){const nap=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,0.1);
+const hit=new Set(),began=performance.now();let rounds=0,killed=0;
+for(;;){const doomed=[],last=lastPid(),listed=pids();let unresolved=lastPid()===last?0:1;
+for(const d of listed){if(up.has(d))continue;
+let st;try{st=fs.readFileSync("/proc/"+d+"/stat","latin1")}catch{unresolved++;continue}
 const f=st.slice(st.lastIndexOf(")")+2).split(" ");if(kthread(f))continue;
-let cmd;try{cmd=fs.readFileSync("/proc/"+d+"/cmdline").toString("hex")}catch(e){if(!gone(e))unresolved++;continue}
+let cmd;try{cmd=fs.readFileSync("/proc/"+d+"/cmdline").toString("hex")}catch{unresolved++;continue}
 const id=d+":"+f[19];if(keep.has(id+":"+cmd))continue;
 doomed.push([+d,id]);if(!hit.has(id)||(live(d)&&!lone(d)))unresolved++}
 if(unresolved===0)return {rounds,killed};
-if(++rounds>50)return null;
+if(++rounds>50&&performance.now()-began>1000)return null;
 for(const [p,id] of doomed){try{process.kill(p,"SIGKILL");killed++;hit.add(id)}catch(e){if(gone(e))hit.add(id)}}
 nap()}}
 `
@@ -183,8 +210,7 @@ process.stdout.write(JSON.stringify({ptrace,procs}))`
 // opened before PR_SET_DUMPABLE=0 stays usable afterwards. The project
 // runner's plan arrives on that stdin and carries the key its report is authenticated
 // with.
-const QuiesceScript = clearFn + `const fs=require("node:fs");const keep=new Set(process.argv.slice(1));
-const out=clear(keep,ancestors());
+const QuiesceScript = clearFn + `const fs=require("node:fs");const out=clear(process.argv.slice(1),ancestors());
 if(out===null)process.exit(1);
 process.stdout.write(JSON.stringify(out))`
 
@@ -194,35 +220,43 @@ process.stdout.write(JSON.stringify(out))`
 // entry bound, how to measure (Measure), the directories to measure (joined by
 // commas), then the identities to keep (pid:starttime:cmdline-hex, so a process that
 // lands on a kept PID in the same clock tick is kept only if its command line matches
-// too). Its exit status is the verdict (the Sweep* constants); its stdout is a summary
+// too; an interpreter's has "interp:" before it, see clearFn). Its exit status is the verdict (the Sweep* constants); its stdout is a summary
 // for the log only.
 //
-// The walk reads a folder the session's user may not read (a mode the guest set, 000
-// say) by opening it to 0700, and puts back the exact mode lstat read before once the
-// walk is over, so its entries are counted and the folders beneath it walked, and the
-// next call meets the folder as the guest left it (the helper's listing, a snippet's
-// readdir). Every folder it opened is put back in a finally, the last opened first (a
-// folder inside another is opened after it, so it is put back while its parent is
-// still open), whatever ended the walk (over the budget, past the entry bound, a folder
-// it could not read); a mode it cannot put back, or one that reads back other than it
-// was, is SweepUnmeasurable, so a session whose files changed behind it ends.
+// Run as root (E2B), the walk reads a folder of any mode and changes none; one it cannot
+// read is SweepUnmeasurable. Run as the session's own user (openshell), it reads a folder
+// that user may not read (a mode the guest set, 000 say) by setting it to 0700, and puts
+// back the exact mode once the walk is over, so its entries are counted and the folders
+// beneath it walked, and the next call meets the folder as the guest left it (the helper's
+// listing, a snippet's readdir). Both changes go through a handle on that very folder
+// (O_PATH, a link refused; /proc/self/fd/N), never its path, which a kept interpreter can
+// point elsewhere meanwhile. Every folder it opened is put back in a finally, whatever
+// ended the walk (over the budget, past the entry bound, a folder it could not read); a
+// mode it cannot put back, or one that reads back other than it was, is
+// SweepUnmeasurable, so a session whose files changed behind it ends. A folder deleted
+// since its name was read holds nothing.
+//
+// Names are read and passed back as bytes, one letter each (raw): read as UTF-8, a name
+// that is not UTF-8 comes back as another, which lstat does not find, so the file, or the
+// folder and all beneath it, went uncounted (hunt-security-127).
 const SweepScript = clearFn + `const fs=require("node:fs");const [budget,maxEntries,measure,dirList,...keepList]=process.argv.slice(1);
-const cleared=clear(new Set(keepList),ancestors());
+const cleared=clear(keepList,ancestors());
 if(cleared===null)process.exit(1);
 const {rounds,killed}=cleared;
-let bytes=0,entries=0;const dirs=dirList.split(",").filter(Boolean);
+let bytes=0,entries=0;const dirs=dirList.split(",").filter(Boolean);const raw=p=>Buffer.from(p,"latin1");
 if(+budget>0&&measure==="statfs"){for(const d of dirs){let s;try{s=fs.statfsSync(d)}catch{process.exit(11)}
 bytes+=(s.blocks-s.bfree)*s.bsize}if(bytes>+budget)process.exit(10)}
-else if(+budget>0){const opened=[];let code=0;
-const restore=o=>{try{fs.chmodSync(o.dir,o.mode);return (fs.lstatSync(o.dir).mode&0o7777)===o.mode}catch{return false}};
+else if(+budget>0){const opened=[];let code=0;const O_PATH=0o10000000,{O_NOFOLLOW,O_DIRECTORY}=fs.constants;
+const restore=o=>{try{fs.chmodSync(o.h,o.mode);return (fs.statSync(o.h).mode&0o7777)===o.mode}catch{return false}};
 try{walk:while(dirs.length>0){const dir=dirs.pop();let names;
-try{names=fs.readdirSync(dir)}catch{let st;try{st=fs.lstatSync(dir)}catch{code=11;break}if(!st.isDirectory())continue;
-opened.push({dir,mode:st.mode&0o7777});
-try{fs.chmodSync(dir,0o700);names=fs.readdirSync(dir)}catch{code=11;break}}
-for(const n of names){const p=dir+"/"+n;let st;try{st=fs.lstatSync(p)}catch{continue}
+try{names=fs.readdirSync(raw(dir),"latin1")}catch(e){if(gone(e))continue;let st;try{st=fs.lstatSync(raw(dir))}catch{code=11;break}if(!st.isDirectory())continue;
+if(process.getuid()===0){code=11;break}
+try{const h="/proc/self/fd/"+fs.openSync(raw(dir),O_PATH|O_NOFOLLOW|O_DIRECTORY);opened.push({h,mode:fs.statSync(h).mode&0o7777});
+fs.chmodSync(h,0o700);names=fs.readdirSync(h,"latin1")}catch{code=11;break}}
+for(const n of names){const p=dir+"/"+n;let st;try{st=fs.lstatSync(raw(p))}catch{continue}
 if(++entries>+maxEntries){code=10;break walk}bytes+=st.blocks*512;if(bytes>+budget){code=10;break walk}
 if(st.isDirectory())dirs.push(p)}}}
-finally{while(opened.length>0)if(!restore(opened.pop()))code=11}
+finally{for(const o of opened)if(!restore(o))code=11}
 if(code!==0)process.exit(code)}
 process.stdout.write(JSON.stringify({rounds,killed,bytes,entries}))`
 
