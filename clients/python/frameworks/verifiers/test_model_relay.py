@@ -298,6 +298,39 @@ class RelayStreaming(Case):
             time.sleep(0.01)
         self.assertGreaterEqual(relay.totals()["charged_without_usage"], MAX_CALL_OUTPUT_TOKENS)
 
+    def test_a_running_count_is_not_taken_for_the_final_one(self) -> None:
+        # Some providers count in every chunk. A stream that ends before [DONE], or whose last
+        # count is not whole, has stated no final one.
+        running = b'data: {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 1, "total_tokens": 901}}\n\n'
+        whole = b'data: {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 5000, "total_tokens": 5900}}\n\n'
+        done = b"data: [DONE]\n\n"
+        for name, stream, total in (
+            ("cut after one token", running, 0),
+            ("half a last count", running + b'data: {"choices": [], "usage": {"prompt_tokens": 900}}\n\n' + done, 0),
+            ("a last count that is not JSON", running + b'data: {"choices": [], "usage": {"prompt_tokens": 900,\n\n' + done, 0),
+            ("whole", running + whole + done, 5900),
+            ("whole, then a chunk with none", running + whole + b'data: {"choices": [], "usage": null}\n\n' + done, 5900),
+        ):
+            with self.subTest(name):
+
+                def answer(handler: BaseHTTPRequestHandler, body: Dict[str, Any], stream: bytes = stream) -> None:
+                    handler.send_response(200)
+                    handler.send_header("Content-Type", "text/event-stream")
+                    handler.send_header("Connection", "close")
+                    handler.end_headers()
+                    handler.close_connection = True
+                    handler.wfile.write(stream)
+
+                relay = self.relay(self.upstream(answer).base)
+                self.stream(relay)
+                for _ in range(500):
+                    totals = relay.totals()
+                    if totals["tokens_counted"]:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(totals["total_tokens"], total)
+                self.assertEqual(totals["charged_without_usage"] >= MAX_CALL_OUTPUT_TOKENS, total == 0)
+
 
 class RelayBudget(Case):
     def test_a_call_past_the_budget_is_refused_and_never_reaches_the_api(self) -> None:
@@ -355,6 +388,36 @@ class RelayBudget(Case):
         self.assertEqual(self.post(relay, {"model": MODEL, "messages": [], "max_tokens": 1000})[0], 200)
         totals = relay.totals()
         self.assertAlmostEqual(totals["usd_spent"], totals["charged_without_usage"] * 2.0 / 1e6, places=9)
+
+    def test_reasoning_tokens_left_out_of_the_completion_count_are_paid_for(self) -> None:
+        # The answer's 10 tokens are its completion count; 5,000 of reasoning are only in the total.
+        usage = {"prompt_tokens": 900, "completion_tokens": 10, "total_tokens": 5910}
+        up = self.upstream(lambda h, b: reply(h, 200, {"id": "x", "choices": [], "usage": usage}))
+        relay = self.relay(up.base, usd_budget=1.0, price_in=1.0, price_cached=0.1, price_out=2.0)
+        self.assertEqual(self.post(relay, {"model": MODEL, "messages": [], "max_tokens": 6000})[0], 200)
+        totals = relay.totals()
+        self.assertEqual((totals["completion_tokens"], totals["total_tokens"]), (5010, 5910))
+        self.assertAlmostEqual(totals["usd_spent"], (900 * 1.0 + 5010 * 2.0) / 1e6, places=9)
+
+    def test_a_dollar_budget_that_is_not_a_number_is_refused(self) -> None:
+        for bad in ({"usd_budget": float("nan")}, {"usd_budget": float("inf")}, {"price_in": float("nan")}, {"price_cached": float("nan")}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                self.relay("http://127.0.0.1:1", **{"usd_budget": 1.0, "price_in": 1.0, "price_cached": 0.1, "price_out": 2.0, **bad})
+
+    def test_half_a_count_is_charged_the_whole_reservation(self) -> None:
+        for usage in (
+            {"prompt_tokens": 900, "total_tokens": 5900},
+            {"prompt_tokens": 900, "completion_tokens": 0, "total_tokens": 900},
+            {"completion_tokens": 5, "total_tokens": 905},
+            # Nothing says whether 5,000 of reasoning are in the 10.
+            {"prompt_tokens": 900, "completion_tokens": 10, "completion_tokens_details": {"reasoning_tokens": 5000}},
+            {"prompt_tokens": True, "completion_tokens": True, "total_tokens": True},
+        ):
+            with self.subTest(usage=usage):
+                up = self.upstream(lambda h, b, usage=usage: reply(h, 200, {"id": "x", "choices": [], "usage": usage}))
+                relay = self.relay(up.base, usd_budget=1.0, price_in=1.0, price_cached=0.1, price_out=2.0)
+                self.assertEqual(self.post(relay, {"model": MODEL, "messages": [], "max_tokens": 1000})[0], 200)
+                self.assertGreaterEqual(relay.totals()["charged_without_usage"], 1000)
 
     def test_two_calls_in_flight_cannot_pass_the_budget_together(self) -> None:
         hold = threading.Event()

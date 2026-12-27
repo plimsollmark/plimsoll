@@ -67,7 +67,7 @@ from plimsoll_client import (
     TransportError,
     UnsupportedError,
 )
-from plimsoll_client._lost_call import lost_call_message
+from plimsoll_client._lost_call import NOT_KEPT, lost_call_message
 from plimsoll_client._tables import UNANSWERED_CODES
 from plimsoll_client.execution import CodeExecutor
 from plimsoll_client.pydantic_ai import (
@@ -1057,8 +1057,8 @@ class LostCallTests(unittest.TestCase):
         told, _, _ = self.told(lost, max_output_chars=50)
         self.assertIn("and kept its answer, which follows", told)
         self.assertIn("exit code: 3", told)
-        self.assertIn("x" * 50, told)
-        self.assertNotIn("TAIL", told, "the lost call's output went past max_output_chars")
+        self.assertIn("x" * 25 + "\n[4 characters left out here]\n" + "x" * 21 + "TAIL", told, "a long output keeps its end")
+        self.assertNotIn("x" * 26, told, "the lost call's output went past max_output_chars")
         self.assertIn("stderr:\nwarning", told)
         self.assertIn("[output truncated]", told)
 
@@ -1990,6 +1990,14 @@ class ShellToolTests(unittest.TestCase):
         self.assertEqual(answer["plimsoll_isolation"], "kernel")
         self.assertEqual(answer["plimsoll_record_sha256"], out.record.sha256)  # type: ignore[union-attr]
         self.assertEqual(answer["plimsoll_outcome"], "completed")
+
+    def test_a_long_output_keeps_both_ends_and_says_when_the_end_is_not_the_programs(self) -> None:
+        def out(more: bool) -> Any:
+            return types.SimpleNamespace(exit_code=1, timed_out=False, stdout_text="abcdef", stderr_text="", stdout_truncated=more, stderr_truncated=False)
+
+        ends = "exit code: 1\nab\n[2 characters left out here]\nef\n"
+        self.assertEqual(pa._format(out(False), 4), (ends + "[output truncated]", True))
+        self.assertEqual(pa._format(out(True), 4), (ends + NOT_KEPT + "\n[output truncated]", True))
 
     def test_no_shell_tool_when_turned_off(self) -> None:
         self.assertIsNone(cap(shell_tool=False).get_toolset())

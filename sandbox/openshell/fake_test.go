@@ -48,10 +48,11 @@ type fakeGateway struct {
 	deleteErr   error
 	// configErr, when set, fails every GetSandboxConfig; createDelay delays every
 	// CreateSandbox.
-	configErr   error
-	createDelay time.Duration
-	run         func(e *fakeExec) error
-	forward     *fakeForwarding // SSH sessions and ForwardTcp (grant_test.go); nil refuses them
+	configErr    error
+	createDelay  time.Duration
+	duringCreate func() // called while a create is under way
+	run          func(e *fakeExec) error
+	forward      *fakeForwarding // SSH sessions and ForwardTcp (grant_test.go); nil refuses them
 	// allowDriverConfig is the gateway's allow_driver_config: off, a create carrying a
 	// driver config is refused, as v0.1.2 refuses it.
 	allowDriverConfig bool
@@ -299,8 +300,11 @@ func (f *fakeGateway) CreateSandbox(_ context.Context, req *connect.Request[open
 		return nil, err
 	}
 	f.mu.Lock()
-	delay := f.createDelay
+	delay, during := f.createDelay, f.duringCreate
 	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	// fixed-wait: the fake gateway's own create time, set by each test
 	time.Sleep(delay)
 	if len(req.Msg.GetName()) > 19 {

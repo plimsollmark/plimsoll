@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -89,13 +90,23 @@ func TestReceiptVerifierOnThePublishedReceipt(t *testing.T) {
 		t.Errorf("result of a passing run: %v %s", ok, detail)
 	}
 
+	// A field changed outside the signed parts is named as that.
+	raw, err := os.ReadFile(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := filepath.Join(dir, "changed.cdx.json")
+	if err := os.WriteFile(changed, bytes.Replace(raw, []byte("This affirmation and BOM are unsigned."), []byte("Certified."), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = verify(changed, operator)
+	if ok, detail := r.check(t, "signature"); ok == nil || *ok || !strings.Contains(detail, "a field of the receipt no longer matches") {
+		t.Errorf("a receipt with a changed field: %v %s", ok, detail)
+	}
+
 	// junit.xml as receipt.sh writes it passes; one byte changed does not.
 	steps := filepath.Join(dir, "steps")
 	if err := os.Mkdir(steps, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(receipt)
-	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(steps, filepath.Base(receipt)), raw, 0o644); err != nil {

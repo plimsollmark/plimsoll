@@ -403,8 +403,8 @@ def judge(answer: Answer, request_id: str, method: str, path: str) -> Msg:
         raise error_from_wire(answer.status, body, bound=bound, mark=", ".join(marks) if marks else None)
     if not bound:
         raise AnswerNotBoundError(f"plimsoll: {method}: {NOT_BOUND}; the call may have run")
-    ctype = ", ".join(answer.values("Content-Type")).split(";", 1)[0].strip().lower()
-    if ctype != "application/json":
+    ctype = ", ".join(answer.values("Content-Type")).split(";", 1)[0].strip()  # quoted as it came
+    if ctype.lower() != "application/json":
         # data_loss, as the Go client reads it: an answer this client could not read, sent
         # after the request, so the call may have run (status-answers.json in
         # internal/clientsuite/testdata, finding hunt-quality-96).

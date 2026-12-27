@@ -30,8 +30,8 @@ a session's file calls (`Session::run_files`) and checks their records and answe
    (a development provider of the `process` tier: no docker, nothing billed). For hostile
    code, use a `kernel` or `vm` provider
    ([isolation tiers](https://github.com/plimsollmark/plimsoll/blob/main/docs/isolation-tiers.md)).
-2. Add the crate: `plimsoll-client = "0.38"` in `[dependencies]`, or
-   `plimsoll-client = { version = "0.38", features = ["tls"] }` for `https://` daemons.
+2. Add the crate: `plimsoll-client = "0.39"` in `[dependencies]`, or
+   `plimsoll-client = { version = "0.39", features = ["tls"] }` for `https://` daemons.
 3. Run something, and read the tier the record states:
 
 ```rust
@@ -87,6 +87,10 @@ println!("{} at {}", checked.record().provider, checked.record().isolation);
   provider, tier, whether it keeps sessions). This is configuration, not evidence; the record
   of each run is what is checked.
 
+A session needs a daemon whose provider keeps sessions, `docker` for one
+([sessions](https://github.com/plimsollmark/plimsoll/blob/main/docs/sessions.md)); the quick
+start's `wasm` daemon keeps none and refuses this:
+
 ```rust
 use plimsoll_client::client::Client;
 use plimsoll_client::session::OpenOptions;
@@ -102,7 +106,7 @@ let summary = s.close()?;                     // the daemon's count equals the c
 
 Built as it is by default, this library speaks plain `http://` only and has no outside
 packages. Built with its `tls` feature
-(`plimsoll-client = { version = "0.38", features = ["tls"] }`), it also takes
+(`plimsoll-client = { version = "0.39", features = ["tls"] }`), it also takes
 `https://host:port` addresses:
 
 - **The server's certificate is always checked**: it must chain to a trusted root, carry the
@@ -146,6 +150,10 @@ sent, since the token and the code would cross the network unencrypted.
 `Client::new_insecure_http` takes it, for a network where nothing else can read or change
 the traffic (the Go client's `WithInsecureHTTP`, the Python client's `insecure_http`).
 
+A name's addresses are tried in turn, each given at most 10 seconds to accept a connection.
+A session the client refuses as it opens is closed within the same 10 seconds, so behind an address
+that never answers that close is not sent, and the session ends at its idle timeout.
+
 ## What it refuses
 
 Every refusal says whether any code may have run (`Error::nothing_ran`) and names its Connect
@@ -175,7 +183,8 @@ run and is never a safe retry.
   same way (a folded header line, a transfer coding other than chunks, a transfer coding on
   an HTTP/1.0 answer, chunks and a length at once, two lengths), one whose headers are over
   64 KiB or 128 lines, or one that takes longer than the timeout: `Client::with_timeout` is a
-  deadline for the whole call, the host name's lookup included, not a limit on each read.
+  deadline for the whole call, not a limit on each read. The host name's lookup, connecting,
+  and every wait and send after a rate refusal are inside it.
 - An answer Go's own readers would read differently. Every answer is read as Go's `protojson`
   reads it (a field under either of its two names, `1e2` as 100, base64 exactly as Go decodes
   it), and an error's details as Go's protobuf decoder and the Go client read them. Where
@@ -202,10 +211,16 @@ run and is never a safe retry.
 
 ## What is not built
 
+- **Reading while sending.** The request is sent whole, then the answer is read. A daemon may
+  answer earlier (a refusal needs no payload): once it closes, that answer is read and checked
+  as any other. A server or proxy that answers early, reads no more and keeps the connection
+  open is waited for until `with_timeout`'s deadline, and that error says the call may have run.
 - **Checking a signed record**: the records this library checks are the daemon's own
   unsigned statements. Signing records and verifying signed bundles is a verifier's job
   ([run records](https://github.com/plimsollmark/plimsoll/blob/main/docs/run-records.md)),
   not a client's.
+- **HTTP proxies**: `HTTP_PROXY` and variables like it are not read; every connection goes
+  straight to the daemon's address.
 - **A client certificate** (mutual TLS). plimsolld does not ask for one.
 - **An address with a path** (a daemon behind a proxy at `https://host/plimsoll`), which the
   Go client takes.

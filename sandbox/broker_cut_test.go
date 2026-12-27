@@ -63,7 +63,6 @@ const cutFirst = "data: Give 5 mg daily\n\n"
 // guard's raw route over HTTP/1.1 and HTTP/2, and on the guard's envelope route, which the
 // injected client uses. Each call gives its slot back.
 func TestBrokerCutStreamReadsAsABrokenConnection(t *testing.T) {
-	setForTest(t, &hostStreamIdleTimeout, 400*time.Millisecond)
 	api, goOn := cutAPI(t)
 	cases := []struct {
 		name, path string
@@ -84,6 +83,9 @@ func TestBrokerCutStreamReadsAsABrokenConnection(t *testing.T) {
 			}
 			for _, c := range cases {
 				t.Run(fmt.Sprintf("%s/envelope=%v/%s", side.name, envelope, c.name), func(t *testing.T) {
+					if c.name == "the API goes quiet" { // only here: a busy machine can pause a whole stream this long
+						setForTest(t, &hostStreamIdleTimeout, 400*time.Millisecond)
+					}
 					g := side.open(t, &HostAPIGrant{BaseURL: api.URL, Allow: []HostRoute{{Method: "GET", Path: "/v1/*"}}})
 					method, path, contentType, body := "GET", c.path, "", io.Reader(nil)
 					if envelope {

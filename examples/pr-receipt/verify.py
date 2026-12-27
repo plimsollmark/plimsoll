@@ -163,7 +163,7 @@ def check_signature(sbom, receipt, trusted_pub):
         if tool.startswith('sbom: -trusted-pub'):
             raise RuntimeError(f"the operator's key could not be used: {tool}")
         for marker, plain in (('differs from independently trusted key', "signed with a key other than the operator's"),
-                              ('BOM differs from the verified exchange', 'a field of the receipt no longer matches the signed run record'),
+                              ('BOM differs from the', 'a field of the receipt no longer matches the signed run record'),
                               ('does not match the request and result it came with',
                                "the request and result attached inside the receipt no longer match the signed run record's fingerprints")):
             if marker in tool:

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -460,7 +461,10 @@ func (p *Provider) Drain(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("wslc: per-run sessions are still being torn down: %w", ctx.Err())
+		p.pr.mu.Lock()
+		left := slices.Sorted(maps.Keys(p.pr.live))
+		p.pr.mu.Unlock()
+		return fmt.Errorf("wslc: per-run sessions not removed: %s: %w", strings.Join(left, ", "), ctx.Err())
 	}
 }
 

@@ -150,7 +150,7 @@ func (e *E2B) setNetwork(ctx context.Context, id string, cfg *e2bGuardConfig) er
 		return fmt.Errorf("e2b update network: %w", err)
 	}
 	if code != http.StatusNoContent && code != http.StatusOK {
-		return fmt.Errorf("e2b update network: HTTP %d: %s", code, truncateForError(body))
+		return e2bAnswerError("e2b update network", code, body)
 	}
 	return nil
 }

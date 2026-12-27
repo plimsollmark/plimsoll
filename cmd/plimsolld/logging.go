@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/plimsollmark/plimsoll/internal/printable"
+	"github.com/plimsollmark/plimsoll/internal/redact"
 	"github.com/plimsollmark/plimsoll/internal/settings"
 )
 
@@ -47,7 +48,17 @@ func printableLine(line []byte) []byte {
 // line (jq -r, a parser that prints a field) gets text that is safe as well: the decoded
 // value holds the escapes. It is the first layer; cleanHandler is the layer no shape
 // escapes. A value of any other kind is left as it is for the second layer.
-func printableAttr(_ []string, a slog.Attr) slog.Attr {
+//
+// The message also loses what is formed like a provider's credential (redact.Forms). The
+// daemon's own messages are fixed text, but a line of the standard logger is a message too,
+// and Go's HTTP client writes there what a server sends after a whole answer on a connection
+// it kept, which can repeat the request's key. Attributes keep theirs, since a caller chooses
+// its trace ID and an ID that looks like a key must still join; the providers scrub the
+// errors they put there.
+func printableAttr(groups []string, a slog.Attr) slog.Attr {
+	if a.Key == slog.MessageKey && len(groups) == 0 {
+		a.Value = slog.StringValue(redact.Forms(a.Value.String()))
+	}
 	switch a.Value.Kind() {
 	case slog.KindString:
 		a.Value = slog.StringValue(printable.Text(a.Value.String()))

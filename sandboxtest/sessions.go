@@ -273,6 +273,8 @@ func (s *FakeSession) RunCell(_ context.Context, req sandbox.CellRequest) (sandb
 		res.ExitCode, res.TimedOut, res.InterpreterEnded = 124, true, true
 	case CellEndsSession:
 		s.End(sandbox.SessionDiskExceeded)
+	case CellCutStderr:
+		res.Stderr, res.StderrTruncated = "the start", true
 	}
 	return res, nil
 }
@@ -285,6 +287,9 @@ const (
 	// CellEndsSession answers, and then the session ends, as one does when a call
 	// leaves more on disk than the session's budget.
 	CellEndsSession = "plimsoll-fake:ends-session"
+	// CellCutStderr writes more to stderr than is kept: "the start", marked truncated. Its
+	// stdout is whole.
+	CellCutStderr = "plimsoll-fake:cut-stderr"
 )
 
 // Suspend counts itself and reports the provider's SuspendHoldsMemory, or fails

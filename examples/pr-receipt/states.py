@@ -72,6 +72,7 @@ OUTCOMES = {
     'PROJECT_OUTCOME_RUNNER_FAILED': ('runner_failed', 'did not complete: the runner failed after a step began'),
 }
 RUN_SAID = dict(OUTCOMES.values())
+OPEN = ('timed_out', 'protocol_error', 'runner_failed')  # a step with no recorded result may have run
 TIERS = {'kernel': 1, 'vm': 2}  # the recipe's floor and what is stronger
 NOT_READ = 'not read: an unverified receipt proves nothing'
 ALWAYS = (
@@ -189,7 +190,12 @@ def run(x):
         limit = x['request'].get('timeout_ms')
         if isinstance(limit, int) and limit > 0:
             said = f'did not complete: its {limit / 1000:g}-second limit ended it'
-    return state(value, f'{said} {where}; {ran} of {requested} steps ran', **fields)
+    counted = recorded(ran, requested) if value in OPEN and ran < requested else f'{ran} of {requested} steps ran'
+    return state(value, f'{said} {where}; {counted}', **fields)
+
+
+def recorded(ran, requested):
+    return f'a result is recorded for {ran} of {requested} steps; the others may have run'
 
 
 def steps(x, run_state):
@@ -205,7 +211,9 @@ def steps(x, run_state):
             return state('failed', f"step {i + 1} of {len(requested)} exited {s['exit_code']}")
     if requested and len(ran) == len(requested):
         return state('passed', f'every step ran and exited 0 without timing out ({len(ran)} of {len(requested)})')
-    if run_state['value'] in ('protocol_error', 'unknown'):
+    if run_state['value'] in OPEN:
+        return state('unknown', recorded(len(ran), len(requested)))
+    if run_state['value'] == 'unknown':
         return state('unknown', 'which steps ran is unknown')
     if not ran:
         return state('not_run', 'no step ran')

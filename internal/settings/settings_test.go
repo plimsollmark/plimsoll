@@ -173,8 +173,6 @@ var defaultNotInTheTable = map[string]string{
 	"SANDBOX_DOCKERCLOUD_API_URL":               "the dockercloud provider's default per API",
 	"SANDBOX_AGENTSANDBOX_SANDBOXD_TOKEN_FILE":  "states the agentsandbox provider's memory and CPU defaults, other settings' own",
 	"SANDBOX_AGENTSANDBOX_SANDBOXD_SERVER_NAME": "the agentsandbox provider's default name",
-	"SANDBOX_LAMBDAMICROVM_SIGNING_NAME":        "the lambdamicrovm provider's default",
-	"SANDBOX_LAMBDAMICROVM_INGRESS_CONNECTOR":   "the lambdamicrovm provider's default",
 	"SANDBOX_OPENSHELL_IMAGE":                   "states the openshell provider's memory and CPU defaults, other settings' own",
 	"SANDBOX_WSLC_MODE":                         "the wslc provider's default mode",
 	"SANDBOX_WSLC_MAX_SESSIONS":                 "the wslc provider's default in the per-run mode (the shared mode takes none)",
@@ -374,7 +372,6 @@ var notListed = map[string]string{
 	"PLIMSOLL_GRANTS_FILE":    "read through configfile where it is loaded",
 	"PLIMSOLL_WITHHELD_FILE":  "read through configfile where it is loaded",
 	"E2B_API_KEY":             "a key, not a path",
-	"AWS_SECRET_ACCESS_KEY":   "a key, not a path",
 	"SANDBOX_WSLC_RUNSC_PATH": "held to a SHA-512 the operator states",
 	"SANDBOX_WSLC_PATH":       "a Windows program, whose mode here is not its access there",
 }

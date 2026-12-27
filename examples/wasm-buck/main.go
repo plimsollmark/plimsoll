@@ -35,6 +35,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/grade"
 	"github.com/plimsollmark/plimsoll/examples/internal/wasmshim"
 	"github.com/plimsollmark/plimsoll/sandbox"
@@ -108,7 +109,7 @@ func realMain(out, image string) error {
 	if len(fx.Scenarios) == 0 {
 		return errors.New("fingerprints.json has no scenarios")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := ctrlc.WithTimeout(10 * time.Minute)
 	defer cancel()
 
 	env := map[string]string{

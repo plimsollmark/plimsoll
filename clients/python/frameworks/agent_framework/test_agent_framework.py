@@ -46,6 +46,7 @@ from plimsoll_client import (
     SessionEndedError,
     retry_on,
 )
+from plimsoll_client._lost_call import NOT_KEPT
 from plimsoll_client.agent_framework import LABEL_KEYS, PlimsollShellResult, PlimsollShellTool, call_labels, plimsoll_code_tool
 from plimsoll_client.execution import CodeExecutor
 from plimsoll_client.types import Artifact, ProjectResult, RunRecord, SessionSummary, StepResult
@@ -529,9 +530,10 @@ class ShellToolTests(unittest.TestCase):
         c.session.replies["yes"] = result(b"y\n" * 50)
         c.session.replies["short"] = result(b"ok\n", stdout_truncated=True)
         r = run(tool.run("yes"))
-        self.assertEqual((r.stdout, r.truncated), ("y\n" * 5, True))
+        self.assertEqual((r.stdout, r.truncated), ("y\ny\ny\n[90 characters left out here]\n\ny\ny\n", True))
         # The daemon's own cut is reported too.
-        self.assertTrue(run(tool.run("short")).truncated)
+        short = run(tool.run("short"))
+        self.assertEqual((short.stdout, short.truncated), ("ok\n\n" + NOT_KEPT, True))
         self.assertTrue(run(tool.as_function().invoke(arguments={"command": "yes"}))[0].text.endswith("[output truncated]"))
 
     def test_the_description_states_the_tier_the_shell_and_the_network(self) -> None:

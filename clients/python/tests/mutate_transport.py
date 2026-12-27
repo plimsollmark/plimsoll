@@ -13,7 +13,7 @@ import os, shutil, subprocess, sys, tempfile
 
 CLIENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # clients/python
 SRC = os.path.join(CLIENT, "src")
-SUITES = ["tests.test_transport_reader", "tests.test_raw_answers_transport", "tests.test_cancel", "tests.test_transport"]
+SUITES = ["tests.test_transport_reader", "tests.test_raw_answers_transport", "tests.test_cancel", "tests.test_transport", "tests.test_network.Addresses"]
 orig = open(os.path.join(SRC, "plimsoll_client", "_transport.py")).read()
 # (what is taken away, [(old text, new text), ...])
 M = [
@@ -46,7 +46,7 @@ M = [
  ("sent set after the write", [('''                sent = True
                 try:
                     sock.sendall(request)
-                except (BrokenPipeError, ConnectionResetError):
+                except (ConnectionError, ssl.SSLEOFError):  # over TLS, OpenSSL's word for the same end
                     # The daemon can answer before the whole body is sent (a refusal
                     # needs no payload) and close its end; its answer, which may say
                     # nothing ran, is read below instead of being lost to the write.
@@ -54,18 +54,18 @@ M = [
                         raise
 ''', '''                try:
                     sock.sendall(request)
-                except (BrokenPipeError, ConnectionResetError):
+                except (ConnectionError, ssl.SSLEOFError):
                     if ex.aborted:
                         raise
                 sent = True
 ''')]),
- ("early refusal lost to the write", [('''                except (BrokenPipeError, ConnectionResetError):
+ ("early refusal lost to the write", [('''                except (ConnectionError, ssl.SSLEOFError):  # over TLS, OpenSSL's word for the same end
                     # The daemon can answer before the whole body is sent (a refusal
                     # needs no payload) and close its end; its answer, which may say
                     # nothing ran, is read below instead of being lost to the write.
                     if ex.aborted:
                         raise
-''', '''                except (BrokenPipeError, ConnectionResetError):
+''', '''                except (ConnectionError, ssl.SSLEOFError):
                     raise
 ''')]),
  ("a write cut by an abort read on", [('''                    if ex.aborted:
@@ -110,6 +110,11 @@ M = [
  ("the TLS socket not bound", [('''                if not ex.bind(sock):
                     raise OSError("the exchange was aborted before the TLS handshake")
 ''', '')]),
+ ("an address given all the time", [("sock.settimeout(min(left, _CONNECT_TIMEOUT))", "sock.settimeout(left)")]),
+ ("an address that never answers told as the call's timeout", [("if isinstance(e, socket.timeout) and left > _CONNECT_TIMEOUT:", "if False:")]),
+ ("an address family the system lacks ends the call", [("            err = e\n            continue\n", "            raise\n")]),
+ ("the exchange left with one address's share", [("            sock.settimeout(max(deadline - time.monotonic(), 0.001))\n            return sock\n", "            return sock\n")]),
+ ("a timeout past what a thread can wait", [("min(timeout, threading.TIMEOUT_MAX)", "timeout")]),
  ("the socket left open", [('''            if sock is not None:
                 sock.close()
 ''', '')]),

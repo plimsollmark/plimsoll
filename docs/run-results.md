@@ -41,8 +41,8 @@ if reason, ok := sandbox.NotDispatchedReason(err); ok {
 | `permission` | missing or unknown token, missing scope, or the caller is not allowed the <dfn>*grant*</dfn> it named (permission to call listed routes of one API, stored on the server as a <dfn>*grant profile*</dfn>); or the run's grant could not be issued (an invalid grant, or its credential could not be made) | no, the caller's identity or the daemon's grant setup is the problem |
 | `protocol` | the daemon serves another <dfn>*protocol number*</dfn>, the protocol version every request states | only on a daemon that speaks yours |
 | `unsupported` | this provider cannot do the operation, or execution is disabled | yes |
-| `isolation` | the provider's current isolation is below the request's <dfn>*floor*</dfn>, the weakest isolation it accepts | yes, on a stronger provider |
-| `environment` | the selected software identity (the exact hash of the image the run would use) is unknown or outside the caller's required set; or, in a [session (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#session), the sandbox could not be confirmed (an interpreter could not start, or docker did not answer the read-back before the call) | yes, on a backend with an approved image; a session call can be sent to the same session again |
+| `isolation` | the provider's current isolation is below the request's <dfn>*floor*</dfn>, the weakest isolation it accepts, or not known right now (the provider's last check of it got no answer or did not pass) | yes, on a stronger provider; when it is not known, on any provider the floor allows |
+| `environment` | the selected software identity (the exact hash of the image the run would use) is unknown or outside the caller's required set; or, in a [session (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#session), the sandbox could not be confirmed (an interpreter could not start, or docker did not answer the read-back before the call); or the check a provider makes right before a run got no answer or did not pass | yes, on a backend with an approved image; a session call can be sent to the same session again, and a run whose check got no answer to the same daemon again |
 | `capacity` | <dfn>*admission*</dfn> (the daemon's capacity check just before a run starts) or the rate limit <dfn>*shed*</dfn> the run: refused it at once instead of queueing it | yes, later or elsewhere |
 
 A `capacity` refusal also says which limit shed it, in the same detail (its `limit`
@@ -159,7 +159,7 @@ match with a regular expression:
 
 | Outcome | What happened | Retryable |
 |---|---|---|
-| `completed` | every step ran; read `Steps` for pass or fail | no, the answer is in the result |
+| `completed` | the steps came to a normal end: all of them ran, or the run stopped at the first that failed and the later ones did not run; read `Steps` for which ran and how each ended | no, the answer is in the result |
 | `setup_failed` | preparing the project never got as far as your code: no step began | safe, nothing of yours ran; the same request fails the same way |
 | `timed_out` | the run exceeded its deadline | with care; side effects may exist |
 | `protocol_error` | the runner (the program inside the sandbox that runs the steps) and the host disagreed | no, this is a bug to report |
@@ -232,7 +232,8 @@ actually wrote.
 `StdoutTruncated`, `StderrTruncated` and `ArtifactsTruncated`, and the output that is
 kept has no note written into it. Nothing appends `...[truncated]` into a stream you
 are about to parse, so a run that produces JSON still produces parseable JSON right up
-to the cut.
+to the cut. Some adapters that show a run's output to a model are the exception: they write
+a line where they left something out.
 
 The flags say what plimsoll dropped, not what a program never wrote. A JavaScript
 [cell (INTERNAL · trainer site →)](https://plimsollmark.github.io/plimsoll/trainers/glossary.html#cell)

@@ -822,23 +822,52 @@ func TestASandboxHoldsBoundedCalls(t *testing.T) {
 	}
 }
 
-// Guest output is arbitrary bytes. A cut lands on a rune boundary, moving back at most
-// one rune: a long run of continuation bytes (never a rune's start) must not walk it
-// back to the start of the output and hide everything before it behind truncated.
-func TestCutMovesBackAtMostOneRune(t *testing.T) {
-	hostile := "shown" + strings.Repeat("\x80", 20_000) + "hidden"
-	kept, truncated := server.Cut(hostile, 16_000)
-	if !truncated || len(kept) < 16_000-utf8.UTFMax || !strings.HasPrefix(kept, "shown") {
+// A long output keeps its start and its end, where a test run says what failed. Guest output
+// is arbitrary bytes: each cut lands on a rune boundary, moving at most one rune, so a long
+// run of continuation bytes (never a rune's start) does not walk it on and hide what is there.
+func TestCutKeepsBothEndsAndMovesAtMostOneRune(t *testing.T) {
+	log := strings.Repeat("test_ok .\n", 2_000) + "FAILED test_total: expected 12, got 11"
+	if kept, truncated := server.Cut(log, 16_000, false); !truncated || !strings.HasPrefix(kept, "test_ok .\n") || !strings.HasSuffix(kept, "\nFAILED test_total: expected 12, got 11") {
+		t.Errorf("a long log lost its start or its end: %.40q ... %q, truncated %v", kept, kept[len(kept)-40:], truncated)
+	}
+	hostile := "shown" + strings.Repeat("\x80", 20_000) + "shown too"
+	kept, truncated := server.Cut(hostile, 16_000, false)
+	if !truncated || len(kept) < 16_000-2*utf8.UTFMax || !strings.HasPrefix(kept, "shown\x80") || !strings.HasSuffix(kept, "\x80shown too") {
 		t.Errorf("a run of continuation bytes: kept %d bytes %.8q, truncated %v", len(kept), kept, truncated)
 	}
-	if kept, truncated := server.Cut("abéc", 3); kept != "ab" || !truncated {
-		t.Errorf("a rune cut in two is dropped whole: %q %v", kept, truncated)
+	if kept, truncated := server.Cut("aébbbéc", 4, false); kept != "a\n[7 bytes left out here]\nc" || !truncated {
+		t.Errorf("a rune cut in two is dropped whole, at both cuts: %q %v", kept, truncated)
 	}
-	if kept, truncated := server.Cut("abéc", 4); kept != "abé" || !truncated {
-		t.Errorf("a cut on a boundary keeps the rune before it: %q %v", kept, truncated)
+	if kept, truncated := server.Cut("aébbbéc", 6, false); kept != "aé\n[3 bytes left out here]\néc" || !truncated {
+		t.Errorf("cuts on a boundary keep the runes beside them: %q %v", kept, truncated)
 	}
-	if kept, truncated := server.Cut("abé", 4); kept != "abé" || truncated {
+	if kept, truncated := server.Cut("abé", 4, false); kept != "abé" || truncated {
 		t.Errorf("output within the limit is whole: %q %v", kept, truncated)
+	}
+	const more = "\n[the program wrote more after this, and plimsoll did not keep it]"
+	for limit, want := range map[int]string{100: "abcdef" + more, 4: "ab\n[2 bytes left out here]\nef" + more} {
+		if kept, truncated := server.Cut("abcdef", limit, true); kept != want || !truncated {
+			t.Errorf("a stream the daemon cut, limit %d: %q %v", limit, kept, truncated)
+		}
+	}
+}
+
+// The stream the program wrote more to is the one that says so, on each way a call runs: fresh,
+// in a kept sandbox, and with a grant, as a project or a snippet.
+func TestTheStreamTheDaemonCutIsTheOneThatSaysSo(t *testing.T) {
+	plain := connect(t, local(fakedaemon.Serve(t, fakedaemon.Options{Sessions: 2}).URL))
+	granted := connect(t, grantedConfig(fakedaemon.ServeGranted(t, "docker").URL, fakedaemon.GrantProfile))
+	snippet := connect(t, grantedConfig(fakedaemon.ServeGrantedSnippets(t).URL, fakedaemon.GrantProfile))
+	for name, out := range map[string]map[string]any{
+		"fresh":          plain.ok("run_code", map[string]any{"code": fakedaemon.CutStderr}),
+		"a kept sandbox": plain.ok("run_code", map[string]any{"code": fakedaemon.CutStderr, "sandbox": plain.ok("open_sandbox", nil)["sandbox"]}),
+		"a grant":        granted.ok("run_code", map[string]any{"code": fakedaemon.CutStderr}),
+		"a snippet":      snippet.ok("run_code", map[string]any{"code": "1", "language": "javascript"}),
+	} {
+		if out["stderr"] != "the start\n[the program wrote more after this, and plimsoll did not keep it]" ||
+			!strings.HasSuffix(out["stdout"].(string), fakedaemon.CutStderr) || out["truncated"] != true {
+			t.Errorf("%s: stdout %q, stderr %q, truncated %v", name, out["stdout"], out["stderr"], out["truncated"])
+		}
 	}
 }
 

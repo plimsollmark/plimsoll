@@ -119,7 +119,7 @@ func Trace(prefix, room string, p [2]int, which int) string {
 
 // RunAndPublish runs the job into a staging directory beside dir and replaces the published
 // bundle, key and run file only when the staged run loads (verifies and attributes), so a run
-// that fails leaves the published files as they were.
+// that fails, or that ctx cuts short, leaves the published files as they were.
 func RunAndPublish(ctx context.Context, dir string, rooms []Room, ds map[string]Daemon, job Job) error {
 	stage, err := os.MkdirTemp(filepath.Dir(dir), ".fanout-staging-")
 	if err != nil {
@@ -223,6 +223,10 @@ func Run(ctx context.Context, dir string, rooms []Room, ds map[string]Daemon, jo
 		}
 	}
 	wg.Wait()
+	// The calls a time limit or a Ctrl-C ended are not failures of their rooms.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("the run was cut short with %d of its %d calls failed: %w", len(out.Failures), done, err)
+	}
 	if err := harness.Checkpoint(); err != nil {
 		return err
 	}

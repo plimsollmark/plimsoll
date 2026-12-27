@@ -265,7 +265,7 @@ func TestCallerThatPausesKeepsItsAnswer(t *testing.T) {
 	forBothTransports(t, func(t *testing.T, secure bool) {
 		run := func(limit time.Duration) (int, error) {
 			sb := &bigGuard{}
-			addr := serveScaled(t, rpcMux(rpc.NewSandboxService(sb), nil, 1, sb), secure, limit)
+			addr := serveScaled(t, rpcMux(rpc.NewSandboxService(sb), nil, 1), secure, limit)
 			client := h2Client(t, addr, secure, func(c net.Conn) net.Conn {
 				// Large enough that the answer moves at once after the pause, small enough to stall in it.
 				_ = c.(*net.TCPConn).SetReadBuffer(64 << 10)

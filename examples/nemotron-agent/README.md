@@ -43,6 +43,46 @@ signed record. The system prompt asks it to run its code, read the output, and n
 result it did not run. The page states nothing about a run on the model's say-so: every
 number comes from the daemon's answer, checked by the client and signed.
 
+## What a batch may spend
+
+A batch (`-suite`) runs many sessions on your key, so it needs `-budget`, a limit in dollars:
+
+```sh
+NEBIUS_API_KEY=... go run ./examples/nemotron-agent -suite examples/nemotron-agent/suite/tasks.json -budget 2
+```
+
+Before each session the program adds up what the batch has spent, a worst-case reserve for
+each session still running, and one for the new session. If that passes the limit, the new
+session waits until a running one ends. If it would not fit even with nothing else running, it
+is not started; the batch then says how many were left out and exits 1.
+
+- **A model with no known price is refused** before anything runs, because its cost cannot be
+  counted. The program knows the list prices (read October 27, 2026) of its four default models.
+  For any other model, or a changed price, state it in dollars per million prompt and completion
+  tokens: `-price-per-million some/model=0.30,0.90`. The batch prints the prices it counts with
+  and the reserve before its first session, and refuses a price for a model it does not run.
+- **A new batch makes a folder of its own** under `tmp`, named by the time, and prints it. To go
+  on with an earlier one, name its folder with `-suite-out`. What every earlier session cost
+  counts, those that ended in an error included, at the prices this run uses. Ctrl-C, or closing
+  the terminal, ends the batch with a row for each session it had running. A program that was
+  killed leaves none, so their cost is not counted. Two batches cannot use one folder at once.
+- **If the results cannot be saved**, no further session starts. The batch lets the running ones
+  end, says how many dollars the file is missing, and exits 1.
+- **The page shows the dollars the batch counted**, as saved in `results.json`. `-render` never
+  works them out again at other prices.
+- **A request whose tokens are not known** is counted at the most it can have used: a dropped
+  connection, a server error (HTTP 5xx), an answer that leaves out the prompt count, the completion
+  count or the total, or gives one as zero. Where a provider leaves reasoning tokens out of the
+  completion count, they are taken from the total; tokens left out of the total too are not
+  counted. Any other error answer (HTTP 3xx or 4xx) is counted as free, even one that states tokens.
+- **The reserve** is `-token-cap` (400,000 tokens, at most 10 million) at the dearer price, plus
+  one more request. A session costs at most that, unless a dropped connection or a server error
+  is retried, or one prompt alone is longer than the cap. It is this program's
+  arithmetic, not a limit at the provider; set one there too if it offers one.
+
+A single task (`-task`) has no spending limit beyond `-max-turns`, so `-budget` and `-token-cap`
+are refused without `-suite`.
+
 ## How a batch is graded
 
 `-suite examples/nemotron-agent/suite/tasks.json` gives every task to several models. When

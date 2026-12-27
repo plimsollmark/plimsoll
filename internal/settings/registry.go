@@ -40,19 +40,6 @@ var (
                              overhead and scheduling) is the only one accepted after;
                              a class changed since is refused until a restart.
 `)
-	sectionLambdamicrovm = section("lambdamicrovm", "lambdamicrovm", `
-  SANDBOX_PROVIDER=lambdamicrovm
-                             AWS Lambda MicroVMs (Firecracker): one VM per run, billed
-                             by the second, so the daily paid-seconds allowances apply.
-                             Experimental: written from AWS's documentation and not yet
-                             run against the live service. The guest has public
-                             internet unless started on a customer VPC egress connector
-                             with no route out; every run reads the VM back and probes
-                             the guest's network before any code, and the smoke test
-                             refuses startup if the guest reaches the internet or DNS,
-                             or if node does not run a snippet and name its version.
-                             Snippets and projects only: no grants, sessions or modules.
-`)
 	sectionOpenshell = section("openshell", "openshell", `
   SANDBOX_PROVIDER=openshell NVIDIA OpenShell sandboxes through a gateway: the
                              docker compute driver only, reported as container
@@ -321,26 +308,6 @@ connection that reaches another pod is refused before
 anything is sent. Hardened mode requires it`})
 )
 
-// lambdamicrovm settings.
-var (
-	LambdamicrovmAPIURL = sectionLambdamicrovm.trimmed(Meta{Name: "SANDBOX_LAMBDAMICROVM_API_URL", Doc: `the control plane's https URL (AWS documents none: required)`})
-	AWSRegion           = sectionLambdamicrovm.trimmed(Meta{Name: "AWS_REGION", Doc: `the region`})
-	AWSAccessKeyID      = sectionLambdamicrovm.trimmed(Meta{Name: "AWS_ACCESS_KEY_ID", Doc: `the credentials that sign control plane calls (environment
-only; prefer short-lived)`})
-	AWSSecretAccessKey           = sectionLambdamicrovm.trimmed(Meta{Name: "AWS_SECRET_ACCESS_KEY", DocWith: "AWS_ACCESS_KEY_ID"})
-	AWSSessionToken              = sectionLambdamicrovm.trimmed(Meta{Name: "AWS_SESSION_TOKEN", DocWith: "AWS_ACCESS_KEY_ID"})
-	LambdamicrovmSigningName     = sectionLambdamicrovm.trimmed(Meta{Name: "SANDBOX_LAMBDAMICROVM_SIGNING_NAME", Doc: `the SigV4 service name (default lambda, an assumption)`})
-	LambdamicrovmImage           = sectionLambdamicrovm.trimmed(Meta{Name: "SANDBOX_LAMBDAMICROVM_IMAGE", Doc: `the image ARN and the version every run is held to`})
-	LambdamicrovmImageVersion    = sectionLambdamicrovm.trimmed(Meta{Name: "SANDBOX_LAMBDAMICROVM_IMAGE_VERSION", DocWith: "SANDBOX_LAMBDAMICROVM_IMAGE"})
-	LambdamicrovmEgressConnector = sectionLambdamicrovm.trimmed(Meta{Name: "SANDBOX_LAMBDAMICROVM_EGRESS_CONNECTOR", Doc: `a customer VPC egress connector ARN with a version number
-(the internet connector and an unqualified ARN are
-refused; the VPC must have no route out and no DNS)`})
-	LambdamicrovmIngressConnector = sectionLambdamicrovm.trimmed(Meta{Name: "SANDBOX_LAMBDAMICROVM_INGRESS_CONNECTOR", Doc: `the ingress connector (default AWS's ALL_INGRESS; the
-shell connector is refused)
-SANDBOX_MEMORY_MB, SANDBOX_CPUS, SANDBOX_PIDS and
-SANDBOX_DISK_MB fail startup: the image sets the size`})
-)
-
 // openshell settings.
 var (
 	OpenshellGatewayURL      = sectionOpenshell.text(Meta{Name: "SANDBOX_OPENSHELL_GATEWAY_URL", Doc: `the gateway, https://host:port with no path`})
@@ -507,13 +474,12 @@ above one closed loop's measured ceiling; 0 = disabled)`})
 	SessionCallBurst = sectionLimits.int(Meta{Name: "SANDBOX_SESSION_CALL_BURST", Doc: `per-caller burst of session calls (default 60, or
 the rate when it is lower; 0 is the rate, one minute's
 allowance)`})
-	PaidSecondsPerDay = sectionLimits.int(Meta{Name: "SANDBOX_PAID_SECONDS_PER_DAY", Default: "0", Doc: `e2b, dockercloud and lambdamicrovm, which bill by the
-second: the daemon's allowance of microVM wall time per
+	PaidSecondsPerDay = sectionLimits.int(Meta{Name: "SANDBOX_PAID_SECONDS_PER_DAY", Default: "0", Doc: `e2b and dockercloud, which bill by the second: the daemon's allowance of microVM wall time per
 UTC day (default 0: none); each caller's own is its
 paid_seconds_per_day in PLIMSOLL_CLIENTS_FILE, both per
 daemon. A run reserves its timeout plus the time its
-microVM can bill past it (68 s on e2b and dockercloud,
-48 s on lambdamicrovm) and is charged what it took,
+microVM can bill past it (68 s on e2b and dockercloud)
+and is charged what it took,
 so startup refuses an allowance no larger than that,
 the daemon's or any caller's. Kept in memory: a
 restart forgets the day's spend`})

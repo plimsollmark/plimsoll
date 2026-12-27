@@ -148,7 +148,7 @@ except ImportError as e:  # pragma: no cover
 from . import _code_tool as ct
 from . import _validate as v
 from ._langsmith import labels as _closed_set_labels
-from ._lost_call import TOLD_MARK, lost_call_message
+from ._lost_call import TOLD_MARK, cut_ends, lost_call_message
 from ._transport import CancelHandle, to_thread
 from .aio import AsyncClient
 from .checkpoint import CheckpointConflictError, CheckpointStore, CheckpointStoreError
@@ -1547,9 +1547,9 @@ def _format(out: Any, max_chars: int) -> Tuple[str, bool]:
         head += " (the command ran past its time budget and was stopped)"
     parts = [head]
     if stdout:
-        parts.append(stdout[:max_chars].rstrip("\n"))
+        parts.append(cut_ends(stdout, max_chars, out.stdout_truncated).rstrip("\n"))
     if stderr:
-        parts.append("stderr:\n" + stderr[:max_chars].rstrip("\n"))
+        parts.append("stderr:\n" + cut_ends(stderr, max_chars, out.stderr_truncated).rstrip("\n"))
     if cut:
         parts.append("[output truncated]")
     return "\n".join(parts), cut
@@ -1609,7 +1609,7 @@ class PlimsollWorkspace(AbstractCapability[AgentDepsT]):
             raise UserError("PlimsollWorkspace does not support defer_loading=True: the workspace is selected before deferred capabilities load.")
         if isinstance(self.client, AsyncClient) or not isinstance(self.client, Client):
             raise TypeError("plimsoll: PlimsollWorkspace needs a plimsoll_client.Client (the backend runs each call in a worker thread)")
-        if not v.floor(self.minimum_isolation):
+        if not self.minimum_isolation or not v.floor(self.minimum_isolation):
             raise ValueError("plimsoll: a workspace needs a floor: minimum_isolation process, container, kernel or vm")
         if not isinstance(self.daemon, str) or not self.daemon or "/" in self.daemon:
             raise ValueError("plimsoll: daemon must be a non-empty name without '/'")

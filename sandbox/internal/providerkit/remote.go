@@ -2,15 +2,18 @@
 // output capping (Capture), timeout clamping (ClampTimeout), random names (RandHex) and
 // what makes an image reference pinned (PinnedDigest, digest.go); and what the providers
 // that run each payload in a sandbox reached over an API (openshell, agentsandbox) share:
-// deadline-aware errors, a cancellable sleep, a cached readiness check and a retried
-// delete. A provider keeps its own defaults and ceilings and passes them in.
+// deadline-aware errors, a cancellable sleep, a cached readiness check, the order of
+// overlapping checks, a connection's health check and a retried delete. A provider keeps
+// its own defaults and ceilings and passes them in.
 package providerkit
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/plimsollmark/plimsoll/sandbox/internal/deadline"
@@ -42,8 +45,8 @@ func Sleep(ctx context.Context, d time.Duration) error {
 // without authentication and every check here is calls to a remote API, so without it
 // anyone who can reach /readyz could make the daemon call that API as fast as they can
 // send requests. A call made while a check is in flight gets the last answer at once (Err
-// before any check has finished), and a check runs detached from its caller's
-// cancellation under its own budget, so a poll that hangs up cannot leave its own
+// before any check has finished). The check must run detached from its caller's
+// cancellation, under its own bound, so a poll that hangs up cannot leave its own
 // cancellation as the cached answer.
 type Check struct {
 	TTL time.Duration
@@ -55,7 +58,7 @@ type Check struct {
 }
 
 // Run runs check, or returns the cached answer.
-func (c *Check) Run(ctx context.Context, budget time.Duration, check func(context.Context) error) error {
+func (c *Check) Run(check func() error) error {
 	c.mu.Lock()
 	if c.running || (!c.at.IsZero() && time.Since(c.at) < c.TTL) {
 		err := c.Err
@@ -64,13 +67,53 @@ func (c *Check) Run(ctx context.Context, budget time.Duration, check func(contex
 	}
 	c.running = true
 	c.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
-	defer cancel()
-	err := check(ctx)
+	err := check()
 	c.mu.Lock()
 	c.at, c.Err, c.running = time.Now(), err, false
 	c.mu.Unlock()
 	return err
+}
+
+// Forget drops the standing answer, so the next Run checks. A provider calls it when a
+// check outside Run found its evidence gone, which a passed answer would hide.
+func (c *Check) Forget() {
+	c.mu.Lock()
+	c.at = time.Time{}
+	c.mu.Unlock()
+}
+
+// Order numbers a provider's checks of its isolation evidence by when each began, so that
+// one that began first and ends last does not overwrite a newer one's answer. The tier is
+// the newest-started check's: an older one's refusal that arrives late refuses the run that
+// asked and changes nothing else.
+type Order struct {
+	begun  atomic.Uint64
+	newest uint64 // under the provider's lock
+}
+
+// Begin numbers a check that starts now.
+func (o *Order) Begin() uint64 { return o.begun.Add(1) }
+
+// Newest reports whether check n is newer than every one it has taken, and takes it: the
+// provider records only such a check's answer. The caller holds the lock its evidence is
+// under.
+func (o *Order) Newest(n uint64) bool {
+	if n <= o.newest {
+		return false
+	}
+	o.newest = n
+	return true
+}
+
+// HTTP2Health is the health check of a client whose calls all share one HTTP/2 connection
+// to the server a provider depends on. Without it a connection whose far side vanished
+// without a goodbye is used again for every later call. After 30 s with nothing received
+// the client sends a ping, and 15 s without an answer closes the connection, so the next
+// call opens a new one. Both are the numbers Kubernetes' own client sets for every client
+// (readIdleTimeoutSeconds and pingTimeoutSeconds, read at v0.38.0):
+// https://github.com/kubernetes/apimachinery/blob/v0.38.0/pkg/util/net/http.go
+func HTTP2Health() *http.HTTP2Config {
+	return &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second}
 }
 
 // deleteAttempts is how many times Delete tries.

@@ -36,9 +36,10 @@ function utf8Bytes(s: unknown, what: string): number {
   return Buffer.byteLength(s, "utf8");
 }
 
-/** A request's floor as the wire states it: undefined for none, else process, container, kernel or vm. */
+/** A request's floor as the wire states it: undefined for none, else process, container, kernel or vm. An empty text,
+ * which a setting with nothing after it gives, is refused: the run would have no floor with nothing saying so. */
 export function floor(minimum: unknown): (typeof FLOORS)[number] | undefined {
-  if (minimum === undefined || minimum === "") return undefined;
+  if (minimum === undefined) return undefined;
   if (!(FLOORS as readonly unknown[]).includes(minimum)) throw invalid("minimum isolation must be process, container, kernel, or vm");
   return minimum as (typeof FLOORS)[number];
 }

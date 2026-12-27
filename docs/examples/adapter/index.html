@@ -1268,7 +1268,7 @@ error (a 503) with a short pause, a bounded number of times.</pre>
 
 <h2>Rerun it</h2>
 <pre>make docker-images &amp;&amp; go run ./examples/adapter</pre>
-<p class="note">Needs docker. <code>SANDBOX_DOCKER_RUNTIME=runsc</code> runs it under gVisor, the kernel tier. The simulated vendor is deterministic, so the call counts and verdicts above reproduce; the millisecond timings, the credentials and the key do not. The same matrix runs in <code>sandbox/docker_adapter_test.go</code> in the docker suite, and the published files verify offline in <code>examples/adapter</code>'s own tests.</p>
+<p class="note">Needs docker. <code>-runtime runsc</code> runs it under gVisor, the kernel tier. The simulated vendor is deterministic, so the call counts and verdicts above reproduce; the millisecond timings, the credentials and the key do not. The same matrix runs in <code>sandbox/docker_adapter_test.go</code> in the docker suite, and the published files verify offline in <code>examples/adapter</code>'s own tests.</p>
 
 <script>
 (function () {

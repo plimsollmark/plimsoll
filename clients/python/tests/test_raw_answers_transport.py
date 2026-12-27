@@ -15,6 +15,7 @@ hunt-quality-119). The list is gone: a run that differs fails here.
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import hashlib
 import json
@@ -22,6 +23,7 @@ import re
 import socket
 import struct
 import threading
+import traceback
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import patch
@@ -37,6 +39,7 @@ from plimsoll_client.errors import (
     RequestCanceledError,
     RequestTimeoutError,
     ResponseTooLargeError,
+    SessionEndedError,
     TransportError,
 )
 
@@ -331,6 +334,64 @@ class CutShort(unittest.TestCase):
         # http.client returned the body as a result when the deadline's timer fired
         # before the socket's own timeout, and a timeout otherwise.
         self.assertEqual(self.every_time("chunk-no-final-line", "open", 0.5), ["waits"] * self.TIMES)
+
+
+class NoErrorPrintsTheToken(unittest.TestCase):
+    """An answer that repeats the bearer token (whoever wrote it was sent the token): the
+    error must not carry it into a log. Go's cases are the same (client/secret_test.go)."""
+
+    TOKEN = "Tok-3f9a1c5e7B2d4680aa11"
+
+    def error_of(self, answer: str) -> PlimsollError:
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            sent: List[str] = []
+
+            def serve() -> None:
+                conn, _ = listener.accept()
+                with conn:
+                    got = b""
+                    while not got.endswith(b"\r\n\r\n{}"):
+                        got += conn.recv(4096)
+                    sent.append(got.decode())
+                    found = re.search(r"(?i)plimsoll-request-id: (\S+)", sent[0])
+                    assert found is not None
+                    conn.sendall(answer.replace("$ID", found.group(1)).encode())
+
+            peer = threading.Thread(target=serve)
+            peer.start()
+            try:
+                Transport(f"http://127.0.0.1:{listener.getsockname()[1]}", self.TOKEN, PATIENCE, None).call("Describe", {}, "Describe")
+            except PlimsollError as e:
+                return e
+            finally:
+                peer.join()
+                self.assertIn(f"Bearer {self.TOKEN}\r\n", sent[0])
+        self.fail("the answer was accepted")
+
+    def test_no_error_prints_the_token(self) -> None:
+        t = self.TOKEN
+        kind = "Content-Type: application/json\r\n"
+        refusal = json.dumps({"code": "unavailable", "message": f"nobody knows {t}"})
+        ended = base64.b64encode(b"\x08\x01\x12" + bytes([len(t)]) + t.encode()).decode().rstrip("=")
+        session = json.dumps({"code": "failed_precondition", "message": t, "details": [{"type": "plimsoll.v1.SessionEnded", "value": ended}]})
+        for name, answer in {
+            "status line": f"{t}\r\n\r\n",
+            "status code": f"HTTP/1.1 {t} OK\r\n\r\n",
+            "header line": f"HTTP/1.1 200 OK\r\n{t}\r\n\r\n",
+            "transfer encoding": f"HTTP/1.1 200 OK\r\nTransfer-Encoding: {t}\r\n\r\n",
+            "content length": f"HTTP/1.1 200 OK\r\nContent-Length: {t}\r\n\r\n",
+            "content type": f"HTTP/1.1 200 OK\r\nPlimsoll-Request-Id: $ID\r\nContent-Type: {t}\r\nContent-Length: 0\r\n\r\n",
+            "trailer": f"HTTP/1.1 200 OK\r\n{kind}Transfer-Encoding: chunked\r\n\r\n0\r\n{t}\r\n\r\n",
+            "a refusal's message": f"HTTP/1.1 503 No\r\n{kind}Content-Length: {len(refusal)}\r\n\r\n{refusal}",
+            "a refusal's trailer": f"HTTP/1.1 503 No\r\n{kind}Transfer-Encoding: chunked\r\n\r\n0\r\n{t}\r\n\r\n",
+            "a session's end": f"HTTP/1.1 400 No\r\nPlimsoll-Request-Id: $ID\r\n{kind}Content-Length: {len(session)}\r\n\r\n{session}",
+        }.items():
+            with self.subTest(name):
+                e = self.error_of(answer)
+                shown = "".join(traceback.format_exception(type(e), e, e.__traceback__)) + repr(e) + repr(vars(e))
+                self.assertNotIn(t.lower(), shown.lower())
+                if name == "a session's end":
+                    self.assertIsInstance(e, SessionEndedError)
 
 
 if __name__ == "__main__":

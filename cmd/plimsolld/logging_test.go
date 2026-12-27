@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -246,4 +251,79 @@ func TestCleanHandlerCleansATypeNobodyThoughtOf(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Go's HTTP client writes to the standard logger what a server sends after a whole answer on
+// a connection it kept, and slog.SetDefault makes that a line of the daemon's log: a key the
+// server repeats there is taken out. An attribute that looks like one is kept, since a trace
+// ID must still join.
+func TestStandardLoggerLinesHideACredentialsForm(t *testing.T) { // not parallel: it takes the default loggers
+	const key = "e2b_0123456789ab"
+	for _, format := range []string{"", "text"} {
+		var buf syncBuffer
+		oldSlog, oldOut, oldFlags := slog.Default(), log.Writer(), log.Flags()
+		slog.SetDefault(slog.New(newLogHandler(envOf(format), &buf)))
+		srv := unsolicitedServer(t)
+		req, err := http.NewRequest(http.MethodGet, srv, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-API-Key", key)
+		tr := &http.Transport{}
+		resp, err := (&http.Client{Transport: tr}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		for end := time.Now().Add(10 * time.Second); !strings.Contains(buf.String(), "Unsolicited response") && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		slog.Info("code run", "trace_id", "e2b_session0001")
+		slog.SetDefault(oldSlog)
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+		out := buf.String()
+		if !strings.Contains(out, "Unsolicited response") || !strings.Contains(out, "<redacted>") || strings.Contains(out, key) {
+			t.Errorf("format %q: the client's line is missing or holds the key: %s", format, out)
+		}
+		if !strings.Contains(out, "e2b_session0001") {
+			t.Errorf("format %q: a trace ID was changed: %s", format, out)
+		}
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
+
+// unsolicitedServer answers one request whole and then repeats its X-API-Key on the same
+// connection.
+func unsolicitedServer(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		r := bufio.NewReader(c)
+		if req, err := http.ReadRequest(r); err == nil {
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokX-API-Key: "+req.Header.Get("X-API-Key"))
+			_, _ = io.Copy(io.Discard, r)
+		}
+	}()
+	return "http://" + l.Addr().String()
 }

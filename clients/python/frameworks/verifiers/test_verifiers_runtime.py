@@ -28,7 +28,7 @@ from verifiers.v1.utils.compile import resolve_runtime_config
 from plimsoll_client import files as fs
 from plimsoll_client import workspace as ws
 from plimsoll_client._record import VERSION, record_digest
-from plimsoll_client.errors import IsolationEvidenceMismatchError
+from plimsoll_client.errors import IsolationEvidenceMismatchError, PlimsollError
 from plimsoll_client.types import Artifact, PayloadEnvironment, ProjectResult, RunRecord, SessionSummary, StepResult, meets
 from plimsoll_client.verifiers_runtime import (
     IMPORT_PATH,
@@ -518,6 +518,8 @@ class RecordLogTests(Reset):
         self.assertEqual(summary, {"sessions": 1, "records": 3, "closed": 1, "tiers": {"kernel": 3}, "incomplete": []})
         await self._one_rollout()
         self.assertEqual(check_record_log(self.log)["sessions"], 2)
+        with self.assertRaisesRegex(PlimsollError, "minimum isolation must be"):  # an empty setting is not "no floor"
+            check_record_log(self.log, minimum_isolation="")
 
     async def test_concurrent_rollouts_share_one_log(self) -> None:
         # verifiers runs rollouts at once, each with its own backend, into one log.

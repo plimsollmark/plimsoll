@@ -16,7 +16,7 @@
 // record/testdata/golden.json and record/testdata/published (the digest vectors and the
 // records every reader must refuse), internal/clientsuite/testdata/checkpoint-vectors.json,
 // protocol/testdata/answers.json, internal/clientsuite/testdata/cut-answers.json and
-// status-answers.json, the attach liar's forgeries (internal/clientsuite),
+// status-answers.json and network.json, the attach liar's forgeries (internal/clientsuite),
 // this package's own testdata/records.json, testdata/files-calls.json and
 // testdata/inputs.json, and the cases written in this file (RecoveringAcrossLostCall,
 // RejectedOpenStalledClose). testdata/differences.json names every place a
@@ -68,6 +68,7 @@ const (
 	PathSessionDuration   = "session-duration"     // a session lifetime or idle timeout as the open sends it
 	PathRunTimeout        = "run-timeout"          // a run's timeout as the run sends it
 	PathRejectedClose     = "rejected-close"       // a session refused at its open, whose close the daemon never answers: how long the refusal waits
+	PathNetwork           = "network"              // a call on a bad network, through the client's own HTTP stack against clientsuite's network daemon
 	PathPayload           = "payload"              // a run's request at or past a wire limit: sent through the client's HTTP stack, or refused before it
 )
 
@@ -110,6 +111,7 @@ var Clients = map[string]Client{
 		PathRunTimeout:        "client/shared_cases_test.go",
 		PathRejectedClose:     "client/shared_cases_test.go",
 		PathPayload:           "client/shared_cases_test.go",
+		PathNetwork:           "client/shared_cases_test.go",
 	}},
 	"python": {Name: "python", Checks: true, Paths: map[string]string{
 		PathDigest:            "clients/python/tests/test_record.py",
@@ -135,15 +137,17 @@ var Clients = map[string]Client{
 		PathRunTimeout:        "clients/python/tests/test_agreement.py",
 		PathRejectedClose:     "clients/python/tests/test_agreement.py",
 		PathPayload:           "clients/python/tests/test_agreement.py",
+		PathNetwork:           "clients/python/tests/test_network.py",
 	}},
 	// The TypeScript client's errors carry no kind of rule yet (PlimsollError has a code
 	// and flags; the rule is only in the message), so its verdicts state the outcome alone.
 	// The Rust client (clients/rust), run by its own tests/shared_cases.rs under make rust-suite
 	// (clients/rust/client_test.go reads its verdicts). It has the paths that need no daemon of
-	// the Go test suite; files-call, whose files daemon client_test.go serves; and cut-answer and
-	// answer-status, whose answers client_test.go serves from one cut daemon per answer (the
-	// Rust client takes no path in its base URL). It does not run attach-live, base-url,
-	// unreachable, session-duration, run-timeout, rejected-close, payload, session-head or
+	// the Go test suite; files-call and rejected-close, whose files and liar daemons client_test.go
+	// serves; cut-answer and answer-status, whose answers client_test.go serves from one cut daemon
+	// per answer (the Rust client takes no path in its base URL); and network, whose runner is a
+	// test inside the crate, since it stands in the name lookup. It does not run attach-live,
+	// base-url, unreachable, session-duration, run-timeout, payload, session-head or
 	// attach-recovering: no verdict is judged for them, and its own tests (tests/sessions.rs,
 	// tests/fake_daemon.rs, tests/limits.rs) cover some of the same behavior against daemons of
 	// its own, without the judge.
@@ -162,6 +166,8 @@ var Clients = map[string]Client{
 		PathFilesCall:         "clients/rust/tests/shared_cases.rs",
 		PathCutAnswer:         "clients/rust/tests/shared_cases.rs",
 		PathAnswerStatus:      "clients/rust/tests/shared_cases.rs",
+		PathRejectedClose:     "clients/rust/tests/shared_cases.rs",
+		PathNetwork:           "clients/rust/src/client/tests.rs",
 	}},
 	"typescript": {Name: "typescript", Checks: false, Paths: map[string]string{
 		PathDigest:            "clients/typescript/test/record.test.ts",
@@ -188,6 +194,7 @@ var Clients = map[string]Client{
 		PathRunTimeout:        "clients/typescript/test/agreement.test.ts",
 		PathRejectedClose:     "clients/typescript/test/agreement.test.ts",
 		PathPayload:           "clients/typescript/test/agreement.test.ts",
+		PathNetwork:           "clients/typescript/test/network.test.ts",
 	}},
 }
 
@@ -282,7 +289,7 @@ func SaysOf(err error) string {
 // Load reads every shared file under root, the repository's root.
 func Load(root string) (*Account, error) {
 	a := &Account{byID: map[string]*Case{}, Retired: map[string]bool{}}
-	for _, step := range []func(string) error{a.loadGolden, a.loadPublished, a.loadCheckpoints, a.loadAnswers, a.loadCutAnswers, a.loadStatusAnswers, a.loadRecords, a.loadFilesCalls, a.loadInputs, a.loadDifferences} {
+	for _, step := range []func(string) error{a.loadGolden, a.loadPublished, a.loadCheckpoints, a.loadAnswers, a.loadCutAnswers, a.loadStatusAnswers, a.loadNetwork, a.loadRecords, a.loadFilesCalls, a.loadInputs, a.loadDifferences} {
 		if err := step(root); err != nil {
 			return nil, err
 		}
@@ -551,6 +558,37 @@ func (a *Account) loadStatusAnswers(root string) error {
 			return err
 		}
 		if err := a.add(one(StatusAnswerID(x.Name), "status-answers", StatusAnswersFile, expect, false, PathAnswerStatus)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// NetworkFile is the shared cases of a bad network: an answer sent before the whole request
+// was, a daemon's name whose first address does not work, waits that add up. Each client
+// makes the call through its own HTTP stack against the network daemon
+// (internal/clientsuite network.go).
+const NetworkFile = "internal/clientsuite/testdata/network.json"
+
+// NetworkID is the id of the network case with this name.
+func NetworkID(name string) string { return "network/" + name }
+
+func (a *Account) loadNetwork(root string) error {
+	var v struct {
+		Cases []struct {
+			Name   string
+			Expect json.RawMessage
+		}
+	}
+	if err := readJSON(root, NetworkFile, &v); err != nil {
+		return err
+	}
+	for _, x := range v.Cases {
+		var expect any
+		if err := json.Unmarshal(x.Expect, &expect); err != nil {
+			return err
+		}
+		if err := a.add(one(NetworkID(x.Name), "network", NetworkFile, expect, false, PathNetwork)); err != nil {
 			return err
 		}
 	}

@@ -52,7 +52,7 @@ for (const name of names) {
   if (qualified) verdicts++;
   const good = await check(bom);
   const labelled = Boolean(bom.components[0].externalReferences); // the image's own label, when the example has one
-  assert.equal(good.length, 11 + (qualified ? 2 : 0) + (labelled ? 1 : 0), name + ' ' + JSON.stringify(good));
+  assert.equal(good.length, 12 + (qualified ? 2 : 0) + (labelled ? 1 : 0), name + ' ' + JSON.stringify(good));
   assert.ok(good.every(c => c.ok), name + ' ' + JSON.stringify(good));
   // One byte of the sealed subject: the seal, the record and the line's copy of the envelope fail, nothing else.
   const changed = changeOneCharacter(bom);
@@ -69,6 +69,30 @@ for (const name of names) {
   const claim = structuredClone(bom), c = claim.declarations.claims[0];
   c.predicate = c.predicate.replace(/file-set digest ([a-f0-9])/, (_, h) => 'file-set digest ' + flip(h));
   assert.equal((await check(claim)).find(c => c.id === 'claims')?.ok, false);
+  // The commands and their results are the exchange's: none changed, left out or added.
+  for (const [what, edit] of [
+    ['an exit code', w => { w.tasks[0].steps[0].commands[0].properties.find(p => p.name === 'plimsoll:exit_code').value = '7'; }],
+    ['a command', w => { w.tasks[0].steps[0].commands[0].executed = 'npm audit'; }],
+    ['a task name', w => { w.tasks[0].name = 'npm audit'; }],
+    ['a time-out', w => { w.tasks[0].steps[0].commands[0].properties.find(p => p.name === 'plimsoll:timed_out').value = 'true'; }],
+    ['a command left out', w => { w.tasks.pop(); }],
+    ['a command added', w => { w.tasks.push(structuredClone(w.tasks[0])); }],
+    ['a second command in a task', w => { w.tasks[0].steps[0].commands.push(structuredClone(w.tasks[0].steps[0].commands[0])); }],
+    ['a number of commands', w => { w.properties.push({name: 'plimsoll:commands_recorded', value: '9'}); }]]) {
+    const t = structuredClone(bom);
+    edit(t.formulation[0].workflows[0]);
+    const lines = await check(t);
+    const failed = lines.filter(c => !c.ok);
+    assert.deepEqual(failed.map(c => c.id), ['steps'], what + ' ' + JSON.stringify(lines));
+    assert.equal(failed[0].detail, 'this may be from an earlier version; make it again from the run record');
+  }
+  const twice = structuredClone(bom);
+  twice.formulation[0].workflows.push(structuredClone(twice.formulation[0].workflows[0]));
+  assert.equal((await check(twice)).find(c => c.id === 'steps')?.ok, false, 'a second workflow');
+  const traced = structuredClone(bom), traces = traced.metadata.component.properties;
+  traces.push({name: 'plimsoll:trace_id', value: 'another'}); // beside the run's own, a duplicate; alone, another run's
+  traces.splice(0, traces.length, ...traces.filter(p => p.name !== 'plimsoll:trace_id' || p.value === 'another'));
+  assert.equal((await check(traced)).find(c => c.id === 'properties')?.ok, false, 'another trace ID');
   // Cross-language agreement must cover actual raw bytes and request order.
   for (const field of ['request_sha256', 'result_sha256', 'record_sha256']) {
     const prop = structuredClone(bom);

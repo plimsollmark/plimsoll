@@ -138,7 +138,7 @@ class CodeExecutor:
         languages can reach the API. Whether the daemon knows the profile, and lets this
         caller use it, only a run can tell: an unknown profile and one this caller is not
         on are both refused, reason ``permission``, before anything runs."""
-        if not v.floor(minimum_isolation):
+        if not minimum_isolation or not v.floor(minimum_isolation):
             raise v.invalid("CodeExecutor requires an explicit minimum isolation tier")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 300:
             raise v.invalid("CodeExecutor timeout must be positive finite seconds, at most 300")

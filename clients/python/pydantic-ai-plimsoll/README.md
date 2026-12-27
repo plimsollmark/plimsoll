@@ -134,7 +134,9 @@ What the workspace needs and does:
   not ask.
 - **A run never closes the session.** It ends when its lifetime does (`lifetime=`, which may only shorten the
   daemon's, 30 minutes by default and 12 hours at most), or when you call `workspace.destroy(ref)`. A session left idle
-  is suspended by the daemon and resumes, files kept, on its next call.
+  is suspended by the daemon and resumes, files kept, on its next call. A session whose last answer was lost takes no
+  more calls and is not closed by itself: it holds its place on the daemon until its lifetime ends, unless you call
+  `workspace.destroy(ref)` or, with a checkpoint store, the next process takes it over.
 - **Every call has a budget,** 120 seconds unless you set `timeout`; `max_timeout` caps it.
 
 ## Kill the worker, keep the sandbox

@@ -8,11 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/internal/redact"
 	"github.com/plimsollmark/plimsoll/internal/settings"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/lease"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
@@ -495,22 +495,16 @@ func (d *DockerCloud) admit(floor IsolationClass, rule SoftwareRule) error {
 	return nil
 }
 
-// dcCredentialPattern matches anything credential-shaped a vendor message could
-// echo: a bearer header value, a JWT (the exchanged bearer is one), a Docker access
-// token of any kind (dckr_pat_ is a person's and dckr_oat_ an organization's, the two
-// Docker documents), a plimsoll guard credential, an E2B key.
-var dcCredentialPattern = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|dckr_[a-z]+_[A-Za-z0-9_-]+|crg_[0-9a-f]{16,}|e2b_[A-Za-z0-9]{8,}`)
-
 // truncateForError bounds text a service or a guest wrote and removes what
-// dcCredentialPattern matches, a second line against a credential echoed back. The
+// is formed like a credential (redact.Forms), a second line against a credential echoed back. The
 // providers pass a service's error code, message and body through it (dcRPCError in its
-// Error method) before they enter an error or a log line. Not every string a service
-// sends passes here: a field of an answer that names a mode, a digest, a protocol, a
-// path or a number is quoted in some errors as it was sent, and so is what Go's HTTP
-// client or JSON decoder quotes in an error of its own (the token exchange's client
-// error aside: dcExchangeError).
+// Error method) before they enter an error or a log line. The Docker Cloud provider passes
+// every other string of an answer it quotes through it too, and what Go's HTTP client and
+// JSON decoder quote (scrubbedError). In both hosted providers a client's error and a
+// refusal's body have the credentials the request carried removed by value first
+// (sendWithSecrets). The other providers do not all pass here.
 func truncateForError(s string) string {
-	s = dcCredentialPattern.ReplaceAllString(s, "<redacted>")
+	s = redact.Forms(s)
 	if len(s) > 512 {
 		return s[:512]
 	}

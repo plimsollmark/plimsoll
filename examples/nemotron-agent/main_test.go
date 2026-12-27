@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +24,85 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandboxtest"
 )
+
+// TestMain runs the program itself when a test starts this binary with its arguments.
+func TestMain(m *testing.M) {
+	if args := os.Getenv("NEMOTRON_AGENT_TEST_ARGS"); args != "" {
+		os.Args = append(os.Args[:1], strings.Fields(args)...)
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// A single task has no spending limit, so one stated for it is refused before the key is
+// read, naming the flag that gives it a meaning; it was once ignored without a word.
+func TestALimitWithoutABatchIsRefused(t *testing.T) {
+	for _, flags := range []string{"-budget 0.01", "-task x -token-cap 1000"} {
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = []string{"NEMOTRON_AGENT_TEST_ARGS=" + flags, "PATH=" + os.Getenv("PATH")}
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "needs -suite") {
+			t.Errorf("%s: %v\n%s", flags, err, out)
+		}
+	}
+}
+
+// Closing the terminal ends a batch as Ctrl-C does, with a row for the session it was running;
+// under nohup, which ignores that signal, the batch goes on.
+func TestAClosedTerminalKeepsTheRunningSessionsRow(t *testing.T) {
+	for _, nohup := range []bool{false, true} {
+		asked, answer := make(chan struct{}, 1), make(chan struct{})
+		fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body) // read, so the server sees the caller leave
+			asked <- struct{}{}
+			select {
+			case <-answer:
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
+		}))
+		svc := rpc.NewSandboxService(&sandboxtest.Sessions{})
+		svc.Sessions = rpc.SessionConfig{MaxSessions: 1, Lifetime: time.Minute, IdleTimeout: time.Minute}
+		mux := http.NewServeMux()
+		path, h := rpc.NewHandler(svc, connect.WithInterceptors(rpc.AuthInterceptor(nil)))
+		mux.Handle(path, h)
+		daemon := httptest.NewServer(mux)
+		out := t.TempDir()
+		argv := []string{os.Args[0]}
+		if nohup {
+			argv = []string{"nohup", os.Args[0]}
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "NEBIUS_API_KEY=made-up", "NEMOTRON_AGENT_TEST_ARGS=-suite suite/tasks.json -only luhn -tries 1 -models nvidia/Nemotron-3_5-Lightning -budget 1 -base " + fake.URL + " -daemon " + daemon.URL + " -suite-out " + out}
+		var said bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &said, &said
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-asked:
+		case <-time.After(time.Minute):
+			_ = cmd.Process.Kill()
+			t.Fatalf("nohup %v: the batch never called the model:\n%s", nohup, said.String())
+		}
+		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		if nohup {
+			close(answer)
+		}
+		_ = cmd.Wait()
+		rows, err := readRows(out)
+		if err != nil || len(rows) != 1 || rows[0].CostUSD == 0 || (rows[0].Error == "") != nohup {
+			t.Errorf("nohup %v: %+v (err %v); want one row with its cost, finished only under nohup\n%s", nohup, rows, err, said.String())
+		}
+		fake.Close()
+		daemon.Close()
+	}
+}
 
 // The loop against a scripted model and an in-memory daemon with sessions: the model asks
 // for one run, sees its result (the record's digest among it), answers; the bundle
@@ -40,12 +122,12 @@ func TestAgentRunsCodeAndTheBundleVerifies(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if calls == 1 {
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"print(2+2)\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"print(2+2)\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
 			return
 		}
 		last := req.Messages[len(req.Messages)-1]
 		sawTool = last.Role + ":" + last.Content
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"I ran print(2+2) and read the output."},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":8}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"I ran print(2+2) and read the output."},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":8,"total_tokens":28}}`)
 	}))
 	t.Cleanup(fake.Close)
 
@@ -123,7 +205,7 @@ func TestAgentRunsCodeAndTheBundleVerifies(t *testing.T) {
 func TestAgentStopsAtItsTurnBudget(t *testing.T) {
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"javascript\",\"code\":\"1\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"javascript\",\"code\":\"1\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
 	}))
 	t.Cleanup(fake.Close)
 	svc := rpc.NewSandboxService(&sandboxtest.Sessions{})

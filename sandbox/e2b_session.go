@@ -657,13 +657,13 @@ func (s *e2bSession) pause(ctx context.Context) error {
 			if rec, err := s.e.record(ctx, id); err == nil && rec.State == "paused" {
 				return nil
 			}
-			return fmt.Errorf("e2b pause: HTTP 409: %s", truncateForError(body))
+			return e2bAnswerError("e2b pause", code, body)
 		case code == http.StatusServiceUnavailable && attempt < 2:
 			if err := sleepCtx(ctx, time.Duration(attempt+1)*2*time.Second); err != nil {
 				return fmt.Errorf("e2b pause: %w", err)
 			}
 		default:
-			return fmt.Errorf("e2b pause: HTTP %d: %s", code, truncateForError(body))
+			return e2bAnswerError("e2b pause", code, body)
 		}
 	}
 }
@@ -693,7 +693,7 @@ func (s *e2bSession) resume(ctx context.Context) error {
 		return fmt.Errorf("e2b resume: %w", err)
 	}
 	if code != http.StatusOK && code != http.StatusCreated {
-		return fmt.Errorf("e2b resume: HTTP %d: %s", code, truncateForError(body))
+		return e2bAnswerError("e2b resume", code, body)
 	}
 	var got struct {
 		SandboxID          string `json:"sandboxID"`
@@ -760,7 +760,7 @@ func (s *e2bSession) readBack(ctx context.Context) error {
 		return err
 	}
 	if rec.State != "running" {
-		return &SessionEndedError{Reason: SessionSandboxChanged, Detail: fmt.Sprintf("the sandbox is %q, not running", rec.State)}
+		return &SessionEndedError{Reason: SessionSandboxChanged, Detail: fmt.Sprintf("the sandbox is %q, not running", truncateForError(rec.State))}
 	}
 	if diff := rec.differs(s.opened); diff != "" {
 		return &SessionEndedError{Reason: SessionSandboxChanged, Detail: diff}
@@ -1319,7 +1319,7 @@ func (a *e2bAttached) send(body []byte) error {
 	req.Header.Set("Connect-Protocol-Version", "1")
 	a.vm.authorize(req)
 	req.SetBasicAuth(e2bRootUser, "")
-	resp, err := a.e.httpClient().Do(req)
+	resp, err := a.e.do(req)
 	if err != nil {
 		return err
 	}
@@ -1332,9 +1332,19 @@ func (a *e2bAttached) send(body []byte) error {
 }
 
 // Drain refuses every open from now on (waiting for those already in flight), ends
-// every open session (SessionShutdown), and waits, within ctx, for their sandboxes to
-// be deleted.
+// every open session (SessionShutdown), and waits, within ctx, for their sandboxes and
+// those of the runs still in flight to be deleted. Its error names what it leaves by the
+// lease each sandbox carries in its metadata; a delete that gave up logged the sandbox's ID.
 func (e *E2B) Drain(ctx context.Context) error {
+	err := e.drainSessions(ctx)
+	if left := e.leases.Wait(ctx); left != nil {
+		return fmt.Errorf("e2b: sandboxes by the lease in their metadata %w", left)
+	}
+	return err
+}
+
+// drainSessions is Drain for the sessions.
+func (e *E2B) drainSessions(ctx context.Context) error {
 	e.sessions.Drain()
 	select {
 	case <-e.sessions.Opened():
@@ -1393,7 +1403,7 @@ func (e *E2B) record(ctx context.Context, id string) (e2bRecord, error) {
 		return e2bRecord{}, errE2BNotFound
 	}
 	if code != http.StatusOK {
-		return e2bRecord{}, fmt.Errorf("e2b get sandbox: HTTP %d: %s", code, truncateForError(body))
+		return e2bRecord{}, e2bAnswerError("e2b get sandbox", code, body)
 	}
 	var rec e2bRecord
 	if err := json.Unmarshal([]byte(body), &rec); err != nil {
@@ -1412,11 +1422,11 @@ func (e *E2B) record(ctx context.Context, id string) (e2bRecord, error) {
 // by traffic would bill unseen).
 func (r e2bRecord) checkOpen(vm e2bVM, md map[string]string, guard *e2bGuardConfig) error {
 	if r.State != "running" {
-		return fmt.Errorf("the new sandbox is %q, not running", r.State)
+		return fmt.Errorf("the new sandbox is %q, not running", truncateForError(r.State))
 	}
 	for k, v := range md {
 		if r.Metadata[k] != v {
-			return fmt.Errorf("the sandbox's metadata %q reads %q, not %q", k, r.Metadata[k], v)
+			return fmt.Errorf("the sandbox's metadata %q reads %q, not %q", k, truncateForError(r.Metadata[k]), v)
 		}
 	}
 	if r.Metadata["lease"] != vm.lease {
@@ -1429,7 +1439,7 @@ func (r e2bRecord) checkOpen(vm e2bVM, md map[string]string, guard *e2bGuardConf
 	case n.AllowPublicTraffic == nil || *n.AllowPublicTraffic:
 		return errors.New("the sandbox accepts public traffic")
 	case guard == nil && len(n.AllowOut) > 0:
-		return fmt.Errorf("the sandbox allows egress to %v", n.AllowOut)
+		return fmt.Errorf("the sandbox allows egress to %s", truncateForError(fmt.Sprint(n.AllowOut)))
 	case guard == nil && len(n.Rules) > 0:
 		return errors.New("the sandbox has network rules")
 	case guard != nil && !guard.matches(n):
@@ -1437,10 +1447,10 @@ func (r e2bRecord) checkOpen(vm e2bVM, md map[string]string, guard *e2bGuardConf
 	case len(n.EgressProxy) > 0 && string(n.EgressProxy) != "null":
 		return errors.New("the sandbox has an egress proxy")
 	case !slices.Contains(n.DenyOut, "0.0.0.0/0"):
-		return fmt.Errorf("the sandbox does not deny all egress (deny %v)", n.DenyOut)
+		return fmt.Errorf("the sandbox does not deny all egress (deny %s)", truncateForError(fmt.Sprint(n.DenyOut)))
 	}
 	if l := r.Lifecycle; l != nil && (l.AutoResume || (l.OnTimeout != "" && l.OnTimeout != "kill")) {
-		return fmt.Errorf("the sandbox auto-resumes (%v) or does %q at its timeout", l.AutoResume, l.OnTimeout)
+		return fmt.Errorf("the sandbox auto-resumes (%v) or does %q at its timeout", l.AutoResume, truncateForError(l.OnTimeout))
 	}
 	return nil
 }
@@ -1492,7 +1502,7 @@ func (e *E2B) control(ctx context.Context, method, path string, body any) (int, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := e.httpClient().Do(req)
+	resp, err := e.do(req)
 	if err != nil {
 		return 0, "", err
 	}

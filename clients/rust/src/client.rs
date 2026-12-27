@@ -167,6 +167,8 @@ pub struct Client {
     rate_retries: u32,
     rate_max_wait: Duration,
     pub(crate) daemon_name: Option<String>,
+    /// The name lookup: the system's, which a test replaces.
+    lookup: Lookup,
     /// Set for an `https://` daemon: the name its certificate must carry and the roots.
     #[cfg(feature = "tls")]
     tls: Option<crate::tls::Tls>,
@@ -379,6 +381,19 @@ enum Wire {
     Plain(Deadline),
     #[cfg(feature = "tls")]
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Deadline>>),
+    #[cfg(feature = "tls")]
+    TlsReadOnly(crate::tls::ReadOnly),
+}
+
+impl Wire {
+    /// The connection after a write to it failed: what had arrived can still be read.
+    fn after_failed_write(self) -> Wire {
+        match self {
+            #[cfg(feature = "tls")]
+            Wire::Tls(s) => Wire::TlsReadOnly(crate::tls::ReadOnly(s)),
+            wire => wire,
+        }
+    }
 }
 
 impl Read for Wire {
@@ -387,6 +402,8 @@ impl Read for Wire {
             Wire::Plain(s) => s.read(buf),
             #[cfg(feature = "tls")]
             Wire::Tls(s) => s.read(buf),
+            #[cfg(feature = "tls")]
+            Wire::TlsReadOnly(s) => s.read(buf),
         }
     }
 }
@@ -397,6 +414,8 @@ impl Write for Wire {
             Wire::Plain(s) => s.write(buf),
             #[cfg(feature = "tls")]
             Wire::Tls(s) => s.write(buf),
+            #[cfg(feature = "tls")]
+            Wire::TlsReadOnly(_) => Err(io::ErrorKind::BrokenPipe.into()),
         }
     }
 
@@ -405,8 +424,15 @@ impl Write for Wire {
             Wire::Plain(s) => s.flush(),
             #[cfg(feature = "tls")]
             Wire::Tls(s) => s.flush(),
+            #[cfg(feature = "tls")]
+            Wire::TlsReadOnly(_) => Ok(()),
         }
     }
+}
+
+/// Whether a write failed because the other side closed the connection.
+fn closed_by_peer(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted)
 }
 
 fn read_answer(stream: impl Read) -> Result<HttpAnswer, Error> {
@@ -601,6 +627,7 @@ impl Client {
             rate_retries: DEFAULT_RATE_LIMIT_RETRIES,
             rate_max_wait: DEFAULT_RATE_LIMIT_MAX_WAIT,
             daemon_name: None,
+            lookup: system_lookup,
             #[cfg(feature = "tls")]
             tls,
         })
@@ -667,7 +694,9 @@ impl Client {
     }
 
     /// The longest one call may take, from looking up the host's name to the last byte of its
-    /// answer: a deadline for the whole call, not a limit on each read. A lookup that has not
+    /// answer: a deadline for the whole call, not a limit on each read. It covers every send
+    /// and wait of a call that is sent again after a rate refusal
+    /// ([`Client::with_rate_limit_retries`]) together. A lookup that has not
     /// ended by then is given up (nothing was sent); its thread ends when the resolver answers.
     /// A timeout over a year (`Duration::MAX` for "never") is a year: a deadline the clock
     /// can hold, longer than any call.
@@ -681,7 +710,7 @@ impl Client {
     /// rate states the time until the caller's next token, as a `google.rpc.RetryInfo`
     /// detail) is answered: waited out (the stated wait plus up to a fifth more at random)
     /// and sent again, as a new request with a fresh ID, up to `retries` more times and
-    /// `max_wait` of waiting in all. A wait that would pass `max_wait` or the call's timeout
+    /// `max_wait` of waiting in all. A wait that would pass `max_wait` or the call's deadline
     /// is not begun, and the refusal is returned with its [`CallError::retry_after`].
     /// `retries` 0 turns it off. Nothing else is sent again: an error without the mark may
     /// have run. Default: [`DEFAULT_RATE_LIMIT_RETRIES`] and [`DEFAULT_RATE_LIMIT_MAX_WAIT`]
@@ -725,10 +754,21 @@ impl Client {
     /// Sends one call of the service and returns the JSON body of its bound success, sent
     /// again after a rate refusal's stated wait (`with_rate_limit_retries`).
     pub(crate) fn call(&self, method: &str, body: &str) -> Result<json::Value, Error> {
+        self.call_within(method, body, self.timeout)
+    }
+
+    /// [`Client::call`], given up after `budget` when that is shorter than the timeout. Every
+    /// call goes through here, so here the token is taken out of what an error quotes.
+    pub(crate) fn call_within(&self, method: &str, body: &str, budget: Duration) -> Result<json::Value, Error> {
+        self.send_within(method, body, budget).map_err(|e| without_token(e, self.token.as_deref()))
+    }
+
+    fn send_within(&self, method: &str, body: &str, budget: Duration) -> Result<json::Value, Error> {
+        let until = Instant::now() + budget.min(self.timeout);
         let mut waited = Duration::ZERO;
         let mut attempt = 0;
         loop {
-            let answer = self.post(method, body)?;
+            let answer = self.post(method, body, until)?;
             let err = match ok_body(&answer.0, &answer.1) {
                 Err(Error::Call(e)) => e,
                 other => return other,
@@ -739,13 +779,31 @@ impl Client {
             // At least the stated wait, as RetryInfo asks, and up to a fifth more, so callers
             // refused together do not all come back in the same instant.
             let wait = hint + hint.mul_f64(jitter() / 5.0);
-            if waited + wait > self.rate_max_wait || wait >= self.timeout {
+            if waited + wait > self.rate_max_wait || wait >= until.saturating_duration_since(Instant::now()) {
                 return Err(Error::Call(err));
             }
             std::thread::sleep(wait);
             waited += wait;
             attempt += 1;
         }
+    }
+}
+
+/// An error with the bearer token taken out of its text: an answer can repeat the token it was
+/// sent, and an error quotes what it could not read and a refusal's own message (Go:
+/// `withoutToken`).
+fn without_token(e: Error, token: Option<&str>) -> Error {
+    let clean = |s: String| match token {
+        Some(t) if s.contains(t) => s.replace(t, "<redacted>"),
+        _ => s,
+    };
+    match e {
+        Error::Malformed(m) => Error::Malformed(clean(m)),
+        Error::Call(mut e) => {
+            e.message = clean(e.message);
+            Error::Call(e)
+        }
+        e => e,
     }
 }
 
@@ -813,21 +871,18 @@ fn ok_body(answer: &HttpAnswer, id: &str) -> Result<json::Value, Error> {
     json::parse_bytes(&answer.body).map_err(|e| Error::Malformed(format!("the answer's body is not JSON: {e}")))
 }
 
+/// A name lookup: the addresses of a host name at a port, in the order to try them.
+type Lookup = fn(&str, u16) -> io::Result<Vec<SocketAddr>>;
+
+fn system_lookup(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    (name, port).to_socket_addrs().map(Iterator::collect)
+}
+
 /// The addresses of `host`, looked up within the call's deadline. An IP address needs no
 /// lookup. A name is looked up on a thread of its own, since the standard library's lookup
 /// (`getaddrinfo`) takes no timeout: past the deadline the call gives up with nothing sent,
 /// as Go's dialer does, and the thread ends when the system's resolver answers.
-fn resolve(host: &str, port: u16, until: Instant) -> Result<Vec<SocketAddr>, Error> {
-    resolve_with(host, port, until, |name, port| (name, port).to_socket_addrs().map(Iterator::collect))
-}
-
-/// [`resolve`], with the lookup given, so a test can stand in a resolver that never answers.
-fn resolve_with(
-    host: &str,
-    port: u16,
-    until: Instant,
-    lookup: fn(&str, u16) -> io::Result<Vec<SocketAddr>>,
-) -> Result<Vec<SocketAddr>, Error> {
+fn resolve(host: &str, port: u16, until: Instant, lookup: Lookup) -> Result<Vec<SocketAddr>, Error> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
@@ -848,29 +903,48 @@ fn resolve_with(
     }
 }
 
+/// The longest each address of the daemon's name is given to accept a connection, within the
+/// call's deadline.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A connection to the first of `addrs` that accepts one, made by `connect` before `until`.
+fn connect_one<T>(
+    addrs: &[SocketAddr],
+    until: Instant,
+    mut connect: impl FnMut(&SocketAddr, Duration) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+    for a in addrs {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the call's deadline passed before a connection opened",
+            ));
+        }
+        match connect(a, left.min(CONNECT_TIMEOUT)) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// A connection to `addr`. The request goes out as it is written: with the system's default
+/// its body would wait for the daemon's word that its headers came, a round trip on each call.
+fn connect(addr: &SocketAddr, within: Duration) -> io::Result<TcpStream> {
+    let stream = TcpStream::connect_timeout(addr, within)?;
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
 impl Client {
-    fn post(&self, method: &str, body: &str) -> Result<(HttpAnswer, String), Error> {
-        let until = Instant::now() + self.timeout;
+    fn post(&self, method: &str, body: &str, until: Instant) -> Result<(HttpAnswer, String), Error> {
         let path = format!("/plimsoll.v1.SandboxService/{method}");
         let id = fresh_request_id().map_err(|e| Error::Usage(format!("no random request ID: {e}")))?;
-        let addrs = resolve(&self.host, self.port, until)?;
-        let mut last = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
-        let mut stream = None;
-        for a in &addrs {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                last = io::Error::new(io::ErrorKind::TimedOut, "the call's deadline passed before a connection opened");
-                break;
-            }
-            match TcpStream::connect_timeout(a, left) {
-                Ok(s) => {
-                    stream = Some(s);
-                    break;
-                }
-                Err(e) => last = e,
-            }
-        }
-        let stream = Deadline { stream: stream.ok_or(Error::NotSent(last))?, until };
+        let addrs = resolve(&self.host, self.port, until, self.lookup)?;
+        let stream = connect_one(&addrs, until, connect).map_err(Error::NotSent)?;
+        let stream = Deadline { stream, until };
         // Over TLS, the whole handshake first, within the deadline: until it has succeeded
         // nothing of the request is written, so a refusal here sent nothing.
         #[cfg(feature = "tls")]
@@ -888,10 +962,22 @@ impl Client {
             body.len()
         );
         // From the first byte written, the call may have run.
-        stream.write_all(head.as_bytes()).map_err(Error::Transport)?;
-        stream.write_all(body.as_bytes()).map_err(Error::Transport)?;
-        stream.flush().map_err(Error::Transport)?;
-        Ok((read_answer(stream)?, id))
+        let written = stream
+            .write_all(head.as_bytes())
+            .and_then(|()| stream.write_all(body.as_bytes()))
+            .and_then(|()| stream.flush());
+        match written {
+            Ok(()) => Ok((read_answer(stream)?, id)),
+            // The daemon can answer before the whole request is sent (a refusal needs no body)
+            // and close its end; its answer, which may say nothing ran, is read instead of being
+            // lost to the write. With no whole answer there, the write's failure is the error.
+            Err(e) if closed_by_peer(&e) => match read_answer(stream.after_failed_write()) {
+                Ok(answer) => Ok((answer, id)),
+                Err(Error::Transport(_)) => Err(Error::Transport(e)),
+                Err(other) => Err(other),
+            },
+            Err(e) => Err(Error::Transport(e)),
+        }
     }
 }
 

@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tupl
 from urllib.parse import urlsplit
 
 from ._wire import Msg, dumps
-from .errors import PlimsollError, RequestCanceledError, RequestTimeoutError, TransportError
+from .errors import PlimsollError, RequestCanceledError, RequestTimeoutError, SessionEndedError, TransportError
 
 if TYPE_CHECKING:
     from ._exchange import Answer, AnswerReader
@@ -359,23 +359,40 @@ def _resolve(host: str, port: int, ex: _Exchange, deadline: float) -> List[Tuple
     raise socket.timeout("the daemon's name did not resolve before the deadline")
 
 
-def _connect(host: str, port: int, timeout: float, deadline: float, ex: _Exchange) -> socket.socket:
-    """socket.create_connection, with the name resolved under the deadline and each
-    socket bound to ex before it connects, so an abort ends a connect that is waiting
-    on an address that drops packets."""
+_CONNECT_TIMEOUT = 10.0
+"""Seconds each address of the daemon's name is given to accept a connection, within the
+call's deadline."""
+
+
+def _connect(host: str, port: int, deadline: float, ex: _Exchange) -> socket.socket:
+    """socket.create_connection, with the name resolved under the deadline, each address
+    given _CONNECT_TIMEOUT, and each socket bound to ex before it connects, so an abort ends
+    a connect that is waiting on an address that drops packets."""
     err: Optional[OSError] = None
     for af, socktype, proto, _, sa in _resolve(host, port, ex, deadline):
-        sock = socket.socket(af, socktype, proto)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("no address answered before the deadline")
+        try:
+            sock = socket.socket(af, socktype, proto)
+        except OSError as e:  # a system without this address family
+            err = e
+            continue
         if not ex.bind(sock):
             ex.bind(None)
             sock.close()
             break
         try:
-            sock.settimeout(timeout)
+            sock.settimeout(min(left, _CONNECT_TIMEOUT))
             sock.connect(sa)
+            # The time left for what follows, not this address's share.
+            sock.settimeout(max(deadline - time.monotonic(), 0.001))
             return sock
         except OSError as e:
             err = e
+            if isinstance(e, socket.timeout) and left > _CONNECT_TIMEOUT:
+                # Not the call's deadline, which a timeout is reported as.
+                err = OSError(f"{sa[0]} did not accept a connection within {_CONNECT_TIMEOUT:g} s")
             ex.bind(None)
             sock.close()
             if ex.aborted:
@@ -433,6 +450,18 @@ def _wait_out(seconds: float, cancel: Optional[CancelHandle]) -> bool:
         time.sleep(min(left, 0.05))
 
 
+def _without_token(e: PlimsollError, token: Optional[str]) -> None:
+    """Takes the bearer token out of an error's text, in place: an answer can repeat the
+    token it was sent, and an error quotes what it could not read and a refusal's own
+    message (Go: ``withoutToken``)."""
+    if not token:
+        return
+    e.args = tuple(a.replace(token, "<redacted>") if isinstance(a, str) else a for a in e.args)
+    e.message = e.message.replace(token, "<redacted>")
+    if isinstance(e, SessionEndedError):
+        e.detail = e.detail.replace(token, "<redacted>")
+
+
 class Transport:
     def __init__(
         self,
@@ -451,7 +480,9 @@ class Transport:
         self._port = u.port
         self._prefix = u.path.rstrip("/")
         self._token = token
-        self._timeout = timeout
+        # A longer wait than a thread can be asked for (centuries on Linux) is
+        # that long: past it the deadline's timer and the socket raise OverflowError.
+        self._timeout = min(timeout, threading.TIMEOUT_MAX)
         self._ssl = ssl_context if ssl_context is not None else (ssl.create_default_context() if self._https else None)
         self._rate_retries = rate_limit_retries
         self._rate_max_wait = rate_limit_max_wait
@@ -468,7 +499,7 @@ class Transport:
         carries the call. A socket that fails on the way is closed here, after ex has
         let go of it."""
         port = self._port if self._port is not None else (443 if self._https else 80)
-        sock = _connect(self._host, port, self._timeout, deadline, ex)
+        sock = _connect(self._host, port, deadline, ex)
         try:
             try:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -519,6 +550,7 @@ class Transport:
             try:
                 return self._send(method, body, path, cancel, timeout)
             except PlimsollError as e:
+                _without_token(e, self._token)
                 hint = e.retry_after if e.not_dispatched == "capacity" and not e.answer_not_bound else None
                 if hint is None or attempt >= self._rate_retries:
                     raise
@@ -571,7 +603,7 @@ class Transport:
                 sent = True
                 try:
                     sock.sendall(request)
-                except (BrokenPipeError, ConnectionResetError):
+                except (ConnectionError, ssl.SSLEOFError):  # over TLS, OpenSSL's word for the same end
                     # The daemon can answer before the whole body is sent (a refusal
                     # needs no payload) and close its end; its answer, which may say
                     # nothing ran, is read below instead of being lost to the write.

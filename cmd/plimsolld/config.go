@@ -658,7 +658,7 @@ func loadPaidConfig(getenv func(string) string, teardown time.Duration) (int64, 
 		return 0, fmt.Errorf("SANDBOX_PAID_SECONDS_PER_DAY=%d must not be negative", paid)
 	}
 	if paid > 0 && !metered {
-		return 0, errors.New("SANDBOX_PAID_SECONDS_PER_DAY applies only to a provider billed by the second (e2b, dockercloud, lambdamicrovm): leave it unset")
+		return 0, errors.New("SANDBOX_PAID_SECONDS_PER_DAY applies only to a provider billed by the second (e2b, dockercloud): leave it unset")
 	}
 	if metered && paid > 0 && int64(paid) <= int64(teardown.Seconds()) {
 		return 0, fmt.Errorf("SANDBOX_PAID_SECONDS_PER_DAY=%d would refuse every run: each run reserves its timeout plus this provider's %d s teardown", paid, int64(teardown.Seconds()))

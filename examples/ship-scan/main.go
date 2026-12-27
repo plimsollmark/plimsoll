@@ -16,13 +16,12 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
+
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 )
 
 func main() {
@@ -30,7 +29,7 @@ func main() {
 	verify := flag.Bool("verify", false, "check the published files offline; start nothing")
 	render := flag.Bool("render", false, "rewrite the page from the published evidence; start nothing")
 	flag.Parse()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := ctrlc.Context()
 	defer stop()
 	var err error
 	switch {

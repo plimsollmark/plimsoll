@@ -38,6 +38,31 @@ func TestADaemonThatExitsAtStartupIsReportedAtOnce(t *testing.T) {
 	}
 }
 
+// A docker runtime asked for in the shell never reaches the daemon, so no example starts one
+// that would run under another: only the adapter example refused, and the oracle ran under
+// runc for a shell that said runsc.
+func TestARuntimeSetInTheShellIsRefused(t *testing.T) {
+	t.Setenv("SANDBOX_DOCKER_RUNTIME", "runsc")
+	for _, c := range []struct {
+		env     []string
+		refused bool
+	}{
+		{[]string{"SANDBOX_PROVIDER=docker"}, true},
+		{[]string{"SANDBOX_PROVIDER=docker", "SANDBOX_DOCKER_RUNTIME="}, true},
+		{[]string{"SANDBOX_PROVIDER=docker", "SANDBOX_DOCKER_RUNTIME=runc"}, true},
+		{[]string{"SANDBOX_PROVIDER=docker", "SANDBOX_DOCKER_RUNTIME=runsc"}, false},
+		{[]string{"SANDBOX_PROVIDER=wasm"}, false},
+	} {
+		// The binary does not exist, so a start that is not refused fails at running it.
+		_, err := Start(context.Background(), "/nowhere/plimsolld", Options{Env: c.env, Ready: time.Minute})
+		if err == nil || strings.Contains(err.Error(), "SANDBOX_DOCKER_RUNTIME=runsc does not reach the daemon") != c.refused {
+			t.Errorf("%q: %v, want it refused: %v", c.env, err, c.refused)
+		} else if c.refused && !strings.Contains(err.Error(), "unset the variable, and choose the runtime with -runtime if") {
+			t.Errorf("%q: %v; -runtime alone does not get past this, so the message says to unset the variable", c.env, err)
+		}
+	}
+}
+
 // fakeDaemonReport is where the stand-in daemon writes what it saw: its environment,
 // its process group and each signal, one per line.
 const fakeDaemonReport = "DAEMONPROC_FAKE_REPORT"
@@ -150,6 +175,67 @@ func TestTheRealDaemonIsReachedWhereItSaysItListens(t *testing.T) {
 	}
 }
 
+// fakeStopsAt is which stop signal the stand-in daemon stops on: the first when unset.
+const fakeStopsAt = "DAEMONPROC_FAKE_STOPS_AT"
+
+func stopsAt() int {
+	n, err := strconv.Atoi(os.Getenv(fakeStopsAt))
+	if err != nil {
+		return 1
+	}
+	return n
+}
+
+// A daemon that has used up its time gets a second SIGTERM, on which plimsolld ends the
+// runs in flight and removes their sandboxes; it is killed only when it outlasts that too,
+// and the error then says what is left. It was killed after the one signal, which left the
+// containers of every run in flight.
+func TestADaemonOutOfTimeIsHurriedBeforeItIsKilled(t *testing.T) {
+	for _, c := range []struct {
+		stopsAt int
+		drained bool
+		says    string
+	}{
+		{2, true, "needed a second one"},
+		{3, false, "was killed; its sandboxes may still run"},
+	} {
+		report := filepath.Join(t.TempDir(), "report")
+		d, err := Start(context.Background(), os.Args[0], Options{Env: []string{fakeDaemonReport + "=" + report, fakeStopsAt + "=" + strconv.Itoa(c.stopsAt)}, Ready: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.drained {
+			d.hurry = 300 * time.Millisecond
+		}
+		err = d.Stop(200 * time.Millisecond)
+		raw, readErr := os.ReadFile(report)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(string(raw), "drained") != c.drained || strings.Count(string(raw), "signal ") != 2 {
+			t.Errorf("stops at signal %d: Stop says %v; want %q, drained %t. The daemon saw:\n%s", c.stopsAt, err, c.says, c.drained, raw)
+		}
+	}
+}
+
+// brokenLog is a log whose reader has gone.
+type brokenLog struct{}
+
+func (brokenLog) Write([]byte) (int, error) { return 0, syscall.EPIPE }
+
+// A log that can no longer be written costs its lines, never the daemon: an error returned
+// to exec's copier closes the daemon's own output, and its next line then meets a closed pipe.
+func TestADaemonOutlivesTheLogOfTheProgramThatStartedIt(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "report")
+	d, err := Start(context.Background(), os.Args[0], Options{Env: []string{fakeDaemonReport + "=" + report}, Ready: 10 * time.Second, Log: brokenLog{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Stop(30 * time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
 func fakeDaemon(report string) {
 	f, err := os.OpenFile(report, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -167,9 +253,12 @@ func fakeDaemon(report string) {
 	}
 	go func() { _ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})) }()
 	fmt.Fprintf(os.Stderr, "starting\n{\"msg\":\"plimsolld listening\",\"addr\":%q,\"metrics_addr\":\"off\"}\n", l.Addr())
+	for range stopsAt() - 1 {
+		fmt.Fprintf(f, "signal %v\n", <-signals)
+	}
 	fmt.Fprintf(f, "signal %v\n", <-signals)
 	// fixed-wait: the fake daemon's drain time, which the test's second signal must land inside; the fake's own behavior, not a wait for anything
-	time.Sleep(200 * time.Millisecond) // the drain, during which a second signal would force-quit plimsolld
+	time.Sleep(200 * time.Millisecond) // the drain, during which a second signal would hurry plimsolld
 	select {
 	case s := <-signals:
 		fmt.Fprintf(f, "signal %v\n", s)
@@ -188,7 +277,7 @@ func fakeDaemon(report string) {
 // release review, 2026-10-29, findings 1 and 3).
 func TestADaemonIsStoppedOnceWithSIGTERMAndGetsOnlyItsOwnSettings(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("SANDBOX_DOCKER_RUNTIME", "runsc")
+	t.Setenv("SANDBOX_DOCKER_SECCOMP", "/nowhere")
 	t.Setenv("PLIMSOLL_HARDENED", "1")
 	ctx, cancel := context.WithCancel(context.Background())
 	d, err := Start(ctx, os.Args[0], Options{Env: []string{fakeDaemonReport + "=" + report, "SANDBOX_PROVIDER=docker"}, Ready: 30 * time.Second})
@@ -221,7 +310,7 @@ func TestADaemonIsStoppedOnceWithSIGTERMAndGetsOnlyItsOwnSettings(t *testing.T) 
 	if len(signals) != 1 || signals[0] != syscall.SIGTERM.String() || lines[len(lines)-1] != "drained" {
 		t.Errorf("signals %v, last line %q; want one SIGTERM and a drain", signals, lines[len(lines)-1])
 	}
-	for _, name := range []string{"SANDBOX_DOCKER_RUNTIME", "PLIMSOLL_HARDENED"} {
+	for _, name := range []string{"SANDBOX_DOCKER_SECCOMP", "PLIMSOLL_HARDENED"} {
 		if env[name] {
 			t.Errorf("the daemon got %s from this process's environment", name)
 		}
@@ -357,5 +446,29 @@ func TestTheRecipeSetsBuildvcsOnlyFromTheScript(t *testing.T) {
 		if err := recipeSetsBuildvcsOnce(src[:at] + added + "\n" + src[at:]); err == nil {
 			t.Errorf("a line %q before the build passes", added)
 		}
+	}
+}
+
+// No example decides its daemon's system-call list by whether the shell sets one: the
+// daemon never gets the shell's (passedEnv), so three examples that left the shipped list
+// out when it was set ran with neither.
+func TestNoExampleDropsTheShippedProfileForTheShells(t *testing.T) {
+	read := 0
+	err := filepath.WalkDir(filepath.Join("..", ".."), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		read++
+		if regexp.MustCompile(`(Getenv|LookupEnv)\("SANDBOX_DOCKER_SECCOMP`).Match(src) {
+			t.Errorf("%s reads SANDBOX_DOCKER_SECCOMP from the shell, which its daemon never gets", path)
+		}
+		return nil
+	})
+	if err != nil || read < 20 {
+		t.Fatalf("read %d example files: %v", read, err)
 	}
 }

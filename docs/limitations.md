@@ -348,17 +348,30 @@ What a grant needs on E2B is under [Grants](#grants-a-runs-calls-to-your-api).
   money, so it deliberately does not run on `/readyz`, which anyone can poll without logging in.
   A red one says only `not ready`; why is in the daemon's log, since a poller without a login has
   no business reading host or image names.
-- **A stop can take up to 9 minutes 30 seconds, so allow it that long.** A quiet plimsolld stops
-  in about a second. After a stop signal (`SIGTERM`, or Ctrl+C) it takes no new calls, and the
-  runs in flight have 6 minutes 30 seconds to finish: the longest one run may take, 5 minutes,
-  with its start and its cleanup (`SANDBOX_MAX_RUN_TIMEOUT` above 5 minutes adds its difference).
-  On `docker`, `e2b`, `dockercloud` and `wslc`, a run still going then is not waited for any
-  longer and is left running. Then the provider has 3 minutes of its own to remove the sandboxes
+- **A stop can take up to 10 minutes 30 seconds, so allow it that long.** A quiet plimsolld stops
+  in about a second. After a stop signal (`SIGTERM`, Ctrl+C, or `SIGHUP` from a terminal that
+  closed) it takes no new calls, and the runs in flight have 6 minutes 30 seconds to finish: the
+  longest one run may take, 5 minutes, with its start and its cleanup (`SANDBOX_MAX_RUN_TIMEOUT`
+  above 5 minutes adds its difference). A run still going then is ended, and it has 1 minute to
+  remove its own sandbox. Then the provider has 3 minutes of its own to remove the sandboxes
   that are left. A start that is refused or stopped cleans up in those 3 minutes too. On `docker`,
   a container whose removal failed three times is left as well, before the 3 minutes are up,
-  unless it is an open session's. Whatever runs plimsolld for you (a service manager, a container
-  platform) has a limit of its own on a stop, often far shorter: raise it, since a daemon it kills
-  leaves its sandboxes running. A second stop signal ends plimsolld at once, with the same result.
+  unless it is an open session's. What the provider still holds when its time is up is named in
+  the log, in the line that says its cleanup did not finish.
+- **A second stop signal ends the runs in flight; a third leaves their sandboxes.** From the
+  second one on, plimsolld has 15 seconds in all to end the runs and remove every sandbox, since
+  one try at a removal takes at most 10 seconds on `docker`, `e2b` and `dockercloud`. The callers
+  of those runs get an error that says nothing about how far their code got. A third signal ends
+  plimsolld at once and leaves its sandboxes running, and so does being killed; send `SIGTERM`,
+  since a third Ctrl+C does not end a plimsolld that a script started in the background (`plimsolld &`). A
+  closed terminal (`SIGHUP`) only ever asks for the first stop: it never counts as the second or
+  third. Whatever runs plimsolld for you (a service manager, a container platform) has a limit of
+  its own on a stop, often far shorter than 10 minutes: raise it, or have it send the second signal.
+- **plimsolld goes on without a reader for its log.** When what reads its output has gone (the
+  `tee` in `plimsolld | tee log`), it keeps serving and still stops as above, and the log lines it
+  writes from then on are lost. A reader that is still there but has stopped reading is another
+  matter: once the pipe is full, calls wait for it and so does the stop, and only a third stop
+  signal, or a kill, ends plimsolld.
 - **Some sandboxes a stopped daemon left end by themselves, others wait for a later plimsolld.** On
   `docker` and in `wslc`'s shared mode, a single run's container ends when the run's program does.
   E2B and Docker Cloud end a running sandbox at the time limit plimsolld gave it, and on

@@ -26,6 +26,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/plimsollmark/plimsoll/client"
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
@@ -36,7 +37,10 @@ import (
 const callerID = "example-client"
 
 func main() {
-	if err := run(context.Background()); err != nil {
+	ctx, done := ctrlc.Context()
+	err := run(ctx)
+	done()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "example failed:", err)
 		os.Exit(1)
 	}

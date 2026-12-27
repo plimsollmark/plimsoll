@@ -233,7 +233,7 @@ func TestOpenShellLargePlanLive(t *testing.T) {
 func TestOpenShellReconcileLive(t *testing.T) {
 	p := liveProvider(t, nil)
 	ctx := context.Background()
-	if _, err := p.checkDriver(ctx); err != nil {
+	if _, _, err := p.checkDriver(ctx); err != nil {
 		t.Fatal(err)
 	}
 	orphan, err := p.create(ctx)
@@ -286,7 +286,7 @@ func TestOpenShellReconcileOtherInstanceLive(t *testing.T) {
 	}
 	const lifetime = 12 * time.Second
 	asked := time.Now()
-	b, err := crashed.createFor(context.Background(), lifetime)
+	b, err := crashed.createFor(context.Background(), "", lifetime)
 	if err != nil {
 		t.Fatal(err)
 	}

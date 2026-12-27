@@ -42,6 +42,7 @@ import (
 
 	"github.com/plimsollmark/plimsoll/attest"
 	"github.com/plimsollmark/plimsoll/client"
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/sandbox"
@@ -68,7 +69,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "this example needs an OpenShell gateway; set %s (docs/openshell.md)\n", strings.Join(missing, ", "))
 		os.Exit(2)
 	}
-	if err := run(context.Background(), *out); err != nil {
+	ctx, done := ctrlc.Context()
+	err := run(ctx, *out)
+	done()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "example failed:", err)
 		os.Exit(1)
 	}

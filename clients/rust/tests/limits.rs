@@ -10,7 +10,7 @@
 
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::time::Duration;
 
@@ -327,4 +327,56 @@ fn the_host_header_is_the_address_as_written() {
     assert!(String::from_utf8_lossy(&seen).contains(&want), "{}", String::from_utf8_lossy(&seen));
     drop(sock);
     assert!(call.join().unwrap().is_err());
+}
+
+/// An answer that repeats the bearer token (whoever wrote it was sent the token): the error
+/// must not carry it into a log. Go's cases are the same (`client/secret_test.go`).
+#[test]
+fn no_error_prints_the_token() {
+    const TOKEN: &str = "Tok-3f9a1c5e7B2d4680aa11";
+    let refusal = format!(r#"{{"code":"unavailable","message":"nobody knows {TOKEN}"}}"#);
+    let json = "Content-Type: application/json\r\n";
+    for (what, answer) in [
+        ("status line", format!("{TOKEN}\r\n\r\n")),
+        ("version", format!("{TOKEN} 200 OK\r\n\r\n")),
+        ("status code", format!("HTTP/1.1 {TOKEN} OK\r\n\r\n")),
+        ("header line", format!("HTTP/1.1 200 OK\r\n{TOKEN}\r\n\r\n")),
+        ("transfer encoding", format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {TOKEN}\r\n\r\n")),
+        ("content length", format!("HTTP/1.1 200 OK\r\nContent-Length: {TOKEN}\r\n\r\n")),
+        (
+            "content type",
+            format!(
+                "HTTP/1.1 200 OK\r\nPlimsoll-Request-Id: $ID\r\nContent-Type: {TOKEN}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        ),
+        ("trailer", format!("HTTP/1.1 200 OK\r\n{json}Transfer-Encoding: chunked\r\n\r\n0\r\n{TOKEN}\r\n\r\n")),
+        ("a refusal's message", format!("HTTP/1.1 503 No\r\n{json}Content-Length: {}\r\n\r\n{refusal}", refusal.len())),
+        (
+            "a refusal's trailer",
+            format!("HTTP/1.1 503 No\r\n{json}Transfer-Encoding: chunked\r\n\r\n0\r\n{TOKEN}\r\n\r\n"),
+        ),
+    ] {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let daemon = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut got = Vec::new();
+            let mut b = [0; 4096];
+            // The body of Describe is "{}", the request's last bytes.
+            while !got.ends_with(b"\r\n\r\n{}") {
+                let n = s.read(&mut b).unwrap();
+                assert!(n > 0, "the request ended early");
+                got.extend_from_slice(&b[..n]);
+            }
+            let got = String::from_utf8(got).unwrap();
+            let id = got.split("Plimsoll-Request-Id: ").nth(1).unwrap().split("\r\n").next().unwrap().to_owned();
+            s.write_all(answer.replace("$ID", &id).as_bytes()).unwrap();
+            got
+        });
+        let err = Client::new(&url).unwrap().with_token(TOKEN).unwrap().describe().expect_err(what);
+        assert!(daemon.join().unwrap().contains(&format!("Authorization: Bearer {TOKEN}\r\n")), "{what}: not sent");
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.to_lowercase().contains(&TOKEN.to_lowercase()), "{what}: {shown}");
+        assert!(!err.nothing_ran(), "{what}: {err}");
+    }
 }

@@ -225,7 +225,7 @@ func FailNextReceiptWrite(s *Server) {
 }
 
 // Cut is cut, the output truncation.
-func Cut(out string, max int) (string, bool) { return cut(out, max) }
+func Cut(out string, max int, more bool) (string, bool) { return cut(out, max, more) }
 
 // AgeTombstones moves every revocation back by d, as if it had happened earlier.
 func AgeTombstones(s *Server, d time.Duration) {

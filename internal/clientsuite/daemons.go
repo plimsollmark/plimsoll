@@ -122,6 +122,8 @@ var Daemons = []Daemon{
 		"sessions whose file calls an in-memory work folder answers, for the shared file-call cases (internal/clientcases/testdata/files-calls.json): a call whose path is cut fails unmarked after it reached the provider, and a SessionRun with trace ID forge-files-<name> gets the honest answer with one thing forged (files.go, FilesForgeries)", serveFiles},
 	{"cut", []string{"PLIMSOLL_CUT_URL"},
 		"a bare listener that answers a request for <URL>/<path>/... with that shared cut answer byte for byte (testdata/cut-answers.json: error answers whose body ends before its framing says it does, and the same answers whole; or a shared status answer, testdata/status-answers.json) and closes its side cleanly; under <URL>/silent/<path> it says nothing more instead (cut.go)", func(t *testing.T) []string { return []string{ServeCut(t)} }},
+	{"network", []string{"PLIMSOLL_NETWORK"},
+		"one bare listener for each shared case of a bad network (testdata/network.json, network.go): answers sent before the whole request was, a name whose first address does not work, waits that add up; the variable is a JSON object giving each case's URL and the addresses its host stands for", serveNetwork},
 	{"tls", []string{"PLIMSOLL_TLS_URL", "PLIMSOLL_TLS_CA"},
 		"the wasm provider over TLS; its self-signed certificate (for 127.0.0.1, ::1 and example.com) is in the PEM file the second variable names, the only authority a client must trust to reach it", serveTLSDaemon},
 	{"rate", []string{"PLIMSOLL_RATE_URL"},

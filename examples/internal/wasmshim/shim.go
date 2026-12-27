@@ -1,8 +1,9 @@
 // Package wasmshim holds the Node shim that runs a controller compiled to
 // WebAssembly under the runner: controller.js, sent as a project file beside
-// controller.wasm. One shim serves every single-output plant, because it passes the
-// module whatever observations the runner sends. The examples embed it from here and
-// the docker tests read the same file, so there is one copy.
+// controller.wasm. One shim serves every plant, because it passes the module whatever
+// observations the runner sends and returns whatever outputs the module gives. The
+// examples embed it from here and the docker tests read the same file, so there is one
+// copy.
 package wasmshim
 
 import (

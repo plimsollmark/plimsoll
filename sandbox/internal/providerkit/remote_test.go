@@ -32,7 +32,7 @@ func TestCheckIsCached(t *testing.T) {
 	c := &Check{TTL: time.Hour, Err: errors.New("not yet")}
 	calls := 0
 	for range 3 {
-		if err := c.Run(context.Background(), time.Second, func(context.Context) error { calls++; return nil }); err != nil {
+		if err := c.Run(func() error { calls++; return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -160,6 +160,11 @@ func CheckMinimumIsolation(actual, minimum IsolationClass) error {
 	if minimum == IsolationUnknown {
 		return nil
 	}
+	if actual == IsolationUnknown {
+		// Not a weak boundary but a missing answer: the provider's last check found none, so
+		// nothing is known to be too weak.
+		return refused(fmt.Errorf("%w: the provider's isolation is not known right now: its last check got no answer or did not pass, so the requested minimum %s cannot be confirmed", ErrInsufficientIsolation, minimum))
+	}
 	if !actual.Meets(minimum) {
 		return refused(fmt.Errorf("%w: provider isolation %s is below requested minimum %s", ErrInsufficientIsolation, actual, minimum))
 	}

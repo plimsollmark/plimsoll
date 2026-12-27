@@ -107,7 +107,7 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 	proof := claims.Start()
 	ctx, cancel := context.WithTimeout(ctx, smokeTimeout)
 	defer cancel()
-	tier, err := p.checkDriver(ctx)
+	tier, version, err := p.checkDriver(ctx)
 	if err != nil {
 		return fmt.Errorf("openshell smoke: %w", err)
 	}
@@ -120,7 +120,7 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 	defer p.deleteLater(ctx, b)
 	// The driver's report and the sandbox's policy and limits, read back by create.
 	proof.Proved(boundary.SetupReadBack, "SmokeTest")
-	ev := smokeEvidence{GatewayVersion: p.gatewayVersion(), Sandbox: b.name, PolicyHash: p.policyHash}
+	ev := smokeEvidence{GatewayVersion: version, Sandbox: b.name, PolicyHash: p.policyHash}
 	if err := p.smokeTwoKernels(ctx, tier, b, &ev, proof); err != nil {
 		return err
 	}

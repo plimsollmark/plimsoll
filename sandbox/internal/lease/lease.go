@@ -15,9 +15,13 @@
 package lease
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 )
 
 // Set is the keys of one provider instance's resources in flight. The zero value is
@@ -65,4 +69,22 @@ func (s *Set) Keys() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Sorted(maps.Keys(s.keys))
+}
+
+// Wait returns once no key is tracked. When ctx ends first, its error names the keys that
+// still are: what a provider's Drain leaves behind, for the daemon's log.
+func (s *Set) Wait(ctx context.Context) error {
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		left := s.Keys()
+		if len(left) == 0 {
+			return nil
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return fmt.Errorf("not removed: %s: %w", strings.Join(left, ", "), ctx.Err())
+		}
+	}
 }

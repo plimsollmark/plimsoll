@@ -461,7 +461,7 @@ class PlimsollExecutor(RemotePythonExecutor):
     ) -> None:
         if isinstance(client, AsyncClient):
             raise TypeError("plimsoll: PlimsollExecutor needs a plimsoll_client.Client (smolagents calls its executor synchronously)")
-        if not v.floor(minimum_isolation):
+        if not minimum_isolation or not v.floor(minimum_isolation):
             raise ValueError("plimsoll: an executor needs a floor: minimum_isolation process, container, kernel or vm")
         self._floor = minimum_isolation
         self._lifetime = _seconds("lifetime", lifetime)

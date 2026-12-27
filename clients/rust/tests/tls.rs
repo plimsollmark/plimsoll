@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use plimsoll_client::client::{Client, Error};
 use plimsoll_client::json;
 use plimsoll_client::record::{record_digest, request_digest, result_digest};
-use plimsoll_client::wire::{Payload, Record, Request, Response, quote};
+use plimsoll_client::wire::{File, Payload, Record, Request, Response, quote};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{CertificateError, ServerConfig, ServerConnection};
@@ -378,4 +378,58 @@ fn a_root_file_that_is_not_one_is_refused() {
     let err = Client::new("http://127.0.0.1:1").unwrap().with_root_certificate_file(cert("ca.pem")).expect_err("http");
     assert!(matches!(err, Error::Usage(_)), "{err}");
     assert!(!Client::new("http://127.0.0.1:1").unwrap().https());
+}
+
+// An answer that comes before the whole request was sent is read over TLS too: the server
+// refuses after the headers, ends its side, and closes half a second later with the body
+// unread, as Go's HTTP server does, so the client's upload fails with the answer waiting.
+#[test]
+fn an_answer_before_the_upload_ends_is_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let calls = 3;
+    let server = thread::spawn(move || {
+        for tcp in listener.incoming().take(calls) {
+            let tcp = tcp.unwrap();
+            let conn = ServerConnection::new(server_config("good")).unwrap();
+            let mut r = BufReader::with_capacity(1024, rustls::StreamOwned::new(conn, tcp));
+            let mut id = String::new();
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if let Some(v) = line.strip_prefix("Plimsoll-Request-Id: ") {
+                    v.trim().clone_into(&mut id);
+                }
+                if line.trim_end().is_empty() {
+                    break;
+                }
+            }
+            let body = r#"{"code":"unauthenticated","message":"invalid or expired token"}"#;
+            let s = r.get_mut();
+            write!(
+                s,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nPlimsoll-Request-Id: {id}\r\n\
+                 Plimsoll-Not-Dispatched: permission\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            s.conn.send_close_notify();
+            s.flush().unwrap();
+            s.sock.shutdown(std::net::Shutdown::Write).unwrap();
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+    let file = |i| File { path: format!("f{i}"), content: "a".repeat(1 << 20) };
+    let payload = Payload::Project {
+        grant_profile: String::new(),
+        files: (0..4).map(file).collect(),
+        steps: vec!["true".into()],
+        artifacts: vec![],
+    };
+    for _ in 0..calls {
+        let err = client("127.0.0.1", port).run(&Request { payload: payload.clone(), ..Request::default() });
+        let err = err.expect_err("a refusal");
+        assert!(err.code() == "unauthenticated" && err.nothing_ran(), "{err}");
+    }
+    server.join().unwrap();
 }

@@ -150,7 +150,7 @@ func (s *Server) runGranted(ctx context.Context, lang sandbox.Language, code str
 		if r.TimedOut {
 			exit = 124
 		}
-		out := s.output(ctx, lang, exit, r.TimedOut, r.Stdout, r.Stderr, r.StdoutTruncated || r.StderrTruncated, r.Isolation, r.SoftwareIdentity, r.Record)
+		out := s.output(ctx, lang, exit, r.TimedOut, r.Stdout, r.Stderr, r.StdoutTruncated, r.StderrTruncated, r.Isolation, r.SoftwareIdentity, r.Record)
 		out.Receipt = s.receiptFor(r.Record, err)
 		out.granted = true
 		summarize(&out, "")
@@ -162,12 +162,13 @@ func (s *Server) runGranted(ctx context.Context, lang sandbox.Language, code str
 		return runOutput{}, s.grantFailed(ctx, err)
 	}
 	var exit int
-	var timedOut, cut bool
+	var timedOut, moreOut, moreErr bool
 	var stdout, stderr string
 	switch {
 	case len(r.Steps) > 0:
 		st := r.Steps[0]
-		exit, timedOut, stdout, stderr, cut = st.ExitCode, st.TimedOut || r.Outcome == sandbox.ProjectOutcomeTimedOut, st.Stdout, st.Stderr, st.StdoutTruncated || st.StderrTruncated
+		exit, timedOut, stdout, stderr = st.ExitCode, st.TimedOut || r.Outcome == sandbox.ProjectOutcomeTimedOut, st.Stdout, st.Stderr
+		moreOut, moreErr = st.StdoutTruncated, st.StderrTruncated
 	case r.Outcome == sandbox.ProjectOutcomeTimedOut:
 		timedOut = true
 	case r.Outcome == sandbox.ProjectOutcomeSetupFailed:
@@ -182,7 +183,7 @@ func (s *Server) runGranted(ctx context.Context, lang sandbox.Language, code str
 	if timedOut {
 		exit = 124
 	}
-	out := s.output(ctx, lang, exit, timedOut, stdout, stderr, cut, r.Isolation, r.SoftwareIdentity, r.Record)
+	out := s.output(ctx, lang, exit, timedOut, stdout, stderr, moreOut, moreErr, r.Isolation, r.SoftwareIdentity, r.Record)
 	out.Receipt = s.receiptFor(r.Record, err)
 	out.granted = true
 	summarize(&out, "")

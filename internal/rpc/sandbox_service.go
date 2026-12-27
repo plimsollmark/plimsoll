@@ -112,6 +112,10 @@ type SandboxService struct {
 	// under maxRunTimeout, the zero value included, leaves it. Set it before serving.
 	RunCeiling time.Duration
 
+	// ready is the provider's shared readiness check (Ready, readiness.go). The zero value
+	// is ready to use.
+	ready readyCache
+
 	// run counters for /metrics (design-review #9). A non-zero user exit is a normal
 	// result, not a failure; runsFailed counts only infrastructure errors.
 	runsTotal  atomic.Int64

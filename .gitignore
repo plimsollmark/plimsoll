@@ -1,2 +1,5 @@
 # scratch: local servers, logs, throwaway scripts
 tmp/
+
+# Python's bytecode: the example suites leave it beside their programs
+__pycache__/

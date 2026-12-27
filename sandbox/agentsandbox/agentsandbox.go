@@ -271,6 +271,9 @@ type Provider struct {
 	// pf caches Preflight for preflightTTL (a field so tests can turn it off).
 	pf providerkit.Check
 
+	// order numbers the evidence checks, so an old answer never overwrites a newer one.
+	order providerkit.Order
+
 	mu       sync.Mutex
 	tier     sandbox.IsolationClass // evidence from the last check
 	template string                 // the warm pool's template, from the last check
@@ -390,34 +393,45 @@ func (p *Provider) Environments() sandbox.Environments {
 
 // Preflight validates the configuration and reads the warm pool, its template (whose pod
 // spec must pass the same checks as every pod) and the runtime class, creating nothing.
-// An answer is reused for preflightTTL, and the check runs detached from the caller's
-// cancellation under checkBudget, so a readiness poll that hangs up cannot cache its own error.
+// An answer is reused for preflightTTL, unless a run's own check has since lost the tier.
 func (p *Provider) Preflight(ctx context.Context) error {
 	if err := p.cfg.validate(); err != nil {
 		return err
 	}
-	return p.pf.Run(ctx, checkBudget, func(ctx context.Context) error {
+	return p.pf.Run(func() error {
 		_, err := p.check(ctx)
 		return err
 	})
 }
 
-// check reads the evidence every run starts from and records the tier it supports.
+// check reads the evidence every run starts from and records the tier it supports, unless
+// a newer check already has. It runs detached from ctx, under checkBudget: a caller that
+// gives up during it must not turn every other caller's tier to unknown.
 // Once the startup smoke test has passed, only the template it ran on is accepted: the
 // read-back rejects unknown pod and container fields, and the smoke test proved the
 // boundary (where the guest can write, what it can reach) for that template alone. A changed
 // template fails Preflight, so readiness, and its runs are refused, not dispatched, until
 // a restart proves it, as a docker tag re-pointed after startup is.
 func (p *Provider) check(ctx context.Context) (sandbox.IsolationClass, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkBudget)
+	defer cancel()
+	n := p.order.Begin()
 	ev, err := p.readEvidence(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err == nil && p.proven != "" && ev.templateSum != p.proven {
 		err = fmt.Errorf("agentsandbox: template %s changed after the startup smoke test proved it; plimsoll runs only on the template it proved, so restart plimsolld to prove this one", ev.template)
 	}
+	newest := p.order.Newest(n)
 	if err != nil {
-		p.tier = sandbox.IsolationUnknown
-		return p.tier, err
+		if newest && p.tier != sandbox.IsolationUnknown {
+			p.tier = sandbox.IsolationUnknown
+			p.pf.Forget()
+		}
+		return sandbox.IsolationUnknown, err
+	}
+	if !newest {
+		return ev.tier, nil
 	}
 	p.tier, p.template, p.volumes, p.templateSum, p.boundarySum = ev.tier, ev.template, ev.volumes, ev.templateSum, ev.boundarySum
 	return ev.tier, nil
@@ -488,9 +502,7 @@ func (p *Provider) ready(ctx context.Context, grant *sandbox.HostAPIGrant, floor
 	if err := sandbox.CheckMinimumIsolation(sandbox.IsolationVM, floor); err != nil {
 		return sandbox.IsolationUnknown, err
 	}
-	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkBudget)
-	tier, err := p.check(c)
-	cancel()
+	tier, err := p.check(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return tier, sandbox.RefuseDeadline(ctx, err)

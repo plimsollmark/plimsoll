@@ -13,11 +13,7 @@ import (
 
 // ownCopies are the places allowed to keep a rule of their own, each with why it is not
 // the shared one. A new entry needs a reason a reviewer can check.
-var ownCopies = map[string]string{
-	// The guest-side agent keeps a run-wide output budget shared by every stream of every
-	// step and ends a flood; a Capture bounds one stream only.
-	"lambdamicrovm/agent/run.go:capWriter": "a run-wide budget and flood stop, not one stream's cap",
-}
+var ownCopies = map[string]string{}
 
 // digestLiterals are the functions allowed to name the bare literal "sha256:", each with
 // why it checks no digest. Anything else that names it is a digest rule of its own (a

@@ -194,7 +194,9 @@ type Credential struct {
 	ID string `json:"id"`
 	// Subject is the JWT's sub, the principal it was minted for.
 	Subject string `json:"subject,omitempty"`
-	// LifetimeSeconds is exp minus iat: how long the credential lives.
+	// LifetimeSeconds is how long a JWT stays usable from the moment the vendor first saw
+	// it, exp minus the vendor's clock: iat may be stated earlier than the minting, for a
+	// verifier whose clock is behind, and says nothing about how long a copy is good for.
 	LifetimeSeconds int64 `json:"lifetime_seconds,omitempty"`
 }
 
@@ -257,7 +259,6 @@ func (a hs256) Check(header string, now time.Time) (Credential, error) {
 		Sub string `json:"sub"`
 		Aud string `json:"aud"`
 		Jti string `json:"jti"`
-		Iat int64  `json:"iat"`
 		Nbf int64  `json:"nbf"`
 		Exp int64  `json:"exp"`
 	}
@@ -275,7 +276,7 @@ func (a hs256) Check(header string, now time.Time) (Credential, error) {
 	case now.Unix()+2 < c.Nbf: // two seconds of clock skew
 		return Credential{}, errors.New("not yet valid")
 	}
-	return Credential{ID: c.Jti, Subject: c.Sub, LifetimeSeconds: c.Exp - c.Iat}, nil
+	return Credential{ID: c.Jti, Subject: c.Sub, LifetimeSeconds: c.Exp - now.Unix()}, nil
 }
 
 type robot struct {

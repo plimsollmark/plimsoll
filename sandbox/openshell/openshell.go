@@ -280,6 +280,7 @@ func (c Config) httpClient() (*http.Client, error) {
 			MinVersion:   tls.VersionTLS12,
 		},
 		ForceAttemptHTTP2:   true,
+		HTTP2:               providerkit.HTTP2Health(),
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	return &http.Client{
@@ -323,6 +324,9 @@ type Provider struct {
 
 	// pf caches Preflight for preflightTTL (a field so tests can turn it off).
 	pf providerkit.Check
+
+	// order numbers the driver checks, so an old answer never overwrites a newer one.
+	order providerkit.Order
 
 	mu       sync.Mutex
 	tier     sandbox.IsolationClass // evidence from the last driver check
@@ -462,15 +466,14 @@ func (p *Provider) Environments() sandbox.Environments {
 //
 // An answer is reused for preflightTTL, and a call made while a check is in flight
 // gets the last answer at once (not ready, before any check has finished), so an
-// unauthenticated /readyz flood costs the gateway one call per window. The check
-// runs detached from the caller's cancellation, under its own 10 s bound, so a probe
-// that hangs up cannot leave "context canceled" as the cached answer.
+// unauthenticated /readyz flood costs the gateway one call per window, and one more after
+// each run's check that loses the tier, which drops the answer.
 func (p *Provider) Preflight(ctx context.Context) error {
 	if err := p.cfg.validate(); err != nil {
 		return err
 	}
-	return p.pf.Run(ctx, driverCheckBudget, func(ctx context.Context) error {
-		_, err := p.checkDriver(ctx)
+	return p.pf.Run(func() error {
+		_, _, err := p.checkDriver(ctx)
 		return err
 	})
 }
@@ -487,30 +490,25 @@ const _ = uint64(sandbox.PreflightBound - driverCheckBudget)
 // ready runs the checks every dispatch shares after request validation: the grant's
 // own validity, the request's floor against the best tier this provider can report
 // (so an impossible floor costs no gateway call), the driver check, and the floor
-// against that evidence. The driver check runs detached from ctx (driverCheckBudget): a
-// caller whose request ended during it (a 1 ms timeout) would otherwise set the tier to
-// unknown, and the daemon would refuse every other caller that states a floor. A failed
-// check is a refusal, not dispatched: reason capacity when the caller's own context has
-// ended, environment when the gateway failed it.
-func (p *Provider) ready(ctx context.Context, grant *sandbox.HostAPIGrant, floor sandbox.IsolationClass) (sandbox.IsolationClass, error) {
+// against that evidence. A failed check is a refusal, not dispatched: reason capacity when
+// the caller's own context has ended, environment when the gateway failed it.
+func (p *Provider) ready(ctx context.Context, grant *sandbox.HostAPIGrant, floor sandbox.IsolationClass) (sandbox.IsolationClass, string, error) {
 	if grant != nil {
 		if err := grant.Validate(); err != nil {
-			return sandbox.IsolationUnknown, sandbox.NotDispatched(sandbox.RefusalRequest, fmt.Errorf("%w: %v", sandbox.ErrInvalidRequest, err))
+			return sandbox.IsolationUnknown, "", sandbox.NotDispatched(sandbox.RefusalRequest, fmt.Errorf("%w: %v", sandbox.ErrInvalidRequest, err))
 		}
 	}
 	if err := sandbox.CheckMinimumIsolation(p.cfg.bestTier(), floor); err != nil {
-		return sandbox.IsolationUnknown, err
+		return sandbox.IsolationUnknown, "", err
 	}
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), driverCheckBudget)
-	tier, err := p.checkDriver(check)
-	cancel()
+	tier, version, err := p.checkDriver(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			return tier, sandbox.RefuseDeadline(ctx, err)
+			return tier, version, sandbox.RefuseDeadline(ctx, err)
 		}
-		return tier, sandbox.NotDispatched(sandbox.RefusalEnvironment, providerkit.DeadlineAware(ctx, err))
+		return tier, version, sandbox.NotDispatched(sandbox.RefusalEnvironment, providerkit.DeadlineAware(ctx, err))
 	}
-	return tier, sandbox.CheckMinimumIsolation(tier, floor)
+	return tier, version, sandbox.CheckMinimumIsolation(tier, floor)
 }
 
 // start is a run's start, on its own clock (providerkit.StartAllowance) before the run's
@@ -520,11 +518,11 @@ func (p *Provider) ready(ctx context.Context, grant *sandbox.HostAPIGrant, floor
 func (p *Provider) start(ctx context.Context, grant *sandbox.HostAPIGrant, floor sandbox.IsolationClass, budget time.Duration) (box, sandbox.IsolationClass, error) {
 	startCtx, cancel := context.WithTimeout(ctx, p.startAllowance)
 	defer cancel()
-	tier, err := p.ready(startCtx, grant, floor)
+	tier, version, err := p.ready(startCtx, grant, floor)
 	if err != nil {
 		return box{}, tier, err
 	}
-	b, err := p.createFor(startCtx, p.startAllowance+budget)
+	b, err := p.createFor(startCtx, version, p.startAllowance+budget)
 	if err != nil {
 		return box{}, tier, sandbox.RefuseStart(ctx, startCtx, Name, p.startAllowance, err)
 	}

@@ -114,7 +114,7 @@ test("the ends no daemon here gives keep the order: a granted project with no st
   assert.deepEqual([a.exitCode, a.timedOut, a.truncated, a.stdout, a.stderr], [124, true, false, "", ""]);
   const snippet = await plimsollGrantedCodeTool({ client: new NoProfile({ baseUrl: wasmURL! }), minimumIsolation: "process", grant: plan });
   const b = await snippet.sandboxes.run(undefined, { code: "'x'.repeat(20000)", language: "javascript" });
-  assert.deepEqual([b.exitCode, b.timedOut, b.truncated, b.stdout.length, b.isolation], [0, false, true, 16_000, "process"]);
+  assert.deepEqual([b.exitCode, b.timedOut, b.truncated, b.stdout.replace(/\n\[\d+ characters left out here\]\n/, "").length, b.isolation], [0, false, true, 16_000, "process"]);
   for (const answer of [a, b]) {
     const keys = Object.keys(answer);
     assert.deepEqual(keys, ORDER.filter((k) => keys.includes(k)));

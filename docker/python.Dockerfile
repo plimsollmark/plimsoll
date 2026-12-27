@@ -17,20 +17,21 @@ USER root
 # into a failed build that changed nothing we chose (2026-10-01, both hosted Docker jobs).
 # What ran stays exact: the image's identity is stated on every run.
 #
-# The base tag floats: `make docker-images` pulls node:22-alpine, and that tag
-# tracks Alpine's current release (3.23 on 2026-09-18 in the morning, 3.24 by the
-# first build of this file that afternoon, which changed all three versions). So
-# an "unable to select packages ... breaks: world[python3~3.x]" failure here means
-# the base moved to a newer Alpine release and the constraints need a deliberate bump to what
-# `apk search -x python3 py3-numpy py3-scipy` reports inside plimsoll/sandbox.
+# The base (docker/Dockerfile) is pinned by digest, and each Alpine release carries its own
+# minor versions of these three. So an "unable to select packages ... breaks:
+# world[py3-numpy~2.x]" failure here means that pin was moved to a newer Alpine release (or
+# Alpine moved a minor version inside its release), and the constraints need a deliberate
+# bump to what `apk search -x python3 py3-numpy py3-scipy` reports inside plimsoll/sandbox.
+# Moving from Alpine 3.24 to 3.25 (2026-12-25) took NumPy from 2.4 to 2.5 and SciPy from
+# 1.17 to 1.18; Python stayed 3.14.
 #
 # NumPy is here as the proof that a native extension loads under the seccomp
 # profile and noexec writable mounts; SciPy rides along because the same proof
 # covers its LAPACK bindings. No pip: a run never installs anything.
 RUN apk add --no-cache \
       "python3~3.14" \
-      "py3-numpy~2.4" \
-      "py3-scipy~1.17"
+      "py3-numpy~2.5" \
+      "py3-scipy~1.18"
 
 # One BLAS thread. Alpine's OpenBLAS is the pthreads build (MAX_THREADS=256) and
 # sizes its pool from the host's core count, not the run's CPU quota, so without

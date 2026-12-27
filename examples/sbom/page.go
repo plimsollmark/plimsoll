@@ -148,6 +148,10 @@ func propertySource(name string) string {
 		return "SHA-256 of the complete qualification file the attached statement belongs to."
 	case "outcome":
 		return "Stored response.project.outcome."
+	case "commands_asked":
+		return "Number of stored request.project.steps[]."
+	case "commands_recorded":
+		return "Number of stored response.project.steps[]."
 	case "exit_code", "duration_ms", "timed_out", "stdout_truncated", "stderr_truncated":
 		return "Stored response.project.steps[]." + key + "; the bundle link signs the stored bytes."
 	case "bundle_sha256":

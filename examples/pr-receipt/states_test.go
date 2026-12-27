@@ -196,6 +196,18 @@ func TestReceiptStatesFromSignedResults(t *testing.T) {
 			project["steps"] = []map[string]any{statesStep(124, true)}
 		}), Signer: "trusted_key", HeadResult: "match"},
 			want: want{"verdict": "failed", "run": "timed_out", "steps": "failed"}, detail: map[string]string{"run": "30-second limit", "verdict": "did not complete"}},
+		{c: statesCase{Name: "the run timed out with no step recorded", X: statesExchange(func(x, request, project map[string]any) {
+			project["outcome"] = "PROJECT_OUTCOME_TIMED_OUT"
+			project["steps"] = []map[string]any{}
+		}), Signer: "trusted_key", HeadResult: "match"},
+			want:   want{"verdict": "failed", "run": "timed_out", "steps": "unknown"},
+			detail: map[string]string{"run": "a result is recorded for 0 of 1 steps", "steps": "a result is recorded for 0 of 1 steps; the others may have run"}},
+		{c: statesCase{Name: "the runner failed with one step of two recorded", X: statesExchange(func(x, request, project map[string]any) {
+			request["project"].(map[string]any)["steps"] = []string{"npm test", "npm run refund"}
+			project["outcome"] = "PROJECT_OUTCOME_RUNNER_FAILED"
+		}), Signer: "trusted_key", HeadResult: "match"},
+			want:   want{"verdict": "failed", "run": "runner_failed", "steps": "unknown"},
+			detail: map[string]string{"steps": "a result is recorded for 1 of 2 steps; the others may have run"}},
 		{c: statesCase{Name: "setup failed", X: statesExchange(func(x, request, project map[string]any) {
 			project["outcome"] = "PROJECT_OUTCOME_SETUP_FAILED"
 			project["steps"] = []map[string]any{}

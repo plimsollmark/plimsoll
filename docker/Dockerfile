@@ -6,7 +6,7 @@
 # both under one inputs label (review, 2026-10-23). The tag is for readers; the digest
 # decides. To move it: docker pull the tag, then copy its RepoDigests entry here. With
 # DOCKER_HUB_MIRROR set, make docker-images passes the same digest from the mirror.
-ARG BASE_NODE=node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914
+ARG BASE_NODE=node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 FROM ${BASE_NODE} AS runner-guard-build
 RUN apk add --no-cache gcc musl-dev
 COPY guard/runner.c /runner-guard.c
@@ -34,6 +34,13 @@ RUN cd /h && pin="$(grep -x "[0-9a-f]\{64\}  plimsoll-helper_${TARGETARCH}" plim
  && install -m 0711 plimsoll-helper_${TARGETARCH} /plimsoll-helper
 
 FROM ${BASE_NODE}
+
+# BusyBox (the image's shell and basic commands) with the fixes Alpine 3.25 lists after the
+# base's 1.38.0-r9: CVE-2026-38753, CVE-2025-60876, CVE-2026-124747 and CVE-2026-38755. A
+# floor, not a pin: Alpine drops a build from its index when it replaces it. A machine that
+# built this layer once keeps it, so a later fix needs a build without Docker's cache. Take
+# this out when the base itself carries r13 or later.
+RUN apk add --no-cache "busybox>=1.38.0-r13"
 
 # Global, version-pinned dev toolchain. Versions are the single source of truth in
 # ../toolchain.versions and are kept in lockstep with the e2b template

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"html/template"
 	"os"
@@ -161,16 +160,9 @@ var modelOrder = []string{
 // readBatch reads a batch directory's results for the page; rel is the directory's path
 // relative to the page, for links. No results is no batch section, not an error.
 func readBatch(dir, rel, suitePath string) (*batchView, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "results.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	rows, err := readRows(dir)
+	if rows == nil {
 		return nil, err
-	}
-	var rows []suiteRow
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, fmt.Errorf("results.json: %w", err)
 	}
 	titles := map[string]string{}
 	var order []string
@@ -197,9 +189,14 @@ func readBatch(dir, rel, suitePath string) (*batchView, error) {
 	byModel := map[string]*batchModel{}
 	var total float64
 	tasks, tries := map[string]bool{}, 0
-	costs := map[string]float64{}
+	costs, unknown := map[string]float64{}, map[string]bool{}
 	for _, r := range rows {
-		if r.Error != "" {
+		if r.CostUSD == 0 && r.Usage.Prompt+r.Usage.Completion > 0 { // written with no price known
+			unknown[r.Model] = true
+		}
+		total += r.CostUSD
+		costs[r.Model] += r.CostUSD
+		if r.Error != "" { // its cost counts, its answer does not
 			continue
 		}
 		m := byModel[r.Model]
@@ -234,13 +231,11 @@ func readBatch(dir, rel, suitePath string) (*batchView, error) {
 		if r.Verified {
 			v.Verified++
 		}
-		total += r.CostUSD
-		costs[r.Model] += r.CostUSD
 		tasks[r.Task] = true
 		tries = max(tries, r.Try)
 	}
 	place := func(m *batchModel, id string) {
-		m.Cost = fmt.Sprintf("$%.2f", costs[id])
+		m.Cost = dollars(costs[id], unknown[id])
 		// Squares 19 units apart, with a wider gap after each task's tries.
 		for k := range m.Cells {
 			m.Cells[k].X = k*19 + (k/max(1, tries))*6
@@ -272,7 +267,7 @@ func readBatch(dir, rel, suitePath string) (*batchView, error) {
 			}
 		}
 	}
-	v.Tasks, v.Tries, v.Cost = len(tasks), tries, fmt.Sprintf("$%.2f", total)
+	v.Tasks, v.Tries, v.Cost = len(tasks), tries, dollars(total, len(unknown) > 0)
 	for _, id := range order {
 		if tasks[id] {
 			v.TaskTitles = append(v.TaskTitles, titles[id])
@@ -281,16 +276,24 @@ func readBatch(dir, rel, suitePath string) (*batchView, error) {
 	return v, nil
 }
 
+// dollars states a cost, or that part of it is not known.
+func dollars(c float64, unknown bool) string {
+	if unknown {
+		return "no price"
+	}
+	return fmt.Sprintf("$%.2f", c)
+}
+
 func sessionCost(ev *evidence) string {
 	p, ok := listPrice[ev.Model]
 	if !ok {
 		return ""
 	}
-	c := (float64(ev.Usage.Prompt)*p[0] + float64(ev.Usage.Completion)*p[1]) / 1e6
+	c := cost(p, ev.Usage)
 	if c < 0.01 {
 		return fmt.Sprintf("$%.3f", c)
 	}
-	return fmt.Sprintf("$%.2f", c)
+	return dollars(c, false)
 }
 
 func renderPage(ev *evidence, batch *batchView) ([]byte, error) {

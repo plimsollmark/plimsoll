@@ -139,6 +139,7 @@ except ImportError as e:  # pragma: no cover
     ) from e
 
 from . import _code_tool as ct
+from ._lost_call import cut_ends
 from ._code_input import InputFile, args_model
 from . import _validate as v
 from ._langsmith import KEYS as LABEL_KEYS
@@ -348,7 +349,7 @@ class PlimsollShellTool:
     ) -> None:
         if isinstance(client, AsyncClient):
             raise TypeError("plimsoll: PlimsollShellTool needs a plimsoll_client.Client (it runs each call in a worker thread)")
-        if not v.floor(minimum_isolation):
+        if not minimum_isolation or not v.floor(minimum_isolation):
             raise ValueError("plimsoll: a shell tool needs a floor: minimum_isolation process, container, kernel or vm")
         if approval_mode not in _APPROVAL_MODES:
             raise ValueError(f"plimsoll: approval_mode must be one of {_APPROVAL_MODES}, not {approval_mode!r}")
@@ -454,8 +455,8 @@ class PlimsollShellTool:
         n = self._max_output_chars
         r = out.result
         return PlimsollShellResult(
-            stdout=stdout[:n],
-            stderr=stderr[:n],
+            stdout=cut_ends(stdout, n, out.stdout_truncated),
+            stderr=cut_ends(stderr, n, out.stderr_truncated),
             exit_code=out.exit_code,
             duration_ms=duration_ms,
             truncated=out.stdout_truncated or out.stderr_truncated or len(stdout) > n or len(stderr) > n,

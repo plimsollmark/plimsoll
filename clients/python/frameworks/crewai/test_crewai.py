@@ -28,6 +28,9 @@ class CrewAITests(ToolCases, unittest.TestCase):
     def make(self, executor: CodeExecutor, **opts: Any) -> PlimsollCodeTool:
         return PlimsollCodeTool(executor, **opts)
 
+    def shown_cut(self, r: Any, whole: str, n: int) -> None:
+        self.assertEqual((len(r["stdout"]), r["truncated"], r["stdout_cut"]["at"]), (n, True, n // 2))
+
     def call(self, tool: PlimsollCodeTool, **args: Any) -> str:
         return tool.run(**args)
 

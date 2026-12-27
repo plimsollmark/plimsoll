@@ -52,6 +52,27 @@ type source struct {
 	Verdict   *qualify.Predicate
 }
 
+// stoppedEarly reports a run whose result records fewer steps than the request asked for,
+// or none.
+func stoppedEarly(s source) bool {
+	ran := len(s.Response.GetProject().GetSteps())
+	return ran == 0 || ran < len(s.Request.GetProject().GetSteps())
+}
+
+// unrecorded says of a run whose outcome leaves it open that the commands with no recorded
+// result may have run, after a space; "" when every command has one or the others did not run.
+func unrecorded(s source) string {
+	asked, recorded := len(s.Request.GetProject().GetSteps()), len(s.Response.GetProject().GetSteps())
+	switch s.Response.GetProject().GetOutcome() {
+	case plimsollv1.ProjectOutcome_PROJECT_OUTCOME_COMPLETED, plimsollv1.ProjectOutcome_PROJECT_OUTCOME_SETUP_FAILED:
+		return ""
+	}
+	if recorded >= asked {
+		return ""
+	}
+	return fmt.Sprintf(" A result is recorded for %d of %d commands; the others may have run.", recorded, asked)
+}
+
 func (s source) grant() string { return s.Request.GetProject().GetGrantProfile() }
 
 // displayName is the program's unsigned display name: the judged file's name for a
@@ -360,6 +381,14 @@ func buildBOM(s source, o options) ([]byte, error) {
 	if len(kinds) == 0 {
 		kinds = []string{"other"}
 	}
+	codeTitle, executed, sent := "the code that ran is identified by digest", "The daemon states that the run executed in ", "run once through plimsoll;"
+	if stoppedEarly(s) {
+		workflowProps = append(workflowProps, cdxutil.Props("commands_asked", strconv.Itoa(len(commands)), "commands_recorded", strconv.Itoa(len(steps)))...)
+		if len(steps) == 0 {
+			codeTitle, executed = "the code that was sent is identified by digest", "No step of the run is recorded. The run was to execute in "
+			sent = "sent once through plimsoll; no step of the run is recorded;"
+		}
+	}
 	workflow := object{"bom-ref": "run", "uid": r.SHA256, "name": "plimsoll run", "taskTypes": kinds, "timeStart": start, "timeEnd": end,
 		"inputs":          []object{{"resource": object{"ref": "program"}}},
 		"outputs":         []object{{"type": "other", "resource": object{"ref": "evidence-run-record"}, "properties": cdxutil.Props("result_sha256", r.ResultSHA256)}},
@@ -368,7 +397,11 @@ func buildBOM(s source, o options) ([]byte, error) {
 	if len(tasks) != 0 {
 		workflow["tasks"], workflow["taskDependencies"] = tasks, dependencies
 	}
-	tier := fmt.Sprintf("The daemon states provider %s and isolation tier %s, at or above requested floor %s, from %s to %s UTC; ", r.Provider, r.Isolation, s.Request.GetMinimumIsolation(), start, end)
+	floor := "at or above requested floor " + s.Request.GetMinimumIsolation()
+	if s.Request.GetMinimumIsolation() == "" {
+		floor = "no floor was requested"
+	}
+	tier := fmt.Sprintf("The daemon states provider %s and isolation tier %s, %s, from %s to %s UTC; ", r.Provider, r.Isolation, floor, start, end)
 	if grant == "" {
 		tier += fmt.Sprintf("the stored request names no host-API grant and the result digest is %s. The provider's no-grant configuration supplies network isolation; this record is not a network measurement.", r.ResultSHA256)
 	} else {
@@ -379,19 +412,19 @@ func buildBOM(s source, o options) ([]byte, error) {
 	}
 	predicates := []string{
 		fmt.Sprintf("The program's %d files, file-set digest %s, are the files in the stored request whose signed digest %s covers them with the isolation floor and timeout.", len(files), fileDigest, r.RequestSHA256),
-		"The daemon states that the run executed in " + fmt.Sprintf(imageHow, imageDigest, r.Environment) + ".",
+		executed + fmt.Sprintf(imageHow, imageDigest, r.Environment) + "." + unrecorded(s),
 		tier,
 	}
 	var claims, requirements, maps []object
 	for i, name := range []string{"code", "image", "tier"} {
 		claims = append(claims, object{"bom-ref": "claim-" + name, "target": "program", "predicate": predicates[i], "reasoning": reasoning, "evidence": []string{"evidence-run-record"}})
-		titles := []string{"the code that ran is identified by digest", cdxutil.ImageTitle(r), "the isolation tier the daemon states is signed"}
+		titles := []string{codeTitle, cdxutil.ImageTitle(r), "the isolation tier the daemon states is signed"}
 		requirements = append(requirements, object{"bom-ref": "req-" + name, "identifier": "R" + strconv.Itoa(i+1), "title": titles[i]})
 		maps = append(maps, object{"requirement": "req-" + name, "claims": []string{"claim-" + name},
 			"conformance": object{"score": 1, "rationale": "The claim matches the signed exchange under a deterministic comparison; this is self-assessed consistency, not independent runtime assurance."},
 			"confidence":  object{"score": 1, "rationale": "a signature check and a digest recomputation, not a judgement or a probability that the runtime assertion is true"}})
 	}
-	description := "An agent-style example program run once through plimsoll; authorship is supplied context, not verified evidence."
+	description := "An agent-style example program " + sent + " authorship is supplied context, not verified evidence."
 	references := []object{{"type": "attestation", "url": s.Shared.Pages + "bundle.jsonl", "hashes": cdxutil.Hashes(s.Shared.BundleSHA256)}}
 	bomProps := cdxutil.Props("bundle_sha256", s.Shared.BundleSHA256, "bundle_line", strconv.FormatUint(s.Line.Index, 10), "emitter", "examples/sbom")
 	evidence := []object{{"bom-ref": "evidence-run-record", "propertyName": "plimsoll:run_record", "description": fmt.Sprintf("Public example evidence: DSSE envelope, signed body type %s, in-toto statement %s, predicate %s, key id %s. entry.json is line %d of the referenced bundle as stored: the exact binary protobuf request and response, the record's envelope and the harness's signed link placing the line. exchange.json is a plain JSON copy checked against those bytes.", attest.PayloadType, attest.StatementType, attest.PredicateType, keyID, s.Line.Index), "created": end, "author": object{"name": "plimsoll-attest key " + keyID}, "data": []object{cdxutil.Attachment("envelope.json", "application/json", envelope), cdxutil.Attachment("harness.pub", "application/x-pem-file", pem), cdxutil.Attachment("entry.json", "application/json", line), cdxutil.Attachment("exchange.json", "application/json", exchange)}}}
@@ -647,19 +680,20 @@ func checkBOM(raw, trustedPEM []byte, image *imageBOM, have sharedFiles) ([]stri
 		return nil, fmt.Errorf("referenced image SBOM is missing; supply the digest-named sibling file or -image-bom")
 	}
 	o := options{Name: program.Name, ImageName: (*bom.Components)[0].Name, Operator: assessor.Organization.Name, Pages: pages, ImageBOM: image}
+	var got any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return nil, err
+	}
 	expected, err := buildBOM(selected, o)
 	if err != nil {
 		return nil, err
 	}
-	var got, want any
-	if err := json.Unmarshal(raw, &got); err != nil {
-		return nil, err
-	}
+	var want any
 	if err := json.Unmarshal(expected, &want); err != nil {
 		return nil, err
 	}
 	if !reflect.DeepEqual(got, want) {
-		return nil, fmt.Errorf("BOM differs from the verified exchange: file contents, digests, claims or another mapped field was changed")
+		return nil, fmt.Errorf("BOM differs from the one this version makes from the attached run record: an earlier version made it, or a field was changed. To use this version's form, make it again from the run record")
 	}
 	lines2 := []string{
 		"PASS: CycloneDX 1.6 schema (vendored, offline).",
@@ -672,6 +706,9 @@ func checkBOM(raw, trustedPEM []byte, image *imageBOM, have sharedFiles) ([]stri
 		lines2 = append(lines2, fmt.Sprintf("PASS: the qualification statement's seal, its subject (this record), its files, step, report and exit code against the line, and its verdict re-evaluated from its evidence; for an adapter run, the requirements file it pins is the one the run carried (%s, sha256 %s), and each requirement's verdict is rebuilt from its rules through it.", qualify.RequirementsPath, selectedReqs.SHA256()))
 	}
 	lines2 = append(lines2, "PASS: every mapped field and claim matches the verified exchange.", trust, bundleLine)
+	if u := unrecorded(selected); u != "" {
+		lines2 = append(lines2, "LIMIT:"+u)
+	}
 	if qualificationLine != "" {
 		lines2 = append(lines2, qualificationLine)
 	}

@@ -114,9 +114,14 @@ unset counts as off, as on v0.1.2 and v0.1.10 (below).
   `GetGatewayInfo`. If the gateway refuses that call (when the gateway signs users in
   through OIDC, a standard single sign-on protocol, the call needs the `platform_admin`
   role), the provider refuses to serve. The call is made again before every run and
-  session call, apart from the caller's request (bounded at 10 seconds), so a request
-  that times out or hangs up cannot change the tier every other caller is checked
+  session call, apart from the caller's request (one question, bounded at 10 seconds), so a
+  request that times out or hangs up cannot change the tier every other caller is checked
   against; when the gateway fails it, the run is refused before any of its code runs.
+- **OpenShell's usage reports, if you do not want them.** By default the gateway reports to
+  NVIDIA that a sandbox was made or deleted, whether it worked, the kind of compute driver,
+  OpenShell's version and the processor type; no names, paths or content (read in its source
+  at v0.1.2 and v0.1.14). `OPENSHELL_TELEMETRY_ENABLED=false` in the gateway's environment
+  turns it off. plimsoll neither sets nor checks this.
 - **An image with the runner.** `SANDBOX_OPENSHELL_IMAGE` must carry `node` (v22.14.0 or later, which the startup smoke test checks: [the image's node](guest-dependencies.md)), `sh`,
   `/usr/bin/env` (plimsoll's own programs start under `env -i`) and the project runner,
   plimsoll's native helper, at `/usr/local/libexec/plimsoll-helper`, as `plimsoll/sandbox` does.
@@ -201,6 +206,10 @@ What the operator sets up, beyond the list above:
   Helm chart installs it this way), on a cluster running agent-sandbox, Kata
   installed (for example with kata-deploy), and a network plugin that enforces network
   policies, which the driver requires.
+- **Kata 4.5.0 or later.** Earlier versions let a program in the VM become root there, and one
+  of Kata's two runtimes wrote containers' environment variables to the node's journal
+  ([what that means for plimsoll](agentsandbox.md#kata-containers-the-vm-tier)). plimsoll does
+  not check the version; its own runs were on 4.2.0.
 - **The class approved for sandboxes.** The gateway attaches a runtime class to a sandbox
   only when the class carries its approval labels: by default
   `openshell.ai/sandbox-attachable=true` and `openshell.ai/sandbox-attachable-workspace`
@@ -286,6 +295,18 @@ passed on 2026-12-11: 143 tests, none skipped, sessions and the session pool inc
    pointed at an external driver's socket under the built-in name `docker`
    (`--compute-driver docker --compute-driver-socket`, read in the gateway's source at
    v0.1.10, not tried), and the smoke test, not the name, is what checks the walls.
+   When the check fails, a lost answer included, the run is refused before any of its code
+   runs, and the tier is unknown until a check passes. The next run or session open that
+   states a `minimum_isolation` asks the gateway again: callers who arrive together share
+   one check, which at most 16 wait for, each at most 2 seconds; the others, and a request
+   that states a time limit with under 3 seconds left (the Go client sends its limit, the
+   Python and TypeScript clients do not), are refused at once and can be sent again. A check
+   that fails stands for 5 seconds before the gateway is asked again.
+   A connection on which nothing arrives for 30 seconds is tested with an HTTP/2 ping and
+   closed 15 seconds later if the gateway does not answer it, so the next check opens a new
+   one. **A gateway that is silent for 15 to 45 seconds can therefore end the runs in flight on that
+   connection**, even one that only stalled and comes back (past 45 seconds it ends them
+   always). Their callers get an error that does not say that nothing ran: the code may have run.
 2. Creates a sandbox with plimsoll's policy:
    - no network rules, so the gateway's default holds: <dfn>*deny-all*</dfn> for
      <dfn>*egress*</dfn>, meaning every connection out of the sandbox is blocked unless a
@@ -645,8 +666,8 @@ one, [sessions.md](sessions-cells.md#a-cell-for-one-call), "A cell for one call"
 the same language hints and split; a waiting sandbox is replaced after 30 minutes. What
 differs here:
 
-- A waiting sandbox is handed over only under the tier and gateway version the last
-  driver check read. The image, policy and resources are the provider's configuration,
+- A waiting sandbox is handed over only under the tier and gateway version the
+  open's own driver check read. The image, policy and resources are the provider's configuration,
   and the read-back before every call, the first one included, compares them.
 - Its relays are exec streams held open to the gateway, as a session's are; one whose
   stream ended is not handed over and is replaced.

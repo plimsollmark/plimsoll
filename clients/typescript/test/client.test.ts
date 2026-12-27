@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { connect as connectTCP, createServer as createTCPServer, type AddressInfo, type Socket } from "node:net";
 import { before, test } from "node:test";
+import { inspect } from "node:util";
 
 import { meets, PlimsollClient, PlimsollError, PROTOCOL } from "../src/index.ts";
 import { errorFromWire, sessionEndFromWire } from "../src/errors.ts";
@@ -131,6 +132,93 @@ test("requestTimeoutMs must be a positive whole number", () => {
   for (const bad of [0, -1, Number.NaN, 2 ** 31, 1500.5, Number.POSITIVE_INFINITY]) {
     assert.throws(() => new PlimsollClient({ baseUrl: "http://127.0.0.1:1", requestTimeoutMs: bad }), /requestTimeoutMs/);
   }
+});
+
+test("a token that is not visible ASCII is refused at once, and no error repeats it", () => {
+  // Sent as a header, one with a line break inside made fetch's own error quote it whole.
+  for (const bad of ["sk-secret\nvalue", "sk-secret\n", " sk-secret", "sk secret", "sk-secret\r\nX: y", "sk-secret\0", "sk-secret\u007f", "sk-secr\u00e9t", "sk-secret\u2028", ["sk-secret"] as unknown as string]) {
+    assert.throws(() => new PlimsollClient({ baseUrl: "http://127.0.0.1:1", token: bad }), (e: unknown) => {
+      assert.ok(e instanceof PlimsollError);
+      assert.equal(e.code, "invalid_argument");
+      assert.match(e.message, /the token must be visible ASCII/);
+      assert.doesNotMatch(`${inspect(e, { depth: 9 })} ${JSON.stringify(e)}`, /sk.secr/);
+      return true;
+    }, JSON.stringify(bad));
+  }
+  for (const good of [undefined, "", "!~sk-Secret.0_9/+=", "a".repeat(4096)]) new PlimsollClient({ baseUrl: "http://127.0.0.1:1", token: good });
+});
+
+test("an answer fetch cannot read puts no token into the error, its causes included", async (t) => {
+  const token = "sk-secret-0123456789";
+  for (const [name, answer] of Object.entries({
+    "a status line": `${token}\r\n\r\n`,
+    "a status code": `HTTP/1.1 ${token}\r\n\r\n`,
+    "a content length": `HTTP/1.1 200 OK\r\nContent-Length: ${token}\r\n\r\n`,
+    "a chunk, read with the body": `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${token}\r\n\r\n`,
+  })) {
+    const server = createTCPServer((c) => {
+      c.on("error", () => undefined);
+      c.once("data", () => c.end(answer));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const client = new PlimsollClient({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token });
+    await assert.rejects(client.describe(), (e: unknown) => {
+      assert.ok(e instanceof PlimsollError && e.code === "unavailable" && e.notDispatched === undefined, name);
+      assert.ok(e.cause instanceof TypeError, name);
+      assert.doesNotMatch(inspect(e, { depth: 9 }), /sk-secret/, name);
+      return true;
+    });
+  }
+  // An error whose text cannot be set is still answered as this client's.
+  const fixed = new PlimsollClient({ baseUrl: "http://127.0.0.1:1", token: "aborted", fetch: async () => { throw new DOMException("aborted", "AbortError"); } });
+  await assert.rejects(fixed.describe(), (e: unknown) => e instanceof PlimsollError && e.code === "unavailable");
+});
+
+test("an answer this client reads puts no token into its error", async () => {
+  const token = "Tok-3f9a1c5e7B2d4680aa11";
+  const ended = Buffer.concat([Buffer.from([8, 1, 18, token.length]), Buffer.from(token)]).toString("base64").replace(/=+$/, "");
+  const json = "application/json";
+  for (const [name, status, type, body] of [
+    ["a refusal's message", 503, json, JSON.stringify({ code: "unavailable", message: `nobody knows ${token}` })],
+    ["a session's end", 400, json, JSON.stringify({ code: "failed_precondition", message: token, details: [{ type: "plimsoll.v1.SessionEnded", value: ended }] })],
+    ["a content type", 200, `text/${token}`, ""],
+    ["a field given twice", 200, json, `{"${token}":1,"${token}":2}`],
+  ] as const) {
+    const client = new PlimsollClient({
+      baseUrl: "http://127.0.0.1:1",
+      token,
+      fetch: async (_url, init) => new Response(body, { status, headers: { "Content-Type": type, "Plimsoll-Request-Id": new Headers(init?.headers).get("Plimsoll-Request-Id")! } }),
+    });
+    await assert.rejects(client.describe(), (e: unknown) => {
+      assert.ok(e instanceof PlimsollError && e.notDispatched === undefined, name);
+      assert.doesNotMatch(inspect(e, { depth: 9 }) + e.message + e.stack, new RegExp(token, "i"), name);
+      if (name === "a session's end") assert.equal(e.sessionEnded?.detail, "<redacted>");
+      return true;
+    });
+  }
+});
+
+test("a caller's own abort reason comes back as the caller made it", async () => {
+  const reason = Object.assign(new Error("stopped by sk-secret"), { sessionEnded: Object.freeze({ detail: "sk-secret" }) });
+  const early = new AbortController();
+  early.abort(reason);
+  const late = new AbortController();
+  const client = new PlimsollClient({ baseUrl: "http://127.0.0.1:1", token: "sk-secret", fetch: async (_url, init) => { late.abort(reason); throw init!.signal!.reason; } });
+  for (const signal of [early.signal, late.signal]) {
+    await assert.rejects(client.describe(signal), (e: unknown) => e instanceof PlimsollError && e.code === "canceled" && e.cause === reason && reason.message === "stopped by sk-secret");
+  }
+});
+
+test("a client that is logged or written as JSON shows no token, and still sends it", async () => {
+  let sent: string | null = null;
+  const client = new PlimsollClient({ baseUrl: "http://127.0.0.1:1", token: "sk-secret", fetch: async (_url, init) => {
+    sent = new Headers(init?.headers).get("Authorization");
+    return new Response("{}", { status: 500 });
+  } });
+  assert.doesNotMatch(`${inspect({ client }, { depth: 9 })} ${JSON.stringify({ client })} ${JSON.stringify({ ...client })}`, /sk-secret/);
+  await assert.rejects(client.describe(), PlimsollError);
+  assert.equal(sent, "Bearer sk-secret");
 });
 
 // These inspect the real fetch cause as well as the public mark, so each code in

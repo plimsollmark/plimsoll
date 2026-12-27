@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -24,6 +25,10 @@ import (
 // drainGrace is how long a daemon whose context ends gets to drain (delete its
 // sandboxes) after its SIGTERM before it is killed, as long as the examples give Stop.
 const drainGrace = 2 * time.Minute
+
+// hurryGrace is how much longer a daemon that has used up its time gets after a second
+// SIGTERM, on which plimsolld ends the runs in flight and has 15 s to remove its sandboxes.
+const hurryGrace = 20 * time.Second
 
 // passedEnv are the only variables of this process's environment a daemon gets besides
 // Options.Env: where to find programs, a home, a temporary directory and the docker
@@ -62,6 +67,7 @@ type Daemon struct {
 	exited     chan error
 	termOnce   sync.Once
 	termErr    error
+	hurry      time.Duration // hurryGrace; a test's is shorter
 }
 
 // Options are what Start runs the daemon with besides its binary.
@@ -84,7 +90,13 @@ type Options struct {
 // a port chosen here and released for it could be taken by another user of the machine
 // first, whose answers an example would then sign. A daemon that exits first is reported
 // at once, with its exit status.
+//
+// A docker runtime set in the shell never reaches the daemon (passedEnv), so one stronger
+// than docker's own runc is refused unless the daemon runs under it.
 func Start(ctx context.Context, binary string, o Options) (*Daemon, error) {
+	if v := os.Getenv("SANDBOX_DOCKER_RUNTIME"); v != "" && v != "runc" && slices.Contains(o.Env, "SANDBOX_PROVIDER=docker") && !slices.Contains(o.Env, "SANDBOX_DOCKER_RUNTIME="+v) {
+		return nil, fmt.Errorf("SANDBOX_DOCKER_RUNTIME=%s does not reach the daemon this program starts, which runs under another runtime; unset the variable, and choose the runtime with -runtime if the program has that flag", v)
+	}
 	log := o.Log
 	if log == nil {
 		log = os.Stderr
@@ -105,18 +117,18 @@ func Start(ctx context.Context, binary string, o Options) (*Daemon, error) {
 	cmd.Stdout = serving
 	cmd.Stderr = serving
 	// A process group of its own, so a terminal's Ctrl-C reaches this process alone,
-	// which then stops the daemon with exactly one SIGTERM: plimsolld force-quits its
-	// drain on a second signal, and in this process's group it would get the terminal's
+	// which then stops the daemon with exactly one SIGTERM: on a second signal plimsolld
+	// ends the runs in flight, and in this process's group it would get the terminal's
 	// SIGINT and then that SIGTERM.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	d := &Daemon{cmd: cmd, exited: make(chan error, 1)}
-	// When ctx ends (an example's signal.NotifyContext on Ctrl-C), the daemon is stopped
+	d := &Daemon{cmd: cmd, exited: make(chan error, 1), hurry: hurryGrace}
+	// When ctx ends (an example's ctrlc.Context on Ctrl-C), the daemon is stopped
 	// as Stop stops it, so it drains and deletes its sandboxes, and killed only after
-	// drainGrace. exec's default is SIGKILL, which left every session and pool container
+	// both graces. exec's default is SIGKILL, which left every session and pool container
 	// and the daemon's socket directories behind (release review,
 	// 2026-10-29).
 	cmd.Cancel = d.terminate
-	cmd.WaitDelay = drainGrace
+	cmd.WaitDelay = drainGrace + 2*hurryGrace // Stop, given drainGrace, comes first
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start plimsolld: %w", err)
 	}
@@ -148,7 +160,8 @@ type bound struct {
 }
 
 // servingLine passes the daemon's log on to log and sends found the addresses of its
-// "plimsolld listening" line.
+// "plimsolld listening" line. A log that can no longer be written (its reader has gone)
+// is dropped: an error here would close the daemon's own output under it.
 type servingLine struct {
 	log   io.Writer
 	found chan bound
@@ -172,7 +185,8 @@ func (s *servingLine) Write(p []byte) (int, error) {
 			s.found <- at
 		}
 	}
-	return s.log.Write(p)
+	_, _ = s.log.Write(p)
+	return len(p), nil
 }
 
 // Running is nil while the daemon runs. An example that signs what the daemon answered
@@ -197,8 +211,9 @@ func (d *Daemon) terminate() error {
 }
 
 // Stop asks the daemon to shut down (SIGTERM: it stops taking runs and drains, which
-// for a provider with sandboxes means deleting them) and kills it if it has not
-// exited within grace.
+// for a provider with sandboxes means deleting them). One that has not exited within grace
+// gets a second SIGTERM and hurryGrace, and is then killed, which leaves its sandboxes: the
+// error says so.
 func (d *Daemon) Stop(grace time.Duration) error {
 	if d.cmd.Process == nil {
 		return nil
@@ -216,9 +231,16 @@ func (d *Daemon) Stop(grace time.Duration) error {
 		}
 		return nil
 	case <-time.After(grace):
+	}
+	_ = d.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case err := <-d.exited:
+		d.exited <- err
+		return fmt.Errorf("plimsolld had not stopped %v after SIGTERM and needed a second one", grace)
+	case <-time.After(d.hurry):
 		_ = d.cmd.Process.Kill()
 		d.exited <- <-d.exited
-		return fmt.Errorf("plimsolld did not exit within %v of SIGTERM and was killed", grace)
+		return fmt.Errorf("plimsolld did not exit within %v of a second SIGTERM and was killed; its sandboxes may still run", d.hurry)
 	}
 }
 

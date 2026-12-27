@@ -419,11 +419,11 @@ def _payload_environment(m: Optional[Msg]) -> PayloadEnvironment:
     )
 
 
-def _stronger(a: str, b: str) -> str:
-    """The stronger of two validated floors ("" is none): a session's calls carry the
-    floor given at open unless the call asks for more."""
+def _stronger(a: str, b: str) -> Optional[str]:
+    """The stronger of two validated floors ("" is none), as a request takes it (None is
+    none): a session's calls carry the floor given at open unless the call asks for more."""
     if not a or not b:
-        return a or b
+        return a or b or None
     return a if TIERS.index(a) >= TIERS.index(b) else b
 
 
@@ -490,7 +490,8 @@ class Client:
     bearer token and the submitted code would cross the network unencrypted.
     ``token`` is a bearer token with the ``code:run`` scope; omit it for a
     development daemon without authentication. ``request_timeout`` bounds each
-    HTTP exchange, in seconds. ``ssl_context`` replaces the default certificate
+    HTTP exchange, in seconds; a call sent again after a rate refusal (below) has the whole
+    time again at each send. ``ssl_context`` replaces the default certificate
     verification, for a daemon whose certificate a private authority issued.
 
     A refusal marked not dispatched, reason capacity, that states a wait (a daemon's rate
@@ -692,7 +693,7 @@ class Client:
         costs: a pool member runs the cell in the session image (on docker the
         project image, which a fresh cell uses too), in a sandbox that waited with
         plimsoll's interpreters in it. The record is a single run's either way, and
-        does not cover ``warm``. The other arguments are as for
+        states ``warm``. The other arguments are as for
         :meth:`run_javascript`."""
         if not isinstance(prefer_warm, bool):
             raise TypeError("prefer_warm must be a bool")

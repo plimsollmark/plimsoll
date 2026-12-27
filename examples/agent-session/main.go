@@ -2,10 +2,11 @@
 // server into a signed statement: which runs, behind which isolation tier, on which
 // provider, and the weakest tier among them.
 //
-// The MCP server signs every run into its receipts directory (PLIMSOLL_MCP_RECEIPTS_DIR);
-// hook.py, beside this file, makes each run carry the coding session's ID as its trace,
-// which the receipt signs with the request. This reads the receipts, checks every file
-// whole against the receipts key, and keeps the runs whose trace is the session's.
+// The MCP server signs every run into its receipts directory when PLIMSOLL_RECEIPTS_DIR and
+// PLIMSOLL_SIGNING_KEY_FILE are both set (clients/mcp/README.md). hook.py, beside this
+// file, makes each run carry the coding session's ID as its trace, which the receipt signs
+// with the request. This reads the receipts, checks every file whole against the receipts
+// key, and keeps the runs whose trace is the session's.
 //
 //	go run ./examples/agent-session -receipts DIR -pub harness.pub -session ID -key harness.key -out session.intoto.json
 //	go run ./examples/agent-session -receipts DIR -pub harness.pub -session ID -check session.intoto.json

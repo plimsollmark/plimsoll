@@ -53,6 +53,18 @@ func (g granted) RunProject(ctx context.Context, req sandbox.ProjectRequest) (sa
 	return res, nil
 }
 
+// snippets is granted as a provider that runs JavaScript snippets only (ServeGrantedSnippets).
+type snippets struct{ granted }
+
+func (snippets) SupportsProjects() bool         { return false }
+func (snippets) SupportsJavaScriptGrants() bool { return true }
+func (snippets) SupportsProjectGrants() bool    { return false }
+
+// RunJavaScript writes more to stderr than is kept, as the cell CutStderr does.
+func (s snippets) RunJavaScript(context.Context, sandbox.Request) (sandbox.Result, error) {
+	return sandbox.Result{Sandbox: s.name, Isolation: s.resultTier(), Stdout: CutStderr, Stderr: "the start", StderrTruncated: true}, nil
+}
+
 type verifier struct{}
 
 func (verifier) VerifyToken(_ context.Context, token string) (rpc.Principal, bool, error) {
@@ -67,6 +79,17 @@ func (verifier) VerifyToken(_ context.Context, token string) (rpc.Principal, boo
 // GrantToken, serving one profile, GrantProfile, with sessions on.
 func ServeGranted(t testing.TB, provider string) *Daemon {
 	t.Helper()
+	return serveGranted(t, provider, func(g granted) sandbox.Sandbox { return g })
+}
+
+// ServeGrantedSnippets is ServeGranted over a provider that runs JavaScript snippets only.
+func ServeGrantedSnippets(t testing.TB) *Daemon {
+	t.Helper()
+	return serveGranted(t, "wasm", func(g granted) sandbox.Sandbox { return snippets{g} })
+}
+
+func serveGranted(t testing.TB, provider string, as func(granted) sandbox.Sandbox) *Daemon {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "grants.json")
 	b, _ := json.Marshal(map[string]any{"profiles": map[string]any{GrantProfile: map[string]any{
 		"base_url": "https://api.echo.invalid", "allow": []string{"GET /v1/lights/*"}, "allowed_callers": []string{"mcp-test"},
@@ -79,7 +102,7 @@ func ServeGranted(t testing.TB, provider string) *Daemon {
 		t.Fatal(err)
 	}
 	p := &Provider{Sessions: &sandboxtest.Sessions{}}
-	svc := rpc.NewSandboxService(granted{p, provider})
+	svc := rpc.NewSandboxService(as(granted{p, provider}))
 	svc.Grants = reg
 	svc.Sessions = rpc.SessionConfig{MaxSessions: 4, Lifetime: time.Hour, IdleTimeout: time.Hour}
 	calls := &callCount{n: map[string]int{}}

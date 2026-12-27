@@ -99,6 +99,7 @@ from verifiers.v1.runtimes import (
     RuntimeProcess,
 )
 
+from . import _validate as v
 from ._record import record_digest
 from ._tables import TRACE_ID_PATTERN
 from ._transport import in_thread, to_thread
@@ -550,6 +551,7 @@ def check_record_log(path: str, *, minimum_isolation: Optional[str] = None) -> D
     counting a call whose record this client never received, and the close says so; a
     session with no close in the log may still be open). Every record in the log checks
     either way. Raises :class:`RecordLogError` naming the first line that fails."""
+    v.floor(minimum_isolation)
     chains: Dict[str, List[RunRecord]] = {}
     closed = 0
     closed_sessions: set = set()

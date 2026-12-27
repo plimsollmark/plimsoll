@@ -112,6 +112,7 @@ func (c hostCall) check(path string) error {
 func startHost(ctx context.Context, path string, c hostCall) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, slices.Concat(c.args, c.forwarded)...)
 	cmd.Env = hostEnv()
+	providerkit.OwnGroup(cmd)
 	if err := c.check(path); err != nil {
 		cmd.Err = err
 	}

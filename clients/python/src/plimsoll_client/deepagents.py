@@ -220,7 +220,7 @@ class PlimsollSandbox(BaseSandbox):
         max_timeout: Optional[float] = None,
         max_output_chars: int = MAX_OUTPUT_CHARS,
     ) -> None:
-        if not v.floor(minimum_isolation):
+        if not minimum_isolation or not v.floor(minimum_isolation):
             raise ValueError("plimsoll: a Deep Agents backend needs a floor: minimum_isolation process, container, kernel or vm")
         max_output_chars = ct.check_max_output(max_output_chars)
         if not meets(getattr(session, "isolation", "") or "", minimum_isolation):

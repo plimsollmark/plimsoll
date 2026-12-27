@@ -1,4 +1,4 @@
-"""Google ADK + plimsoll: an ADK agent whose code blocks run in a plimsoll sandbox.
+r"""Google ADK + plimsoll: an ADK agent whose code blocks run in a plimsoll sandbox.
 
 The smallest program that hands an ADK agent plimsoll's code executor and has it run one
 Python block. The model is a scripted stand-in written to ADK's custom-model interface
@@ -10,7 +10,7 @@ Install:  pip install 'plimsoll-client[adk]'
 Daemon:   a plimsolld that runs projects and has python3 in its project image. From a
           checkout, after `make docker-images` (docs/getting-started.md has every step):
               export PLIMSOLL_TOKEN=$(openssl rand -hex 16)   # 32 characters, the daemon's minimum
-              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \\
+              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \
               PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
 Run:      in a shell with the same PLIMSOLL_TOKEN exported:
               PLIMSOLL_URL=http://127.0.0.1:8746 python adk_executor.py

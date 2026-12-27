@@ -60,8 +60,8 @@ sandbox that has run only plimsoll's own programs, claimed for this call and del
 it, so it answers without a sandbox being made; with no pool or none waiting it runs in a
 sandbox made for it, and a miss is never an error. `result.warm` says which ran. What it
 costs: a pool sandbox runs the cell in the session's image (on docker the project image,
-which a fresh cell uses too); the run record is a single run's either way and does not
-cover `warm` ([docs/sessions-cells.md](sessions-cells.md#a-cell-for-one-call), "A cell for one call").
+which a fresh cell uses too); the run record is a single run's either way and states
+`warm` ([docs/sessions-cells.md](sessions-cells.md#a-cell-for-one-call), "A cell for one call").
 `AsyncClient.run_cell` is the same in a worker thread. `CodeExecutor` does not use it: its
 fresh run is a script, not a cell.
 
@@ -423,7 +423,10 @@ What the operator sets, and what the tools do not do:
   tool answer longer than a quarter of its usable window, so the CrewAI tool keeps its whole answer under that quarter:
   a long stream keeps its start and its end, and `stdout_cut` or `stderr_cut` says where the middle was left out
   ([what the model sees (INTERNAL · documentation →)](../clients/python/crewai-plimsoll#what-the-model-sees-of-a-long-output)).
-  The other tools keep the start of each stream, up to `max_output_chars`.
+  The other tools keep each stream's start and end too, up to `max_output_chars` in all, with a line
+  in the gap that says how many characters were left out. The end shown is the end of what plimsoll kept, which is a
+  stream's first 64 KiB: when the program wrote more, a last line says so, and the program's real end is not there. Have
+  it write a long log to a file and print the part that matters.
 - **JavaScript is an ES module.** A JavaScript call runs as an ES module: `import`, not `require`.
 - **CrewAI has no interpreter of its own any more.** Since April 2026 an agent's
   `allow_code_execution` only warns and points to hosted sandboxes (checked in CrewAI 1.15.47);
@@ -980,6 +983,11 @@ budget raises `PlimsollExecTimeoutError`, the SDK's `ExecTimeoutError`, with the
 The SDK does not answer the model with a failed command: the run ends with the SDK's
 `UserError` ("Error running tool exec_command: ..."), whose cause is the `PlimsollExecError`.
 
+**Long output.** The daemon keeps the first part of a very long output and drops the rest. The
+result says so (`stdout_truncated`, `stderr_truncated`), and the SDK shows the model the text
+alone, so the model is not told that the end is missing. Have a command that may print a lot
+write to a file and read the end of it.
+
 **Retries.** The SDK never runs a failed command again by itself: its only automatic retry is
 for model calls, and only when `ModelSettings.retry` asks for it (checked in `openai-agents`
 0.25.0, and held by a test that counts the commands the sandbox receives). If your app retries
@@ -1173,8 +1181,19 @@ Tested offline by `tests/test_tripwire.py`.
   (`TransportError`), never handed over as a result. None of these says that nothing ran.
 - **The response size and the time.** An answer over 32 MiB is refused, and
   `request_timeout` (default 420 seconds, above the daemon's five-minute ceiling on a run plus a provider's 30-second start and its teardown)
-  bounds the whole HTTP exchange, not each socket read. Redirects are never followed and
+  bounds the whole HTTP exchange, not each socket read. A call sent again after a
+  [rate refusal](run-results.md) waits up to `rate_limit_max_wait` (default 30 seconds) in all
+  between its sends, at most three, and each send has the whole `request_timeout`. Redirects are never followed and
   proxy settings in the environment are not used.
+- **Connecting.** Each address of the daemon's name is given at most 10 seconds, in the
+  resolver's order; a call that never connected says nothing was sent. A session the client
+  refuses as it opens is closed within the same 10 seconds, so behind an address that never
+  answers that close is not sent, and the session ends at its idle timeout.
+- **An answer before the whole request is sent.** A refusal needs no payload, so a daemon can
+  give one while the client still sends. When the daemon then closes, the client reads that
+  answer, checks it as any other, and reports it. A server or proxy that answers early, reads no more
+  and keeps the connection open is waited for until `request_timeout`, and that error says the
+  call may have run.
 
 ## What each error means
 

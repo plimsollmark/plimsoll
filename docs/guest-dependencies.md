@@ -138,7 +138,7 @@ variable: a derived image that puts `python3` on `PATH`, and a step that names i
 ```dockerfile
 FROM plimsoll/sandbox:latest
 USER root
-RUN apk add --no-cache "python3~3.14" "py3-numpy~2.4" "py3-scipy~1.17"
+RUN apk add --no-cache "python3~3.14" "py3-numpy~2.5" "py3-scipy~1.18"
 ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 USER node
 ```
@@ -253,18 +253,20 @@ Three things in that file matter:
   The test runs that step and requires it to fail.
 
 One caveat on the three version <dfn>*pins*</dfn> on the `apk add` line: `~3.14` fixes
-each package's upstream minor version (3.14, 2.4, 1.17) and leaves patch releases and
+each package's upstream minor version (3.14, 2.5, 1.18) and leaves patch releases and
 Alpine's packaging revision free. A patch pin is not an option here, because Alpine keeps
 only a package's current build in its index: pinned to 3.14.7, the image stopped building
 the day Alpine shipped 3.14.8 (2026-10-01). What a run used is still exact, because the
-image's identity is stated on every run. The `node:22-alpine` base tag moves with Alpine's
-current release, and `make docker-images` pulls it every time, so the three pins track
-whichever Alpine that tag currently carries. An `apk add` failure reading
-"unable to select packages ... breaks: world[python3~3.x]" means the base moved;
-the fix is a deliberate bump of the pins to what
-`apk search -x python3 py3-numpy py3-scipy` reports inside `plimsoll/sandbox`. It
-happened on the first build of the file, 2026-09-18, when the tag moved from Alpine
-3.23 to 3.24 between the trial and the build.
+image's identity is stated on every run. The base image is pinned by digest in
+[docker/Dockerfile](../docker/Dockerfile), and each Alpine release carries its own versions
+of the three packages, so an `apk add` failure reading
+"unable to select packages ... breaks: world[py3-numpy~2.x]" means the pins and the
+`plimsoll/sandbox` image you build on do not match. If that image is older than this page,
+run `make docker-images` first. If it is current, Alpine moved a minor version; the fix is a
+deliberate bump of the pins to what `apk search -x python3 py3-numpy py3-scipy` reports
+inside `plimsoll/sandbox`. A move of the base to a newer Alpine release does the same. It
+happened on 2026-12-25: moving the base from Alpine 3.24 to 3.25 took NumPy from 2.4 to 2.5
+and SciPy from 1.17 to 1.18, and left Python at 3.14.
 
 <a id="a-compiled-model-is-image-content-too"></a>
 ### A compiled simulator is image content too

@@ -339,6 +339,14 @@ class Transport(unittest.TestCase):
                     Client(self.stub.url, request_timeout=0.5).describe()
                 self.assertLess(time.monotonic() - start, 1.5)
 
+    def test_a_timeout_too_long_for_a_thread_to_wait_still_makes_the_call(self) -> None:
+        # OverflowError, from the socket and from the deadline's own thread, before this was held.
+        # From a daemon that accepts: the connect's own limit hides the value until then.
+        self.stub.reply = lambda h: send(h, 200, describe_answer())
+        for seconds in (1e10, 1e300):
+            with self.subTest(seconds):
+                self.assertEqual(Client(self.stub.url, request_timeout=seconds).describe(), Client(self.stub.url).describe())
+
     def test_connection_refused(self) -> None:
         s = socket.socket()
         s.bind(("127.0.0.1", 0))

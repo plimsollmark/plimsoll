@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 )
 
 // kube is the slice of the Kubernetes API the provider uses, over net/http: JSON, one API
@@ -42,6 +44,7 @@ func newKube(base, caFile, tokenFile string) (*kube, error) {
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:   true,
+		HTTP2:               providerkit.HTTP2Health(),
 		Proxy:               nil, // the token goes to the API server and nowhere else
 		TLSHandshakeTimeout: 10 * time.Second,
 	}

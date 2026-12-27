@@ -115,7 +115,7 @@ func (d dcREST) send(ctx context.Context, method, target, token string, header h
 	if err := ctx.Err(); err != nil {
 		return dcRESTAnswer{}, &dcUnsentError{err}
 	}
-	resp, err := d.httpClient().Do(req)
+	resp, err := d.do(req, token)
 	if err != nil {
 		return dcRESTAnswer{}, err
 	}
@@ -368,7 +368,7 @@ func (d dcREST) read(ctx context.Context, uid string) (sb dcRESTSandbox, etag st
 	if err != nil {
 		return dcRESTSandbox{}, "", false, err
 	}
-	if err := json.Unmarshal(ans.raw, &sb); err != nil {
+	if err := dcDecode(ans.raw, &sb); err != nil {
 		return dcRESTSandbox{}, "", false, fmt.Errorf("dockercloud get sandbox: unparseable response: %w", err)
 	}
 	// Sent as a header and as core.etag (probe; the header came lowercase, which
@@ -484,7 +484,7 @@ func (d dcREST) listSandboxes(ctx context.Context, pageToken string) ([]dcListed
 		Sandboxes     []dcRESTSandbox `json:"sandboxes"`
 		NextPageToken string          `json:"nextPageToken"`
 	}
-	if err := json.Unmarshal(ans.raw, &out); err != nil {
+	if err := dcDecode(ans.raw, &out); err != nil {
 		return nil, "", fmt.Errorf("dockercloud list sandboxes: unparseable response: %w", err)
 	}
 	page := make([]dcListed, 0, len(out.Sandboxes))
@@ -518,7 +518,7 @@ func (d dcREST) effectivePolicy(ctx context.Context, vm dcVM) (dcPolicy, error) 
 			} `json:"allowNetworks"`
 		} `json:"effective"`
 	}
-	if err := json.Unmarshal(ans.raw, &pol); err != nil {
+	if err := dcDecode(ans.raw, &pol); err != nil {
 		return dcPolicy{}, fmt.Errorf("unparseable response: %w", err)
 	}
 	if pol.Effective == nil {
@@ -702,7 +702,7 @@ func (d dcREST) execAs(ctx context.Context, vm dcVM, user string, cmd []string, 
 		dcExecResponse
 		Incomplete bool `json:"incomplete"`
 	}
-	if err := json.Unmarshal(ans.raw, &out); err != nil {
+	if err := dcDecode(ans.raw, &out); err != nil {
 		return dcExecResponse{}, false, fmt.Errorf("dockercloud exec: unparseable response: %w", err)
 	}
 	if out.Incomplete {
@@ -752,7 +752,7 @@ func (d dcREST) upload(ctx context.Context, vm dcVM, files []File) error {
 	var out struct {
 		FilesWritten int `json:"filesWritten"`
 	}
-	if err := json.Unmarshal(ans.raw, &out); err != nil {
+	if err := dcDecode(ans.raw, &out); err != nil {
 		return fmt.Errorf("dockercloud upload: unparseable response: %w", err)
 	}
 	if out.FilesWritten != len(files) {
@@ -799,8 +799,8 @@ func (d dcREST) download(ctx context.Context, vm dcVM, paths []string) ([]Artifa
 			finish()
 			return arts, false, nil
 		}
-		if err != nil {
-			return nil, false, fmt.Errorf("dockercloud download: %w", err)
+		if err != nil { // the reader quotes a part's line it cannot read
+			return nil, false, fmt.Errorf("dockercloud download: %w", clientError(err))
 		}
 		_, disp, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
 		switch name := disp["name"]; name {
@@ -865,7 +865,7 @@ func (d dcREST) openDownload(ctx context.Context, vm dcVM, paths []string) (*htt
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := d.httpClient().Do(req)
+		resp, err := d.do(req, token)
 		if err != nil {
 			return nil, err
 		}
@@ -893,7 +893,7 @@ func dcRESTPartJSON(part io.Reader, v any) error {
 	if len(raw) > 64<<10 {
 		return errors.New("dockercloud download: a JSON part exceeds 64 KiB")
 	}
-	if err := json.Unmarshal(raw, v); err != nil {
+	if err := dcDecode(raw, v); err != nil {
 		return fmt.Errorf("dockercloud download: unparseable part: %w", err)
 	}
 	return nil

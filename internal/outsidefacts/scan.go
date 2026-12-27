@@ -71,7 +71,7 @@ var ProviderTables = map[string]bool{
 // ProviderNames are the names the provider-name rule looks for: SANDBOX_PROVIDER's values.
 var ProviderNames = map[string]bool{
 	"wasm": true, "docker": true, "e2b": true, "dockercloud": true,
-	"openshell": true, "agentsandbox": true, "wslc": true, "lambdamicrovm": true,
+	"openshell": true, "agentsandbox": true, "wslc": true,
 }
 
 // WaitMarker is the comment that answers the fixed-wait rule: "fixed-wait: " and the reason

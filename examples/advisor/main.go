@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 	"github.com/plimsollmark/plimsoll/internal/auditline"
 
@@ -85,7 +86,10 @@ const collectionRead = `host.get("/items").then(function (list) {
 func main() {
 	reportPath := flag.String("report", "", "write a self-contained HTML page of this run to the given path")
 	flag.Parse()
-	if err := run(context.Background(), *reportPath); err != nil {
+	ctx, done := ctrlc.Context()
+	err := run(ctx, *reportPath)
+	done()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "example failed:", err)
 		os.Exit(1)
 	}

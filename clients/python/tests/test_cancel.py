@@ -53,6 +53,15 @@ def wait_for(pred: Callable[[], bool], timeout: float = 5.0) -> bool:
     return True
 
 
+async def reached(server: "Server", call: "asyncio.Future[Any]") -> None:
+    """Waits until ``call`` is held at ``server``. One that ended first raises its error here, so
+    a call refused before it is sent fails the test instead of holding it for ever."""
+    while server.waiting == 0:
+        if call.done():
+            raise AssertionError(f"the call ended before it reached the server: {call.exception()!r}")
+        await asyncio.sleep(0.005)
+
+
 class Call(threading.Thread):
     """Runs fn in a thread and keeps what it returned or raised."""
 
@@ -444,8 +453,7 @@ class Async(unittest.TestCase):
         async def main() -> float:
             task = asyncio.ensure_future(AsyncClient(self.server.url).describe())
             try:
-                while self.server.waiting == 0:
-                    await asyncio.sleep(0.01)
+                await reached(self.server, task)
                 start = time.monotonic()
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
@@ -477,8 +485,7 @@ class Async(unittest.TestCase):
             s = await AsyncClient(self.server.url).open_session()
             first = asyncio.ensure_future(s.run_javascript("1"))
             try:
-                while self.server.waiting == 0:
-                    await asyncio.sleep(0.01)
+                await reached(self.server, first)
                 second = asyncio.ensure_future(s.run_javascript("2"))
                 await asyncio.sleep(0.2)  # its thread is now waiting for the session's turn
                 second.cancel()
@@ -503,8 +510,7 @@ class Async(unittest.TestCase):
             s = await AsyncClient(self.server.url).open_session()
             first = asyncio.ensure_future(s.run_javascript("1"))
             try:
-                while self.server.waiting == 0:
-                    await asyncio.sleep(0.01)
+                await reached(self.server, first)
                 first.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await first
@@ -547,8 +553,7 @@ class AsyncExit(unittest.TestCase):
     async def body(self, sent: Optional[Callable[[], None]] = None) -> None:
         async with await AsyncClient(self.server.url).open_session() as s:
             call = asyncio.ensure_future(s.run_javascript("1"))
-            while self.server.waiting == 0:
-                await asyncio.sleep(0.005)
+            await reached(self.server, call)
             if sent is not None:
                 sent()
             await call
@@ -705,8 +710,7 @@ class AsyncExit(unittest.TestCase):
 
         async def main() -> None:
             task = asyncio.ensure_future(body())
-            while self.server.waiting == 0:
-                await asyncio.sleep(0.005)
+            await reached(self.server, task)
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
@@ -805,8 +809,7 @@ class NoThread(unittest.TestCase):
         async def main() -> None:
             client = AsyncClient(self.server.url)
             first = asyncio.ensure_future(client.describe())
-            while self.server.waiting == 0:
-                await asyncio.sleep(0.005)
+            await reached(self.server, first)
             with self.refusing("plimsoll-client"), self.assertRaises(PlimsollError) as cm:
                 await client.describe()
             self.refused(cm.exception)
@@ -832,8 +835,7 @@ class NoThread(unittest.TestCase):
         async def main() -> None:
             client = AsyncClient(self.server.url)
             in_flight = asyncio.ensure_future(client.describe())
-            while self.server.waiting == 0:
-                await asyncio.sleep(0.005)
+            await reached(self.server, in_flight)
             with self.refusing("plimsoll-client"):
                 for _ in range(30):
                     with self.assertRaises(PlimsollError) as cm:

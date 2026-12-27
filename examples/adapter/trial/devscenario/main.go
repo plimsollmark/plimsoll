@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 
 	"github.com/plimsollmark/plimsoll/examples/adapter/trial/practice"
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
@@ -22,7 +23,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: go run ./examples/adapter/trial/devscenario ADAPTER.js")
 		os.Exit(2)
 	}
-	if err := run(context.Background(), os.Args[1]); err != nil {
+	ctx, stop := ctrlc.Context()
+	err := run(ctx, os.Args[1])
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "devscenario:", err)
 		os.Exit(1)
 	}

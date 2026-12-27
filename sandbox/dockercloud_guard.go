@@ -152,7 +152,7 @@ func (d *DockerCloud) putNetworkPolicy(ctx context.Context, vm dcVM, allow []str
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.httpClient().Do(req)
+	resp, err := d.do(req, tok)
 	if err != nil {
 		return fmt.Errorf("dockercloud set network policy: %w", err)
 	}
@@ -227,14 +227,14 @@ func (d *DockerCloud) verifyEgress(ctx context.Context, vm dcVM, allowed []strin
 		return fmt.Errorf("dockercloud verify egress policy: %w", err)
 	}
 	if !pol.denyAll {
-		return fmt.Errorf("dockercloud verify egress policy: effective mode is %q, not deny-all", pol.mode)
+		return fmt.Errorf("dockercloud verify egress policy: effective mode is %q, not deny-all", truncateForError(pol.mode))
 	}
 	got := pol.allow
 	if !sameStrings(got, allowed) {
 		if len(allowed) == 0 {
 			return fmt.Errorf("dockercloud verify egress policy: %d allow rule(s) in force on a no-grant run", len(got))
 		}
-		return fmt.Errorf("dockercloud verify egress policy: allowed %v, want exactly %v", got, allowed)
+		return fmt.Errorf("dockercloud verify egress policy: allowed %s, want exactly %v", truncateForError(fmt.Sprint(got)), allowed)
 	}
 	return nil
 }

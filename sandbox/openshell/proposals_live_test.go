@@ -29,7 +29,7 @@ func TestOpenShellProposalsOffByDefaultLive(t *testing.T) {
 	p := liveProvider(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if _, err := p.checkDriver(ctx); err != nil {
+	if _, _, err := p.checkDriver(ctx); err != nil {
 		t.Fatal(err)
 	}
 	b, err := p.create(ctx)
@@ -71,7 +71,7 @@ func TestOpenShellExecEnvironmentLive(t *testing.T) {
 	p := liveProvider(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if _, err := p.checkDriver(ctx); err != nil {
+	if _, _, err := p.checkDriver(ctx); err != nil {
 		t.Fatal(err)
 	}
 	b, err := p.create(ctx)

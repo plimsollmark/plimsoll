@@ -84,6 +84,7 @@ class Requests(unittest.TestCase):
     def test_floor_trace_and_timeout(self) -> None:
         self.assertEqual(v.floor(None), "")
         self.assertEqual(v.floor("kernel"), "kernel")
+        self.refused(lambda: v.floor(""))
         self.refused(lambda: v.floor("none"))
         self.refused(lambda: v.floor("Kernel"))
         self.assertEqual(v.trace_id("run-1:a.b_c"), "run-1:a.b_c")

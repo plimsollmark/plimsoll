@@ -226,7 +226,7 @@ class CellResult(RunEvidence):
     """A waiting pool member ran the cell: a sandbox made before the call that had run
     only plimsoll's own programs, handed to this call alone and deleted after it
     (``Client.run_cell(prefer_warm=True)``). False for a session's cell and for a cell
-    run in a sandbox made for it. The record does not cover it."""
+    run in a sandbox made for it. The record states it."""
 
     @property
     def stdout_text(self) -> str:

@@ -28,6 +28,7 @@
 //! no error and no `Debug` output.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::answer::CallError;
 use crate::client::{Checked, Client, Error};
@@ -191,6 +192,10 @@ fn usage<T>(why: impl Into<String>) -> Result<T, Error> {
 fn refused(check: Check, why: impl Into<String>) -> Error {
     Error::Record(Refused { check, why: why.into() })
 }
+
+/// The longest the close of a session refused at its open may take (Go:
+/// `rejectedCloseBudget`), within the client's own timeout.
+const REJECTED_CLOSE_BUDGET: Duration = Duration::from_secs(10);
 
 /// The keys of a checkpoint's JSON form, in the order every official client writes them.
 const CHECKPOINT_KEYS: [&str; 15] = [
@@ -1183,10 +1188,11 @@ impl Session {
     }
 
     /// Closes a session refused at open, ignoring the outcome: the session exists on the
-    /// daemon either way, and the daemon ends one it never hears from at its lifetime.
+    /// daemon either way, and the daemon ends one it never hears from at its lifetime. The
+    /// caller is waiting for the refusal, so the close has a short budget of its own.
     fn close_rejected(&mut self) {
         let body = format!("{{\"protocol\":{PROTOCOL},\"sessionId\":{},\"generation\":\"1\"}}", quote(&self.id));
-        let _ = self.client.call("CloseSession", &body);
+        let _ = self.client.call_within("CloseSession", &body, REJECTED_CLOSE_BUDGET);
     }
 }
 

@@ -576,8 +576,7 @@ class LostCallTests(unittest.TestCase):
         b = self.recovering(LostCall(request_sha256="3" * 64, record=lost_record(), answer=answer), max_output_chars=40)
         text = b.backend.execute("ls").output
         self.assertIn("and kept its answer, which follows", text)
-        self.assertIn("y" * 40, text)
-        self.assertNotIn("TAIL", text)
+        self.assertIn("y" * 20 + "\n[4 characters left out here]\n" + "y" * 16 + "TAIL", text, "a long output keeps its end")
         self.assertIn("[output truncated]", text)
 
     def test_the_agent_is_told_then_its_next_call_runs(self) -> None:

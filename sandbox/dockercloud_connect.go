@@ -92,13 +92,12 @@ func dcErrorFrom(procedure string, status int, raw []byte) error {
 	return &dcRPCError{Procedure: procedure, HTTPStatus: status, Code: code, Message: strings.TrimSpace(string(raw))}
 }
 
-// authorize stamps the bearer token and the Connect headers. The remaining
+// authorize stamps the bearer token, which it returns, and the Connect headers. The remaining
 // deadline travels as Connect-Timeout-Ms so the server can stop work the client
 // has already abandoned.
-func (d dcConnect) authorize(ctx context.Context, req *http.Request, contentType string) error {
-	tok, err := d.bearer(ctx)
-	if err != nil {
-		return err
+func (d dcConnect) authorize(ctx context.Context, req *http.Request, contentType string) (tok string, err error) {
+	if tok, err = d.bearer(ctx); err != nil {
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", contentType)
@@ -110,7 +109,7 @@ func (d dcConnect) authorize(ctx context.Context, req *http.Request, contentType
 		}
 		req.Header.Set("Connect-Timeout-Ms", strconv.FormatInt(int64(ms), 10))
 	}
-	return nil
+	return tok, nil
 }
 
 // post sends one request and reads at most limit bytes of the response. over
@@ -120,13 +119,14 @@ func (d dcConnect) post(ctx context.Context, target, contentType string, body []
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if err := d.authorize(ctx, req, contentType); err != nil {
+	tok, err := d.authorize(ctx, req, contentType)
+	if err != nil {
 		return 0, nil, false, &dcUnsentError{err}
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, nil, false, &dcUnsentError{err}
 	}
-	resp, err := d.httpClient().Do(req)
+	resp, err := d.do(req, tok)
 	if err != nil {
 		return 0, nil, false, err
 	}
@@ -160,7 +160,7 @@ func (d dcConnect) call(ctx context.Context, procedure string, in, out any) erro
 	if out == nil {
 		return nil
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
+	if err := dcDecode(raw, out); err != nil {
 		return fmt.Errorf("dockercloud %s: unparseable response: %w", procedure, err)
 	}
 	return nil
@@ -172,10 +172,11 @@ func (d dcConnect) stream(ctx context.Context, target string, framed []byte) (*h
 	if err != nil {
 		return nil, err
 	}
-	if err := d.authorize(ctx, req, "application/connect+json"); err != nil {
+	tok, err := d.authorize(ctx, req, "application/connect+json")
+	if err != nil {
 		return nil, err
 	}
-	resp, err := d.httpClient().Do(req)
+	resp, err := d.do(req, tok)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +233,7 @@ func (s dcSandbox) view() dcSandboxView {
 		// Assumption (live probe): the cloud reports protocol CONNECT (or leaves it
 		// unset). A unix-socket endpoint is the local backend's and is refused.
 		if ep.Protocol != "" && !ep.Protocol.is("SANDBOX_ENDPOINT_PROTOCOL_CONNECT", 1) {
-			v.endpointRefused = fmt.Errorf("dockercloud create sandbox: endpoint protocol %s is not Connect over HTTP", ep.Protocol)
+			v.endpointRefused = fmt.Errorf("dockercloud create sandbox: endpoint protocol %s is not Connect over HTTP", truncateForError(string(ep.Protocol)))
 		}
 	}
 	if r := s.Core.Resources; r != nil {
@@ -527,7 +528,7 @@ func (d dcConnect) exec(ctx context.Context, vm dcVM, cmd []string, cwd string, 
 		return dcExecResponse{}, true, nil
 	}
 	var out dcExecResponse
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := dcDecode(raw, &out); err != nil {
 		return dcExecResponse{}, false, fmt.Errorf("dockercloud exec: unparseable response: %w", err)
 	}
 	return out, false, nil
@@ -563,7 +564,7 @@ func (d dcConnect) upload(ctx context.Context, vm dcVM, files []File) error {
 		var out struct {
 			FilesWritten uint32 `json:"filesWritten"`
 		}
-		if err := json.Unmarshal(msg, &out); err != nil {
+		if err := dcDecode(msg, &out); err != nil {
 			return fmt.Errorf("dockercloud upload: unparseable response: %w", err)
 		}
 		written, got = out.FilesWritten, true
@@ -615,14 +616,14 @@ func (d dcConnect) download(ctx context.Context, vm dcVM, paths []string) ([]Art
 			Data  []byte          `json:"data"`
 			Error json.RawMessage `json:"error"`
 		}
-		if err := json.Unmarshal(msg, &frame); err != nil {
+		if err := dcDecode(msg, &frame); err != nil {
 			return fmt.Errorf("dockercloud download: unparseable frame: %w", err)
 		}
 		switch {
 		case frame.Header != nil:
 			finish()
 			if !requested[frame.Header.Path] {
-				return fmt.Errorf("dockercloud download: server sent unrequested path %q", frame.Header.Path)
+				return fmt.Errorf("dockercloud download: server sent unrequested path %q", truncateForError(frame.Header.Path))
 			}
 			current = &Artifact{Path: frame.Header.Path}
 		case frame.Error != nil:
@@ -687,12 +688,12 @@ func readConnectFrames(r io.Reader, procedure string, maxFrame uint32, maxTotal 
 				} `json:"error"`
 			}
 			if len(msg) > 0 {
-				if err := json.Unmarshal(msg, &end); err != nil {
+				if err := dcDecode(msg, &end); err != nil {
 					return fmt.Errorf("dockercloud %s: unparseable end-of-stream frame: %w", procedure, err)
 				}
 			}
 			if end.Error != nil {
-				return &dcRPCError{Procedure: procedure, HTTPStatus: http.StatusOK, Code: end.Error.Code, Message: end.Error.Message}
+				return &dcRPCError{Procedure: procedure, HTTPStatus: http.StatusOK, Code: withoutCarried(r, end.Error.Code), Message: withoutCarried(r, end.Error.Message)}
 			}
 			return nil
 		}

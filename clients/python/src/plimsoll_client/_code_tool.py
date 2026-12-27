@@ -30,6 +30,7 @@ import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import _validate as v
+from ._lost_call import cut_ends
 from ._transport import CancelHandle, in_thread
 from .errors import PlimsollError
 from .execution import CodeExecutor, Grant
@@ -376,6 +377,6 @@ def _result(language: str, r: ProjectResult, max_chars: int, grant: Optional[Gra
         "isolation": r.isolation,
         **_qualification(r),
         "record_sha256": record,
-        "stdout": stdout[:max_chars],
-        "stderr": stderr[:max_chars],
+        "stdout": cut_ends(stdout, max_chars, step.stdout_truncated),
+        "stderr": cut_ends(stderr, max_chars, step.stderr_truncated),
     }

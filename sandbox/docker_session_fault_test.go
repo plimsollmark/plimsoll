@@ -307,6 +307,25 @@ func TestDockerSessionDrainCoversAnOpenInFlight(t *testing.T) {
 	}
 }
 
+// A removal that hangs does not hold Drain past its context, and Drain's error names the
+// container: what the daemon's log then has.
+func TestDockerDrainNamesAContainerWhoseRemovalHangs(t *testing.T) {
+	d := sessionDocker(t)
+	trigger, clear := dockerFaults(t)
+	name := sessionContainer(t, openDockerSession(t, d), "drain-hangs")
+	trigger("rm-slow", "5")
+	defer clear("rm-slow")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := d.Drain(ctx); err == nil || !strings.Contains(err.Error(), "left running") || !strings.Contains(err.Error(), name) {
+		t.Errorf("Drain = %v; want %s named as left", err, name)
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Errorf("Drain took %v of its 1 s", took)
+	}
+}
+
 // Orphan reconciliation parses docker's listing, so an answer past the bound plimsoll
 // reads is an error, not a listing read in part (or held whole in memory).
 func TestDockerReconcileOrphansRefusesAnUnboundedListing(t *testing.T) {

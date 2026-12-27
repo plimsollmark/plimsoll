@@ -33,6 +33,8 @@ const (
 	Breaks = "plimsoll-test:breaks"
 	// EndsSession answers, then the session ends (sandboxtest.CellEndsSession).
 	EndsSession = sandboxtest.CellEndsSession
+	// CutStderr writes more to stderr than is kept (sandboxtest.CellCutStderr).
+	CutStderr = sandboxtest.CellCutStderr
 )
 
 var exitCode = regexp.MustCompile(`^exit ([0-9]+)$`)
@@ -158,9 +160,12 @@ func (p *Provider) RunProject(ctx context.Context, req sandbox.ProjectRequest) (
 	if m := exitCode.FindStringSubmatch(code); m != nil {
 		exit, _ = strconv.Atoi(m[1])
 	}
+	step := sandbox.StepResult{Command: req.Steps[0], ExitCode: exit, Stdout: fmt.Sprintf("fresh %s: %s", lang, code), Stderr: strings.Join(others, "")}
+	if code == CutStderr {
+		step.Stderr, step.StderrTruncated = "the start", true
+	}
 	return sandbox.ProjectResult{
-		Sandbox: "fake-sessions", Isolation: p.resultTier(), Outcome: sandbox.ProjectOutcomeCompleted,
-		Steps: []sandbox.StepResult{{Command: req.Steps[0], ExitCode: exit, Stdout: fmt.Sprintf("fresh %s: %s", lang, code), Stderr: strings.Join(others, "")}},
+		Sandbox: "fake-sessions", Isolation: p.resultTier(), Outcome: sandbox.ProjectOutcomeCompleted, Steps: []sandbox.StepResult{step},
 	}, nil
 }
 

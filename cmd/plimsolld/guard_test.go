@@ -78,7 +78,7 @@ func TestGuardHasAListenerOfItsOwn(t *testing.T) {
 	sb := &guardedSandbox{path: "/v1/e2b/guard"}
 	guard, path := egressGuardOf(sb)
 	verifier := tokenTable{"token-b-0123456789abcdef0123456789": {UserID: "b", Scopes: []string{rpc.ScopeCodeRun}}}
-	rpcSrv := httptest.NewServer(rpcMux(rpc.NewSandboxService(sb), verifier, 1, sb))
+	rpcSrv := httptest.NewServer(rpcMux(rpc.NewSandboxService(sb), verifier, 1))
 	defer rpcSrv.Close()
 	guardSrv := httptest.NewServer(guardHandler(guard, path, 1))
 	defer guardSrv.Close()
@@ -160,7 +160,7 @@ func TestOptionsStarReachesTheHandler(t *testing.T) {
 	verifier := tokenTable{"token-b-0123456789abcdef0123456789": {UserID: "b", Scopes: []string{rpc.ScopeCodeRun}}}
 	for name, h := range map[string]http.Handler{
 		"guard": guardHandler(guard, path, 1),
-		"rpc":   rpcMux(rpc.NewSandboxService(sb), verifier, 1, sb),
+		"rpc":   rpcMux(rpc.NewSandboxService(sb), verifier, 1),
 	} {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {

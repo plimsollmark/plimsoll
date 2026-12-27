@@ -18,8 +18,10 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/plimsollmark/plimsoll/attest"
@@ -79,7 +81,7 @@ type suiteRow struct {
 	OwnLastRun   string // "passed", "failed" or "none": the agent's own last run, as signed
 	Grade        grade
 	Usage        usage
-	CostUSD      float64
+	CostUSD      float64 // Usage at the prices of the last batch that wrote the row
 	Verified     bool
 	VerifyDetail string
 	Dir          string // the session's files, relative to the batch directory
@@ -88,13 +90,43 @@ type suiteRow struct {
 }
 
 // listPrice is Token Factory's list price in dollars per million tokens (prompt,
-// completion), read from its model list on 2026-10-27; cached-prompt discounts are not
-// counted, so a row's cost is an upper bound.
+// completion), read from its model list on 2026-10-27, with what -price-per-million adds
+// or replaces; cached-prompt discounts are not counted, so a row's cost is an upper bound.
+// A model that is not here has no known price, which is never a price of zero.
 var listPrice = map[string][2]float64{
 	"nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": {0.06, 0.24},
 	"nvidia/Nemotron-3_5-Lightning":         {0.06, 0.24},
 	"nvidia/nemotron-3-super-120b-a12b":     {0.30, 0.90},
 	"nvidia/Nemotron-3-Ultra-550b-a55b":     {1.00, 3.00},
+}
+
+// setPrice reads one -price-per-million value, MODEL=PROMPT,COMPLETION, into listPrice.
+func setPrice(s string) error {
+	model, prices, _ := strings.Cut(s, "=")
+	prompt, completion, _ := strings.Cut(prices, ",")
+	var p [2]float64
+	for i, v := range []string{prompt, completion} {
+		d, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil || !(d >= 0) || math.IsInf(d, 0) {
+			return errors.New("want MODEL=PROMPT,COMPLETION in dollars per million tokens, as in some/model=0.30,0.90")
+		}
+		p[i] = d
+	}
+	model = strings.TrimSpace(model)
+	listPrice[model], stated = p, append(stated, model)
+	return nil
+}
+
+// stated are the models -price-per-million named.
+var stated []string
+
+func cost(p [2]float64, u usage) float64 {
+	return (float64(u.Prompt)*p[0] + float64(u.Completion)*p[1]) / 1e6
+}
+
+// noPrice refuses a spending limit over a model whose cost cannot be counted.
+func noPrice(model string) error {
+	return fmt.Errorf("no price is known for the model %s, so -budget cannot limit what it spends; state its price in dollars per million tokens with -price-per-million %s=PROMPT,COMPLETION", model, model)
 }
 
 type batch struct {
@@ -103,22 +135,40 @@ type batch struct {
 	tasks     []suiteTask
 	tries     int
 	turns     int
-	budget    float64 // dollars at list price this batch may spend, finished sessions of an earlier run included
+	budget    float64 // dollars at list price this batch may spend, every session of an earlier run included
 	tokenCap  int
-	reserved  float64 // the worst case of the sessions in flight
 	out       string
 	daemonURL string
 	token     string
 	priv      ed25519.PrivateKey
 	keyID     string
 
-	mu   sync.Mutex
-	rows []suiteRow
+	mu       sync.Mutex
+	ended    sync.Cond // on mu: a session ended and gave back its reserve
+	rows     []suiteRow
+	running  int
+	reserved float64 // the worst case of the running sessions
+	skipped  int     // sessions the budget did not start
+	saved    float64 // what the rows in results.json cost
+	saveErr  error   // the first failure to write results.json: no session starts after it
 }
 
+// maxTokenCap is the largest -token-cap, and the largest count one answer is believed to
+// state: 10 million tokens, several times what the longest-context models take.
+const maxTokenCap = 10_000_000
+
 func runSuite(ctx context.Context, base, key, suitePath, models, only string, tries, parallel, turns int, daemonURL, runtime, image, out string, budget float64, tokenCap int) error {
-	if budget <= 0 {
+	if !(budget > 0) { // NaN too
 		return errors.New("a batch needs -budget: the most it may spend, in dollars at list price")
+	}
+	if tokenCap <= 0 || tokenCap > maxTokenCap {
+		return fmt.Errorf("a batch needs a -token-cap from 1 to %d: it is what a session's worst case is worked out from, to hold against -budget", maxTokenCap)
+	}
+	if parallel < 1 {
+		return errors.New("a batch needs -parallel to be at least 1")
+	}
+	if out == "" {
+		out = filepath.Join("tmp", "agent-batch-"+time.Now().UTC().Format("20060102T150405Z"))
 	}
 	raw, err := os.ReadFile(suitePath)
 	if err != nil {
@@ -145,16 +195,48 @@ func runSuite(ctx context.Context, base, key, suitePath, models, only string, tr
 		return errors.New("the suite has no task to run")
 	}
 	b := &batch{base: base, key: key, tasks: tasks, tries: tries, turns: turns, out: out, budget: budget, tokenCap: tokenCap}
+	b.ended.L = &b.mu
 	for _, m := range strings.Split(models, ",") {
 		if m = strings.TrimSpace(m); m != "" {
+			if _, ok := listPrice[m]; !ok {
+				return noPrice(m)
+			}
+			if slices.Contains(b.models, m) {
+				return fmt.Errorf("-models names %s twice, and each would be paid for", m)
+			}
 			b.models = append(b.models, m)
+		}
+	}
+	earlier, err := readRows(out)
+	if err != nil {
+		return err
+	}
+	for _, m := range stated {
+		if !slices.Contains(b.models, m) && !slices.ContainsFunc(earlier, func(r suiteRow) bool { return r.Model == m }) {
+			return fmt.Errorf("-price-per-million states a price for %s, a model this batch does not run; its models are %s", m, strings.Join(b.models, ", "))
 		}
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
+	// The lock is on the open file, so it ends with this program, however that ends.
+	lock, err := os.Create(filepath.Join(out, "batch.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("cannot lock %s (is another batch running there? each would overwrite the other's results): %w", out, err)
+	}
 	if err := b.load(); err != nil {
 		return err
+	}
+	// Written once before anything is paid for, so a folder that cannot take the results costs nothing.
+	if err := b.keep(); err != nil {
+		return fmt.Errorf("no session was started, since what it costs could not be saved: %w", err)
+	}
+	for _, m := range b.models {
+		fmt.Printf("price     | %s: $%v prompt, $%v completion per million tokens; $%.4g held for each session\n", m, listPrice[m][0], listPrice[m][1], b.worstCase(m))
 	}
 	b.token = os.Getenv("PLIMSOLL_TOKEN")
 	b.daemonURL = daemonURL
@@ -219,8 +301,8 @@ func runSuite(ctx context.Context, base, key, suitePath, models, only string, tr
 			}
 		}
 	}
-	fmt.Printf("batch     | %d sessions to run (%d tasks, %d models, %d tries; %d already done), %d at a time\n",
-		len(jobs), len(tasks), len(b.models), tries, len(b.rows), parallel)
+	fmt.Printf("batch     | %d sessions to run (%d tasks, %d models, %d tries), %d at a time, into %s; $%.2f of $%.2f spent by %d earlier sessions\n",
+		len(jobs), len(tasks), len(b.models), tries, parallel, out, b.spent(), budget, len(b.rows))
 	queue := make(chan job)
 	var wg sync.WaitGroup
 	for w := 0; w < parallel; w++ {
@@ -229,16 +311,14 @@ func runSuite(ctx context.Context, base, key, suitePath, models, only string, tr
 			defer wg.Done()
 			for j := range queue {
 				reserve := b.worstCase(j.model)
-				if !b.reserve(reserve) {
-					fmt.Printf("budget    | not starting %s %s #%d: $%.2f spent and $%.2f in flight against a budget of $%.2f\n",
-						short(j.model), j.task.ID, j.try, b.spent(), b.inFlight(), b.budget)
+				if !b.reserve(fmt.Sprintf("%s %s #%d", short(j.model), j.task.ID, j.try), reserve) {
 					continue
 				}
 				row := b.one(ctx, j.task, j.model, j.try)
-				b.release(reserve)
 				if err := b.keep(row); err != nil {
 					fmt.Fprintln(os.Stderr, "results:", err)
 				}
+				b.release(reserve) // only once the row's cost counts, so the money is never in neither
 			}
 		}()
 	}
@@ -251,47 +331,57 @@ func runSuite(ctx context.Context, base, key, suitePath, models, only string, tr
 	close(queue)
 	wg.Wait()
 	b.summary()
-	return ctx.Err()
+	if b.saveErr != nil {
+		return fmt.Errorf("the results could not be saved, so no further session was started; %s is missing $%.4f this batch spent, which a later run will not count: %w", filepath.Join(out, "results.json"), b.total()-b.saved, b.saveErr)
+	}
+	if err := ctx.Err(); err != nil || b.skipped == 0 {
+		return err
+	}
+	return fmt.Errorf("%d of %d sessions were not started: even with nothing else running, the most each could cost no longer fit in -budget %v; -suite-out %s with a larger -budget runs them", b.skipped, len(jobs), budget, out)
 }
 
-// worstCase is the most one session of model can cost: the token cap, all of it at the
-// completion price (the dearer one), plus one answer's overshoot past the cap.
+// worstCase is what a session of model is taken to cost at most: the token cap, all of it at
+// the dearer price, plus the request that passes the cap: it starts below the cap and sends the
+// conversation so far again, taken as at most another cap of prompt tokens, for one answer.
+// A request sent again after a lost or failed answer comes on top.
 func (b *batch) worstCase(model string) float64 {
-	p, ok := listPrice[model]
-	if !ok {
-		return 0
-	}
-	return float64(b.tokenCap+maxAnswerTokens) * p[1] / 1e6
+	p := listPrice[model] // runSuite refused a model with none
+	return cost(p, usage{Prompt: b.tokenCap}) + float64(b.tokenCap+maxAnswerTokens)*max(p[0], p[1])/1e6
 }
 
 func (b *batch) spent() float64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var total float64
-	for _, r := range b.rows {
-		total += r.CostUSD
-	}
-	return total
+	return b.total()
 }
 
-func (b *batch) inFlight() float64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.reserved
+// total is what the rows cost; the caller holds mu.
+func (b *batch) total() (usd float64) {
+	for _, r := range b.rows {
+		usd += r.CostUSD
+	}
+	return usd
 }
 
-// reserve books a session's worst case if the spend so far plus everything in flight
-// stays within the budget.
-func (b *batch) reserve(worst float64) bool {
+// reserve books a session's worst case once the spend so far plus the worst case of every
+// running session leaves room for it. While any session runs it waits, since one that ends
+// mostly gives back more than it cost. A session that would not fit with none running never
+// will, since the spend only grows. None starts once the results could not be saved.
+func (b *batch) reserve(session string, worst float64) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var total float64
-	for _, r := range b.rows {
-		total += r.CostUSD
+	for b.saveErr == nil && b.total()+b.reserved+worst > b.budget {
+		if b.running == 0 || b.total()+worst > b.budget {
+			b.skipped++
+			fmt.Printf("budget    | not starting %s: $%.2f spent, and it can cost $%.4g of a budget of $%.2f\n", session, b.total(), worst, b.budget)
+			return false
+		}
+		b.ended.Wait()
 	}
-	if total+b.reserved+worst > b.budget {
+	if b.saveErr != nil {
 		return false
 	}
+	b.running++
 	b.reserved += worst
 	return true
 }
@@ -299,53 +389,70 @@ func (b *batch) reserve(worst float64) bool {
 func (b *batch) release(worst float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.running--
 	b.reserved -= worst
+	b.ended.Broadcast()
 }
 
 func short(model string) string {
 	return strings.ToLower(model[strings.LastIndex(model, "/")+1:])
 }
 
-// load reads the results of an earlier, interrupted batch so its finished sessions are
-// not paid for twice; a row that ended in an error is run again.
-func (b *batch) load() error {
-	raw, err := os.ReadFile(filepath.Join(b.out, "results.json"))
+// readRows reads a batch's results, or none when it has none yet.
+func readRows(dir string) (rows []suiteRow, _ error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "results.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var rows []suiteRow
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		return fmt.Errorf("results.json: %w", err)
+		return nil, fmt.Errorf("results.json: %w", err)
 	}
-	for _, r := range rows {
-		if r.Error == "" {
-			b.rows = append(b.rows, r)
+	return rows, nil
+}
+
+// load reads the results of an earlier, interrupted batch so its finished sessions are
+// not paid for twice. A row that ended in an error is run again and stays in the results:
+// what it cost, at this run's prices, counts against the budget.
+func (b *batch) load() (err error) {
+	b.rows, err = readRows(b.out)
+	for i, r := range b.rows {
+		p, ok := listPrice[r.Model]
+		if !ok && r.Usage.Prompt+r.Usage.Completion > 0 {
+			return fmt.Errorf("results.json holds an earlier session whose cost is not known: %w", noPrice(r.Model))
 		}
+		b.rows[i].CostUSD = cost(p, r.Usage)
 	}
-	return nil
+	return err
 }
 
 func (b *batch) done(task, model string, try int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, r := range b.rows {
-		if r.Task == task && r.Model == model && r.Try == try {
+		if r.Task == task && r.Model == model && r.Try == try && r.Error == "" {
 			return true
 		}
 	}
 	return false
 }
 
-// keep adds a row and rewrites results.json, so a crash loses at most the sessions in
+// keep adds rows and rewrites results.json, so a crash loses at most the sessions in
 // flight.
-func (b *batch) keep(row suiteRow) error {
+func (b *batch) keep(rows ...suiteRow) (err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.rows = append(b.rows, row)
-	sort.Slice(b.rows, func(i, j int) bool {
+	defer func() {
+		if err == nil {
+			b.saved = b.total()
+		} else if b.saveErr == nil {
+			b.saveErr = err
+		}
+	}()
+	b.rows = append(b.rows, rows...)
+	sort.SliceStable(b.rows, func(i, j int) bool {
 		x, y := b.rows[i], b.rows[j]
 		if x.Model != y.Model {
 			return x.Model < y.Model
@@ -399,10 +506,7 @@ func (b *batch) one(ctx context.Context, t suiteTask, model string, try int) sui
 		return nil
 	}
 	ev, err := agent(ctx, m, remote, t.Spec+suiteInstructions, b.turns, say, after)
-	row.Usage = m.usage
-	if p, ok := listPrice[model]; ok {
-		row.CostUSD = (float64(m.usage.Prompt)*p[0] + float64(m.usage.Completion)*p[1]) / 1e6
-	}
+	row.Usage, row.CostUSD = m.usage, cost(listPrice[model], m.usage)
 	row.Seconds = time.Since(start).Seconds()
 	if err != nil {
 		row.Error = err.Error()

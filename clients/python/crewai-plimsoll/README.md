@@ -52,7 +52,8 @@ part left out. So the tool sizes its whole answer to stay under that quarter, an
 - **Start and end kept, middle left out.** A stream too long for the room keeps its first and last characters, about half
   the room each. A field beside the facts says where the cut is: `"stdout_cut": {"at": 3100, "chars": 41234}` means 41,234
   characters were left out of `stdout` at position 3,100 of the text shown. `stderr_cut` is the same for `stderr`, and
-  `truncated` is `true`. The text itself carries no marker, so nothing in it can be mistaken for the program's own output.
+  `truncated` is `true`. The text itself carries no marker, but for one last line when the
+  program wrote more than the 64 KiB of a stream that plimsoll keeps: the end shown is then not the program's own end.
 - **Short output whole.** When one stream is short (a one-line error, say), it is kept whole and the other gets the rest of
   the room.
 - **Sized for the agent's model.** The tool registers a hook with CrewAI, once per process, that reads the window of the

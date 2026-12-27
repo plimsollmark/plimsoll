@@ -1,4 +1,4 @@
-"""Microsoft Agent Framework + plimsoll: an agent whose shell is one plimsoll session.
+r"""Microsoft Agent Framework + plimsoll: an agent whose shell is one plimsoll session.
 
 The smallest program that hands an Agent Framework agent plimsoll's shell tool and has it run
 two commands, the second reading the file the first wrote. Agent Framework ships no fake chat
@@ -13,7 +13,7 @@ Install:  pip install agent-framework-plimsoll
 Daemon:   a plimsolld with sessions on. From a checkout, after `make docker-images`
           (docs/getting-started.md has every step):
               export PLIMSOLL_TOKEN=$(openssl rand -hex 16)   # 32 characters, the daemon's minimum
-              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox \\
+              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox \
               SANDBOX_MAX_SESSIONS=4 PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
 Run:      in a shell with the same PLIMSOLL_TOKEN exported:
               PLIMSOLL_URL=http://127.0.0.1:8746 python agent_framework_shell.py

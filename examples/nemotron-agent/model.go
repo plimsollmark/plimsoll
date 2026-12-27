@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -27,6 +28,9 @@ type chat struct {
 type usage struct {
 	Prompt, Completion int
 	Calls              int
+	// Uncounted are the requests that may be billed though no usable token count came back
+	// (once says which); Prompt and Completion hold the most each can be.
+	Uncounted int `json:",omitempty"`
 }
 
 // message is one turn of the conversation as the API encodes it.
@@ -105,9 +109,18 @@ func (c *chat) once(ctx context.Context, messages []message, tools []tool) (_ me
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if op := (*net.OpError)(nil); !errors.As(err, &op) || op.Op != "dial" { // no connection, so nothing was sent
+			c.uncounted(body)
+		}
 		return message{}, ctx.Err() == nil, fmt.Errorf("the model did not answer: %w", err)
 	}
 	defer resp.Body.Close()
+	counted := resp.StatusCode >= 300 && resp.StatusCode < 500 // a refusal is taken as not billed; behind a 5xx the model may have worked
+	defer func() {
+		if !counted {
+			c.uncounted(body)
+		}
+	}()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
 	if err != nil {
 		return message{}, false, err
@@ -126,21 +139,37 @@ func (c *chat) once(ctx context.Context, messages []message, tools []tool) (_ me
 		Usage struct {
 			Prompt     int `json:"prompt_tokens"`
 			Completion int `json:"completion_tokens"`
+			Total      int `json:"total_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return message{}, false, fmt.Errorf("the model's answer is not the API's shape: %w", err)
 	}
+	// Some providers leave reasoning tokens out of the completion count; the total has them, so
+	// an answer that states no total is not counted.
+	u := out.Usage
+	if completion := max(u.Completion, u.Total-u.Prompt); min(u.Prompt, u.Completion, u.Total) > 0 && max(u.Prompt, completion) <= maxTokenCap {
+		counted = true
+		c.usage.Prompt += u.Prompt
+		c.usage.Completion += completion
+	}
+	c.usage.Calls++
 	if len(out.Choices) == 0 {
 		return message{}, false, errors.New("the model answered with no choice")
 	}
-	c.usage.Prompt += out.Usage.Prompt
-	c.usage.Completion += out.Usage.Completion
-	c.usage.Calls++
 	m := out.Choices[0].Message
 	m.Role = "assistant"
 	m.Finish = out.Choices[0].FinishReason
 	return m, false, nil
+}
+
+// uncounted books a request that may be billed and whose tokens are not known at the
+// most it can have used: a token is at least one byte of the body, and an answer ends at
+// maxAnswerTokens. Unknown is never counted as free.
+func (c *chat) uncounted(body []byte) {
+	c.usage.Prompt += len(body)
+	c.usage.Completion += maxAnswerTokens
+	c.usage.Uncounted++
 }
 
 // maxAnswerTokens is one answer's token budget. A reasoning model spends part of it

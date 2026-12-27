@@ -45,13 +45,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 )
 
@@ -140,12 +139,12 @@ func main() {
 	case *render:
 		err = renderPublished(*out, job)
 	case *regradeDir != "":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := ctrlc.Context()
 		err = regradePublished(ctx, *regradeDir, job, *daemon, *runtime, *image, *parallel)
 		stop()
 	default:
 		// An interrupt or a terminate stops the run, which keeps what it made (runAndPublish).
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := ctrlc.Context()
 		err = runAndPublish(ctx, job, *importRoot, *out, *daemon, *runtime, *image, *parallel, mo, givenFresh{path: *freshPath, sha256: *freshSHA})
 		stop()
 	}

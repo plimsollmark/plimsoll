@@ -565,3 +565,25 @@ fn the_file_calls_against_the_files_daemon() {
         let _ = s.close();
     }
 }
+
+// Finding hunt-quality-827: the close of a session refused at its open is given a budget of its
+// own, 10 seconds, and not the client's timeout, since the caller waits for the refusal. The
+// liar daemon (PLIMSOLL_LIAR_URL) opens a session whose fingerprint is not its ID and never
+// answers its close.
+#[test]
+fn a_rejected_opens_close_waits_its_budget_not_the_timeout() {
+    let Ok(url) = std::env::var("PLIMSOLL_LIAR_URL") else {
+        assert!(std::env::var_os("PLIMSOLL_CASE_VERDICTS").is_none(), "PLIMSOLL_LIAR_URL names no liar daemon");
+        eprintln!("PLIMSOLL_LIAR_URL is not set: nothing checked (go test ./clients/rust serves the daemon)");
+        return;
+    };
+    let timeout = std::time::Duration::from_secs(30);
+    let opts = OpenOptions { trace_id: "bad-fingerprint-stalled-close".into(), ..OpenOptions::default() };
+    let started = std::time::Instant::now();
+    let err =
+        Client::new(&url).unwrap().with_timeout(timeout).open_session(&opts).expect_err("another session's print");
+    let waited = if started.elapsed() < timeout / 2 { "budget" } else { "request-timeout" };
+    let says = format!("{{\"code\":{},\"waited\":{}}}", quote(err.code()), quote(waited));
+    verdict("session/rejected-open-stalled-close", "rejected-close", &says);
+    assert_eq!(says, "{\"code\":\"data_loss\",\"waited\":\"budget\"}", "{err}");
+}

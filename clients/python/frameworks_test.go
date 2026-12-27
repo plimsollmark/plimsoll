@@ -579,6 +579,7 @@ var frameworksDeclined = map[string]string{
 	"PLIMSOLL_EARLY_REFUSAL_URL":  declinedClientsCheck,
 	"PLIMSOLL_NO_PROCEDURE_URL":   declinedClientsCheck,
 	"PLIMSOLL_CUT_URL":            declinedClientsCheck,
+	"PLIMSOLL_NETWORK":            declinedClientsCheck,
 	"PLIMSOLL_TLS_URL":            "TLS is the client's transport (tests/); no adapter opens a connection of its own",
 	"PLIMSOLL_TLS_CA":             "TLS is the client's transport (tests/); no adapter opens a connection of its own",
 	"PLIMSOLL_RATE_URL":           "waiting out a rate refusal is the client's transport (tests/test_rate_retry.py); an adapter calls the client and gets it",

@@ -1,4 +1,4 @@
-"""PydanticAI + plimsoll: an agent whose workspace is one plimsoll session.
+r"""PydanticAI + plimsoll: an agent whose workspace is one plimsoll session.
 
 The smallest program that gives a PydanticAI agent a plimsoll session as its workspace: PydanticAI's own FileSystem
 tool writes a file, and plimsoll's shell tool runs a command over it in the same sandbox. The model is PydanticAI's
@@ -10,7 +10,7 @@ Install:  pip install pydantic-ai-plimsoll pydantic-ai-harness
 Daemon:   a plimsolld with sessions on. From a checkout, after `make docker-images`
           (docs/getting-started.md has every step):
               export PLIMSOLL_TOKEN=$(openssl rand -hex 16)   # 32 characters, the daemon's minimum
-              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox \\
+              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox \
               SANDBOX_MAX_SESSIONS=4 PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
 Run:      in a shell with the same PLIMSOLL_TOKEN exported:
               PLIMSOLL_URL=http://127.0.0.1:8746 python pydantic_ai_workspace.py

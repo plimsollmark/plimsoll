@@ -107,7 +107,10 @@ export type SoftwareRule = { mode: "exact" | "approved"; identities: string[] };
 export type ClientOptions = {
   /** The daemon's absolute http(s) URL. Cleartext to a non-loopback host needs insecureHttp. */
   baseUrl: string;
-  /** Bearer token with the code:run scope. Omit for an open development daemon. */
+  /**
+   * Bearer token with the code:run scope: visible ASCII, no space or line break, or the
+   * constructor refuses it without repeating it. Omit for an open development daemon.
+   */
   token?: string;
   /** Explicitly permits cleartext HTTP to a non-loopback host. Development only. */
   insecureHttp?: boolean;
@@ -236,7 +239,7 @@ export type RunOptions = {
   /** The weakest tier this run accepts, checked before dispatch and again on the answer. */
   minimumIsolation?: Exclude<Isolation, "none">;
   software?: SoftwareRule;
-  /** An opaque correlation id for the daemon's audit line: [A-Za-z0-9._:-]{1,64}, else dropped. */
+  /** An opaque correlation id for the daemon's audit line: [A-Za-z0-9._:-]{1,64}, else refused before anything is sent. */
   traceId?: string;
   signal?: AbortSignal;
 };
@@ -363,7 +366,7 @@ export type CellResult = Evidence & {
    * A waiting pool member ran the cell: a sandbox made before the call that had run only
    * plimsoll's own programs, handed to this call alone and deleted after it (runCell with
    * preferWarm). False for a session's cell and for one run in a sandbox made for it. The
-   * record does not cover it.
+   * record states it.
    */
   warm: boolean;
 };
@@ -792,6 +795,24 @@ export function wholeReadingNodeFetch(versions: Readonly<Record<string, string |
   return fixedIn(node, FIXED_NODE, 27) ? undefined : `Node ${node}'s built-in fetch`;
 }
 
+// A call's error with the token taken out of its text, its causes' included, in place: an
+// answer can repeat the token it was sent, a refusal's message is quoted, and Node's fetch
+// keeps the bytes of an answer it cannot read in its cause's data (Go: withoutToken). The
+// reason the caller gave its abort is the caller's own, so it is left as it is.
+function withoutToken(e: unknown, token: string | undefined, reason: unknown): void {
+  let at = e;
+  for (let depth = 0; token && depth < 8 && typeof at === "object" && at !== null && at !== reason; depth++) {
+    const err = at as Record<string, unknown>;
+    for (const key of ["message", "stack", "data"]) {
+      const text = err[key];
+      // Reflect.set, since a DOMException's message cannot be set, and assigning would throw.
+      if (typeof text === "string" && text.includes(token)) Reflect.set(err, key, text.replaceAll(token, "<redacted>"));
+    }
+    if (at instanceof PlimsollError && at.sessionEnded) at.sessionEnded.detail = at.sessionEnded.detail.replaceAll(token, "<redacted>");
+    at = err.cause;
+  }
+}
+
 export class PlimsollClient {
   private readonly base: string;
   // The base URL's port as it states one, "" for the scheme's default.
@@ -811,7 +832,14 @@ export class PlimsollClient {
   constructor(opts: ClientOptions) {
     this.base = validateBaseUrl(opts.baseUrl, opts.insecureHttp ?? false);
     this.port = new URL(this.base).port;
+    // The daemon's own rule for a token (docs/callers.md). Any other is refused here, unquoted:
+    // fetch quotes a header value it refuses in its error, which reaches logs and a model.
+    if (opts.token != null && !(typeof opts.token === "string" && /^[\x21-\x7e]*$/.test(opts.token))) {
+      throw new PlimsollError("invalid_argument", "plimsoll: the token must be visible ASCII characters with no space or line break (a token read from a file often ends in one)");
+    }
     this.token = opts.token;
+    // Not enumerable, so a client that is logged, inspected or written as JSON shows no token.
+    Object.defineProperty(this, "token", { enumerable: false });
     if (opts.fetch === undefined) {
       const broken = wholeReadingNodeFetch((globalThis as { process?: { versions?: Record<string, string | undefined> } }).process?.versions);
       if (broken !== undefined) {
@@ -861,6 +889,7 @@ export class PlimsollClient {
       try {
         return await this.send<T>(method, body, signal);
       } catch (e) {
+        withoutToken(e, this.token, signal?.reason);
         const hint = e instanceof PlimsollError && e.notDispatched === "capacity" && !e.answerNotBound ? e.retryAfterMs : undefined;
         if (hint === undefined || attempt >= this.rateLimitRetries) throw e;
         // At least the stated wait, as RetryInfo asks, and up to a fifth more, so callers
@@ -901,9 +930,8 @@ export class PlimsollClient {
       // drops the token only across origins). So a redirect is the answer, an error.
       res = await this.fetchImpl(`${this.base}/${SERVICE}/${method}`, { method: "POST", headers, body: JSON.stringify(body), signal: both, redirect: "manual" });
     } catch (e) {
-      throw cut(e) ?? new PlimsollError("unavailable", `plimsoll: ${(e as Error).message}`, {
-        cause: e, notDispatched: this.ownFetch && fetchDidNotSend(e, this.port) ? "environment" : undefined,
-      });
+      const unsent = this.ownFetch && fetchDidNotSend(e, this.port); // reads the error as it came
+      throw cut(e) ?? new PlimsollError("unavailable", `plimsoll: ${(e as Error).message}`, { cause: e, notDispatched: unsent ? "environment" : undefined });
     }
     if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
       void res.body?.cancel().catch(() => undefined);
@@ -941,8 +969,8 @@ export class PlimsollClient {
     if (!bound) throw unboundSuccess(method);
     // And of application/json: a 200 of another content type is an answer this client could
     // not read, sent after the request, so the call may have run.
-    const ctype = (res.headers.get("Content-Type") ?? "").split(";", 1)[0]!.trim().toLowerCase();
-    if (ctype !== "application/json") {
+    const ctype = (res.headers.get("Content-Type") ?? "").split(";", 1)[0]!.trim(); // quoted as it came
+    if (ctype.toLowerCase() !== "application/json") {
       throw new PlimsollError("data_loss", `plimsoll: ${method} answered with content type ${JSON.stringify(ctype || "none")}, not application/json; the call may have run`);
     }
     if (parsed === undefined || typeof parsed !== "object") throw new PlimsollError("internal", "plimsoll: the daemon's answer is not a JSON message");
@@ -1033,7 +1061,7 @@ export class PlimsollClient {
    * result's warm says which ran. What it costs: a pool member runs the cell in the
    * session image (on docker the project image, which a fresh cell uses too), in a
    * sandbox that waited with plimsoll's interpreters in it. The record is a single
-   * run's either way, and does not cover warm.
+   * run's either way, and states warm.
    */
   async runCell(req: CellRequest, opts: RunOptions & { preferWarm?: boolean } = {}): Promise<CellResult> {
     if (req.language !== "javascript" && req.language !== "python") {

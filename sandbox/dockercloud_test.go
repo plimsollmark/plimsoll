@@ -2263,3 +2263,21 @@ func TestStoreImageDigestIsLowerCase(t *testing.T) {
 		}
 	}
 }
+
+// A stop waits for the sandboxes of the runs still in flight, and names what it leaves: the
+// provider had no Drain, so the daemon neither waited nor said anything.
+func TestDockerCloudDrainWaitsForRunsInFlightAndNamesThem(t *testing.T) {
+	d := newDCFake(t).provider()
+	d.leases.Track("plsm-x")
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := d.Drain(ctx); err == nil || !strings.Contains(err.Error(), "plsm-x") {
+		t.Fatalf("Drain = %v; want the sandbox it leaves named", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.Drain(t.Context()) }()
+	d.leases.Untrack("plsm-x")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

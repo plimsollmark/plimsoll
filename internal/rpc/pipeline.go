@@ -64,7 +64,7 @@ type kind interface {
 
 // pipeline checks and runs one call.
 func (s *SandboxService) pipeline(ctx context.Context, env envelope, k kind, t target) (*plimsollv1.RunResponse, error) {
-	ctx, err := s.check(ctx, env, k, t)
+	ctx, err := s.check(ctx, env, k, &t)
 	if err != nil {
 		return nil, err
 	}
@@ -72,8 +72,9 @@ func (s *SandboxService) pipeline(ctx context.Context, env envelope, k kind, t t
 }
 
 // check is everything before admission. The provider checks the floor and the rule
-// again before it dispatches. The returned context carries the grant's subject.
-func (s *SandboxService) check(ctx context.Context, env envelope, k kind, t target) (context.Context, error) {
+// again before it dispatches. The returned context carries the grant's subject, and t the
+// tier a run was checked against.
+func (s *SandboxService) check(ctx context.Context, env envelope, k kind, t *target) (context.Context, error) {
 	if err := k.check(env); err != nil {
 		return ctx, refuse(connect.CodeInvalidArgument, sandbox.RefusalRequest, err)
 	}
@@ -96,15 +97,18 @@ func (s *SandboxService) check(ctx context.Context, env envelope, k kind, t targ
 	if t.qualificationErr != nil {
 		return ctx, t.qualificationErr
 	}
+	if !t.session {
+		t.tier = s.tierFor(ctx, env.minimum)
+	}
 	if err := sandbox.CheckMinimumIsolation(t.tier, env.minimum); err != nil {
 		return ctx, mapSandboxErr(err)
 	}
-	if err := env.software.Check(k.environment(t).SoftwareIdentity); err != nil {
+	if err := env.software.Check(k.environment(*t).SoftwareIdentity); err != nil {
 		return ctx, mapSandboxErr(err)
 	}
 	// Last, so only a call that would otherwise run is scanned; the result rides on the
 	// context to run's audit line and answer.
-	return s.shipScan(ctx, env, k, t)
+	return s.shipScan(ctx, env, k, *t)
 }
 
 // run admits a checked call, dispatches it, writes its audit line and answers. The

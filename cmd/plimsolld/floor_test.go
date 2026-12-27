@@ -20,6 +20,7 @@ import (
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1/plimsollv1connect"
 	"github.com/plimsollmark/plimsoll/internal/rootmapped"
+	"github.com/plimsollmark/plimsoll/internal/rpc"
 	"github.com/plimsollmark/plimsoll/internal/settings"
 	"github.com/plimsollmark/plimsoll/protocol"
 	"github.com/plimsollmark/plimsoll/sandbox"
@@ -324,7 +325,9 @@ func TestReadyzHoldsTheFloor(t *testing.T) {
 		sandbox.IsolationUnknown: http.StatusOK, sandbox.IsolationContainer: http.StatusOK, sandbox.IsolationKernel: http.StatusServiceUnavailable,
 	} {
 		rec := httptest.NewRecorder()
-		readyzHandler(weak, floor)(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		svc := rpc.NewSandboxService(weak)
+		svc.Floor = floor
+		readyzHandler(svc)(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 		if rec.Code != want {
 			t.Errorf("floor %s over a container tier: %d %q, want %d", floor, rec.Code, rec.Body.String(), want)
 		}

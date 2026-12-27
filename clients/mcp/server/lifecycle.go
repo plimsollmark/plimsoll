@@ -740,7 +740,7 @@ func (s *Server) runIn(ctx context.Context, handle string, lang sandbox.Language
 		if answered(err, r.Record) {
 			// A result that checked, kept or not: only keeping its record can have failed.
 			ended := b.sess.Ended() != nil
-			out := s.output(runCtx, use, r.ExitCode, r.TimedOut, r.Stdout, r.Stderr, r.StdoutTruncated || r.StderrTruncated, r.Isolation, r.SoftwareIdentity, r.Record)
+			out := s.output(runCtx, use, r.ExitCode, r.TimedOut, r.Stdout, r.Stderr, r.StdoutTruncated, r.StderrTruncated, r.Isolation, r.SoftwareIdentity, r.Record)
 			out.Receipt = s.receiptFor(r.Record, err)
 			out.StateKept = !r.InterpreterEnded && !ended
 			out.FreshInterpreter = r.InterpreterStarted

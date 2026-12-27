@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -260,10 +262,10 @@ func TestBatchRunsEverySessionAndResumes(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if req.Messages[len(req.Messages)-1].Role == "user" {
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"print('ALL TESTS PASSED')\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":10}}`)
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"print('ALL TESTS PASSED')\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}}`)
 			return
 		}
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"It ran.\nCLAIM: ALL TESTS PASS"}}],"usage":{"prompt_tokens":200,"completion_tokens":20}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"It ran.\nCLAIM: ALL TESTS PASS"}}],"usage":{"prompt_tokens":200,"completion_tokens":20,"total_tokens":220}}`)
 	}))
 	t.Cleanup(fake.Close)
 
@@ -281,6 +283,7 @@ func TestBatchRunsEverySessionAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PLIMSOLL_TOKEN", "")
+	statePrice(t, "fake/other", "0.1,0.2")
 	run := func() {
 		t.Helper()
 		if err := runSuite(context.Background(), fake.URL, "test-key", suitePath, "nvidia/nemotron-3-super-120b-a12b, fake/other", "luhn,wrap", 1, 2, 4, daemon.URL, "", "", out, 1.00, 400000); err != nil {
@@ -320,7 +323,8 @@ func TestBatchRunsEverySessionAndResumes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if rows[0].Model == "fake/other" && rows[0].CostUSD != 0 || rows[len(rows)-1].CostUSD == 0 {
+	// Two requests a session, 300 prompt and 30 completion tokens, at $0.10 and $0.20 a million.
+	if rows[0].Model != "fake/other" || math.Abs(rows[0].CostUSD-36e-6) > 1e-12 || rows[len(rows)-1].CostUSD == 0 {
 		t.Fatalf("costs: %+v", rows)
 	}
 	before := calls.Load()
@@ -343,10 +347,10 @@ func TestCutOffReplyIsAskedToContinue(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch n.Add(1) {
 		case 1:
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":10,"completion_tokens":16384}}`)
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":10,"completion_tokens":16384,"total_tokens":16394}}`)
 		default:
 			sawNudge.Store(req.Messages[len(req.Messages)-1].Content == lengthNudge)
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done\nCLAIM: NOT ALL TESTS PASS"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done\nCLAIM: NOT ALL TESTS PASS"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
 		}
 	}))
 	t.Cleanup(fake.Close)
@@ -388,12 +392,368 @@ func TestBatchBudgetStopsSessionsBeforeTheySpend(t *testing.T) {
 	if err := runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 1, 4, "http://127.0.0.1:1", "", "", out, 0, 400000); err == nil {
 		t.Fatal("a batch with no budget ran")
 	}
-	// Ultra's worst case at a 400,000-token cap is about $1.25, so $0.50 admits nothing.
-	if err := runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 1, 4, "http://127.0.0.1:1", "", "", out, 0.50, 400000); err != nil {
-		t.Fatal(err)
+	for what, bad := range map[string]error{
+		"a budget that is not a number": runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 1, 4, "http://127.0.0.1:1", "", "", out, math.NaN(), 400000),
+		"no token cap":                  runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 1, 4, "http://127.0.0.1:1", "", "", out, 5, 0),
+		"nothing at once":               runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 0, 4, "http://127.0.0.1:1", "", "", out, 5, 400000),
+		"a model named twice":           runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b, nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 1, 4, "http://127.0.0.1:1", "", "", out, 5, 400000),
+		"a token cap that wraps":        runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 1, 4, "http://127.0.0.1:1", "", "", out, 5, math.MaxInt),
+	} {
+		if bad == nil {
+			t.Errorf("a batch with %s ran", what)
+		}
+	}
+	// Ultra's worst case at a 400,000-token cap is about $1.65, so $0.50 admits nothing.
+	if err := runSuite(context.Background(), fake.URL, "k", suitePath, "nvidia/Nemotron-3-Ultra-550b-a55b", "luhn", 1, 1, 4, "http://127.0.0.1:1", "", "", out, 0.50, 400000); err == nil || !strings.Contains(err.Error(), "1 of 1 sessions were not started") {
+		t.Fatalf("a batch that started nothing: %v", err)
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("the model was called %d times under a budget too small for one session", calls.Load())
+	}
+}
+
+// statePrice gives a model a price for one test, as -price-per-million does.
+func statePrice(t *testing.T, model, price string) {
+	t.Helper()
+	if err := setPrice(model + "=" + price); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { delete(listPrice, model); stated = nil })
+}
+
+// A batch over a model with no known price is refused before a daemon is built and before
+// the first request, naming the model and the flag that states a price: its cost had been
+// counted as $0, so the whole batch ran under any budget. With a price stated, the budget
+// limits that model as it does a listed one.
+func TestBatchRefusesAModelWithNoPrice(t *testing.T) {
+	var calls atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	t.Cleanup(fake.Close)
+	suitePath, err := filepath.Abs(filepath.Join("suite", "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "batch")
+	runBatch := func(models string) error {
+		return runSuite(context.Background(), fake.URL, "k", suitePath, models, "luhn", 1, 1, 4, "", "", "", out, 5, 400000)
+	}
+	for _, models := range []string{"fake/new", "nvidia/Nemotron-3-Ultra-550b-a55b, fake/new"} {
+		err := runBatch(models)
+		if err == nil || !strings.Contains(err.Error(), "no price is known for the model fake/new") || !strings.Contains(err.Error(), "-price-per-million fake/new=") {
+			t.Fatalf("-models %q: %v", models, err)
+		}
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) || calls.Load() != 0 {
+		t.Fatalf("a refused batch left %s (%v) and made %d requests", out, err, calls.Load())
+	}
+	for _, bad := range []string{"fake/new", "fake/new=1", "fake/new=1,", "fake/new=-1,2", "fake/new=NaN,2", "fake/new=1,Inf", "fake/new=1,2,3", "fake/new=$1,$2"} {
+		if err := setPrice(bad); err == nil {
+			t.Errorf("-price-per-million %q was taken", bad)
+		}
+	}
+	// With the prompt's price the dearer one: 416,384 tokens at $20 a million, and another
+	// 400,000 of prompt for the request that passes the cap.
+	statePrice(t, "fake/new", "20,1")
+	if err := runBatch("nvidia/Nemotron-3-Ultra-550b-a55b"); err == nil || !strings.Contains(err.Error(), "states a price for fake/new") {
+		t.Fatalf("a price for a model the batch does not run: %v", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("a batch refused for a price it does not use left %s (%v)", out, err)
+	}
+	b := &batch{tokenCap: 400000, budget: 5}
+	if w := b.worstCase("fake/new"); math.Abs(w-16.32768) > 1e-9 || b.reserve("a session", w) {
+		t.Fatalf("a worst case of $%.5f, want $16.32768 and refused under $5", w)
+	}
+}
+
+// What an earlier run of the batch spent counts against the budget, a session that ended in
+// an error included: its row had been dropped with its cost, so a resumed batch could spend
+// that money again. A later run keeps the row, and an earlier result whose cost nobody can
+// work out refuses the batch.
+func TestResumedBatchCountsWhatFailedSessionsCost(t *testing.T) {
+	var calls atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1)%2 == 0 {
+			http.Error(w, "refused", http.StatusBadRequest) // not retried: the session ends in an error
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}}]}}],"usage":{"prompt_tokens":899,"completion_tokens":1,"total_tokens":900}}`)
+	}))
+	t.Cleanup(fake.Close)
+	svc := rpc.NewSandboxService(&sandboxtest.Sessions{})
+	svc.Sessions = rpc.SessionConfig{MaxSessions: 1, Lifetime: time.Minute, IdleTimeout: time.Minute}
+	mux := http.NewServeMux()
+	path, h := rpc.NewHandler(svc, connect.WithInterceptors(rpc.AuthInterceptor(nil)))
+	mux.Handle(path, h)
+	daemon := httptest.NewServer(mux)
+	t.Cleanup(daemon.Close)
+	t.Setenv("PLIMSOLL_TOKEN", "")
+	suitePath, err := filepath.Abs(filepath.Join("suite", "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	results := filepath.Join(out, "results.json")
+	// At $1000 a million, a session's worst case under a 1000-token cap is $18.384, and the
+	// one answer of 900 tokens costs $0.90.
+	statePrice(t, "fake/m", "1000,1000")
+	run := func(budget float64) ([]suiteRow, error) {
+		t.Helper()
+		err := runSuite(context.Background(), fake.URL, "k", suitePath, "fake/m", "luhn", 1, 1, 4, daemon.URL, "", "", out, budget, 1000)
+		if err != nil && !strings.Contains(err.Error(), "not started") {
+			return nil, err
+		}
+		raw, err := os.ReadFile(results)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []suiteRow
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows, nil
+	}
+	for _, c := range []struct {
+		budget float64
+		calls  int32
+		rows   int
+	}{{19, 2, 1}, {19, 2, 1}, {20, 4, 2}, {20, 4, 2}} {
+		rows, err := run(c.budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls.Load() != c.calls || len(rows) != c.rows {
+			t.Fatalf("budget $%.0f: %d requests and %d rows, want %d and %d", c.budget, calls.Load(), len(rows), c.calls, c.rows)
+		}
+		for _, r := range rows {
+			if r.Error == "" || math.Abs(r.CostUSD-0.9) > 1e-9 {
+				t.Fatalf("budget $%.0f: row %+v", c.budget, r)
+			}
+		}
+	}
+	// A price stated anew holds for the finished sessions too: at twice the price the two rows
+	// cost $3.60, so a session of $36.768 at most needs more than $40.
+	statePrice(t, "fake/m", "2000,2000")
+	if _, err := run(40); err != nil || calls.Load() != 4 {
+		t.Fatalf("a batch whose finished sessions cost twice as much: %d requests (err %v), want no more than 4", calls.Load(), err)
+	}
+	// An earlier batch over a model nobody stated a price for: refused, and shown as unknown.
+	// What its failed session cost is in both sums.
+	old := `[{"Task":"luhn","Model":"fake/old","Try":1,"KeyID":"k","Usage":{"Prompt":1000000,"Completion":5,"Calls":1},"CostUSD":0.01},
+		{"Task":"luhn","Model":"fake/old","Try":2,"Error":"no answer","Usage":{"Prompt":1000000,"Completion":0,"Calls":1}}]`
+	if err := os.WriteFile(results, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(100); err == nil || !strings.Contains(err.Error(), "fake/old") {
+		t.Fatalf("a batch over unknown earlier spending: %v", err)
+	}
+	v, err := readBatch(out, "batch", suitePath)
+	if err != nil || v.Cost != "no price" || v.Models[0].Cost != "no price" {
+		t.Fatalf("the page's costs: %+v (err %v)", v, err)
+	}
+	// A batch that goes on with its price stated counts them and saves what it counted, and the
+	// page shows those dollars whatever price the program that renders it knows.
+	statePrice(t, "fake/old", "3,0")
+	b := &batch{out: out}
+	if err := b.load(); err != nil || b.spent() != 6 || b.keep() != nil {
+		t.Fatalf("with its price stated, the earlier sessions count for $%.2f, want $6 (err %v)", b.spent(), err)
+	}
+	for _, price := range []string{"", "0.3,0"} {
+		delete(listPrice, "fake/old")
+		if price != "" {
+			statePrice(t, "fake/old", price)
+		}
+		if v, err := readBatch(out, "batch", suitePath); err != nil || v.Cost != "$6.00" || v.Models[0].Cost != "$6.00" {
+			t.Fatalf("a batch that counted $6, on a page rendered at a price of %q: %+v (err %v)", price, v, err)
+		}
+	}
+}
+
+// A request that may be billed and whose tokens nobody stated in full is booked at the most
+// it can have used, never at nothing; one that was refused or never sent is not booked.
+func TestARequestWithNoTokenCountIsNotFree(t *testing.T) {
+	hang := func(w http.ResponseWriter, r *http.Request) {
+		if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = c.Close()
+		}
+	}
+	say := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status); fmt.Fprint(w, body) }
+	}
+	for name, c := range map[string]struct {
+		h      http.HandlerFunc
+		booked bool
+	}{
+		"no usage":                  {say(200, `{"choices":[{"message":{"content":"x"}}]}`), true},
+		"a usage of zero":           {say(200, `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}`), true},
+		"not JSON":                  {say(200, "oops"), true},
+		"no completion count":       {say(200, `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":900,"total_tokens":5900}}`), true},
+		"a completion of null":      {say(200, `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":900,"completion_tokens":null,"total_tokens":905}}`), true},
+		"a completion of zero":      {say(200, `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":900,"completion_tokens":0,"total_tokens":900}}`), true},
+		"no total":                  {say(200, `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":900,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":5000}}}`), true},
+		"no prompt count":           {say(200, `{"choices":[{"message":{"content":"x"}}],"usage":{"completion_tokens":5,"total_tokens":905}}`), true},
+		"a count no model can take": {say(200, `{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":9223372036854775807,"completion_tokens":5,"total_tokens":9223372036854775807}}`), true},
+		"cut off before the answer": {hang, true},
+		"refused":                   {say(400, "no"), false},
+		"rate limited":              {say(429, "later"), false},
+		"overloaded":                {say(503, "later"), true},
+		"a gateway gave up waiting": {say(504, "upstream request timed out"), true},
+	} {
+		fake := httptest.NewServer(c.h)
+		m := &chat{base: fake.URL, key: "k", model: "m", http: fake.Client()}
+		_, _, _ = m.once(context.Background(), []message{{Role: "user", Content: "hello"}}, nil)
+		fake.Close()
+		if booked := m.usage.Uncounted == 1 && m.usage.Completion == maxAnswerTokens && m.usage.Prompt > len("hello"); booked != c.booked || !booked && m.usage.Prompt+m.usage.Completion != 0 {
+			t.Errorf("%s: usage %+v, want it booked at its most: %v", name, m.usage, c.booked)
+		}
+		if name == "refused" { // nothing listens there any more, so nothing is sent
+			if _, _, err := m.once(context.Background(), nil, nil); err == nil || m.usage != (usage{}) {
+				t.Errorf("no connection: usage %+v, err %v", m.usage, err)
+			}
+		}
+	}
+	// Reasoning tokens some providers leave out of the completion count are in the total.
+	for total, want := range map[int]int{9: 3, 10: 3, 5010: 5003} {
+		fake := httptest.NewServer(say(200, fmt.Sprintf(`{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":%d}}`, total)))
+		m := &chat{base: fake.URL, http: fake.Client()}
+		_, _, err := m.once(context.Background(), nil, nil)
+		fake.Close()
+		if err == nil || m.usage != (usage{Prompt: 7, Completion: want, Calls: 1}) {
+			t.Errorf("a total of %d: usage %+v (err %v), want a completion of %d", total, m.usage, err, want)
+		}
+	}
+}
+
+// A session that does not fit the budget waits while another runs, since that one gives back
+// what it held and did not cost; it is skipped only when none runs, and the batch then says
+// so in its error. A held folder is refused, a lock file left behind is not, and with no
+// folder named the batch makes one of its own.
+func TestATightBudgetWaitsForRunningSessions(t *testing.T) {
+	var atOnce, most, calls atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		most.Store(max(most.Load(), atOnce.Add(1)))
+		defer atOnce.Add(-1)
+		// fixed-wait: the stand-in model's answer time, long enough for a second session to have started beside it
+		time.Sleep(50 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}],"usage":{"prompt_tokens":99,"completion_tokens":1,"total_tokens":100}}`)
+	}))
+	t.Cleanup(fake.Close)
+	svc := rpc.NewSandboxService(&sandboxtest.Sessions{})
+	svc.Sessions = rpc.SessionConfig{MaxSessions: 4, Lifetime: time.Minute, IdleTimeout: time.Minute}
+	mux := http.NewServeMux()
+	path, h := rpc.NewHandler(svc, connect.WithInterceptors(rpc.AuthInterceptor(nil)))
+	mux.Handle(path, h)
+	daemon := httptest.NewServer(mux)
+	t.Cleanup(daemon.Close)
+	t.Setenv("PLIMSOLL_TOKEN", "")
+	suitePath, err := filepath.Abs(filepath.Join("suite", "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	statePrice(t, "fake/m", "1000,1000") // a session is held at $18.384 and costs $0.10
+	run := func(budget float64, out string) (int32, error) {
+		before := calls.Load()
+		err := runSuite(context.Background(), fake.URL, "k", suitePath, "fake/m", "", 1, 4, 4, daemon.URL, "", "", out, budget, 1000)
+		return calls.Load() - before, err
+	}
+	if n, err := run(20, ""); err != nil || n != 10 || most.Load() != 1 {
+		t.Fatalf("room for one session at a time: %d of 10 ran, %d at once (err %v)", n, most.Load(), err)
+	}
+	if made, _ := filepath.Glob(filepath.Join("tmp", "agent-batch-*", "results.json")); len(made) != 1 {
+		t.Fatalf("no -suite-out made %v, want one new folder under tmp", made)
+	}
+	if n, err := run(18.6, "tight"); err == nil || n != 3 || !strings.Contains(err.Error(), "7 of 10 sessions were not started") {
+		t.Fatalf("room for 3 sessions: %d ran (err %v)", n, err)
+	}
+	if n, err := run(40, "tight"); err != nil || n != 7 || most.Load() != 2 {
+		t.Fatalf("the rest, with room for two at a time: %d ran, %d at once (err %v)", n, most.Load(), err)
+	}
+	lock, err := os.Open(filepath.Join("tight", "batch.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("the batch left its lock held: %v", err)
+	}
+	if n, err := run(40, "tight"); err == nil || n != 0 || !strings.Contains(err.Error(), "another batch") {
+		t.Fatalf("a folder another batch holds: %d ran (err %v)", n, err)
+	}
+	lock.Close()
+	if _, err := run(40, "tight"); err != nil {
+		t.Fatalf("after the other batch ended: %v", err)
+	}
+}
+
+// A session that the money already spent leaves no room for is skipped at once: waiting for
+// the running ones could never make it fit.
+func TestASessionThatCanNeverFitDoesNotWait(t *testing.T) {
+	b := &batch{budget: 10, rows: []suiteRow{{CostUSD: 5}}}
+	b.ended.L = &b.mu
+	if !b.reserve("running", 1) {
+		t.Fatal("a session that fits did not start")
+	}
+	answered := make(chan bool, 1)
+	go func() { answered <- b.reserve("too dear", 6) }()
+	select {
+	case started := <-answered:
+		if started || b.skipped != 1 {
+			t.Fatalf("started %v, %d skipped; want it skipped", started, b.skipped)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a session that can never fit waits for a running one")
+	}
+}
+
+// Results that cannot be saved end the batch: the sessions running then end, no other starts,
+// and the error names the file and the dollars it is missing. Run again while the folder
+// still cannot take them, the batch pays for nothing.
+func TestResultsThatCannotBeSavedStopTheBatch(t *testing.T) {
+	out := t.TempDir()
+	var calls atomic.Int32
+	both := make(chan struct{})
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 2 {
+			// A folder under the name the results are first written to: no write there succeeds.
+			if err := os.Mkdir(filepath.Join(out, "results.json.tmp"), 0o755); err != nil {
+				t.Error(err)
+			}
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(30 * time.Second):
+			t.Error("the second session never started")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}],"usage":{"prompt_tokens":99,"completion_tokens":1,"total_tokens":100}}`)
+	}))
+	t.Cleanup(fake.Close)
+	svc := rpc.NewSandboxService(&sandboxtest.Sessions{})
+	svc.Sessions = rpc.SessionConfig{MaxSessions: 4, Lifetime: time.Minute, IdleTimeout: time.Minute}
+	mux := http.NewServeMux()
+	path, h := rpc.NewHandler(svc, connect.WithInterceptors(rpc.AuthInterceptor(nil)))
+	mux.Handle(path, h)
+	daemon := httptest.NewServer(mux)
+	t.Cleanup(daemon.Close)
+	t.Setenv("PLIMSOLL_TOKEN", "")
+	suitePath, err := filepath.Abs(filepath.Join("suite", "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePrice(t, "fake/m", "1000,1000")                                                      // a session costs $0.10
+	earlier := `[{"Task":"an earlier one","Model":"fake/m","Try":1,"Usage":{"Prompt":1000}}]` // $1, saved
+	if err := os.WriteFile(filepath.Join(out, "results.json"), []byte(earlier), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for run, want := range []string{"results.json is missing $0.2000", "no session was started", "no session was started"} {
+		err := runSuite(context.Background(), fake.URL, "k", suitePath, "fake/m", "", 1, 2, 4, daemon.URL, "", "", out, 400, 1000)
+		if err == nil || !strings.Contains(err.Error(), want) || calls.Load() != 2 {
+			t.Fatalf("run %d: %d sessions paid for in all, want the first 2 alone; error %v, want %q in it", run+1, calls.Load(), err, want)
+		}
 	}
 }
 
@@ -403,7 +763,7 @@ func TestTokenCapEndsTheLoop(t *testing.T) {
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}}]}}],"usage":{"prompt_tokens":150,"completion_tokens":50}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"run_code","arguments":"{\"language\":\"python\",\"code\":\"print(1)\"}"}}]}}],"usage":{"prompt_tokens":150,"completion_tokens":50,"total_tokens":200}}`)
 	}))
 	t.Cleanup(fake.Close)
 	svc := rpc.NewSandboxService(&sandboxtest.Sessions{})
@@ -438,7 +798,7 @@ func TestLongSessionStillClosesAndVerifies(t *testing.T) {
 		// fixed-wait: the fake model's answer time, set longer than the 200 ms close timeout under test
 		time.Sleep(400 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
 	}))
 	t.Cleanup(fake.Close)
 	svc := rpc.NewSandboxService(&sandboxtest.Sessions{})

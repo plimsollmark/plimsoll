@@ -61,7 +61,7 @@ export function plimsollExecuteCode(opts: PlimsollExecuteCodeOptions) {
 
   const executeCode = createTool({
     id: "executeCode",
-    description: executeCodeDescription(sandboxes.languages),
+    description: executeCodeDescription(sandboxes.languages, opts.sessions === "never" ? "fresh" : "conversation"),
     inputSchema: executeCodeInput(sandboxes.languages),
     outputSchema: executeCodeOutput,
     // The user's thread scopes the sandbox. A call outside a thread, or without a

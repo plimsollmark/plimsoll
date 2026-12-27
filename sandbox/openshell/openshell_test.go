@@ -1653,7 +1653,7 @@ func TestRunHoldsItsCapacityUntilTheSandboxIsDeleted(t *testing.T) {
 func TestACallerCannotChangeTheTierByHangingUp(t *testing.T) {
 	t.Parallel()
 	f, p := newFake(t)
-	if _, err := p.checkDriver(context.Background()); err != nil {
+	if _, _, err := p.checkDriver(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
@@ -1665,7 +1665,7 @@ func TestACallerCannotChangeTheTierByHangingUp(t *testing.T) {
 	f.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	_, _ = p.ready(ctx, nil, sandbox.IsolationUnknown)
+	_, _, _ = p.ready(ctx, nil, sandbox.IsolationUnknown)
 	if got := p.IsolationClass(); got != sandbox.IsolationContainer {
 		t.Fatalf("a caller whose request ended during the driver check set the tier to %v", got)
 	}
@@ -1675,7 +1675,7 @@ func TestACallerCannotChangeTheTierByHangingUp(t *testing.T) {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("gateway down"))
 	}
 	f.mu.Unlock()
-	_, err := p.ready(context.Background(), nil, sandbox.IsolationUnknown)
+	_, _, err := p.ready(context.Background(), nil, sandbox.IsolationUnknown)
 	if got := p.IsolationClass(); got != sandbox.IsolationUnknown {
 		t.Errorf("a gateway that failed the check left the tier %v", got)
 	}

@@ -26,7 +26,8 @@ func TestTheTableNamesEachDaemonOnce(t *testing.T) {
 			}
 			vars[v] = true
 		}
-		if !strings.HasSuffix(d.Vars[0], "_URL") {
+		// The network daemon is a listener for each case, whose URLs one variable holds as JSON.
+		if d.Name != "network" && !strings.HasSuffix(d.Vars[0], "_URL") {
 			t.Errorf("%s: its first variable, %s, is not its URL", d.Name, d.Vars[0])
 		}
 	}

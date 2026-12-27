@@ -226,6 +226,7 @@ func dockerCommand(ctx context.Context, args ...string) *exec.Cmd {
 	files, err := dockerProcessFiles()
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"--config", files.config}, args...)...)
 	cmd.WaitDelay = dockerWaitDelay
+	providerkit.OwnGroup(cmd)
 	cmd.Env = dockerCLIEnv()
 	if err != nil {
 		cmd.Err = fmt.Errorf("docker: no private client config directory: %w", err)

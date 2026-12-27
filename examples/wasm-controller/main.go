@@ -42,6 +42,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 
 	"github.com/plimsollmark/plimsoll/client"
@@ -142,7 +143,7 @@ func realMain(out, image string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := ctrlc.WithTimeout(15 * time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "plimsoll-wasm-controller-")
 	if err != nil {
@@ -158,14 +159,10 @@ func realMain(out, image string) error {
 	if err != nil {
 		return err
 	}
-	env := []string{"SANDBOX_PROVIDER=docker", "SANDBOX_DOCKER_PROJECT_IMAGE=" + image, "PLIMSOLL_CLIENTS_FILE=" + clientsPath}
-	// The shipped syscall allowlist, when this runs from the checkout: the compiler, the
-	// runner and the controller process must all work under the profile a deployment uses.
-	if abs, err := filepath.Abs(filepath.Join("docker", "seccomp.json")); err == nil {
-		if _, err := os.Stat(abs); err == nil && os.Getenv("SANDBOX_DOCKER_SECCOMP") == "" {
-			env = append(env, "SANDBOX_DOCKER_SECCOMP="+abs)
-		}
-	}
+	// The shipped syscall allowlist: the compiler, the runner and the controller process
+	// must all work under the profile a deployment uses.
+	env := []string{"SANDBOX_PROVIDER=docker", "SANDBOX_DOCKER_PROJECT_IMAGE=" + image, "PLIMSOLL_CLIENTS_FILE=" + clientsPath,
+		"SANDBOX_DOCKER_SECCOMP=" + filepath.Join("docker", "seccomp.json")}
 	// 90 s: the docker provider's startup smoke test launches containers. The daemon's
 	// log is kept, and shown only if it never becomes ready.
 	var audit bytes.Buffer

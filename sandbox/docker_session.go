@@ -396,11 +396,13 @@ func (d *DockerSandbox) newSessionContainer(ctx context.Context, state dockerExe
 		return nil, err
 	}
 	args = append(args, tail...)
+	d.leases.Track(s.name) // until its teardown or abandon has removed it
 	opened, err := s.startMain(ctx, marker, args...)
 	if err != nil {
 		if refused := refusalIn(err); refused != nil {
 			// The refusing point refused the session's docker run: docker never started, so
 			// no container exists to remove and nothing ran (finding guest-guard-24).
+			d.leases.Untrack(s.name)
 			s.life.Abandon()
 			broker.Close()
 			return nil, NotDispatched(RefusalEnvironment, refused)
@@ -690,6 +692,7 @@ func (s *dockerSession) callRefusal(out dockerExecResult, err error, started str
 func (s *dockerSession) abandon(ctx context.Context) {
 	s.life.Abandon()
 	s.broker.Close()
+	defer s.d.leases.Untrack(s.name)
 	s.d.removeOrHold(ctx, s.host, s.name)
 }
 
@@ -756,6 +759,7 @@ func (s *dockerSession) hooks() sessionkit.Hooks {
 		// fails is quarantined, and ReconcileOrphans retries it until then.
 		Teardown: func() {
 			s.broker.Close()
+			defer s.d.leases.Untrack(s.name)
 			s.d.quarantine.DestroyAndWait(s.name, func() error { return s.d.forceRemove(s.host, s.name) })
 		},
 	}
@@ -1599,8 +1603,30 @@ func (s *dockerSession) RunCell(ctx context.Context, req CellRequest) (CellResul
 
 // Drain stops the session pool and removes its members, refuses every open from
 // then on (waiting for those already in flight), ends every open session
-// (SessionShutdown), and waits, within ctx, for their containers to be removed.
+// (SessionShutdown), and waits, within ctx, for their containers and those of the runs
+// still in flight to be removed. Its error names every container it leaves: those still
+// being removed when ctx ended, and those whose removal gave up (quarantined), which
+// only a later ReconcileOrphans tries again.
 func (d *DockerSandbox) Drain(ctx context.Context) error {
+	err := d.drainSessions(ctx)
+	if err == nil {
+		err = d.leases.Wait(ctx)
+	}
+	left := append(d.leases.Keys(), d.quarantine.Names()...)
+	switch {
+	case len(left) == 0 && err == nil:
+		return nil
+	case len(left) == 0:
+		return fmt.Errorf("docker: %w", err)
+	case err == nil:
+		err = errors.New("their removal gave up")
+	}
+	slices.Sort(left)
+	return fmt.Errorf("docker: left running, for a later plimsolld to remove once their lifetime has passed: %s: %w", strings.Join(slices.Compact(left), ", "), err)
+}
+
+// drainSessions is Drain for the pool and the sessions.
+func (d *DockerSandbox) drainSessions(ctx context.Context) error {
 	// From here an open is refused, and one already in flight is waited for: it ends
 	// registered, and so ended below, or refused with its container removed.
 	d.sessions.Drain()
@@ -1613,7 +1639,7 @@ func (d *DockerSandbox) Drain(ctx context.Context) error {
 		select {
 		case <-opened:
 		case <-ctx.Done():
-			openErr = fmt.Errorf("docker: sessions still opening: %w", ctx.Err())
+			openErr = fmt.Errorf("sessions still opening: %w", ctx.Err())
 		}
 	}
 	// The sessions already open end either way; an open still in flight is refused
@@ -1630,10 +1656,10 @@ func (d *DockerSandbox) Drain(ctx context.Context) error {
 	// that every removal has been counted: opens in flight are done, and the pool's
 	// filler stopped.
 	if err := ended(ctx); err != nil {
-		return fmt.Errorf("docker: session containers still being removed: %w", err)
+		return fmt.Errorf("session containers still being removed: %w", err)
 	}
 	if err := d.sessions.WaitRemovals(ctx); err != nil {
-		return fmt.Errorf("docker: session containers still being removed: %w", err)
+		return fmt.Errorf("session containers still being removed: %w", err)
 	}
 	return nil
 }

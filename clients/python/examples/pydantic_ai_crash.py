@@ -1,4 +1,4 @@
-"""PydanticAI + plimsoll: kill the worker, keep the sandbox.
+r"""PydanticAI + plimsoll: kill the worker, keep the sandbox.
 
 A PydanticAI agent triages a web server's log in a plimsoll sandbox, and the process running it is killed while its
 command runs. A second process carries the same run on, in the same sandbox, and plimsoll answers the question
@@ -62,7 +62,7 @@ Install:  pip install pydantic-ai-plimsoll pydantic-ai-harness
 Daemon:   a plimsolld with sessions on, the Python project image, and a token (a takeover is refused in open
           development mode). From a checkout, after `make docker-images` (docs/getting-started.md has every step):
               export PLIMSOLL_TOKEN=$(openssl rand -hex 16)   # 32 characters, the daemon's minimum
-              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \\
+              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \
               SANDBOX_MAX_SESSIONS=4 PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
           One run makes about 25 session calls in a few seconds, inside the daemon's default rate of session calls
           (SANDBOX_SESSION_CALLS_PER_MIN, 600 a minute with a burst of 60 per caller).

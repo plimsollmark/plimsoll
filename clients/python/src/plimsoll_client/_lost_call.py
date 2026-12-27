@@ -49,38 +49,54 @@ def _took(r: RunRecord) -> Optional[str]:
     return None
 
 
-def _streams(answer: Any) -> Optional[Tuple[int, bool, str, str, bool]]:
-    """(exit code, timed out, stdout, stderr, cut by the daemon) of a lost call's answer: a project's first step, or a
+def _streams(answer: Any) -> Optional[Tuple[int, bool, str, str, bool, bool]]:
+    """(exit code, timed out, stdout, stderr, each cut by the daemon) of a lost call's answer: a project's first step, or a
     snippet's or cell's own streams; None for an answer with no step."""
     if isinstance(answer, ProjectResult):
         if not answer.steps:
             return None
         s = answer.steps[0]
-        return s.exit_code, s.timed_out or answer.outcome == "timed_out", s.stdout_text, s.stderr_text, s.stdout_truncated or s.stderr_truncated
+        return s.exit_code, s.timed_out or answer.outcome == "timed_out", s.stdout_text, s.stderr_text, s.stdout_truncated, s.stderr_truncated
     stdout, stderr = getattr(answer, "stdout_text", None), getattr(answer, "stderr_text", None)
     if not isinstance(stdout, str) or not isinstance(stderr, str):
         return None
-    cut = bool(getattr(answer, "stdout_truncated", False) or getattr(answer, "stderr_truncated", False))
-    return int(getattr(answer, "exit_code", 0)), bool(getattr(answer, "timed_out", False)), stdout, stderr, cut
+    return (int(getattr(answer, "exit_code", 0)), bool(getattr(answer, "timed_out", False)), stdout, stderr,
+            bool(getattr(answer, "stdout_truncated", False)), bool(getattr(answer, "stderr_truncated", False)))
+
+
+NOT_KEPT = "[the program wrote more after this, and plimsoll did not keep it]"
+
+
+def cut_ends(text: str, max_chars: int, more: bool) -> str:
+    """text, or when it is longer than max_chars, that many of its characters: its start and its
+    end, where a test run or a build says what failed, and between them a line that says how
+    many were left out. ``more`` is the daemon's word that the program wrote more than text (it
+    keeps a stream's first 64 KiB): then the end shown is not the program's, and a last line
+    says so."""
+    if len(text) > max_chars:
+        tail = max_chars // 2
+        head = max_chars - tail
+        text = f"{text[:head]}\n[{len(text) - max_chars} characters left out here]\n{text[len(text) - tail:]}"
+    return f"{text}\n{NOT_KEPT}" if more else text
 
 
 def _output(answer: Any, max_chars: int) -> str:
-    """The lost call's output as the adapters show a command's: its exit code, stdout and stderr each cut at
-    ``max_chars``, and a mark when either was cut (here or by the daemon)."""
+    """The lost call's output as the adapters show a command's: its exit code, stdout and stderr each cut to
+    ``max_chars`` (:func:`cut_ends`), and a mark when either was cut (here or by the daemon)."""
     streams = _streams(answer)
     if streams is None:
         outcome = getattr(answer, "outcome", "")
         return f"(no step reported: {outcome})" if outcome else "(no output)"
-    code, timed_out, stdout, stderr, cut = streams
-    cut = cut or len(stdout) > max_chars or len(stderr) > max_chars
+    code, timed_out, stdout, stderr, more_out, more_err = streams
+    cut = more_out or more_err or len(stdout) > max_chars or len(stderr) > max_chars
     head = f"exit code: {code}"
     if timed_out:
         head += " (it ran past its time budget and was stopped)"
     parts = [head]
     if stdout:
-        parts.append(stdout[:max_chars].rstrip("\n"))
+        parts.append(cut_ends(stdout, max_chars, more_out).rstrip("\n"))
     if stderr:
-        parts.append("stderr:\n" + stderr[:max_chars].rstrip("\n"))
+        parts.append("stderr:\n" + cut_ends(stderr, max_chars, more_err).rstrip("\n"))
     if cut:
         parts.append("[output truncated]")
     return "\n".join(parts)

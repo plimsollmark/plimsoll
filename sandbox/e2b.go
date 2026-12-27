@@ -545,7 +545,27 @@ func (e *E2B) envdHost(id string) string {
 	return "https://49983-" + id + ".e2b.app"
 }
 
-func (e *E2B) httpClient() *http.Client { return withoutRedirects(e.HTTP) }
+// do is how every request to E2B, its control plane or a sandbox's envd, leaves this
+// provider: sendWithSecrets with the credentials req carries.
+//
+// One way into a log is left: Go's client writes to the standard logger what a server sends
+// after a whole answer on an HTTP/1.1 connection it kept. plimsolld removes a key of E2B's
+// form there (cmd/plimsolld/logging.go), not a sandbox's two tokens, which have none and end
+// with the sandbox; another embedder's log takes the line as Go wrote it.
+func (e *E2B) do(req *http.Request) (*http.Response, error) {
+	return sendWithSecrets(withoutRedirects(e.HTTP), req,
+		req.Header.Get("X-API-Key"), req.Header.Get("X-Access-Token"), req.Header.Get("e2b-traffic-access-token"))
+}
+
+// e2bAnswerError is a control-plane answer of a status the call does not take. A refusal's
+// text is quoted; a success's is not, since a create's or a resume's holds the sandbox's
+// tokens, which no request has carried yet.
+func e2bAnswerError(what string, code int, body string) error {
+	if code/100 == 2 {
+		return fmt.Errorf("%s: HTTP %d, a success this call does not expect (%d bytes, not shown)", what, code, len(body))
+	}
+	return fmt.Errorf("%s: HTTP %d: %s", what, code, truncateForError(strings.TrimSpace(body)))
+}
 
 // withoutRedirects is c (nil: a default client) refusing to follow any redirect, so
 // a 3xx comes back as the response and every caller's status check treats it as a
@@ -900,7 +920,7 @@ func (e *E2B) readFileAs(ctx context.Context, vm e2bVM, user, path string, limit
 		return nil, false, err
 	}
 	vm.authorize(req)
-	resp, err := e.httpClient().Do(req)
+	resp, err := e.do(req)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1034,7 +1054,7 @@ func (e *E2B) create(ctx context.Context, timeout time.Duration, opts e2bCreate)
 			}
 		},
 	}))
-	resp, err := e.httpClient().Do(req)
+	resp, err := e.do(req)
 	if err != nil {
 		if sent.Load() || !requestNeverLeft(err) {
 			e.lostCreate(ctx, key, billFor(), "the create request may have been sent and has no answer", err)
@@ -1044,7 +1064,7 @@ func (e *E2B) create(ctx context.Context, timeout time.Duration, opts e2bCreate)
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		herr := fmt.Errorf("e2b create sandbox: HTTP %d: %s", resp.StatusCode, truncateForError(strings.TrimSpace(string(raw))))
+		herr := e2bAnswerError("e2b create sandbox", resp.StatusCode, string(raw))
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			// A 4xx is the control plane refusing the request: no microVM was made. A 429
 			// is its quota or rate limit, so a later try can pass.
@@ -1199,7 +1219,7 @@ func (e *E2B) verifyResources(ctx context.Context, vm e2bVM) error {
 		return err
 	}
 	req.Header.Set("X-API-Key", e.APIKey)
-	resp, err := e.httpClient().Do(req)
+	resp, err := e.do(req)
 	if err != nil {
 		return fmt.Errorf("e2b verify resources: %w", err)
 	}
@@ -1209,7 +1229,7 @@ func (e *E2B) verifyResources(ctx context.Context, vm e2bVM) error {
 		return fmt.Errorf("e2b verify resources: %w", readErr)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("e2b verify resources: HTTP %d: %s", resp.StatusCode, truncateForError(strings.TrimSpace(string(raw))))
+		return e2bAnswerError("e2b verify resources", resp.StatusCode, string(raw))
 	}
 	var got struct {
 		MemoryMB   int  `json:"memoryMB"`
@@ -1372,7 +1392,7 @@ func (e *E2B) listSandboxes(ctx context.Context, filter url.Values) ([]e2bListed
 			return nil, err
 		}
 		req.Header.Set("X-API-Key", e.APIKey)
-		resp, err := e.httpClient().Do(req)
+		resp, err := e.do(req)
 		if err != nil {
 			return nil, fmt.Errorf("e2b list sandboxes: %w", err)
 		}
@@ -1382,7 +1402,7 @@ func (e *E2B) listSandboxes(ctx context.Context, filter url.Values) ([]e2bListed
 			return nil, fmt.Errorf("e2b list sandboxes: %w", err)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("e2b list sandboxes: HTTP %d: %s", resp.StatusCode, truncateForError(strings.TrimSpace(string(raw))))
+			return nil, e2bAnswerError("e2b list sandboxes", resp.StatusCode, string(raw))
 		}
 		var out []struct {
 			SandboxID string            `json:"sandboxID"`
@@ -1410,7 +1430,7 @@ func (e *E2B) deleteSandbox(ctx context.Context, id string) error {
 		return err
 	}
 	req.Header.Set("X-API-Key", e.APIKey)
-	resp, err := e.httpClient().Do(req)
+	resp, err := e.do(req)
 	if err != nil {
 		return err
 	}
@@ -1470,7 +1490,7 @@ func (e *E2B) writeFilesAs(ctx context.Context, vm e2bVM, user string, files []F
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	vm.authorize(req)
-	resp, err := e.httpClient().Do(req)
+	resp, err := e.do(req)
 	if err != nil {
 		return err
 	}
@@ -1556,7 +1576,7 @@ func (e *E2B) envdStart(ctx context.Context, vm e2bVM, p envdProcess) (*http.Res
 	if p.user != "" {
 		req.SetBasicAuth(p.user, "")
 	}
-	resp, err := e.httpClient().Do(req)
+	resp, err := e.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1717,7 +1737,7 @@ func readEnvdFrames(r io.Reader, total int64, fn func(msg []byte) error) error {
 			}
 			if json.Unmarshal(msg, &trailer) == nil && trailer.Error != nil {
 				// envd answers from inside the VM, so this text is the guest's to choose.
-				return fmt.Errorf("envd error %s: %s", truncateForError(trailer.Error.Code), truncateForError(trailer.Error.Message))
+				return fmt.Errorf("envd error %s: %s", truncateForError(withoutCarried(r, trailer.Error.Code)), truncateForError(withoutCarried(r, trailer.Error.Message)))
 			}
 			return nil
 		}

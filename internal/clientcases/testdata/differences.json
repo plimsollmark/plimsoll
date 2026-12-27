@@ -102,6 +102,60 @@
       "says": "not_checked",
       "basis": "design",
       "why": "the TypeScript client sends no module runs (a module run is the docker provider's compiled simulator, which only the Go and Python clients call), so it has no module request to check; its generated tables leave the module limits out for that reason (internal/wiretables)"
+    },
+    {
+      "client": "python",
+      "cases": [
+        "network/a refusal before a 4 MiB upload ends, then the body unread and the connection held open"
+      ],
+      "says": {"code": "deadline_exceeded", "notDispatched": "", "within": false},
+      "basis": "design",
+      "why": "the Python client sends the whole request and then reads: an answer that comes earlier is read once a write fails, which it does when the daemon closes, as Go's HTTP server does half a second after such an answer. A server that answers, reads no more and keeps the connection open is waited for until the call's deadline, and the error then says the call may have run. The Go and TypeScript clients read while they send, so they return the refusal at once"
+    },
+    {
+      "client": "rust",
+      "cases": [
+        "network/a refusal before a 4 MiB upload ends, then the body unread and the connection held open"
+      ],
+      "says": {"code": "unavailable", "notDispatched": "", "within": false},
+      "basis": "design",
+      "why": "the Rust client sends the whole request and then reads, as the Python client does: an answer that comes earlier is read once a write fails, which it does when the daemon closes. A server that answers, reads no more and keeps the connection open is waited for until the call's deadline, and the error then says the call may have run"
+    },
+    {
+      "client": "python",
+      "cases": [
+        "network/rate refusals whose waits pass the timeout together"
+      ],
+      "says": {"code": "resource_exhausted", "notDispatched": "capacity", "within": false},
+      "basis": "design",
+      "why": "request_timeout bounds each HTTP exchange, as its documentation says, so a call that waits out rate refusals can take longer than it in all, where the Go client's context and the Rust client's timeout bound the whole call"
+    },
+    {
+      "client": "python",
+      "cases": [
+        "network/a rate refusal waited out, then no answer"
+      ],
+      "says": {"notDispatched": "", "within": false},
+      "basis": "design",
+      "why": "request_timeout bounds each HTTP exchange, as its documentation says, so the send after a rate refusal's wait gets the whole timeout again and a run sent then is not cut short by the wait, where the Go client's context and the Rust client's timeout bound the whole call"
+    },
+    {
+      "client": "typescript",
+      "cases": [
+        "network/rate refusals whose waits pass the timeout together"
+      ],
+      "says": {"code": "resource_exhausted", "notDispatched": "capacity", "within": false},
+      "basis": "design",
+      "why": "requestTimeoutMs bounds each HTTP exchange, as its documentation says, so a call that waits out rate refusals can take longer than it in all, where the Go client's context and the Rust client's timeout bound the whole call"
+    },
+    {
+      "client": "typescript",
+      "cases": [
+        "network/a rate refusal waited out, then no answer"
+      ],
+      "says": {"notDispatched": "", "within": false},
+      "basis": "design",
+      "why": "requestTimeoutMs bounds each HTTP exchange, as its documentation says, so the send after a rate refusal's wait gets the whole timeout again and a run sent then is not cut short by the wait, where the Go client's context and the Rust client's timeout bound the whole call"
     }
   ]
 }

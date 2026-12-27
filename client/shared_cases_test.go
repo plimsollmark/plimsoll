@@ -330,6 +330,7 @@ func agreementVerdicts(t *testing.T, cutURL string) []clientcases.Verdict {
 	}
 
 	vs = append(vs, payloadVerdicts(t)...)
+	vs = append(vs, networkVerdicts(t)...)
 
 	// The close of a session refused at its open waits its own budget, here 300 ms, and
 	// not the request's 20 s.

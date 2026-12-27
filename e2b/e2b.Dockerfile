@@ -20,7 +20,7 @@
 # for readers. Debian, because E2B's agent inside the machine (envd) is a glibc program
 # and E2B identifies the distribution from /etc/os-release. To move the pin: docker pull
 # the tag, then copy its RepoDigests entry here.
-FROM node:24-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
 
 # python3 for Python cells and project steps; ca-certificates for Debian's trust store,
 # which NODE_OPTIONS below points node at. The last line fails the build when any program

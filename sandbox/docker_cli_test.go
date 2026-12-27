@@ -72,6 +72,11 @@ func TestDockerCommandGetsNoDaemonEnvironment(t *testing.T) {
 	if len(cmd.Args) < 4 || cmd.Args[1] != "--config" || cmd.Args[3] != "ps" {
 		t.Fatalf("args %q; want --config <dir> first", cmd.Args)
 	}
+	// A terminal's Ctrl-C goes to the daemon's whole process group; in it, this command would
+	// end, and the call it carries with it, before the daemon has begun to stop.
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
+		t.Fatal("the CLI runs in the daemon's process group")
+	}
 	// Nothing docker reads: the client config is an empty directory.
 	if entries, err := os.ReadDir(cmd.Args[2]); err != nil || len(entries) != 0 {
 		t.Fatalf("the client config directory %s: %v, %v; want it empty", cmd.Args[2], entries, err)

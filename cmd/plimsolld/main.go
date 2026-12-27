@@ -25,12 +25,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"connectrpc.com/connect"
@@ -77,6 +75,7 @@ func run() int {
 		return 0
 	}
 	configureLogging(os.Getenv)
+	outliveLogReader()
 	for _, name := range unknownVariables(os.Environ()) {
 		// A misspelling, or a setting a newer plimsolld has: either way this daemon runs
 		// without it, which an operator relying on it (a per-owner session cap, say)
@@ -426,11 +425,11 @@ func run() int {
 	//
 	// Those are the first sandboxes, so from here every way out ends in the one drain below:
 	// a start refused, a stop signal while starting, and the normal stop. The first stop
-	// signal ends the startup step it finds, or the serving; a second one, at any point
-	// after it, ends the process at once, a hung drain included.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	context.AfterFunc(ctx, stop)
-	defer drain(sb)
+	// signal ends the startup step it finds, or the serving; a second one leaves the rest
+	// hurryBound; a third ends the process at once, a hung step or drain included.
+	stops := watchStopSignals()
+	ctx := stops.stop
+	defer stops.drain(sb)
 	// refused logs which step ended startup and why, and returns the exit code: 0 when a
 	// stop signal has arrived, since it, not the step, may be what ended it.
 	refused := func(why string, err error) int {
@@ -554,7 +553,11 @@ func run() int {
 		slog.Info("hardened mode: production policy verified and enforced", "isolation_floor", svc.Floor.String(), "guest_guard", facts.GuestGuard)
 	}
 
-	srv := newRPCServer(addr, rpcMux(svc, verifier, maxConcurrent, sb), tlsConf, svc.EdgeCeiling())
+	srv := newRPCServer(addr, rpcMux(svc, verifier, maxConcurrent), tlsConf, svc.EdgeCeiling())
+	// Every call's context comes from this one, so a stop can end those that outlast it.
+	calls, endCalls := context.WithCancel(context.Background())
+	defer endCalls()
+	srv.BaseContext = func(net.Listener) context.Context { return calls }
 	var guardSrv *http.Server
 	if guardLn != nil {
 		guardSrv = newGuardServer(guardAddr, guardHandler(guard, guardPath, maxConcurrent), tlsConf)
@@ -573,23 +576,21 @@ func run() int {
 	//   - Re-check isolation evidence that has lapsed below what startup proved. A
 	//     provider whose tier fell (openshell to unknown after a failed gateway check,
 	//     docker from kernel to container after a failed refresh) has every request
-	//     whose floor is above the current tier refused before the provider is asked,
-	//     so without this only a /readyz poll or a run with no floor would ever check
-	//     again.
+	//     whose floor is above the current tier refused before the provider is asked.
+	//     A request that meets an unknown tier asks for a check itself; without this
+	//     only a /readyz poll or a run with no floor would find any other tier restored.
 	rec, reconciles := sb.(sandbox.OrphanReconciler)
-	pf, preflights := sb.(sandbox.Preflighter)
+	_, preflights := sb.(sandbox.Preflighter)
 	// The loop ends with the process, which exits as soon as the drain returns: the drain
 	// may be waiting on a removal that failed and that only this loop retries.
 	if reconciles || preflights {
 		go func() {
 			for range time.Tick(maintenanceEvery) {
 				if c := sb.IsolationClass(); preflights && (c == sandbox.IsolationUnknown || c < proven) {
-					pctx, cancel := context.WithTimeout(context.Background(), readyBudget)
-					if err := pf.Preflight(pctx); err != nil {
+					if err := svc.Ready(context.Background()); err != nil {
 						slog.Warn("isolation evidence is below what startup proved; requests whose minimum isolation is above it are refused",
 							"provider", sb.Name(), "isolation", sb.IsolationClass().String(), "proven", proven.String(), "error", err)
 					}
-					cancel()
 				}
 				if !reconciles {
 					continue
@@ -652,12 +653,7 @@ func run() int {
 	// Drain rather than kill: in-flight runs finish on their own goroutines, so
 	// their deferred cleanup (containers, e2b microVMs, temp dirs) actually runs
 	// instead of leaking on an abrupt exit.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownBound(svc.EdgeCeiling()))
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		slog.Error("graceful shutdown timed out; forcing close", "error", err)
-		_ = srv.Close()
-	}
+	stops.endCalls(srv, svc.EdgeCeiling(), endCalls)
 	// No more credentials are judged: log the refused ones still only counted.
 	svc.CloseRefusedCredentials()
 	// The guard and the metrics listeners are left to end with the process: a run still in
@@ -669,36 +665,9 @@ func run() int {
 	return 0
 }
 
-// Variables so a test can shorten them.
-var (
-	// maintenanceEvery is the pause between the background loop's passes.
-	maintenanceEvery = time.Minute
-	// shutdownBound is how long a stop waits for the requests in flight.
-	shutdownBound = rpcWriteBound
-	// drainBound is how long the drain may take, on its own clock, so requests that used up
-	// shutdownBound leave it all of its own. The providers start their removals side by
-	// side and give one at most a minute (docker and e2b 33 s; wslc then ends it by force,
-	// which can take longer). A removal that failed all its tries is tried again by the
-	// background loop's next pass, when plimsolld was serving; after a refused start nothing
-	// tries it again. The drain does not wait for that pass for every sandbox: on docker,
-	// only for an open session's container, so any other is left to a later plimsolld.
-	drainBound = 3 * time.Minute
-)
-
-// drain ends run, however it ends: it waits for the provider to remove the sandboxes it
-// still has (the startup checks', the session pool's, the open sessions', a finished run's
-// deleted off the result path), within drainBound.
-func drain(sb sandbox.Sandbox) {
-	if d, ok := sb.(sandbox.Drainer); ok {
-		slog.Info("cleaning up: waiting for the provider to remove its sandboxes", "provider", sb.Name(), "at_most", drainBound.String())
-		ctx, cancel := context.WithTimeout(context.Background(), drainBound)
-		defer cancel()
-		if err := d.Drain(ctx); err != nil {
-			slog.Error("provider cleanup did not finish before shutdown; a later reconciliation reaps what is left", "provider", sb.Name(), "error", err)
-		}
-	}
-	slog.Info("plimsolld stopped")
-}
+// maintenanceEvery is the pause between the background loop's passes: a variable so a test
+// can shorten it.
+var maintenanceEvery = time.Minute
 
 // served is one listener and the server that serves it.
 type served struct {
@@ -782,14 +751,15 @@ func belowFloor(sb sandbox.Sandbox, want sandbox.IsolationClass, required bool) 
 	return err != nil
 }
 
-// readyzHandler re-runs the provider's bounded Preflight through the daemon's readiness
-// cache (readiness.go: one check in flight, its answer reused for readyWindow), and with a
+// readyzHandler re-runs the provider's bounded Preflight through the service's
+// shared check (SandboxService.Ready: one in flight, its answer reused for 5 s), and with a
 // daemon floor (hardened mode) also says not ready while the provider's tier is below it,
 // since every run would then be refused. Anyone can poll it, so it answers with a fixed body: a
 // Preflight error can name DOCKER_HOST, image references or a gateway's own error text.
 // The detail goes to the log, at most once per readyzLogEvery, so a poller cannot flood
 // the log either.
-func readyzHandler(sb sandbox.Sandbox, floor sandbox.IsolationClass) http.HandlerFunc {
+func readyzHandler(svc *rpc.SandboxService) http.HandlerFunc {
+	sb := svc.Sandbox
 	var mu sync.Mutex
 	var logged time.Time
 	notReady := func(w http.ResponseWriter, err error) {
@@ -801,18 +771,12 @@ func readyzHandler(sb sandbox.Sandbox, floor sandbox.IsolationClass) http.Handle
 		mu.Unlock()
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
 	}
-	var cache *readyCache
-	if pf, ok := sb.(sandbox.Preflighter); ok {
-		cache = newReadyCache(pf)
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if cache != nil {
-			if err := cache.check(r.Context()); err != nil {
-				notReady(w, err)
-				return
-			}
+		if err := svc.Ready(r.Context()); err != nil {
+			notReady(w, err)
+			return
 		}
-		if err := sandbox.CheckMinimumIsolation(sb.IsolationClass(), floor); err != nil {
+		if err := sandbox.CheckMinimumIsolation(sb.IsolationClass(), svc.Floor); err != nil {
 			notReady(w, fmt.Errorf("below the daemon's isolation floor: %w", err))
 			return
 		}
@@ -904,7 +868,7 @@ func newHTTPServer(addr string, handler http.Handler, tlsConf *tls.Config, write
 // rpcMux is what the RPC listener serves: the SandboxService behind its pre-body
 // checks, and the operational endpoints, every answer bound to its request
 // (rpc.BindAnswers): the pre-body checks' refusals and a 404 included.
-func rpcMux(svc *rpc.SandboxService, verifier rpc.TokenVerifier, maxConcurrent int, sb sandbox.Sandbox) http.Handler {
+func rpcMux(svc *rpc.SandboxService, verifier rpc.TokenVerifier, maxConcurrent int) http.Handler {
 	mux := http.NewServeMux()
 	path, handler := rpc.NewHandler(svc,
 		// ReleaseDecodeSlot first: it gives back the decode slot guardRPC took, once
@@ -926,7 +890,8 @@ func rpcMux(svc *rpc.SandboxService, verifier rpc.TokenVerifier, maxConcurrent i
 	// The egress guard is not here: it has a listener of its own (guardHandler).
 	// Operational endpoints, registered OUTSIDE the auth interceptor so probes need
 	// no token. Liveness is unconditional; readiness re-runs the provider's bounded
-	// Preflight, at most one at a time and at most once per readyWindow (readiness.go).
+	// Preflight, at most one at a time, its answer standing for 5 s unless a run's own
+	// check loses the tier (SandboxService.Ready).
 	// Docker checks its pinned daemon/runtime; E2B's current Preflight
 	// validates configuration only and does not prove API reachability. /metrics is
 	// not here: it has a listener of its own (metricsHandler).
@@ -934,7 +899,7 @@ func rpcMux(svc *rpc.SandboxService, verifier rpc.TokenVerifier, maxConcurrent i
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	mux.HandleFunc("/readyz", readyzHandler(sb, svc.Floor))
+	mux.HandleFunc("/readyz", readyzHandler(svc))
 	return rpc.BindAnswers(mux)
 }
 
@@ -1162,8 +1127,7 @@ func validateLimiterConfig(maxConcurrent, perKey, ratePerMin, burst int) error {
 // unknownVariables lists the variables in environ with one of plimsolld's prefixes that
 // no setting of this build declares (internal/settings, and a daemon-built provider's
 // section only when the build has that provider): a misspelling, or a setting a newer
-// plimsolld has. The AWS names lambdamicrovm reads keep AWS's spelling and are outside
-// these prefixes.
+// plimsolld has.
 func unknownVariables(environ []string) []string {
 	var out []string
 	for _, kv := range environ {

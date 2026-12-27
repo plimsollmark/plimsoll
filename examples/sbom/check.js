@@ -202,7 +202,7 @@
   }
   async function check(bom, imageFiles = {}) {
     const lines = [];
-    const add = (id, label, ok, detail = '') => lines.push({id, label, ok: Boolean(ok), detail});
+    const add = (id, label, ok, detail = '') => lines.push({id, label, ok: Boolean(ok), detail: ok ? '' : detail});
     try {
       const attached = attachments(bom);
       const x = JSON.parse(decode.decode(attached['exchange.json']));
@@ -254,7 +254,8 @@
       const booted = !r.software_identity && /^dockercloud-image:sha256:([a-f0-9]{64})$/.exec(r.environment);
       // A WSL containers run names its image by its image ID, never as a registry pin.
       const wslImage = !r.software_identity && /^wslc-image:sha256:([a-f0-9]{64})$/.exec(r.environment);
-      const imageHash = selected ? selected[1] : booted ? booted[1] : wslImage ? wslImage[1] : '';
+      const podImage = !r.software_identity && /^agentsandbox-image:sha256:([a-f0-9]{64})$/.exec(r.environment);
+      const imageHash = (selected || booted || wslImage || podImage)?.[1] ?? '';
       // A WSL run's tier always comes with Microsoft's statement: a record without the
       // sentence (any version 4 record, or a daemon that dropped it) is refused, and the
       // workflow names the sentence exactly when the record states one.
@@ -273,26 +274,44 @@
         && w.uid === recHash && w.timeStart === timestamp(r.started_unix_ms) && w.timeEnd === timestamp(r.ended_unix_ms)
         && matchProperties(w.properties, {provider: r.provider, isolation: r.isolation, minimum_isolation: x.request.minimum_isolation,
           timeout_ms: x.request.timeout_ms, grant: grant || 'none', outcome: outcomes[outcomeNumber(x.response.project)]})
-        && (!r.policy || matchProperties(w.properties, {policy: r.policy}));
+        // The values only some runs have: each is there when the exchange has it, and never otherwise.
+        && [[properties(program.properties), 'trace_id', x.request.trace_id], [stated, 'policy', r.policy], [stated, 'instance', r.instance]]
+          .every(([got, name, want]) => got['plimsoll:' + name] === (want || undefined));
       add('properties', 'BOM fingerprints and run properties', ps);
+      // The commands and their results, and how many have one when not all do.
+      const asked = x.request.project.steps, ran = x.response.project.steps, tasks = w.tasks ?? [];
+      const stopped = !ran.length || ran.length < asked.length;
+      const count = n => stopped ? String(n) : undefined, remake = 'this may be from an earlier version; make it again from the run record';
+      add('steps', 'Commands, exit codes and other step results match the attached exchange', bom.formulation.length === 1 && bom.formulation[0].workflows.length === 1
+        && tasks.length === ran.length && ran.every((s, i) => {
+          const commands = tasks[i].steps.length === 1 ? tasks[i].steps[0].commands : [];
+          return s.command === asked[i] && tasks[i].name === s.command && commands.length === 1 && commands[0].executed === s.command
+            && matchProperties(commands[0].properties, {exit_code: s.exit_code, duration_ms: s.duration_ms, timed_out: s.timed_out, stdout_truncated: s.stdout_truncated, stderr_truncated: s.stderr_truncated});
+        }) && stated['plimsoll:commands_asked'] === count(asked.length) && stated['plimsoll:commands_recorded'] === count(ran.length), remake);
+      const unrecorded = ran.length < asked.length && !['completed', 'setup_failed'].includes(outcomes[outcomeNumber(x.response.project)])
+        ? ` A result is recorded for ${ran.length} of ${asked.length} commands; the others may have run.` : '';
+      const executed = !ran.length ? 'No step of the run is recorded. The run was to execute in ' : 'The daemon states that the run executed in ';
       const imageClaim = selected
-        ? `The daemon states that the run executed in the image whose OCI manifest digest is sha256:${imageHash} (environment ${r.environment}), verified before launch.`
+        ? `${executed}the image whose OCI manifest digest is sha256:${imageHash} (environment ${r.environment}), verified before launch.`
         : wslImage
-          ? `The daemon states that the run executed in a WSL containers run started by the image whose image ID is sha256:${imageHash} (environment ${r.environment}): the SHA-256 of the image's configuration, which the provider read with wslc image inspect at startup and starts every run by. It is not a registry manifest digest, and no registry pin is stated.`
-          : `The daemon states that the run executed in a Docker Cloud microVM booted from the image whose linux/amd64 manifest digest is sha256:${imageHash} (environment ${r.environment}), the provider's pin, which it compares with the digest the cloud reports each sandbox booted and refuses to run on a difference.`;
+          ? `${executed}a WSL containers run started by the image whose image ID is sha256:${imageHash} (environment ${r.environment}): the SHA-256 of the image's configuration, which the provider read with wslc image inspect at startup and starts every run by. It is not a registry manifest digest, and no registry pin is stated.`
+          : podImage
+            ? `${executed}a Kubernetes agent-sandbox pod running the image pinned by sha256:${imageHash} (environment ${r.environment}), the digest the pod's template names, which the provider compares with the image ID the kubelet reports for the run's own pod and refuses to run on a difference.`
+          : `${executed}a Docker Cloud microVM booted from the image whose linux/amd64 manifest digest is sha256:${imageHash} (environment ${r.environment}), the provider's pin, which it compares with the digest the cloud reports each sandbox booted and refuses to run on a difference.`;
       const tierTail = grant
         ? `the stored request names host-API grant profile ${grant}, the run's only route out, served by the daemon's broker, and the result digest is ${resultHash}. Network beyond the grant is provider configuration; this record is not a network measurement.`
         : `the stored request names no host-API grant and the result digest is ${resultHash}. The provider's no-grant configuration supplies network isolation; this record is not a network measurement.`;
+      const floor = x.request.minimum_isolation ? `at or above requested floor ${x.request.minimum_isolation}` : 'no floor was requested';
       const expectedClaims = [
         `The program's ${files.length} files, file-set digest ${fileHash}, are the files in the stored request whose signed digest ${reqHash} covers them with the isolation floor and timeout.`,
-        imageClaim,
-        `The daemon states provider ${r.provider} and isolation tier ${r.isolation}, at or above requested floor ${x.request.minimum_isolation}, from ${timestamp(r.started_unix_ms)} to ${timestamp(r.ended_unix_ms)} UTC; ` + tierTail
+        imageClaim + unrecorded,
+        `The daemon states provider ${r.provider} and isolation tier ${r.isolation}, ${floor}, from ${timestamp(r.started_unix_ms)} to ${timestamp(r.ended_unix_ms)} UTC; ` + tierTail
           + (qualification ? ' Beside that tier the daemon states, signed in the record: ' + qualification : '')
       ];
       const qualified = Boolean(attached['statement.json']);
       add('claims', 'Every claim fingerprint matches the receipt', bom.declarations.claims.length === (qualified ? 4 : 3)
         && expectedClaims.every((want, i) => { const c = bom.declarations.claims[i]; return c['bom-ref'] === 'claim-' + ['code', 'image', 'tier'][i]
-          && c.predicate === want && c.target === 'program' && c.evidence.length === 1 && c.evidence[0] === 'evidence-run-record'; }));
+          && c.predicate === want && c.target === 'program' && c.evidence.length === 1 && c.evidence[0] === 'evidence-run-record'; }), remake);
       // The attached bundle line: its link is the harness's seal over the line's content
       // (the line without its last member, the link) at the index the BOM states.
       const lineBytes = attached['entry.json'], entry = JSON.parse(decode.decode(lineBytes));

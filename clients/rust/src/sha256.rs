@@ -1,7 +1,9 @@
 //! SHA-256 (FIPS 180-4), written out here so the crate needs no dependency.
 //!
-//! The client uses it only to recompute digests a daemon states and compare them: no
-//! secret goes through it, so it need not run in constant time. It is checked against
+//! The client uses it to recompute digests a daemon states and compare them, and to key a
+//! session owner's digest with the client's token ([`crate::session::owner_digest`]), the one
+//! secret that goes through it. The rounds take no branch and no table index from the data;
+//! that the compiled code runs in constant time is not measured. It is checked against
 //! the FIPS 180-4 examples and against Python's `hashlib` on every length from 0 to
 //! 1,100 bytes (`testdata/sha256-lengths.json`), which crosses every padding boundary,
 //! and every golden digest of the run records goes through it too.

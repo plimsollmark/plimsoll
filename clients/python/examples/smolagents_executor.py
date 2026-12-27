@@ -1,4 +1,4 @@
-"""smolagents + plimsoll: a CodeAgent whose Python runs in one plimsoll session.
+r"""smolagents + plimsoll: a CodeAgent whose Python runs in one plimsoll session.
 
 The smallest program that gives a smolagents CodeAgent plimsoll's executor and has it run two
 steps, the second using a variable the first set. smolagents' CodeAgent acts by writing Python;
@@ -13,7 +13,7 @@ Install:  pip install smolagents-plimsoll
 Daemon:   a plimsolld with sessions on and Python in its project image. From a checkout, after
           `make docker-images` (docs/getting-started.md has every step):
               export PLIMSOLL_TOKEN=$(openssl rand -hex 16)   # 32 characters, the daemon's minimum
-              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \\
+              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \
               SANDBOX_MAX_SESSIONS=4 PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
 Run:      in a shell with the same PLIMSOLL_TOKEN exported:
               PLIMSOLL_URL=http://127.0.0.1:8746 python smolagents_executor.py

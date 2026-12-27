@@ -535,20 +535,35 @@ func names(ls []sandbox.Language) []string {
 	return out
 }
 
-// cut keeps at most max bytes of out, on a rune boundary: a rune cut in two is
-// dropped whole. A rune is at most utf8.UTFMax bytes, so the cut moves back at most
-// that far; guest output is arbitrary bytes, and a long run of continuation bytes
-// (never a rune's start) would otherwise walk the cut back to the start of the
-// output and hide everything before it behind "truncated".
-func cut(out string, max int) (string, bool) {
+// cut keeps at most max bytes of out: its start and its end, where a test run or a build
+// says what failed, with a line between them that says how many bytes were left out. Both
+// cuts are on a rune boundary: a rune cut in two is dropped whole. A rune is at most
+// utf8.UTFMax bytes, so a cut moves at most that far; guest output is arbitrary bytes, and a
+// long run of continuation bytes (never a rune's start) would otherwise walk it on and hide
+// what lies there. more is the daemon's word that the program wrote more than out (it keeps a
+// stream's first 64 KiB): then the end shown is not the program's, and a last line says so.
+func cut(out string, max int, more bool) (string, bool) {
+	if more {
+		kept, _ := cut(out, max, false)
+		return kept + "\n[the program wrote more after this, and plimsoll did not keep it]", true
+	}
 	if len(out) <= max {
 		return out, false
 	}
-	i := max
-	for i > 0 && i > max-utf8.UTFMax && !utf8.RuneStart(out[i]) {
-		i--
+	head, tail := max-max/2, len(out)-max/2
+	for i := head; i > 0 && i > head-utf8.UTFMax; i-- {
+		if utf8.RuneStart(out[i]) {
+			head = i
+			break
+		}
 	}
-	return out[:i], true
+	for i := tail; i < len(out) && i < tail+utf8.UTFMax; i++ {
+		if utf8.RuneStart(out[i]) {
+			tail = i
+			break
+		}
+	}
+	return fmt.Sprintf("%s\n[%d bytes left out here]\n%s", out[:head], tail-head, out[tail:]), true
 }
 
 func newHandle() string {

@@ -1,4 +1,4 @@
-"""plimsoll's MCP server, installed with a grant: run_code's programs can call one web API.
+r"""plimsoll's MCP server, installed with a grant: run_code's programs can call one web API.
 
 Whoever installs the server sets PLIMSOLL_GRANT_PROFILE (a profile the operator configured
 on the daemon) and PLIMSOLL_GRANT_DESCRIPTION_FILE (the description plimsoll-specgen wrote
@@ -9,7 +9,7 @@ does), so nothing calls a model service.
 
 Install:  pip install mcp, and the plimsoll-mcp binary (npm install -g @plimsollmark/mcp,
           or go build ./cmd/plimsoll-mcp in clients/mcp); PLIMSOLL_MCP names it.
-Run:      PLIMSOLL_URL=... PLIMSOLL_TOKEN=... PLIMSOLL_GRANT_PROFILE=lights \\
+Run:      PLIMSOLL_URL=... PLIMSOLL_TOKEN=... PLIMSOLL_GRANT_PROFILE=lights \
           PLIMSOLL_GRANT_DESCRIPTION_FILE=description.txt PLIMSOLL_MCP=plimsoll-mcp python mcp_grant.py
 Checked:  clients/python/examples_docker_test.go runs this file against a real docker daemon
           and a stand-in for the API.

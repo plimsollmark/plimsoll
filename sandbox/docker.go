@@ -161,8 +161,9 @@ type DockerSandbox struct {
 	// SmokeTest proved in force from a guest-started program in every image (smokeGuestGuard);
 	// "" until one has, and again while one runs. GuestGuard states it.
 	provenGuard string
-	// leases holds the name of every fresh container (a run's, a smoke check's) from before
-	// its docker run starts until its cleanup is over, so ReconcileOrphans spares it.
+	// leases holds the name of every container this process started (a run's, a smoke check's,
+	// a session's, a pool member's) from before its docker run starts until its cleanup is
+	// over, so ReconcileOrphans spares it and Drain waits for it.
 	leases lease.Set
 	// quarantine holds the containers whose removal could not be confirmed, each with
 	// the capacity of the call that made it, until ReconcileOrphans confirms it gone.

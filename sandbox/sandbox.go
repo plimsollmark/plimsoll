@@ -563,7 +563,7 @@ type Preflighter interface {
 // PreflightBound is the most one Preflight takes by its own bound. A provider bounds its
 // check by this or less: each in-tree provider holds its own number under it where that
 // number is declared, so a larger one does not compile. A caller that gives a Preflight a
-// budget derives it from this (plimsolld's readiness cache and maintenance loop add a
+// budget derives it from this (plimsolld's one shared readiness check adds a
 // margin), so a slow check stays the provider's to report, in its own words. Until
 // 2026-11-20 the daemon's budget was a number of its own beside a comment naming one
 // provider's bound (hunt-quality-58).

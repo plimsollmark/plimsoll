@@ -456,10 +456,8 @@ func (p *Provider) deleteAndWait(ctx context.Context, name string) error {
 // Drain waits until no claim this provider made is left undeleted, or ctx ends. A daemon
 // calls it on shutdown, after it stops accepting runs.
 func (p *Provider) Drain(ctx context.Context) error {
-	for p.leases.Len() > 0 {
-		if err := providerkit.Sleep(ctx, 50*time.Millisecond); err != nil {
-			return fmt.Errorf("agentsandbox: claims still undeleted: %v: %w", p.leases.Keys(), err)
-		}
+	if err := p.leases.Wait(ctx); err != nil {
+		return fmt.Errorf("agentsandbox: claims %w", err)
 	}
 	return nil
 }

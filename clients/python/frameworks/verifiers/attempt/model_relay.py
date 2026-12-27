@@ -18,8 +18,8 @@ What the relay does on every call, and why:
   budget are checked against what has been used plus an upper bound on every call in flight:
   the request's bytes (a token is at least about a byte) plus its ``max_tokens``, priced at
   the dearest of the three prices. Afterwards the reservation becomes the API's own ``usage``,
-  with cached input at its cached price. A 2xx with no ``usage``, a stream cut short and a
-  failed forward keep the whole reservation, so an unknown is counted as the most it could
+  with cached input at its cached price. A 2xx whose ``usage`` is missing or states no total,
+  a stream cut short and a failed forward keep the whole reservation, so an unknown is counted as the most it could
   have been (at the output price).
 - **Counts what the API bills, per attempt too.** An attempt's calls share verifiers' session
   id, so one attempt stuck in a loop can be stopped before it eats the others' share. This cap
@@ -99,18 +99,19 @@ def _forms(values: Iterable[str]) -> List[str]:
 
 
 def _usage_tokens(usage: Any) -> Optional[Tuple[int, int, int, int]]:
-    """(prompt, completion, total, cached) from an OpenAI-shaped usage object, or None if it
-    holds no numbers. A prompt-only count is not usage: the answer's tokens would go
-    uncounted. ``prompt`` includes the cached tokens (OpenAI's meaning), which
-    ``prompt_tokens_details.cached_tokens`` names; a missing or absurd cached count is 0."""
+    """(prompt, completion, total, cached) from an OpenAI-shaped usage object, or None unless
+    it states both counts and a total: with fewer, or a zero, part of the call would go uncounted.
+    ``completion`` is all of the total that is not prompt, since some APIs leave reasoning
+    tokens out of the completion count. ``prompt`` includes the cached tokens (OpenAI's
+    meaning), which ``prompt_tokens_details.cached_tokens`` names; a missing or absurd cached
+    count is 0."""
     if not isinstance(usage, dict):
         return None
-    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
-    if not isinstance(prompt, int) or not isinstance(completion, int) or prompt < 0 or completion < 0:
+    prompt, completion, total = (usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens"))
+    if any(type(n) is not int or n <= 0 for n in (prompt, completion, total)):  # a bool is an int to isinstance
         return None
-    total = usage.get("total_tokens")
-    if not isinstance(total, int) or total < prompt + completion:
-        total = prompt + completion
+    total = max(total, prompt + completion)
+    completion = total - prompt
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else 0
     if not isinstance(cached, int) or isinstance(cached, bool) or cached < 0 or cached > prompt:
@@ -126,7 +127,8 @@ class _RelayHTTPServer(ThreadingHTTPServer):
 
 
 class _SSEUsage:
-    """Reads ``data:`` lines out of a stream's bytes as they pass, keeping the last usage."""
+    """Reads ``data:`` lines out of a stream's bytes as they pass, keeping the last usage: None when
+    the last one stated is not whole, since an earlier one is only a running count."""
 
     def __init__(self) -> None:
         self._tail = b""
@@ -151,10 +153,10 @@ class _SSEUsage:
         try:
             event = json.loads(data)
         except ValueError:
+            self.usage = None
             return
-        tokens = _usage_tokens(event.get("usage")) if isinstance(event, dict) else None
-        if tokens is not None:
-            self.usage = tokens
+        if isinstance(event, dict) and event.get("usage") is not None:
+            self.usage = _usage_tokens(event["usage"])
 
 
 class ModelRelay:
@@ -183,8 +185,8 @@ class ModelRelay:
             raise ValueError("the API key is empty or holds a space, a control character or a non-ASCII character")
         if token_budget <= 0:
             raise ValueError("the token budget must be positive")
-        if usd_budget is not None and (usd_budget <= 0 or min(price_in, price_cached) < 0 or price_out <= 0):
-            raise ValueError("a dollar budget needs a positive budget and non-negative prices with a positive output price")
+        if usd_budget is not None and not (0 < usd_budget < float("inf") and price_in >= 0 and price_cached >= 0 and price_out > 0):
+            raise ValueError("a dollar budget needs a finite positive budget and non-negative prices with a positive output price")
         self._scheme, self._host, self._port, self._prefix = parse_upstream(upstream_base)
         self._key = api_key
         self._key_bytes = api_key.encode("utf-8")
@@ -510,7 +512,7 @@ class ModelRelay:
                     self.wfile.flush()
                 note["pieces"] = pieces
                 note["finished"] = reader.finished
-                return reader.usage
+                return reader.usage if reader.finished else None
 
         self._server = _RelayHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True

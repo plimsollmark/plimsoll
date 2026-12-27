@@ -34,6 +34,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 
 	"github.com/plimsollmark/plimsoll/client"
@@ -77,6 +78,8 @@ type run struct {
 	Force       []float64 `json:"force"`
 	Isolation   string    `json:"isolation"`
 	DurationMs  int64     `json:"duration_ms"`
+
+	record []byte // the artifact's exact bytes
 }
 
 func main() {
@@ -90,7 +93,7 @@ func main() {
 }
 
 func realMain(out, image string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := ctrlc.WithTimeout(10 * time.Minute)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "plimsoll-oracle-")
 	if err != nil {
@@ -106,14 +109,10 @@ func realMain(out, image string) error {
 	if err != nil {
 		return err
 	}
-	env := []string{"SANDBOX_PROVIDER=docker", "SANDBOX_DOCKER_PROJECT_IMAGE=" + image, "PLIMSOLL_CLIENTS_FILE=" + clientsPath}
-	// The shipped syscall allowlist, when this runs from the checkout: the runner and
-	// its child process must work under the same profile a deployment uses.
-	if abs, err := filepath.Abs(filepath.Join("docker", "seccomp.json")); err == nil {
-		if _, err := os.Stat(abs); err == nil && os.Getenv("SANDBOX_DOCKER_SECCOMP") == "" {
-			env = append(env, "SANDBOX_DOCKER_SECCOMP="+abs)
-		}
-	}
+	// The shipped syscall allowlist: the runner and its child process must work under the
+	// same profile a deployment uses.
+	env := []string{"SANDBOX_PROVIDER=docker", "SANDBOX_DOCKER_PROJECT_IMAGE=" + image, "PLIMSOLL_CLIENTS_FILE=" + clientsPath,
+		"SANDBOX_DOCKER_SECCOMP=" + filepath.Join("docker", "seccomp.json")}
 	// 90 s: the docker provider's startup smoke test launches containers. The daemon's
 	// log goes to stderr.
 	daemon, err := daemonproc.Start(ctx, binary, daemonproc.Options{Env: env, Ready: 90 * time.Second})
@@ -158,7 +157,7 @@ func realMain(out, image string) error {
 	if draft.Fingerprint == accepted1.Fingerprint {
 		return errors.New("the draft controller matched the accepted fingerprint")
 	}
-	divergeAt := firstDifference(accepted1, draft)
+	divergeAt := firstDifference(accepted1.record, draft.record)
 	fmt.Printf("verdict   | run 1 = run 2 (identical); draft differs from tick %d (t = %.2f s)\n", divergeAt, float64(divergeAt)*0.01)
 
 	page, err := render(accepted1, accepted2, draft, divergeAt, info.Isolation.String())
@@ -202,7 +201,8 @@ func judge(ctx context.Context, remote *client.Remote, name, source string) (run
 	if r.Fingerprint != v.Fingerprint {
 		return run{}, fmt.Errorf("%s: the runner printed %s but the artifact hashes to %s", name, v.Fingerprint, r.Fingerprint)
 	}
-	r.X, r.Theta, r.Force, err = decode(res.Artifacts[0].Content)
+	r.record = res.Artifacts[0].Content
+	r.X, r.Theta, r.Force, err = decode(r.record)
 	if err != nil {
 		return run{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -237,14 +237,16 @@ func decode(b []byte) (x, theta, force []float64, err error) {
 
 func round(v float64) float64 { return math.Round(v*1e6) / 1e6 }
 
-// firstDifference is the first tick at which two runs' recorded states differ.
-func firstDifference(a, b run) int {
-	for k := range a.X {
-		if a.X[k] != b.X[k] || a.Theta[k] != b.Theta[k] {
+// firstDifference is the first tick at which two runs' records differ in any of their five
+// columns, bit for bit. The force differs a tick before the state it moves.
+func firstDifference(a, b []byte) int {
+	const per = (width + 1) * 8
+	for k := 0; k < ticks; k++ {
+		if !bytes.Equal(a[k*per:(k+1)*per], b[k*per:(k+1)*per]) {
 			return k
 		}
 	}
-	return len(a.X)
+	return ticks
 }
 
 func render(accepted1, accepted2, draft run, divergeAt int, isolation string) ([]byte, error) {

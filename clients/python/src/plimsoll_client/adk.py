@@ -1032,7 +1032,7 @@ class PlimsollEnvironment(BaseEnvironment):
                                  "attaches its own again; pass one or the other")
         self._reopen = reopen_after_close
         self._store = checkpoint_store
-        if not v.floor(minimum_isolation):
+        if not minimum_isolation or not v.floor(minimum_isolation):
             raise ValueError("plimsoll: an ADK environment needs a floor: minimum_isolation process, container, kernel or vm")
         check_timeout(timeout)
         variables = dict(env_vars or {})

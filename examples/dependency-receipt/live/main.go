@@ -20,14 +20,13 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
+
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 )
 
 func main() {
@@ -62,7 +61,7 @@ func main() {
 			err = assembleAndPublish(c)
 			break
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := ctrlc.Context()
 		defer stop()
 		err = runLive(ctx, c)
 	}

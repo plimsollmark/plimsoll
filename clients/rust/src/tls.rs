@@ -17,7 +17,7 @@
 //! written, so a refused certificate or a handshake that does not end in time is a call that
 //! sent nothing: the token and the code never leave this process.
 
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -93,5 +93,26 @@ impl Tls {
             conn.complete_io(&mut sock)?;
         }
         Ok(StreamOwned::new(conn, sock))
+    }
+}
+
+/// A TLS connection whose last write failed. rustls' own stream sends what it still holds
+/// before each read, which fails again; this only reads, so an answer that arrived before
+/// the other side closed is not lost.
+pub(crate) struct ReadOnly(pub(crate) Box<StreamOwned<ClientConnection, Deadline>>);
+
+impl Read for ReadOnly {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let s = &mut *self.0;
+        loop {
+            match s.conn.reader().read(buf) {
+                // Nothing decrypted yet: the next records, or the end, which the reader then says.
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    s.conn.read_tls(&mut s.sock)?;
+                    s.conn.process_new_packets().map_err(io::Error::other)?;
+                }
+                done => return done,
+            }
+        }
     }
 }

@@ -195,7 +195,7 @@ func TestARunningCallHoldsNoDecodeSlot(t *testing.T) {
 	verifier := tokenTable{token: {UserID: "a", Scopes: []string{rpc.ScopeCodeRun}}}
 	sb := &blockingSandbox{started: make(chan struct{}, 2), release: make(chan struct{})}
 	svc := rpc.NewSandboxService(sb)
-	srv := httptest.NewServer(rpcMux(svc, verifier, 1, sb)) // two decode slots, one per caller
+	srv := httptest.NewServer(rpcMux(svc, verifier, 1)) // two decode slots, one per caller
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(sb.release) })
 	remote, err := client.New(srv.URL, client.WithToken(token))
@@ -227,7 +227,7 @@ func TestTheDaemonCountsItemsAndRefusedRequestsStopNoOtherCall(t *testing.T) {
 	verifier := tokenTable{token: {UserID: "a", Scopes: []string{rpc.ScopeCodeRun}}}
 	svc := rpc.NewSandboxService(&countingSandbox{})
 	svc.Limiter = rpc.NewCodeLimiter(2, 0, rpc.Rate{PerMin: 2, Burst: 2}, rpc.Rate{})
-	h := rpcMux(svc, verifier, 1, &countingSandbox{})
+	h := rpcMux(svc, verifier, 1)
 	// A project of empty files, two bytes each, the largest body the daemon reads.
 	files := bytes.Repeat([]byte{0x0a, 0}, (maxRequestBytes-8)/2)
 	body := append(protowire.AppendVarint([]byte{0x5a}, uint64(len(files))), files...)

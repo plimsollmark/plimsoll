@@ -625,9 +625,21 @@ test("on a daemon without projects a JavaScript call runs as a snippet; Python a
 test("output beyond maxOutputChars is cut and marked", { skip }, async () => {
   const s = new CodeSandboxes({ minimumIsolation: "container", client: new PlimsollClient({ baseUrl: sessionsUrl! }), maxOutputChars: 6 });
   const r = await s.run("k", { code: "print('abcdefgh')" });
-  assert.equal(r.stdout, "python");
+  // The fake cell answers "python 1: " and the code.
+  assert.equal(r.stdout, "pyt\n[21 characters left out here]\nh')");
   assert.equal(r.truncated, true);
+  // The stream the program wrote more to than the daemon keeps says so, and no other.
+  const long = await s.run("k", { code: "plimsoll-fake:cut-stderr" });
+  assert.equal(long.stderr, "the\n[3 characters left out here]\nart\n[the program wrote more after this, and plimsoll did not keep it]");
+  assert.equal(long.stdout, "pyt\n[28 characters left out here]\nerr");
   await s.disposeAll();
+  const whole = new CodeSandboxes({ minimumIsolation: "container", client: new PlimsollClient({ baseUrl: sessionsUrl! }), maxOutputChars: Infinity });
+  const all = await whole.run("k", { code: "x".repeat(20_000) });
+  assert.equal(all.stdout, "python 1: " + "x".repeat(20_000));
+  assert.equal(all.truncated, false);
+  await whole.disposeAll();
+  for (const bad of [NaN, -1, 1.5, -Infinity])
+    assert.throws(() => new CodeSandboxes({ client: new PlimsollClient({ baseUrl: sessionsUrl! }), maxOutputChars: bad }), /maxOutputChars must be a whole number/);
 });
 
 test("a floor the daemon cannot meet is refused before dispatch, and the default floor is kernel", { skip }, async () => {
@@ -991,11 +1003,13 @@ test("onRecord gets every answered call's checked record, and its failure change
   assert.ok(warned.every((w) => /^plimsoll: onRecord failed for record [0-9a-f]{64}:$/.test(String(w[0])) && /store down/.test(String(w[1]))));
 });
 
-test("a cut never ends on half of a surrogate pair", { skip }, async () => {
+test("a cut never splits a surrogate pair, at its start or its end", { skip }, async () => {
   // The fake cell answers "python 1: " and the code: 10 units, then the emoji's two.
-  const s = new CodeSandboxes({ minimumIsolation: "container", client: new PlimsollClient({ baseUrl: sessionsUrl! }), maxOutputChars: 11 });
-  const r = await s.run("k", { code: String.fromCodePoint(0x1f600) });
-  assert.equal(r.stdout, "python 1: ");
+  const s = new CodeSandboxes({ minimumIsolation: "container", client: new PlimsollClient({ baseUrl: sessionsUrl! }), maxOutputChars: 22 });
+  // 10 units, an emoji's two, 20 more, an emoji's two, 10 more: both cuts fall inside an emoji.
+  const face = String.fromCodePoint(0x1f600);
+  const r = await s.run("k", { code: face + "m".repeat(20) + face + "e".repeat(10) });
+  assert.equal(r.stdout, "python 1: \n[24 characters left out here]\n" + "e".repeat(10));
   assert.equal(r.truncated, true);
   await s.disposeAll();
 });

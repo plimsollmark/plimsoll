@@ -1,4 +1,4 @@
-"""Agno + plimsoll: an Agno agent whose code runs in a plimsoll sandbox.
+r"""Agno + plimsoll: an Agno agent whose code runs in a plimsoll sandbox.
 
 The smallest program that hands an Agno agent plimsoll's toolkit and has it run one piece
 of code. Agno ships no fake model, so the model is a scripted stand-in written to Agno's
@@ -9,7 +9,7 @@ Install:  pip install 'plimsoll-client[agno]'
 Daemon:   a plimsolld that runs projects and has python3 in its project image. From a
           checkout, after `make docker-images` (docs/getting-started.md has every step):
               export PLIMSOLL_TOKEN=$(openssl rand -hex 16)   # 32 characters, the daemon's minimum
-              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \\
+              SANDBOX_PROVIDER=docker SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python \
               PLIMSOLL_ADDR=127.0.0.1:8746 go run ./cmd/plimsolld
 Run:      in a shell with the same PLIMSOLL_TOKEN exported:
               PLIMSOLL_URL=http://127.0.0.1:8746 python agno_tool.py

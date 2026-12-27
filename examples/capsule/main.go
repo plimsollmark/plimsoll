@@ -13,10 +13,12 @@
 // dependencies (COSE, CBOR, database drivers) that plimsoll's own module does not
 // take on. Run it from this directory:
 //
-//	go run . -aac ../../tmp/aac/venv/bin/agent-action-capsule
+//	go run .
+//	go run . -aac "$(command -v agent-action-capsule)"
 //
-// -aac names the capsule project's independent Python reference verifier; without
-// it the page says that check was not run.
+// -aac names the capsule project's independent Python reference verifier, installed
+// first with pip install "agent-action-capsule[envelope]==0.6.0"; without -aac the
+// page says that check was not run.
 package main
 
 import (

@@ -603,7 +603,7 @@ func (s *SandboxService) OpenSession(ctx context.Context, req *connect.Request[p
 	if err != nil {
 		return nil, err
 	}
-	if err := sandbox.CheckMinimumIsolation(s.Sandbox.IsolationClass(), env.minimum); err != nil {
+	if err := sandbox.CheckMinimumIsolation(s.tierFor(ctx, env.minimum), env.minimum); err != nil {
 		return nil, mapSandboxErr(err)
 	}
 	// Every call of a session runs where the provider says sessions run, which on
@@ -1240,7 +1240,7 @@ func (s *SandboxService) SessionRun(ctx context.Context, req *connect.Request[pl
 	// Checked before the turn: a call that can never run is refused as what it is, at
 	// once, not after waiting behind the call in progress (and never as busy, which
 	// invites a retry).
-	ctx, err = s.check(ctx, env, k, t)
+	ctx, err = s.check(ctx, env, k, &t)
 	if err != nil {
 		return nil, err
 	}

@@ -59,6 +59,11 @@ test("the tool declares the shared description and schemas", () => {
   assert.equal(executeCode.id, "executeCode");
   assert.match(executeCode.description, /isolated sandbox with no network/);
   assert.ok(executeCode.inputSchema);
+  // With sessions "never" the model is not told that earlier calls' variables are still there.
+  assert.match(executeCode.description, /Within one conversation the sandbox usually keeps/);
+  const { executeCode: fresh } = plimsollExecuteCode({ client: () => new PlimsollClient({ baseUrl: "http://127.0.0.1:1" }), sessions: "never" });
+  assert.match(fresh.description, /Every call uses a fresh sandbox and interpreter/);
+  assert.doesNotMatch(fresh.description, /Within one conversation/);
 });
 
 test("the resource is the owner the per-user cap counts", { skip }, async () => {

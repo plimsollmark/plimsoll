@@ -20,7 +20,8 @@ signed verdict: `adapter-v2.js` in the nominal scenario (every rule held, confor
 conformance 0). A generated
 [INTERNAL · example page →](../../docs/examples/sbom/index.html) presents all six,
 explains the verdict in plain words with a diagram, and labels the outside comparison
-transcript as unsigned.
+transcript as unsigned. The page is for this published example, and its text describes
+these runs; for a run of your own, use `-line`, which writes its BOM and no page.
 
 From this directory:
 
@@ -48,7 +49,8 @@ Flags: `-bundle`, `-pub`, `-name`, `-image-name`, `-operator`, `-pages`, `-out`,
 `-qualified-pages` (where that bundle and its statements are published; an empty
 `-qualified-bundle` writes no verdict BOMs); for checking `-check`, `-trusted-pub`,
 `-check-bundle` and `-check-qualification`; for one run `-line`. `go run . -h` prints
-defaults. `-line N` (with `-bundle`, `-pub`, and an explicit `-out` and `-pages`) writes only
+defaults. An empty value for `-check`, `-trusted-pub`, `-check-bundle`, `-check-qualification`
+or `-image-bom` is an error. `-line N` (with `-bundle`, `-pub`, and an explicit `-out` and `-pages`) writes only
 the BOM of the bundle's line N and prints the checks it passed, the refusals of altered copies
 included, with no page; the other lines need not be runs it can map. It is the path for a
 caller that converts runs as they happen: give it the signed file up to that run's checkpoint,
@@ -112,6 +114,12 @@ the checks across runs (every run has one statement, no credential served two). 
 statement is the platform's own signed account of a run against a simulated vendor,
 re-evaluated here; it is not an independent audit.
 
+When not every command has a recorded result, the BOM states how many were asked for and
+how many have one (`plimsoll:commands_asked`, `plimsoll:commands_recorded`). After
+`timed_out`, `protocol_error` and `runner_failed` the others may have run; the BOM and a
+LIMIT line of `-check` say so. When the result records no step, the BOM does not say that
+the code ran.
+
 `-check` rebuilds the full mapped BOM, checking files, hashes, steps, results, image,
 claims, references and limitations. Duplicate JSON keys and unknown content are
 refused. It accepts whitespace and object-key order differences. It is a checker for
@@ -169,14 +177,21 @@ The page inlines `check.js`, also run by `check_test.mjs` under Node 22 or later
 from `go test`. A missing Node executable fails the suite. The browser recomputes
 request, result, record and file fingerprints, verifies the Ed25519 seals on the
 record, on the line's link and on the statement with its built-in crypto, and checks
-that the verdict claim and score say what the statement says. Its `exchange.json`
+that the verdict claim and score say what the statement says. It compares the BOM's
+files, image digest, run settings and outcome, commands with their exit codes and other
+results, and claims with the attached exchange. It checks nothing else in the BOM. No
+fingerprint covers the step durations and the trace ID, so it compares them only with the
+attached copy; `-check` ties them to the signed bytes. `-check` compares the whole BOM,
+except the display names, the assessor's label and the web addresses, which it takes from
+the BOM. Its `exchange.json`
 attachment is a plain JSON copy, checked against the signed bundle's protobuf messages
 before publication. Go also checks the complete bundle chain and re-runs the rules;
 the browser checks the selected receipt.
 
 The selected image can carry an ingredients label of its own. `-image-bom`
-accepts a local CycloneDX 1.6 or 1.7 image label. Without it, generation and
-`-check` look for `image-<first 12 manifest hex>.cdx.json` beside their input.
+accepts a local CycloneDX 1.6 or 1.7 image label. Without it, generation looks for
+`image-<first 12 manifest hex>.cdx.json` beside its input, and so does `-check` when the
+BOM references a label; a label beside a BOM that references none is not read.
 When present, its root version must equal the recorded manifest digest. The run
 BOM links to the file by URL plus SHA-256 and to its root by BOM-Link. A referenced
 file that is absent, changed or joined to another image fails `-check`. No URL is

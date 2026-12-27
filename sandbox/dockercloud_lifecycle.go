@@ -164,7 +164,7 @@ func (d *DockerCloud) createLabeled(ctx context.Context, budget time.Duration, l
 	if err := d.verifySandbox(reported); err != nil {
 		return dcVM{}, err
 	}
-	vm.endpoint = strings.TrimRight(sb.endpoint, "/")
+	vm.endpoint = strings.TrimRight(strings.TrimSpace(sb.endpoint), "/") // as verifySandbox parsed it
 	ok = true
 	return vm, nil
 }
@@ -236,7 +236,7 @@ func (d *DockerCloud) verifySandbox(reported dcReported) error {
 		if !strings.EqualFold(sb.imageDigest, want) {
 			// The cloud reports the platform manifest it booted, not a multi-platform
 			// index (verified 2026-09-24: an index pin booted its linux/amd64 entry).
-			return fmt.Errorf("dockercloud sandbox booted image digest %s, configured %s; pin the image's linux/amd64 manifest digest, not a multi-platform index", sb.imageDigest, want)
+			return fmt.Errorf("dockercloud sandbox booted image digest %s, configured %s; pin the image's linux/amd64 manifest digest, not a multi-platform index", truncateForError(sb.imageDigest), want)
 		}
 	}
 	return nil
@@ -279,6 +279,15 @@ func (d *DockerCloud) destroy(ctx context.Context, vm dcVM) (removed bool) {
 		time.Sleep(time.Duration(i+1) * time.Second)
 	}
 	return false
+}
+
+// Drain waits, within ctx, for the sandboxes of the runs still in flight to be deleted. Its
+// error names what it leaves; a delete that gave up logged its name.
+func (d *DockerCloud) Drain(ctx context.Context) error {
+	if err := d.leases.Wait(ctx); err != nil {
+		return fmt.Errorf("dockercloud: sandboxes %w", err)
+	}
+	return nil
 }
 
 const (

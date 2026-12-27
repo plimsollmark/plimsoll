@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -94,10 +95,45 @@ func bindAnswers() connect.UnaryInterceptorFunc {
 			ex := &exchange{id: newRequestID()}
 			req.Header().Set(protocol.RequestIDHeader, ex.id)
 			resp, err := next(context.WithValue(ctx, exchangeKey{}, ex), req)
-			return ex.settle(resp, err)
+			resp, err = ex.settle(resp, err)
+			return resp, withoutToken(err, strings.TrimPrefix(req.Header().Get("Authorization"), "Bearer "))
 		}
 	}
 }
+
+// withoutToken is a call's error with the bearer token it was sent taken out of its text: Go's
+// HTTP client and connect-go quote an answer they cannot read, and whatever answered was just
+// sent the token. The code, the details and the metadata stay. Unwrap still reaches the
+// original error, whose own text is as it was written: print this one, not that one.
+func withoutToken(err error, token string) error {
+	token = strings.TrimSpace(token) // as it was sent: the HTTP client leaves the spaces off
+	if err == nil || token == "" {
+		return err
+	}
+	clean := func(s string) string { return strings.ReplaceAll(s, token, "<redacted>") }
+	if clean(err.Error()) == err.Error() {
+		return err
+	}
+	var ce *connect.Error
+	if !errors.As(err, &ce) {
+		return &tokenlessError{text: clean(err.Error()), err: err}
+	}
+	out := connect.NewError(ce.Code(), &tokenlessError{text: clean(ce.Message()), err: ce.Unwrap()})
+	for _, d := range ce.Details() {
+		out.AddDetail(d)
+	}
+	maps.Copy(out.Meta(), ce.Meta())
+	return out
+}
+
+// tokenlessError is err with another text.
+type tokenlessError struct {
+	text string
+	err  error
+}
+
+func (e *tokenlessError) Error() string { return e.text }
+func (e *tokenlessError) Unwrap() error { return e.err }
 
 // connectOnly refuses a call over gRPC or gRPC-Web before it is sent: settle reads a
 // refusal by its HTTP status, which those protocols do not set. It is the outermost

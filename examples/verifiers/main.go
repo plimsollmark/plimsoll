@@ -39,9 +39,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
+
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 )
 
 func main() {
@@ -82,7 +82,7 @@ func main() {
 		var c config
 		c, err = newConfig(*out, *python, *prime, *bench, *work, *runsc)
 		if err == nil {
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := ctrlc.Context()
 			defer stop()
 			err = runAll(ctx, c)
 		}

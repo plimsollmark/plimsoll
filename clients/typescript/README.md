@@ -18,6 +18,11 @@ import { fetch } from "undici";
 const plimsoll = new PlimsollClient({ baseUrl, token, fetch: fetch as unknown as typeof globalThis.fetch });
 ```
 
+If your program replaces the global `fetch` (a wrapper that retries, say), pass that
+function as the `fetch` option too. Without the option the client takes the global one to be
+Node's own, which sends a request once, and may say that nothing ran when a wrapper sent the
+request twice and the first one ran.
+
 It speaks Connect's JSON protocol over `fetch` and keeps the promises the Go client keeps:
 
 - it states the protocol number on every request;
@@ -86,6 +91,9 @@ await s.runCell({ language: "python", code: "import csv\nrows = list(csv.reader(
 await s.close(); // checks the daemon's call count against the chain this client saw
 ```
 
+A token is visible ASCII with no space or line break, as the daemon asks; the constructor
+refuses any other without repeating it. Trim one you read from a file.
+
 A cell's `files` are written into the session's work directory, the interpreter's working
 directory, before the code runs. Its result adds `interpreterStarted` (this call began with
 a fresh interpreter, so nothing defined earlier exists) and `interpreterEnded`; its exit code
@@ -94,7 +102,7 @@ the daemon's image (`plimsoll/sandbox-python` has it, with NumPy and SciPy);
 `describe()` lists the languages a session's cells run in on `sessionEnvironment.languages`.
 
 `close()` sends one `CloseSession` however many times it is called, and every later call
-gets the first one's summary or error: the daemon forgets a session at its first close and
+gets the first one's summary; a close that got no summary back is sent again. The daemon forgets a session at its first close and
 would answer a second with NotFound. A close refused not dispatched (aborted before it was
 sent, say) closed nothing, so a later `close()` tries again.
 
@@ -206,8 +214,9 @@ providers `e2b` keeps sessions (a suspend ends its interpreters, so the next cal
 default) it asks the daemon whether it keeps sessions (`describe()`), keeps the answer, and
 asks again after a call refused for a reason that says the daemon may have changed since
 (`notDispatched` `unsupported`, `environment`, `protocol` or `isolation`: a restart with
-sessions turned on or off, another image or tier), never after a `capacity` or `request`
-refusal:
+sessions turned off, another image or tier), never after a `capacity` or `request`
+refusal. After a restart that turns sessions on, nothing is refused, so its calls keep
+running fresh: build a new `CodeSandboxes` to use them:
 
 - **It does** (`docker` with a project image, `openshell` or `e2b`, with
   `SANDBOX_MAX_SESSIONS` set; on `e2b` a suspend ends the interpreters, so the next call
@@ -217,12 +226,11 @@ refusal:
   80 MB array an earlier call had loaded took 10 ms on OpenShell and 23 ms on docker
   under gVisor (medians), against 939 ms and 714 ms for a fresh sandbox that rebuilt it.
 - **It does not** (`dockercloud`, `wasm`, a daemon with sessions off, or `sessions: "never"`): every call runs in
-  a fresh sandbox, as a small project whose runner prints the last expression the same way,
-  and nothing persists. `wasm` runs no projects, so there a call is a JavaScript snippet
+  a fresh sandbox, as one cell the daemon runs by itself, which prints the last expression the
+  same way, and nothing persists. `wasm` runs no projects, so there a call is a JavaScript snippet
   printing its last value; Python and files are refused before anything is sent.
 
-A fresh project run (every call on a daemon without sessions, and a call without a key on
-any daemon) whose result has no step report has no exit code to give: its outcome, such as
+A granted tool's call (a small project, always fresh) whose result has no step report has no exit code to give: its outcome, such as
 `timed_out` or `protocol_error`, says what ended the run but not whether the code had
 started. So the tool throws instead of inventing an exit code: a `PlimsollError` (code
 `unknown`) with no `notDispatched` mark, because the code may have run, and the checked
@@ -268,9 +276,11 @@ apart); the daemon's form sends one request instead of two and was not measured
 separately. The answer reads as a fresh run's: `stateKept` and `filesPersist` false, and
 `runCell`'s result says `warm`. What it costs: a pool sandbox runs the cell in the session's
 image (on docker the project image, which a fresh cell uses too); the run record is a
-single run's either way and does not cover `warm`. A language the daemon's
+single run's either way, and states `warm`. A language the daemon's
 image cannot run is refused before anything is sent. Output past `maxOutputChars` (each of
-stdout and stderr) is cut and marked truncated, and a cut never ends on the first half of a
+stdout and stderr; 16,000 unless you set it, `Infinity` for no limit) is cut and marked truncated: its start and its end stay, with a line between
+them that says how many characters were left out. The daemon keeps a stream's first 64 KiB; when
+the program wrote more, the end shown is not the program's, and a last line says so. A cut never splits a
 surrogate pair (the two UTF-16 code units that encode one character such as an emoji): a
 lone half is not valid Unicode, and a strict model provider can refuse the request that
 carries it back.

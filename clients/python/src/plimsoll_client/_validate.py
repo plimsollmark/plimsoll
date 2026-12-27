@@ -120,9 +120,10 @@ def _utf8(s: Any, what: str) -> bytes:
 
 
 def floor(minimum: Optional[str]) -> str:
-    """The wire form of a floor: "" for none, else one of process, container,
-    kernel, vm."""
-    if minimum is None or minimum == "":
+    """The wire form of a floor: "" for None, else one of process, container,
+    kernel, vm. An empty text is refused: it is what a setting with nothing after it
+    gives, and a run would then have no floor with nothing saying so."""
+    if minimum is None:
         return ""
     if minimum not in FLOORS:
         raise invalid("minimum isolation must be process, container, kernel, or vm")

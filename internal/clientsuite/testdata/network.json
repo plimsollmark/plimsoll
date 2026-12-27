@@ -1,0 +1,230 @@
+{
+ "about": [
+  "What every client must say of a call on a bad network: an answer sent before the whole request",
+  "was, a daemon's name whose first address does not work, and waits that add up. Each client's",
+  "runner makes each call through its own HTTP stack against the daemon of internal/clientsuite",
+  "network.go (PLIMSOLL_NETWORK, a JSON object that gives each case's URL and, for a case with",
+  "addresses, the IP addresses the runner's name lookup returns for the URL's host, in order).",
+  "send: describe (Describe), or project (Run with a project of four files, f0 to f3, of 1 MiB of",
+  "the letter a each, and the step true). timeoutMs: the client's own timeout for the call (Go: the",
+  "context's). addresses: refused (nothing listens there), or daemon (this one).",
+  "answers: what the daemon does with each connection in turn, the last again after that. It reads",
+  "the request's head, sends the answer (none without a status; mark is the not-dispatched header;",
+  "echo other names another request; missing states that many bytes more than it sends; byteEveryMs",
+  "sends one byte at a time), and then: close (closes with the body unread, which resets the",
+  "connection: a reset may drop an answer the client has not read, RFC 9112 section 9.6, so no client",
+  "is held to reading it), linger (as Go's HTTP server does: ends its side, waits half a second with",
+  "the body unread, closes), drain (reads what comes until the client leaves), hold (reads nothing",
+  "and stays).",
+  "expect: code (the error's code, empty when the call succeeded), notDispatched (its mark, empty",
+  "for none: the call may have run), and within (whether the call returned in withinMs). A runner",
+  "says exactly the ones a case names."
+ ],
+ "cases": [
+  {
+   "name": "a refusal before a 4 MiB upload ends, then the body unread for half a second and a close",
+   "send": "project",
+   "timeoutMs": 8000,
+   "withinMs": 4000,
+   "answers": [
+    {
+     "status": 401,
+     "mark": "permission",
+     "body": "{\"code\":\"unauthenticated\",\"message\":\"invalid or expired token\"}",
+     "then": "linger"
+    }
+   ],
+   "expect": {
+    "code": "unauthenticated",
+    "notDispatched": "permission",
+    "within": true
+   }
+  },
+  {
+   "name": "a refusal before a 4 MiB upload ends, then a close at once, which may lose it on the way",
+   "send": "project",
+   "timeoutMs": 8000,
+   "withinMs": 4000,
+   "answers": [
+    {
+     "status": 401,
+     "mark": "permission",
+     "body": "{\"code\":\"unauthenticated\",\"message\":\"invalid or expired token\"}",
+     "then": "close"
+    }
+   ],
+   "expect": {
+    "within": true
+   }
+  },
+  {
+   "name": "a refusal before a 4 MiB upload ends, then the rest read and thrown away",
+   "send": "project",
+   "timeoutMs": 8000,
+   "withinMs": 4000,
+   "answers": [
+    {
+     "status": 401,
+     "mark": "permission",
+     "body": "{\"code\":\"unauthenticated\",\"message\":\"invalid or expired token\"}",
+     "then": "drain"
+    }
+   ],
+   "expect": {
+    "code": "unauthenticated",
+    "notDispatched": "permission",
+    "within": true
+   }
+  },
+  {
+   "name": "a refusal before a 4 MiB upload ends, then the body unread and the connection held open",
+   "send": "project",
+   "timeoutMs": 4000,
+   "withinMs": 3000,
+   "answers": [
+    {
+     "status": 401,
+     "mark": "permission",
+     "body": "{\"code\":\"unauthenticated\",\"message\":\"invalid or expired token\"}",
+     "then": "hold"
+    }
+   ],
+   "expect": {
+    "code": "unauthenticated",
+    "notDispatched": "permission",
+    "within": true
+   }
+  },
+  {
+   "name": "a refusal before a 4 MiB upload ends, cut short by a close",
+   "send": "project",
+   "timeoutMs": 8000,
+   "withinMs": 4000,
+   "answers": [
+    {
+     "status": 401,
+     "mark": "permission",
+     "body": "{\"code\":\"unauthenticated\",\"message\":\"invalid or expired token\"}",
+     "then": "linger",
+     "missing": 40
+    }
+   ],
+   "expect": {
+    "notDispatched": "",
+    "within": true
+   }
+  },
+  {
+   "name": "a refusal of another request before a 4 MiB upload ends",
+   "send": "project",
+   "timeoutMs": 8000,
+   "withinMs": 4000,
+   "answers": [
+    {
+     "status": 401,
+     "mark": "permission",
+     "body": "{\"code\":\"unauthenticated\",\"message\":\"invalid or expired token\"}",
+     "then": "linger",
+     "echo": "other"
+    }
+   ],
+   "expect": {
+    "notDispatched": "",
+    "within": true
+   }
+  },
+  {
+   "name": "a close before a 4 MiB upload ends, with no answer",
+   "send": "project",
+   "timeoutMs": 8000,
+   "withinMs": 4000,
+   "answers": [
+    {
+     "then": "linger"
+    }
+   ],
+   "expect": {
+    "notDispatched": "",
+    "within": true
+   }
+  },
+  {
+   "name": "an address that refuses before the daemon's",
+   "send": "describe",
+   "timeoutMs": 6000,
+   "withinMs": 4000,
+   "addresses": [
+    "refused",
+    "daemon"
+   ],
+   "answers": [
+    {
+     "status": 200,
+     "body": "{\"sandbox\":\"wasm\",\"isolation\":\"process\",\"protocol\":$PROTOCOL}",
+     "then": "drain"
+    }
+   ],
+   "expect": {
+    "code": "",
+    "within": true
+   }
+  },
+  {
+   "name": "rate refusals whose waits pass the timeout together",
+   "send": "describe",
+   "timeoutMs": 3000,
+   "withinMs": 3800,
+   "answers": [
+    {
+     "status": 429,
+     "body": "{\"code\":\"resource_exhausted\",\"message\":\"rate limit: 60 runs/min per caller\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgIIAg\"}]}",
+     "then": "drain"
+    }
+   ],
+   "expect": {
+    "code": "resource_exhausted",
+    "notDispatched": "capacity",
+    "within": true
+   }
+  },
+  {
+   "name": "a rate refusal waited out, then no answer",
+   "send": "describe",
+   "timeoutMs": 3000,
+   "withinMs": 4500,
+   "answers": [
+    {
+     "status": 429,
+     "body": "{\"code\":\"resource_exhausted\",\"message\":\"rate limit: 60 runs/min per caller\",\"details\":[{\"type\":\"plimsoll.v1.NotDispatched\",\"value\":\"CAYYBg\"},{\"type\":\"google.rpc.RetryInfo\",\"value\":\"CgIIAg\"}]}",
+     "then": "drain"
+    },
+    {
+     "then": "drain"
+    }
+   ],
+   "expect": {
+    "notDispatched": "",
+    "within": true
+   }
+  },
+  {
+   "name": "an answer a byte at a time",
+   "send": "describe",
+   "timeoutMs": 1000,
+   "withinMs": 3000,
+   "answers": [
+    {
+     "status": 401,
+     "mark": "permission",
+     "body": "{\"code\":\"unauthenticated\",\"message\":\"invalid or expired token\"}",
+     "then": "drain",
+     "byteEveryMs": 50
+    }
+   ],
+   "expect": {
+    "notDispatched": "",
+    "within": true
+   }
+  }
+ ]
+}

@@ -76,8 +76,8 @@ ARG REF_FMUS_TAG=v0.0.41
 # both under one inputs label (review, 2026-10-23). The tag is for readers; the digest
 # decides. To move it: docker pull the tag, then copy each's RepoDigests entry here. With
 # DOCKER_HUB_MIRROR set, make docker-images passes the same digest from the mirror.
-ARG BASE_DEBIAN=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
-ARG BASE_NODE_SLIM=node:22-bookworm-slim@sha256:c3de60bf2f9dd0ac6370e6117950ff62d6e339527e7472301c9c78a017978392
+ARG BASE_DEBIAN=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+ARG BASE_NODE_SLIM=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
 # The commit the annotated tag v0.0.41 points to (Modelica Association, BSD-2).
 ARG REF_FMUS_COMMIT=1258711a41e28b1c25e058abd04f6214beefa3cb

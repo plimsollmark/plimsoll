@@ -18,8 +18,9 @@ import (
 // ---- errors and the token exchange, shared by every transport ----
 
 // dcRPCError is a Connect error from either endpoint. Code and Message are the
-// vendor's text, kept as sent; Error scrubs them, so no construction site (a unary
-// body, an end-of-stream frame) can put an echoed credential into an error string.
+// vendor's text, and so is the endpoint's address in a stream's Procedure; Error scrubs all
+// three, so no construction site (a unary body, an end-of-stream frame) can put an echoed
+// credential into an error string.
 type dcRPCError struct {
 	Procedure  string
 	HTTPStatus int
@@ -28,7 +29,7 @@ type dcRPCError struct {
 }
 
 func (e *dcRPCError) Error() string {
-	return fmt.Sprintf("dockercloud %s: %s (HTTP %d): %s", e.Procedure, truncateForError(e.Code), e.HTTPStatus, truncateForError(e.Message))
+	return fmt.Sprintf("dockercloud %s: %s (HTTP %d): %s", truncateForError(e.Procedure), truncateForError(e.Code), e.HTTPStatus, truncateForError(e.Message))
 }
 
 func dcCodeIs(err error, code string) bool {
@@ -43,22 +44,19 @@ type dcUnsentError struct{ err error }
 func (e *dcUnsentError) Error() string { return e.err.Error() }
 func (e *dcUnsentError) Unwrap() error { return e.err }
 
-// dcExchangeError is the HTTP client's own error from the token exchange. The client
-// quotes an answer it cannot read (a Location, a status line, a header or trailer line),
-// and that answer comes from the one service that was sent the access token, so the text
-// is kept with the token removed by value. Unwrap keeps errors.Is and errors.As on the
-// client's error, whose own text is as the client wrote it: print this error, not that one.
-type dcExchangeError struct {
-	text string
-	err  error
+// do is how every request to Docker leaves this provider: sendWithSecrets with secret, the
+// token req carries.
+func (d *DockerCloud) do(req *http.Request, secret string) (*http.Response, error) {
+	return sendWithSecrets(d.httpClient(), req, secret)
 }
 
-func (e *dcExchangeError) Error() string { return e.text }
-func (e *dcExchangeError) Unwrap() error { return e.err }
-
-func newDCExchangeError(err error, token string) error {
-	text := strings.ReplaceAll(err.Error(), token, "<redacted>")
-	return &dcExchangeError{text: "dockercloud: token exchange: " + truncateForError(text), err: err}
+// dcDecode is json.Unmarshal for an answer whose decoding error is reported: the decoder
+// quotes some values (a time, a number) in its own.
+func dcDecode(raw []byte, v any) error {
+	if err := json.Unmarshal(raw, v); err != nil {
+		return &scrubbedError{text: truncateForError(err.Error()), err: err}
+	}
+	return nil
 }
 
 // dcUnsent reports whether a failed call proves its request never reached the
@@ -104,9 +102,16 @@ func (d *DockerCloud) authURL() string {
 // bearer returns a current short-lived access token, exchanging the personal
 // access token when none is cached or the cached one is within the refresh margin.
 // The JWT's exp claim is read only to schedule the refresh; it is never trusted
-// for anything else. Neither token is logged, and no error of the exchange carries the
-// personal access token: a refusal's body is never quoted, and the HTTP client's own
-// error has the token removed by value (dcExchangeError).
+// for anything else.
+//
+// plimsoll logs neither token. The HTTP client's own errors, which can quote one, have the
+// token the request carried removed by value (do); a refused exchange's body is never
+// quoted, and any other refusal's has the token removed by value too; other text of an
+// answer has what is formed like a token removed (truncateForError). One way into a log is
+// left, for the short-lived bearer and a sandbox's endpoint credential: Go's client writes to
+// the standard logger what a service sends after a whole answer on an HTTP/1.1 connection it
+// kept. The exchange keeps none; the calls after it do, for speed. plimsolld removes a token
+// of a known form there (cmd/plimsolld/logging.go).
 func (d *DockerCloud) bearer(ctx context.Context) (string, error) {
 	d.authMu.Lock()
 	defer d.authMu.Unlock()
@@ -123,14 +128,15 @@ func (d *DockerCloud) bearer(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.httpClient().Do(req)
+	req.Close = true
+	resp, err := d.do(req, token)
 	if err != nil {
-		return "", newDCExchangeError(err, token)
+		return "", fmt.Errorf("dockercloud: token exchange: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
-		return "", newDCExchangeError(err, token)
+		return "", fmt.Errorf("dockercloud: token exchange: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		// Classified like any Connect auth failure so callers treat it one way. The

@@ -25,7 +25,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -44,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/fanjob"
 )
 
@@ -87,7 +87,7 @@ func realMain(dir, daemonsPath string, verify bool) error {
 		if err := fanjob.ReadJSON(daemonsPath, &ds); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+		ctx, cancel := ctrlc.WithTimeout(45 * time.Minute)
 		defer cancel()
 		if err := fanjob.RunAndPublish(ctx, dir, rf.Rooms, ds, rf.job()); err != nil {
 			return err

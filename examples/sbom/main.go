@@ -77,7 +77,8 @@ type pageData struct {
 	Runs            []pageRun
 	Verdicts        []pageRun
 	Outside, Limits string
-	Pages, Floor    string
+	Pages           string
+	Floor, Tier     string // of the first run; no floor is ""
 	StepCount       int
 	Contrast        *pageStep
 	VMEgress        *pageStep
@@ -196,6 +197,13 @@ func execute(args []string, out io.Writer) error {
 	}
 	given := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
+	// A file that was asked for and is empty is an error, never a flag not given: the check
+	// it asked for would be left out and the rest would pass (with no key, for any signer).
+	for _, name := range []string{"check", "trusted-pub", "check-bundle", "check-qualification", "image-bom"} {
+		if given[name] && f.Lookup(name).Value.String() == "" {
+			return fmt.Errorf("-%s names no file", name)
+		}
+	}
 	if given["bundle-pages"] && (*line == 0 || *checkPath != "") {
 		return fmt.Errorf("-bundle-pages applies only to -line; a check reads where the bundle is from the BOM")
 	}
@@ -206,11 +214,6 @@ func execute(args []string, out io.Writer) error {
 		}
 		var trusted []byte
 		if given["trusted-pub"] {
-			// A key that was asked for and is empty is an error, never no key: with no key
-			// the check uses the BOM's own attached key and passes for any signer.
-			if *trustedPath == "" {
-				return fmt.Errorf("-trusted-pub names no file")
-			}
 			if trusted, err = cdxutil.ReadInput(*trustedPath); err != nil {
 				return fmt.Errorf("-trusted-pub: %w", err)
 			}
@@ -218,16 +221,26 @@ func execute(args []string, out io.Writer) error {
 				return fmt.Errorf("-trusted-pub %s: %w", *trustedPath, err)
 			}
 		}
-		var doc struct{ Components []struct{ Version string } }
+		var doc struct {
+			Components []struct {
+				Version            string
+				ExternalReferences []json.RawMessage
+			}
+		}
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			return err
 		}
 		if len(doc.Components) != 1 {
 			return fmt.Errorf("expected one image component")
 		}
-		image, err := readImageBOM(*imagePath, filepath.Dir(*checkPath), doc.Components[0].Version)
-		if err != nil {
-			return err
+		// A label is evidence only for a BOM that references one.
+		var image *imageBOM
+		if len(doc.Components[0].ExternalReferences) != 0 {
+			if image, err = readImageBOM(*imagePath, filepath.Dir(*checkPath), doc.Components[0].Version); err != nil {
+				return err
+			}
+		} else if *imagePath != "" {
+			return fmt.Errorf("-image-bom: the BOM references no image label")
 		}
 		have, err := sharedFor(raw, filepath.Dir(*checkPath), *checkBundle, *checkQualification)
 		if err != nil {
@@ -308,10 +321,7 @@ func execute(args []string, out io.Writer) error {
 		}
 		runs = append(runs, verdicts...)
 	}
-	data := pageData{Limits: limits, Pages: o.Pages, Floor: runs[0].Request.GetMinimumIsolation(), ReceiptScript: template.JS(receiptTablesJS + receiptJS)}
-	if data.Floor == "" {
-		data.Floor = "process"
-	}
+	data := pageData{Limits: limits, Pages: o.Pages, Floor: runs[0].Request.GetMinimumIsolation(), Tier: runs[0].Record.Isolation, ReceiptScript: template.JS(receiptTablesJS + receiptJS)}
 	transcript := *outsidePath
 	if transcript == "" {
 		transcript = filepath.Join(filepath.Dir(*bundlePath), "outside-plimsoll.txt")
@@ -369,9 +379,6 @@ func execute(args []string, out io.Writer) error {
 		p := pageRun{File: name, Anchor: "run-" + s.Record.SHA256[:12], Record: s.Record.SHA256, RequestDigest: s.Record.RequestSHA256, Image: s.Record.SoftwareIdentity, Tier: s.Record.Isolation, Floor: s.Request.GetMinimumIsolation(), Grant: s.grant(), Line: s.Line.Index, BundleURL: s.Shared.Pages + "bundle.jsonl", Start: cdxutil.Timestamp(s.Record.Started.UnixMilli()), End: cdxutil.Timestamp(s.Record.Ended.UnixMilli()), Outcome: outcomeText(s), JSON: string(raw), Checks: append(checks, tamper...), Mappings: mappingRows(raw)}
 		if p.Image == "" {
 			p.Image = s.Record.Environment
-		}
-		if p.Floor == "" {
-			p.Floor = "process"
 		}
 		if s.Verdict != nil {
 			v := &pageVerdict{Adapter: s.Verdict.Adapter.Path, Scenario: s.Verdict.Evidence.Scenario.Name, Says: s.Verdict.Evidence.Scenario.Says, Verdict: s.Verdict.Verdict}

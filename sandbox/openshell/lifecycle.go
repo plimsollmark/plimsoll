@@ -88,17 +88,28 @@ func ws() *datamodelv1.WorkspaceSelector {
 
 // checkDriver reads the gateway's compute driver and records the tier it implies:
 // container for docker, and a refusal for anything else, including a gateway that
-// will not say. IsolationClass reports the result until the next check.
-func (p *Provider) checkDriver(ctx context.Context) (sandbox.IsolationClass, error) {
+// will not say. It returns that tier and the version the same answer states, which a run
+// goes on with whatever another caller's check finds meanwhile. IsolationClass reports the result until a newer check's. It runs detached
+// from ctx, under driverCheckBudget: a caller whose request ended during it (a 1 ms
+// timeout) would otherwise set the tier to unknown for every caller that states a floor.
+func (p *Provider) checkDriver(ctx context.Context) (sandbox.IsolationClass, string, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), driverCheckBudget)
+	defer cancel()
+	n := p.order.Begin()
 	tier, version, err := p.readDriver(ctx)
 	if err != nil {
 		tier = sandbox.IsolationUnknown
 	}
 	p.mu.Lock()
+	if !p.order.Newest(n) {
+		p.mu.Unlock()
+		return tier, version, err
+	}
 	lost := p.tier != sandbox.IsolationUnknown && tier == sandbox.IsolationUnknown
 	regained := p.tierLost && tier != sandbox.IsolationUnknown
 	if lost {
 		p.tierLost = true
+		p.pf.Forget()
 	}
 	if regained {
 		p.tierLost = false
@@ -108,12 +119,12 @@ func (p *Provider) checkDriver(ctx context.Context) (sandbox.IsolationClass, err
 	// A daemon refuses every request that states a minimum isolation while the tier
 	// is unknown, before the provider is asked, so the change is worth a line each way.
 	if lost {
-		slog.Warn("openshell: the driver check failed, so the isolation tier is unknown; requests that state a minimum isolation are refused until a check passes", "error", err)
+		slog.Warn("openshell: the driver check failed, so the isolation tier is unknown; requests that state a minimum isolation are refused until a check passes, which such a request asks for", "error", err)
 	}
 	if regained {
 		slog.Info("openshell: the driver check passed again; the isolation tier is restored", "tier", tier.String(), "gateway_version", version)
 	}
-	return tier, err
+	return tier, version, err
 }
 
 // gatewayVersion is the version the last driver check reported.
@@ -186,13 +197,14 @@ func (p *Provider) create(ctx context.Context) (box, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		lifetime = time.Until(dl)
 	}
-	return p.createFor(ctx, lifetime)
+	return p.createFor(ctx, "", lifetime)
 }
 
 // createFor is create declaring lifetime: a run's start allowance and its own budget, since
-// the run's clock starts only when the sandbox is ready (providerkit.StartAllowance).
-func (p *Provider) createFor(ctx context.Context, lifetime time.Duration) (box, error) {
-	b, _, err := p.createBox(ctx, lifetime, nil, nil, p.runDisk)
+// the run's clock starts only when the sandbox is ready (providerkit.StartAllowance). version
+// is the gateway's, from the caller's own check, or "" (releaseForPolicy).
+func (p *Provider) createFor(ctx context.Context, version string, lifetime time.Duration) (box, error) {
+	b, _, err := p.createBox(ctx, version, lifetime, nil, nil, p.runDisk)
 	return b, err
 }
 
@@ -208,7 +220,7 @@ func (p *Provider) createFor(ctx context.Context, lifetime time.Duration) (box, 
 // Not proven: that the gateway never completes a create whose request was cancelled
 // after the delete for its name found nothing and the name was untracked. Such a
 // sandbox would outlive Drain until another instance's ReconcileOrphans reaps it.
-func (p *Provider) createBox(ctx context.Context, lifetime time.Duration, command []string, extra map[string]string, disk *structpb.Struct) (_ box, _ map[string]string, err error) {
+func (p *Provider) createBox(ctx context.Context, version string, lifetime time.Duration, command []string, extra map[string]string, disk *structpb.Struct) (_ box, _ map[string]string, err error) {
 	if p.cfg.RuntimeClass != "" {
 		caller := ctx
 		startCtx, cancel := context.WithTimeout(ctx, p.startAllowance)
@@ -271,7 +283,7 @@ func (p *Provider) createBox(ctx context.Context, lifetime time.Duration, comman
 	if err := p.verifySandbox(sb, labels, command, disk); err != nil {
 		return box{}, nil, err
 	}
-	if err := p.verifyConfig(ctx, b.name); err != nil {
+	if err := p.verifyConfig(ctx, b.name, version); err != nil {
 		return box{}, nil, err
 	}
 	// At the vm tier, the sandbox is held to a VM of its own from inside before anything
@@ -437,27 +449,33 @@ func unsetFields(spec *openshellv1.SandboxSpec) string {
 // sent, equal it field for field, and be admitted; no application route or supervisor
 // middleware service may be bound to the sandbox; the gateway's policy validation
 // failure mode must be fail_closed; and the setting that lets code inside the sandbox
-// propose policy changes must be off. readBackFields decides every field.
-func (p *Provider) verifyConfig(ctx context.Context, name string) error {
+// propose policy changes must be off. readBackFields decides every field. version is as in
+// createFor.
+func (p *Provider) verifyConfig(ctx context.Context, name, version string) error {
 	cfg, err := p.readConfig(ctx, name)
 	if err != nil {
 		return err
 	}
-	return p.checkConfig(cfg, func() (string, error) { return p.releaseForPolicy(ctx) })
+	return p.checkConfig(cfg, func() (string, error) { return p.releaseForPolicy(ctx, version) })
 }
 
-// releaseForPolicy is the gateway version the no-value rule (proposalsOff) reads. A
-// provider that has run no driver check yet, or whose last one could not reach the
-// gateway, holds none; it asks the gateway again rather than judge "no value" against an
+// releaseForPolicy is the gateway version the no-value rule (proposalsOff) reads: the last
+// check's, which knows of a gateway replaced since the caller's own; when that one was lost,
+// own, the version the caller's own check read, so that another caller's lost check takes
+// nothing from a run. With neither (the provider has run no driver check yet, or a session's
+// call meets a lost one) it asks the gateway again rather than judge "no value" against an
 // unknown release, which refuses even a measured one. Found live on 2026-10-24: a create
 // before the first check was refused on a v0.1.2 gateway, and a check that failed once
 // would have refused every create and ended every session's read-back as "changed".
-func (p *Provider) releaseForPolicy(ctx context.Context) (string, error) {
+func (p *Provider) releaseForPolicy(ctx context.Context, own string) (string, error) {
 	if v := p.gatewayVersion(); v != "" {
 		return v, nil
 	}
-	_, err := p.checkDriver(ctx)
-	if v := p.gatewayVersion(); v != "" {
+	if own != "" {
+		return own, nil
+	}
+	_, v, err := p.checkDriver(ctx)
+	if v != "" {
 		return v, nil // the version is known even when the driver check found a fault
 	}
 	if err == nil {
@@ -785,10 +803,8 @@ func (p *Provider) Drain(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.Join(poolErr, fmt.Errorf("openshell: sandboxes still being created: %w", ctx.Err()))
 	}
-	for p.leases.Len() > 0 {
-		if err := providerkit.Sleep(ctx, 50*time.Millisecond); err != nil {
-			return errors.Join(poolErr, fmt.Errorf("openshell: %d sandboxes still undeleted: %w", p.leases.Len(), err))
-		}
+	if err := p.leases.Wait(ctx); err != nil {
+		return errors.Join(poolErr, fmt.Errorf("openshell: sandboxes %w", err))
 	}
 	return poolErr
 }

@@ -333,7 +333,15 @@ class ToolCases:
     def test_output_is_cut_and_marked(self) -> None:
         tc: unittest.TestCase = self  # type: ignore[assignment]
         r = self.result(self.make(echo(), max_output_chars=100), code="ECHO:LOUD")
-        tc.assertEqual((len(r["stdout"]), r["truncated"]), (100, True))
+        whole = self.result(self.make(echo(), max_output_chars=100_000), code="ECHO:LOUD")["stdout"]
+        tc.assertGreater(len(whole), 100)
+        self.shown_cut(r, whole, 100)
+
+    def shown_cut(self, r: Dict[str, Any], whole: str, n: int) -> None:
+        """r shows whole's start and end and a line between them; CrewAI's tool says it with a field instead."""
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        said = f"\n[{len(whole) - n} characters left out here]\n"
+        tc.assertEqual((r["stdout"], r["truncated"]), (whole[:n - n // 2] + said + whole[len(whole) - n // 2:], True))
 
     def test_text_that_is_not_english_reaches_the_model_as_written(self) -> None:
         # Escaped, 16,000 Chinese characters cost a model about six times the tokens.

@@ -174,7 +174,7 @@ export type CodeSandboxesOptions = {
    * daemon gives the same refusal for its rate limit, which a close does not help.
    */
   maxSessions?: number;
-  /** Characters of stdout and of stderr returned to the model; the rest is cut and marked. */
+  /** Characters of stdout and of stderr returned to the model: of a longer one its start and its end, with a line between them that says how many were left out, and a last line when the program wrote more than the 64 KiB the daemon keeps. Default 16,000; Infinity for no limit here. */
   maxOutputChars?: number;
   /**
    * Called when closing a sandbox fails. A "data_loss" error here means the
@@ -408,6 +408,10 @@ export class CodeSandboxes {
           { notDispatched: "request" },
         );
       }
+    }
+    const max = opts.maxOutputChars;
+    if (max !== undefined && max !== Infinity && (!Number.isSafeInteger(max) || max < 0)) {
+      throw new PlimsollError("invalid_argument", "plimsoll: maxOutputChars must be a whole number, 0 or more, or Infinity for no limit", { notDispatched: "request" });
     }
     const idle = opts.idleCloseMs;
     if (idle !== undefined && (typeof idle !== "number" || !Number.isInteger(idle) || idle < 0 || idle > 2 ** 31 - 1)) {
@@ -877,13 +881,22 @@ export class CodeSandboxes {
   // the code's output (ExecuteCodeOutput says why).
   #output(language: Language, r: Ran, kept: Kept): ExecuteCodeOutput {
     const max = this.#opts.maxOutputChars ?? 16_000;
-    // Never end on the first half of a surrogate pair: a lone surrogate is not valid
-    // Unicode, and a strict provider can refuse the request that carries it back.
-    const cut = (s: string) => {
+    // A long stream keeps its start and its end, where a test run or a build says what
+    // failed. Neither cut splits a surrogate pair: a lone surrogate is not valid Unicode,
+    // and a strict provider can refuse the request that carries it back.
+    const ends = (s: string) => {
       if (s.length <= max) return s;
-      const c = s.charCodeAt(max - 1);
-      return s.slice(0, c >= 0xd800 && c <= 0xdbff ? max - 1 : max);
+      let head = Math.ceil(max / 2);
+      let tail = s.length - Math.floor(max / 2);
+      const last = s.charCodeAt(head - 1);
+      if (last >= 0xd800 && last <= 0xdbff) head--;
+      const first = s.charCodeAt(tail);
+      if (first >= 0xdc00 && first <= 0xdfff) tail++;
+      return `${s.slice(0, head)}\n[${tail - head} characters left out here]\n${s.slice(tail)}`;
     };
+    // The daemon keeps a stream's first 64 KiB: past it, the end shown is not the program's.
+    const cut = (s: string, more: boolean) =>
+      more ? `${ends(s)}\n[the program wrote more after this, and plimsoll did not keep it]` : ends(s);
     return {
       language,
       exitCode: r.exitCode,
@@ -893,8 +906,8 @@ export class CodeSandboxes {
       isolation: r.isolation,
       ...qualification(r.isolationQualification),
       recordSha256: r.record.sha256,
-      stdout: cut(r.stdout),
-      stderr: cut(r.stderr),
+      stdout: cut(r.stdout, r.stdoutTruncated),
+      stderr: cut(r.stderr, r.stderrTruncated),
     };
   }
 }

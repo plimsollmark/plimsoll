@@ -33,14 +33,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/plimsollmark/plimsoll/attest"
 	"github.com/plimsollmark/plimsoll/client"
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
@@ -66,16 +65,26 @@ func main() {
 	only := flag.String("only", "", "the batch's task ids, comma-separated (default: every task)")
 	tries := flag.Int("tries", 3, "the batch's tries per task and model, one session each")
 	parallel := flag.Int("parallel", 4, "the batch's sessions at once")
-	budget := flag.Float64("budget", 0, "the batch's spending limit in dollars at list price (required with -suite): no session starts once the spend so far plus a worst-case reserve for the sessions in flight would pass it")
+	budget := flag.Float64("budget", 0, "the batch's spending limit in dollars at list price (required with -suite, refused without): no session starts once the spend so far plus a worst-case reserve would pass it; a model with no known price is refused")
+	flag.Func("price-per-million", "a model's price as MODEL=PROMPT,COMPLETION, in dollars per million tokens, for a model of the batch this program has no list price for or whose price has changed; repeat it per model", setPrice)
 	tokenCap := flag.Int("token-cap", 400000, "the batch's per-session cap on prompt plus completion tokens, the same for every model")
-	suiteOut := flag.String("suite-out", filepath.Join("docs", "examples", "nemotron-agent", "batch"), "the batch's directory: results.json, the public keys, and each session's bundle and transcript")
+	suiteOut := flag.String("suite-out", "", "the batch's directory: results.json, the public keys, and each session's bundle and transcript; name an earlier batch's to go on with it (default: a new one, tmp/agent-batch-TIME; with -render, batch beside the page)")
 	render := flag.Bool("render", false, "rewrite the page from the transcript beside it and the batch's results (-suite-out), calling no model")
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		if *suite == "" && (f.Name == "budget" || f.Name == "token-cap") {
+			fmt.Fprintf(os.Stderr, "-%s limits a batch, so it needs -suite; a single task has no limit but -max-turns\n", f.Name)
+			os.Exit(2)
+		}
+	})
 	titles := *suite
 	if titles == "" {
 		titles = filepath.Join("examples", "nemotron-agent", "suite", "tasks.json")
 	}
 	if *render {
+		if *suiteOut == "" {
+			*suiteOut = filepath.Join(filepath.Dir(*out), "batch")
+		}
 		if err := renderOnly(*out, *suiteOut, titles); err != nil {
 			fmt.Fprintln(os.Stderr, "render failed:", err)
 			os.Exit(1)
@@ -87,10 +96,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "set NEBIUS_API_KEY (a Nebius Token Factory key; it is read from the environment and never written)")
 		os.Exit(2)
 	}
-	// The daemon this program starts inherits its environment; it has no use for the key.
+	// Nothing this program starts (the go build, the daemon) has a use for the key.
 	_ = os.Unsetenv("NEBIUS_API_KEY")
 	if *suite != "" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := ctrlc.Context()
 		defer stop()
 		if err := runSuite(ctx, *base, key, *suite, *models, *only, *tries, *parallel, *maxTurns, *daemon, *runtime, *image, *suiteOut, *budget, *tokenCap); err != nil {
 			fmt.Fprintln(os.Stderr, "batch failed:", err)
@@ -99,7 +108,9 @@ func main() {
 		return
 	}
 	m := &chat{base: *base, key: key, model: *model, http: &http.Client{Timeout: 4 * time.Minute}}
-	if err := run(context.Background(), m, *task, *daemon, *runtime, *image, *maxTurns, *out); err != nil {
+	ctx, stop := ctrlc.Context()
+	defer stop()
+	if err := run(ctx, m, *task, *daemon, *runtime, *image, *maxTurns, *out); err != nil {
 		fmt.Fprintln(os.Stderr, "example failed:", err)
 		os.Exit(1)
 	}

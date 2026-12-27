@@ -112,7 +112,9 @@ the control channel was encrypted, so its pods ran sandboxd directly on cleartex
   its node's). Nothing else.
 - **An image with sandboxd and plimsoll's runner.**
   [docker/agentsandbox.Dockerfile](../docker/agentsandbox.Dockerfile) builds it from
-  `plimsoll/sandbox`: sandboxd from the v1.0.7 commit at `/usr/local/bin/sandboxd`;
+  `plimsoll/sandbox`: sandboxd from the v1.0.7 commit at `/usr/local/bin/sandboxd`, built with
+  the Go and the `golang.org/x/net` plimsoll itself is built with (v1.0.7 asks for an older
+  `x/net`, whose HTTP/2 server has published flaws);
   plimsoll's TLS terminator at `/usr/local/bin/plimsoll-sandboxd-tls`
   ([docker/sandboxdtls](../docker/sandboxdtls/main.go), Go's standard library only), which
   starts sandboxd and stands in front of it ([below](#the-control-channel-is-tls)); the
@@ -393,7 +395,16 @@ so an operator who changes the class restarts the daemon, as for a changed templ
    tier is the handler's, read again on every run, and compared with the run's floor: the
    caller's `minimum_isolation`, raised in hardened mode to the daemon's own floor of
    `kernel` ([hardened mode](hardened-mode.md#isolation-is-a-floor-on-every-run-not-only-a-startup-check)),
-   so a weaker tier is refused, reason `isolation`, before anything is claimed.
+   so a weaker tier is refused, reason `isolation`, before anything is claimed. When the
+   check fails, a lost answer included, the run is refused before anything is claimed, and
+   the tier is unknown until a check passes. The next run that states a `minimum_isolation`
+   asks the API server again: callers who arrive together share one check, which at most 16
+   wait for, each at most 2 seconds; the others, and a request that states a time limit with
+   under 3 seconds left (the Go client sends its limit, the Python and TypeScript clients do
+   not), are refused at once and can be sent again. A check that fails stands for 5 seconds
+   before the server is asked again. A connection on which nothing arrives for 30 seconds is tested with an HTTP/2 ping
+   and closed 15 seconds later if the server does not answer it, so the next check opens a
+   new one.
 2. Creates a claim on the pool, labeled with this daemon instance, `plimsoll.run=1` and
    the run's lifetime, and with a shutdown time five minutes past the run's end, at which
    agent-sandbox deletes it even if plimsolld is gone. A claim is refused when the API
@@ -599,6 +610,21 @@ root could forge either, so this catches a node that runs something other than i
 says, not a hostile node. It also assumes the kubelet reads the node kernel's own boot ID: a
 kubelet inside systemd-nspawn reads one nspawn made for its container, which a runc pod on
 that node would not share, so there the boot ID tells nothing.
+
+**Run Kata 4.5.0 or later.** Kata 4.4.0 and earlier have two faults that matter here, both
+fixed in 4.5.0 of 2026-12-18. A program in the VM could call Kata's own agent there and become
+root inside the VM
+([GHSA-f27r-c5mr-vg69 (EXTERNAL · advisory ↗)](https://github.com/kata-containers/kata-containers/security/advisories/GHSA-f27r-c5mr-vg69)).
+That does not leave the VM, but root there can undo what plimsoll does between a session's
+calls, such as ending what a call left running. And runtime-rs wrote each container's whole
+specification, environment variables included, to the node's journal
+([GHSA-xwhw-525g-v286 (EXTERNAL · advisory ↗)](https://github.com/kata-containers/kata-containers/security/advisories/GHSA-xwhw-525g-v286)),
+so keep secrets out of the pool's environment on an older one. A third fault, fixed in the same
+release, matters only where Kata's configuration sets `shared_fs = "virtio-fs-nydus"`: root in the
+VM could steer what Kata, root on the node, mounts there, which can end in the VM's code running
+as root on the node
+([GHSA-p9r4-8p9c-vf8p (EXTERNAL · advisory ↗)](https://github.com/kata-containers/kata-containers/security/advisories/GHSA-p9r4-8p9c-vf8p)).
+plimsoll does not check Kata's version, and its own live suite has run on 4.2.0 only.
 
 What changes under Kata, measured on that cluster:
 

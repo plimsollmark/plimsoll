@@ -170,3 +170,23 @@ func TestRefusedOpenLeavesPoolDemandUnchanged(t *testing.T) {
 
 // testLife is a pool member's lifecycle in a test that never runs a call.
 func testLife() *sessionkit.Life { return sessionkit.NewLife("plsm-session-test", sessionkit.Hooks{}) }
+
+// What a Drain leaves is named: a container still being removed or still in use when its
+// context ends, and one whose removal gave up earlier. The error held neither name.
+func TestDrainNamesTheContainersItLeaves(t *testing.T) {
+	t.Parallel()
+	d := DefaultDocker("")
+	d.leases.Track("plsm-in-flight")
+	if err := d.quarantine.Destroy("plsm-gave-up", nil, func() error { return errors.New("no") }); err == nil {
+		t.Fatal("a removal that failed was not held")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := d.Drain(ctx); err == nil || !strings.Contains(err.Error(), "plsm-gave-up, plsm-in-flight: ") {
+		t.Errorf("Drain with a container in flight = %v; want both names", err)
+	}
+	d.leases.Untrack("plsm-in-flight")
+	if err := d.Drain(t.Context()); err == nil || !strings.Contains(err.Error(), "plsm-gave-up: their removal gave up") {
+		t.Errorf("Drain with a removal that gave up = %v; want its name", err)
+	}
+}

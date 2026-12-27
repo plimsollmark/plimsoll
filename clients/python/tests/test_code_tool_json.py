@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import random
 import unittest
+from types import SimpleNamespace
+from typing import Any
 
 from plimsoll_client import _code_tool as ct
+from plimsoll_client._lost_call import NOT_KEPT
+from plimsoll_client.types import StepResult
 
 TARGETS = [*range(0x7F, 0xA0), 0x61C, 0x200E, 0x200F, *range(0x2028, 0x202F), *range(0x2066, 0x206A)]
 # The characters either side of each range, and what must stay as written: a joined emoji, Persian with a
@@ -149,6 +153,28 @@ class FitEnds(unittest.TestCase):
             self.check(whole, out, max_chars, limit)
             if limit is not None and limit >= 600:
                 self.assertLessEqual(len(ct.answer_json(out)), limit)
+
+
+class WhatATruncatedStreamShows(unittest.TestCase):
+    """cut_ends and the code tools' answer over a stream the daemon cut (hunt-quality-1017 to 1019)."""
+
+    def shown(self, stdout: str, limit: int, more: bool) -> dict:
+        step = StepResult("c", stdout.encode(), b"", 1, False, 1, more, False)
+        run: Any = SimpleNamespace(steps=(step,), outcome="completed", isolation="kernel", isolation_qualification="", record=None)
+        return ct._result("python", run, limit)
+
+    def test_the_answer_keeps_both_ends_with_a_line_between_them(self) -> None:
+        r = self.shown("row 0553\n" + "x" * 80 + "row 2486\nFAILED test_total", 40, False)
+        self.assertEqual((r["stdout"], r["truncated"]), ("row 0553\n" + "x" * 11 + "\n[75 characters left out here]\n" + "2486\nFAILED test_total"[-20:], True))
+
+    def test_an_end_that_is_not_the_programs_is_said(self) -> None:
+        for limit in (4, 100):
+            r = self.shown("abcdef", limit, True)
+            self.assertEqual((r["stdout"], r["truncated"]), (("ab\n[2 characters left out here]\nef" if limit == 4 else "abcdef") + "\n" + NOT_KEPT, True))
+
+    def test_whole_output_carries_no_line(self) -> None:
+        r = self.shown("abcdef", 6, False)
+        self.assertEqual((r["stdout"], r["truncated"]), ("abcdef", False))
 
 
 if __name__ == "__main__":

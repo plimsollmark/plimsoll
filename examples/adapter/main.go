@@ -20,7 +20,7 @@
 //
 // Needs docker. Writes docs/examples/adapter/index.html, bundle.jsonl,
 // qualification.jsonl and harness.pub (override the page path with -out).
-// SANDBOX_DOCKER_RUNTIME=runsc runs it under gVisor.
+// -runtime runsc runs it under gVisor.
 //
 //	go run ./examples/adapter -verify docs/examples/adapter
 //
@@ -69,6 +69,7 @@ import (
 	"github.com/plimsollmark/plimsoll/client"
 	"github.com/plimsollmark/plimsoll/examples/adapter/fleetsim"
 	"github.com/plimsollmark/plimsoll/examples/adapter/qualify"
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/examples/internal/daemonproc"
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/internal/auditline"
@@ -86,6 +87,8 @@ const (
 	repoURL   = "https://github.com/plimsollmark/plimsoll"
 	sourceURL = repoURL + "/tree/main/examples/adapter"
 	homeURL   = "https://plimsollmark.github.io/plimsoll/"
+
+	runTimeout = 90 * time.Second // one run's budget
 )
 
 //go:embed page.html
@@ -93,6 +96,7 @@ var pageTemplate string
 
 func main() {
 	out := flag.String("out", filepath.Join("docs", "examples", "adapter", "index.html"), "where to write the page; the bundle and key go beside it")
+	runtime := flag.String("runtime", "runc", "the docker runtime for the daemon this program starts: runc, or runsc (gVisor)")
 	check := flag.String("verify", "", "verify the published bundle.jsonl, qualification.jsonl and harness.pub in this directory, and run nothing")
 	adapterFile := flag.String("adapter", "", "with -verify: answer for this adapter file, by its digest, against the requirements file")
 	requirementsFile := flag.String("requirements", filepath.Join("examples", "adapter", "contract", "requirements.json"), "with -verify: the requirements file every adapter statement must pin")
@@ -120,7 +124,10 @@ func main() {
 		}
 		return
 	}
-	if err := run(context.Background(), *out); err != nil {
+	ctx, done := ctrlc.Context()
+	err := run(ctx, *out, *runtime)
+	done()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "adapter:", err)
 		os.Exit(1)
 	}
@@ -315,7 +322,7 @@ func requirementsView(data *pageData, reqs qualify.Requirements, verified []qual
 	return nil
 }
 
-func run(ctx context.Context, out string) error {
+func run(ctx context.Context, out, runtime string) error {
 	workDir, err := os.MkdirTemp("", "plimsoll-adapter-*")
 	if err != nil {
 		return err
@@ -391,12 +398,8 @@ func run(ctx context.Context, out string) error {
 	// The daemon's log is captured so each run's audit line can be read back.
 	sink := &lineSink{}
 	env := []string{"SANDBOX_PROVIDER=docker", "PLIMSOLL_CLIENTS_FILE=" + clientsPath,
-		"PLIMSOLL_GRANTS_FILE=" + grantsPath, secretEnv + "=" + secret}
-	if abs, err := filepath.Abs(filepath.Join("docker", "seccomp.json")); err == nil {
-		if _, err := os.Stat(abs); err == nil && os.Getenv("SANDBOX_DOCKER_SECCOMP") == "" {
-			env = append(env, "SANDBOX_DOCKER_SECCOMP="+abs)
-		}
-	}
+		"PLIMSOLL_GRANTS_FILE=" + grantsPath, secretEnv + "=" + secret,
+		"SANDBOX_DOCKER_RUNTIME=" + runtime, "SANDBOX_DOCKER_SECCOMP=" + filepath.Join("docker", "seccomp.json")}
 	daemon, err := daemonproc.Start(ctx, binary, daemonproc.Options{Env: env, Ready: 3 * time.Minute, Log: sink})
 	if err != nil {
 		return fmt.Errorf("%w (is docker running, with the images from `make docker-images`?)\n--- daemon log ---\n%s", err, sink.tail(40))
@@ -424,7 +427,7 @@ func run(ctx context.Context, out string) error {
 
 	data := pageData{
 		Date: time.Now().UTC().Format("2006-01-02"), Provider: info.Sandbox, Tier: info.Isolation.String(),
-		Runtime: runtimeName(), Environment: orNone(info.Environments.Project.Identity),
+		Runtime: runtime, Environment: orNone(info.Environments.Project.Identity),
 		Software: orNone(info.Environments.Project.SoftwareIdentity), Policy: orNone(info.Environments.Policy),
 		SpecTitle: gen.Title, SpecVersion: gen.Version, Operations: ops, Allow: allow, Catalog: catalog,
 		BatchOf: describeBatch(gen.BatchOf), HealthCheck: gen.HealthCheck, Description: gen.Description, Preamble: gen.Preamble,
@@ -458,7 +461,7 @@ func run(ctx context.Context, out string) error {
 		mark := sink.mark()
 		t0 := time.Now()
 		res, err := remote.RunProject(client.NewTraceContext(ctx, fmt.Sprintf("adapter-run-%d", r.N)), sandbox.ProjectRequest{
-			Files: runFiles, Steps: []string{r.Step}, Timeout: 90 * time.Second, MinimumIsolation: sandbox.IsolationContainer,
+			Files: runFiles, Steps: []string{r.Step}, Timeout: runTimeout, MinimumIsolation: sandbox.IsolationContainer,
 		})
 		if err != nil {
 			return fmt.Errorf("run %d: %w", r.N, err)
@@ -501,16 +504,15 @@ func run(ctx context.Context, out string) error {
 			return fmt.Errorf("run %d: the vendor saw %d unauthenticated request(s), %v on catalog-only routes, %d illegal transitions", r.N, sim.Unauthorized(), sim.Reached(), sim.Illegal())
 		}
 
-		// The run's credential: one, minted for this run alone, for this caller, living
-		// no longer than the run's budget plus the minter's five seconds of grace.
+		// The run's credential: one, minted for this run alone.
 		creds := sim.Credentials()
 		for _, c := range creds {
 			if prev, dup := credentials[c.ID]; dup {
 				return fmt.Errorf("run %d reused run %d's credential", r.N, prev)
 			}
 			credentials[c.ID] = r.N
-			if c.Subject != callerID || c.LifetimeSeconds > 95 {
-				return fmt.Errorf("run %d: credential for %q living %d s", r.N, c.Subject, c.LifetimeSeconds)
+			if err := checkCredential(c); err != nil {
+				return fmt.Errorf("run %d: %w", r.N, err)
 			}
 			data.CredentialLife = int(c.LifetimeSeconds)
 			r.Credential = c.ID
@@ -1380,11 +1382,14 @@ func orNone(s string) string {
 	return s
 }
 
-func runtimeName() string {
-	if r := os.Getenv("SANDBOX_DOCKER_RUNTIME"); r != "" {
-		return r
+// checkCredential holds a run's credential to this caller and to the run: a copy that got
+// out has to stop working soon after the run, so when the vendor first saw it, it had no
+// longer to go than the run's budget and the minter's five seconds of grace.
+func checkCredential(c fleetsim.Credential) error {
+	if c.Subject != callerID || c.LifetimeSeconds > int64((runTimeout+5*time.Second)/time.Second) {
+		return fmt.Errorf("credential for %q living %d s", c.Subject, c.LifetimeSeconds)
 	}
-	return "runc"
+	return nil
 }
 
 func randomHex(n int) (string, error) {

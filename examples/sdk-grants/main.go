@@ -30,13 +30,12 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
+
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 )
 
 func main() {
@@ -55,7 +54,7 @@ func main() {
 	case *live:
 		var c config
 		if c, err = newConfig(*out, *work, *build); err == nil {
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := ctrlc.Context()
 			defer stop()
 			err = runLive(ctx, liveConfig{repo: c.repo, work: filepath.Join(c.work, "live"), out: c.out, build: c.build,
 				apis: realAPIs, upstream: "real", workspace: *workspace, console: os.Stdout})
@@ -77,7 +76,7 @@ func main() {
 	default:
 		var c config
 		if c, err = newConfig(*out, *work, *build); err == nil {
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := ctrlc.Context()
 			defer stop()
 			err = runAll(ctx, c)
 		}

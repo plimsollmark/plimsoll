@@ -45,6 +45,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/plimsollmark/plimsoll/examples/internal/ctrlc"
 	"github.com/plimsollmark/plimsoll/sandbox"
 	"github.com/plimsollmark/plimsoll/sandbox/openshell"
 )
@@ -97,7 +98,7 @@ func main() {
 }
 
 func realMain(out, simImage string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := ctrlc.WithTimeout(15 * time.Minute)
 	defer cancel()
 	controller, err := os.ReadFile(filepath.Join("examples", "oracle", "controllers", "accepted.js"))
 	if err != nil {
@@ -144,6 +145,9 @@ func realMain(out, simImage string) error {
 		}
 		fmt.Printf("%-24s| %s\n", t.Name, status)
 		rows = append(rows, r)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("stopped before every provider had run; no page written: %w", err)
 	}
 	if trajectory == nil {
 		return errors.New("no provider completed the run")
@@ -252,8 +256,10 @@ func runOn(ctx context.Context, t target, files []sandbox.File, r *row) ([]byte,
 	if d, ok := p.Sandbox.(sandbox.Drainer); ok {
 		// This provider deletes its sandboxes off the result path; wait for those
 		// deletes, as plimsolld does at shutdown, so the program cannot exit first and
-		// leave a sandbox behind.
+		// leave a sandbox behind. A Ctrl-C has ended ctx, so the wait has a time of its own.
 		defer func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
 			if err := d.Drain(ctx); err != nil {
 				fmt.Fprintf(os.Stderr, "providers: %s: drain: %v\n", t.Name, err)
 			}

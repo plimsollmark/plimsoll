@@ -337,6 +337,22 @@
       "finding": "hunt-quality-53"
     },
     {
+      "id": "http2-server-answers-pings",
+      "file": "sandbox/internal/providerkit/remote.go",
+      "symbol": "HTTP2Health",
+      "shapes": [],
+      "kind": "behavior",
+      "fact": "An HTTP/2 server answers a ping whatever its handlers are doing (RFC 9113 section 6.7: an endpoint that receives a PING without the ACK flag must answer with one that has it), so a connection that leaves one unanswered for 15 s has lost its far side, or a far side that has stalled: the client cannot tell which, and closes it either way. A gRPC-Go server, or a proxy built on one, may refuse a client that pings more often than every 5 minutes (keepalive.EnforcementPolicy's default MinTime) and closes the connection with GOAWAY; the OpenShell gateway is written in Rust and is not one.",
+      "owner": "the HTTP/2 standard; gRPC-Go (keepalive); NVIDIA OpenShell and Kubernetes as the servers",
+      "version": "RFC 9113; grpc v1.85.0; Kubernetes apimachinery v0.38.0 sends the same 30 s and 15 s to every API server",
+      "read": "read 2026-12-25: grpc keepalive/keepalive.go, apimachinery pkg/util/net/http.go, the RFC's section 6.7, and the OpenShell repository's language list; measured on Go's own server only, no live gateway or cluster",
+      "fails": "closed",
+      "refusal": "A server that does not answer pings has the connection closed 45 s into a silence: a call in flight on it fails, on a server that only stalled too, and the next opens a new connection.",
+      "real_test": "none: sandbox/openshell/server_fault_test.go and sandbox/agentsandbox/server_fault_test.go hold a quiet minute's worth and a silent line against Go's own HTTP/2 server; a live gateway's answer to a ping is not measured",
+      "boundary": "none",
+      "number": "none"
+    },
+    {
       "id": "openshell-compute-driver-docker",
       "file": "sandbox/openshell/lifecycle.go",
       "symbol": "Provider.readDriver",
@@ -1200,8 +1216,8 @@
     },
     {
       "id": "docker-access-token-prefixes",
-      "file": "sandbox/dockercloud.go",
-      "symbol": "dcCredentialPattern",
+      "file": "internal/redact/redact.go",
+      "symbol": "forms",
       "kind": "format",
       "fact": "Docker's access tokens start with a prefix: dckr_pat_ for a person's and dckr_oat_ for an organization's. The scrubber removes dckr_<letters>_ and what follows, so a further kind in the same form is removed too.",
       "owner": "Docker (Docker Hub access tokens)",
@@ -2916,12 +2932,12 @@
       "file": "clients/python/src/plimsoll_client/_transport.py",
       "symbol": "OSError",
       "kind": "behavior",
-      "fact": "The Python client's transport makes its own sockets with the standard library's socket and ssl modules and reads their failures by exception type, never by their words: every failure of a connect, a TLS handshake, a send or a read is an OSError (ssl.SSLError and socket.timeout are), a timeout is a TimeoutError (socket.timeout is the same class from Python 3.10), and a send to a peer that has closed is a BrokenPipeError or a ConnectionResetError.",
+      "fact": "The Python client's transport makes its own sockets with the standard library's socket and ssl modules and reads their failures by exception type, never by their words: every failure of a connect, a TLS handshake, a send or a read is an OSError (ssl.SSLError and socket.timeout are), a timeout is a TimeoutError (socket.timeout is the same class from Python 3.10), and a send to a peer that has closed is a ConnectionError (BrokenPipeError or ConnectionResetError), or over TLS an ssl.SSLEOFError.",
       "owner": "the Python standard library",
       "version": "Python 3.10 to 3.14",
       "read": "read 2026-12-02 in the library's documentation; run on Python 3.12.3",
       "fails": "closed",
-      "refusal": "A failure of another type than OSError propagates as it is, with no not-dispatched mark: never a safe retry. A send that fails with another OSError than those two is not read past, so an early refusal behind it is an unmarked TransportError.",
+      "refusal": "A failure of another type than OSError propagates as it is, with no not-dispatched mark: never a safe retry. A send that fails with another OSError than those is not read past, so an early refusal behind it is an unmarked TransportError.",
       "real_test": "clients/python/client_test.go::*",
       "boundary": "none",
       "number": "none"
@@ -2929,7 +2945,7 @@
     {
       "id": "py-linux-reset-keeps-received-bytes",
       "file": "clients/python/src/plimsoll_client/_transport.py",
-      "symbol": "BrokenPipeError",
+      "symbol": "ConnectionError",
       "kind": "behavior",
       "fact": "On Linux, bytes a socket had received before the peer reset the connection are still returned by recv after a send on that socket has failed (EPIPE or ECONNRESET); the error comes only once they are read. The transport rests on it to read a daemon's refusal that was answered while the request's body was still being written: the write fails, and the answer, which may say that nothing ran, is read all the same.",
       "owner": "the Linux kernel's TCP",
@@ -3713,8 +3729,8 @@
       "kind": "words",
       "fact": "tar in the sandbox, when a write of its archive or of an extracted file fails for room, prints the C library's text for ENOSPC, \"No space left on device\", on standard error and exits non-zero; its exit code is the same for every fatal error, so the words are the only signal.",
       "owner": "BusyBox tar and musl (plimsoll/sandbox's tar is BusyBox's applet); GNU tar and glibc print the same text",
-      "version": "BusyBox 1.37.0 tar on Alpine 3.24.3 (node:22-alpine), as plimsoll/sandbox ships it",
-      "read": "measured 2026-11-27 under runc on a local docker daemon: persist of a 64 MiB and a 77 MiB file in a 128 MiB /work answered 'tar: write error: No space left on device' (finding release-129); the image's tar read with ls -l and tar --version",
+      "version": "BusyBox 1.38.0-r13 tar on Alpine 3.25.1 (node:22-alpine), as plimsoll/sandbox ships it; the same words on BusyBox 1.37.0, Alpine 3.24.3",
+      "read": "measured 2026-11-27 under runc on a local docker daemon: persist of a 64 MiB and a 77 MiB file in a 128 MiB /work answered 'tar: write error: No space left on device' (finding release-129); the image's tar read with ls -l and tar --version; 2026-12-26: BusyBox 1.38.0-r13's tar prints the same words, exit 1",
       "fails": "wrong-error",
       "refusal": "Another wording leaves tar's own error as before: RuntimeError(\"persist: <tar's words>\") instead of WorkspaceTooLargeError naming the staging in the work folder.",
       "real_test": "clients/python/tests/docker_workspace_check.py::test_a_persist_past_half_the_work_folder_is_a_size_error",
@@ -3785,6 +3801,25 @@
       "fails": "closed",
       "refusal": "\"it is N bytes long, and the longest credential a run may send is 8192\": at load for a static token, before the run or at a renewal for a minted one. An API whose own limit was raised to take longer credentials is still refused them here; the limit and the stream hold derived from it (scrubHold) would have to grow together.",
       "real_test": "none: the number is plimsoll's limit, not theirs; TestCredentialLongerThanTheLimitIsRefused in sandbox/broker_renew_bounds_test.go checks the refusal and TestScrubHoldCoversEveryCopy the hold derived from it",
+      "boundary": "none",
+      "number": "none"
+    },
+    {
+      "id": "client-errors-quote-an-answer-as-written",
+      "file": "client/answer.go",
+      "symbol": "withoutToken",
+      "shapes": [
+        "error-text"
+      ],
+      "kind": "words",
+      "fact": "Where Go's HTTP client or connect-go puts part of an answer into an error's text, a run of letters, digits and the marks of a base64 or hex token stands there as it was received (%q changes only quotes, backslashes and what does not print), so the caller's own token can be found in the text and replaced.",
+      "owner": "the Go standard library (net/http, net/textproto) and connectrpc.com/connect",
+      "version": "go 1.26.12, connect v1.20.0",
+      "read": "measured 2026-12-26 with a listener that answers with the token in nine places of an HTTP answer; eight of the nine errors printed it before the client took it out",
+      "fails": "open",
+      "finding": "open since 2026-12-26: a token holding a quote or a backslash, which Go's %q rewrites, would still be printed; plimsoll's own tokens hold neither.",
+      "refusal": "The call fails with the same code either way; only the text would carry the token.",
+      "real_test": "client/secret_test.go::TestNoErrorPrintsTheToken",
       "boundary": "none",
       "number": "none"
     },
@@ -4447,6 +4482,21 @@
       "boundary": "none",
       "number": "none",
       "finding": "hunt-quality-576"
+    },
+    {
+      "id": "rust-linux-reset-keeps-received-bytes",
+      "file": "clients/rust/src/client.rs",
+      "symbol": "closed_by_peer",
+      "kind": "behavior",
+      "fact": "On Linux, bytes a socket had received before the peer reset the connection are still returned by a read after a write on that socket has failed (EPIPE or ECONNRESET). The Rust client rests on it, as the Python client does, to read an answer that was given while the request was still being written.",
+      "owner": "the Linux kernel's TCP",
+      "version": "Linux 6.18 (WSL2)",
+      "read": "run 2026-12-26 on loopback: a 4 MiB request against a peer that answers at the request's head and closes 500 ms later with the body unread, plain and over TLS; macOS and Windows not run",
+      "fails": "wrong-error",
+      "refusal": "On a system that drops them the caller gets the write's failure, which says the call may have run, where a refusal had been given: never a call that ran told as one that did not.",
+      "real_test": "clients/rust/client_test.go::TestRustSharedCases",
+      "boundary": "none",
+      "number": "none"
     }
   ]
 }

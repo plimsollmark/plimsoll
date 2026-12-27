@@ -1,5 +1,5 @@
 // Package rust holds no Go code but this test: it runs the Rust client's shared-case suite
-// (tests/shared_cases.rs) and judges the verdicts it writes against every shared case
+// (tests/shared_cases.rs, and src/client/tests.rs for the cases of a bad network) and judges the verdicts it writes against every shared case
 // (internal/clientcases), so a case the suite skipped, or answered otherwise than its file
 // states, fails here even when every Rust assertion passed.
 package rust
@@ -32,7 +32,7 @@ func TestRustSharedCases(t *testing.T) {
 		}
 	}
 	verdicts := filepath.Join(t.TempDir(), "verdicts.jsonl")
-	args := []string{"test", "--locked", "--test", "shared_cases"}
+	args := []string{"test", "--locked", "--lib", "--test", "shared_cases"}
 	// --offline unless RUST_OFFLINE says otherwise (set, even empty: CI downloads the packages).
 	if offline, set := os.LookupEnv("RUST_OFFLINE"); !set {
 		args = append(args, "--offline")
@@ -48,7 +48,7 @@ func TestRustSharedCases(t *testing.T) {
 	t.Logf("%s", out)
 	judge(t, verdicts)
 	if err != nil {
-		t.Fatalf("cargo test --test shared_cases: %v", err)
+		t.Fatalf("cargo test --lib --test shared_cases: %v", err)
 	}
 }
 

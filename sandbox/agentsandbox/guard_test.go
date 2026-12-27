@@ -2,6 +2,7 @@ package agentsandbox
 
 import (
 	"context"
+	"go/version"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,5 +218,50 @@ func TestImageCarriesTheGuard(t *testing.T) {
 		if !strings.Contains(df, want) {
 			t.Errorf("docker/agentsandbox.Dockerfile has no %q", want)
 		}
+	}
+}
+
+// TestImageGoIsNotOlderThanTheModules ties the Go the image's own programs are built with, and
+// the golang.org/x/net sandboxd is built with, to go.mod's. A digest says no version, so the Dockerfile states it (GO_VERSION) and its first
+// stage fails the build when the base's Go is another; this holds the stated one to go.mod's,
+// and every stage that compiles to that first stage.
+func TestImageGoIsNotOlderThanTheModules(t *testing.T) {
+	root := filepath.Join("..", "..")
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	df, err := os.ReadFile(filepath.Join(root, "docker", "agentsandbox.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(mod)
+	got := regexp.MustCompile(`(?m)^ARG GO_VERSION=(\S+)$`).FindSubmatch(df)
+	if want == nil || got == nil {
+		t.Fatalf("go.mod states Go %q, docker/agentsandbox.Dockerfile states %q", want, got)
+	}
+	if w, g := "go"+string(want[1]), "go"+string(got[1]); !version.IsValid(g) || version.Compare(g, w) < 0 {
+		t.Errorf("docker/agentsandbox.Dockerfile builds with %s, go.mod asks for %s: move BASE_GO's digest and GO_VERSION together", g, w)
+	}
+	want = regexp.MustCompile(`(?m)^\s*golang.org/x/net (\S+)`).FindSubmatch(mod)
+	got = regexp.MustCompile(`(?m)^ARG NET_VERSION=(\S+)$`).FindSubmatch(df)
+	if want == nil || got == nil || string(want[1]) != string(got[1]) || !strings.Contains(string(df), `go get "golang.org/x/net@$NET_VERSION"`) {
+		t.Errorf("docker/agentsandbox.Dockerfile builds sandboxd with golang.org/x/net %q, go.mod asks for %q", got, want)
+	}
+	stages := regexp.MustCompile(`(?m)^FROM `).Split(string(df), -1)[1:]
+	if first := stages[0]; !strings.HasPrefix(first, "${BASE_GO} AS go\n") || !strings.Contains(first, `"$(go env GOVERSION)" = "go$GO_VERSION"`) {
+		t.Errorf("the first stage does not hold the base's Go to GO_VERSION:\n%s", first)
+	}
+	compiles := 0
+	for _, stage := range stages {
+		if strings.Contains(stage, "go build ") {
+			compiles++
+			if !strings.HasPrefix(stage, "go AS ") {
+				t.Errorf("a stage compiles with a Go nothing checked:\n%s", stage)
+			}
+		}
+	}
+	if compiles != 2 {
+		t.Errorf("%d stages compile a program, want 2: sandboxd and its TLS terminator", compiles)
 	}
 }

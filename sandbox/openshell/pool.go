@@ -18,8 +18,8 @@ import (
 //   - A member is a session sandbox made exactly as OpenSession makes one (the run
 //     policy, sleep as the main process, read back and its processes recorded), and
 //     its relays are exec streams held open to the gateway, as a session's are.
-//   - It is claimed only under the tier and gateway version the last driver check
-//     reported; the image, policy and resources are the provider's configuration, and
+//   - It is claimed only under the tier and gateway version the open's own driver
+//     check reported; the image, policy and resources are the provider's configuration, and
 //     the read-back before every call (the first included) compares them.
 //   - Its sandbox declares poolkit.MaxIdle plus the longest lifetime a member may be
 //     given, so another instance's ReconcileOrphans reaps a crashed daemon's members
@@ -107,14 +107,12 @@ func (p *Provider) poolHooks() poolkit.Hooks[*session] {
 // end of its lifetime, and warms langs in it. A member that fails partway is deleted
 // under ctx, so the pool's hold on its place lasts until the gateway confirms it gone.
 func (p *Provider) makePoolMember(ctx context.Context, langs []string, label time.Time) (*session, string, error) {
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), driverCheckBudget)
-	tier, err := p.checkDriver(check)
-	cancel()
+	tier, version, err := p.checkDriver(ctx)
 	if err != nil {
 		return nil, "", err
 	}
-	key := poolKey(tier, p.gatewayVersion())
-	s, err := p.newSession(ctx, tier, time.Until(label))
+	key := poolKey(tier, version)
+	s, err := p.newSession(ctx, tier, version, time.Until(label))
 	if err != nil {
 		return nil, "", err
 	}
@@ -142,12 +140,12 @@ func (p *Provider) discardPoolMember(s *session, gone func()) {
 }
 
 // claimPoolMember counts an open that wants langs toward the pool's demand, then hands
-// over the closest member made under tier and the current gateway version that may
+// over the closest member made under tier and the gateway version the open's own check read that may
 // live until expires, or nil when there is no pool or no such member. A warm-only open
 // (warmOnly) is refused when it gets nil, so it counts only after a claim that found a
 // member: refused warm-only opens cost the caller nothing, and counted they would steer
 // the pool to whatever such a caller names (found in review, 2026-10-28).
-func (p *Provider) claimPoolMember(tier sandbox.IsolationClass, expires time.Time, langs []sandbox.Language, warmOnly bool) *session {
+func (p *Provider) claimPoolMember(tier sandbox.IsolationClass, version string, expires time.Time, langs []sandbox.Language, warmOnly bool) *session {
 	pool := p.sessionPool.Load()
 	if pool == nil {
 		return nil
@@ -159,7 +157,7 @@ func (p *Provider) claimPoolMember(tier sandbox.IsolationClass, expires time.Tim
 	if !warmOnly {
 		pool.Observe(want)
 	}
-	s, ok := pool.Claim(poolKey(tier, p.gatewayVersion()), expires, want)
+	s, ok := pool.Claim(poolKey(tier, version), expires, want)
 	if ok && warmOnly {
 		pool.Observe(want)
 	}

@@ -52,12 +52,17 @@ func TestThePageStatesTheStopsTimes(t *testing.T) {
 	}
 	page := strings.Join(strings.Fields(string(b)), " ")
 	words := func(d time.Duration) string {
+		if d < time.Minute {
+			return fmt.Sprintf("%d seconds", d/time.Second)
+		}
 		return strings.TrimSuffix(fmt.Sprintf("%d minutes %d seconds", d/time.Minute, d%time.Minute/time.Second), " 0 seconds")
 	}
 	wait := shutdownBound(5 * time.Minute)
 	for _, want := range []string{
-		"A stop can take up to " + words(wait+drainBound) + ",",
+		"A stop can take up to " + words(wait+endingBound+drainBound) + ",",
 		"the runs in flight have " + words(wait) + " to finish",
+		"is ended, and it has " + strings.TrimSuffix(words(endingBound), "s") + " to",
+		"plimsolld has " + words(hurryBound) + " in all",
 		"the provider has " + words(drainBound) + " of its own",
 	} {
 		if !strings.Contains(page, want) {

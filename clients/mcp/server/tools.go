@@ -472,7 +472,7 @@ func (s *Server) runCode(ctx context.Context, in runInput) (runOutput, *failure)
 	return s.runIn(ctx, in.Sandbox, lang, in.Code, files)
 }
 
-func (s *Server) output(ctx context.Context, lang sandbox.Language, exit int, timedOut bool, stdout, stderr string, truncated bool, isolation sandbox.IsolationClass, software string, rec *sandbox.RunRecord) runOutput {
+func (s *Server) output(ctx context.Context, lang sandbox.Language, exit int, timedOut bool, stdout, stderr string, moreOut, moreErr bool, isolation sandbox.IsolationClass, software string, rec *sandbox.RunRecord) runOutput {
 	out := runOutput{Language: string(lang), ExitCode: exit, TimedOut: timedOut, Isolation: isolation.String(), SoftwareIdentity: software}
 	if s.cfg.Pictures != nil {
 		var pics []Picture
@@ -481,9 +481,9 @@ func (s *Server) output(ctx context.Context, lang sandbox.Language, exit int, ti
 		out.PictureLinks = s.pictureLinks(out.pics)
 	}
 	var c1, c2 bool
-	out.Stdout, c1 = cut(stdout, s.cfg.MaxOutputBytes)
-	out.Stderr, c2 = cut(stderr, s.cfg.MaxOutputBytes)
-	out.Truncated = truncated || c1 || c2
+	out.Stdout, c1 = cut(stdout, s.cfg.MaxOutputBytes, moreOut)
+	out.Stderr, c2 = cut(stderr, s.cfg.MaxOutputBytes, moreErr)
+	out.Truncated = c1 || c2
 	if rec != nil {
 		s.keep(ctx, rec)
 		out.RecordSHA256 = rec.SHA256
@@ -581,7 +581,7 @@ func (s *Server) runFresh(ctx context.Context, lang sandbox.Language, code strin
 		return runOutput{}, s.failed(ctx, err)
 	}
 	// From here the result checked; only keeping its record can have failed (err).
-	out := s.output(ctx, lang, r.ExitCode, r.TimedOut, r.Stdout, r.Stderr, r.StdoutTruncated || r.StderrTruncated, r.Isolation, r.SoftwareIdentity, r.Record)
+	out := s.output(ctx, lang, r.ExitCode, r.TimedOut, r.Stdout, r.Stderr, r.StdoutTruncated, r.StderrTruncated, r.Isolation, r.SoftwareIdentity, r.Record)
 	out.Receipt = s.receiptFor(r.Record, err)
 	out.warm = r.Warm
 	summarize(&out, "")

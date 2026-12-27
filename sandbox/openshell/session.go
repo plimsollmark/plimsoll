@@ -107,7 +107,7 @@ func (p *Provider) OpenSession(ctx context.Context, opts sandbox.SessionOptions)
 	}
 	// The floor first: an open refused here counts for nothing in the pool's demand,
 	// so a caller whose opens are refused cannot move the pool toward its languages.
-	tier, err := p.ready(ctx, nil, opts.MinimumIsolation)
+	tier, version, err := p.ready(ctx, nil, opts.MinimumIsolation)
 	if err != nil {
 		return nil, err
 	}
@@ -124,14 +124,14 @@ func (p *Provider) OpenSession(ctx context.Context, opts sandbox.SessionOptions)
 	expires := time.Now().Add(opts.Lifetime)
 	// A pool member was made and read back as the sandbox below is, and is read back
 	// before every call, its first included.
-	s := p.claimPoolMember(tier, expires, want, opts.WarmOnly)
+	s := p.claimPoolMember(tier, version, expires, want, opts.WarmOnly)
 	if s == nil {
 		// Nothing is made for a warm-only open: no pool, or no member that may be
 		// handed over.
 		if opts.WarmOnly {
 			return nil, sandbox.RefuseNoWarmSandbox()
 		}
-		if s, err = p.newSession(ctx, tier, opts.Lifetime); err != nil {
+		if s, err = p.newSession(ctx, tier, version, opts.Lifetime); err != nil {
 			return nil, err
 		}
 	}
@@ -148,12 +148,12 @@ func (p *Provider) OpenSession(ctx context.Context, opts sandbox.SessionOptions)
 // newSession creates a session's sandbox declaring lifetime, and records its own
 // processes, which every sweep spares; no caller holds it until Activate. On failure
 // the sandbox is deleted under ctx.
-func (p *Provider) newSession(ctx context.Context, tier sandbox.IsolationClass, lifetime time.Duration) (*session, error) {
+func (p *Provider) newSession(ctx context.Context, tier sandbox.IsolationClass, version string, lifetime time.Duration) (*session, error) {
 	// No sized /tmp, whatever DiskMB says: docker discards a tmpfs when its container
 	// stops, and a session is stopped to suspend it and to recover from a failed sweep,
 	// so its files would vanish (measured on v0.1.2, 2026-09-29). Its disk budget is
 	// measured after each call instead.
-	b, labels, err := p.createBox(ctx, lifetime, sessionCommand, map[string]string{sessionLabel: "1"}, nil)
+	b, labels, err := p.createBox(ctx, version, lifetime, sessionCommand, map[string]string{sessionLabel: "1"}, nil)
 	if err != nil {
 		return nil, providerkit.DeadlineAware(ctx, err)
 	}
@@ -398,7 +398,7 @@ func (s *session) admit(ctx context.Context, grant *sandbox.HostAPIGrant, floor 
 	if err := sandbox.CheckMinimumIsolation(s.tier, floor); err != nil {
 		return err
 	}
-	if _, err := s.p.ready(ctx, grant, floor); err != nil {
+	if _, _, err := s.p.ready(ctx, grant, floor); err != nil {
 		return err
 	}
 	return sandbox.CheckSessionGrant(grant)
@@ -436,7 +436,7 @@ func (s *session) readBack(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.p.checkConfig(cfg, func() (string, error) { return s.p.releaseForPolicy(ctx) }); err != nil {
+	if err := s.p.checkConfig(cfg, func() (string, error) { return s.p.releaseForPolicy(ctx, "") }); err != nil {
 		var unknown *versionUnknownError
 		if errors.As(err, &unknown) {
 			return err // the gateway did not say its version; nothing shows the sandbox changed
