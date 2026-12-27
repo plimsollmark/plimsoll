@@ -13,8 +13,9 @@
 // gateway stops waiting and invents exit 124 while the process keeps running).
 //
 // The tier is evidence, not configuration: GetGatewayInfo must name the docker compute
-// driver, reported as container, and any other driver is refused until plimsoll has
-// tested it. Host-API grants reach the shared broker through a relay in the sandbox
+// driver, reported as container, or the kubernetes driver with a Kata runtime class,
+// reported as vm once each sandbox proves it from inside; any other is refused until
+// plimsoll has tested it. Host-API grants reach the shared broker through a relay in the sandbox
 // that plimsoll dials into with ForwardTcp (grant.go), so a granted run keeps the
 // no-grant policy; module runs are unsupported.
 //
@@ -83,12 +84,6 @@ const (
 	// arrives in small events (about 4 KiB each, measured) and a sandbox record is a
 	// few KiB, so this only stops a pathological message from being buffered whole.
 	maxMessageBytes = 4 << 20
-
-	// preflightTTL is how long a Preflight answer is reused: the docker provider's
-	// cache window. The daemon serves /readyz without authentication, and here every
-	// check is a gateway call, so without it anyone who can reach /readyz could make
-	// the daemon call the gateway as fast as they can send requests.
-	preflightTTL = 5 * time.Second
 
 	defaultMemoryMB = 256
 	defaultCPUs     = 1.0
@@ -322,9 +317,6 @@ type Provider struct {
 	skewKnown  bool
 	skewWarned bool
 
-	// pf caches Preflight for preflightTTL (a field so tests can turn it off).
-	pf providerkit.Check
-
 	// order numbers the driver checks, so an old answer never overwrites a newer one.
 	order providerkit.Order
 
@@ -396,9 +388,8 @@ func newProvider(cfg Config, client openshellv1connect.OpenShellClient) (*Provid
 		runDisk:    runDisk,
 		instance:   providerkit.RandHex(8),
 		killWait:   15 * time.Second,
-		attachWait: 15 * time.Second,
+		attachWait: 15 * time.Second, // unmeasured; a target that comes later fails the open, before any code
 		staleAfter: staleMargin,
-		pf:         providerkit.Check{TTL: preflightTTL, Err: errors.New("openshell: no gateway check has completed yet")},
 
 		startAllowance: providerkit.StartAllowance,
 	}, nil
@@ -461,21 +452,17 @@ func (p *Provider) Environments() sandbox.Environments {
 }
 
 // Preflight validates the configuration and asks the gateway which compute driver it
-// runs (a cheap read that creates nothing), refusing anything but docker. It proves
+// runs (a cheap read that creates nothing), refusing any but docker and kubernetes. It proves
 // the gateway is reachable with this identity; SmokeTest proves behavior.
 //
-// An answer is reused for preflightTTL, and a call made while a check is in flight
-// gets the last answer at once (not ready, before any check has finished), so an
-// unauthenticated /readyz flood costs the gateway one call per window, and one more after
-// each run's check that loses the tier, which drops the answer.
+// Every call asks the gateway: plimsolld reuses one answer for 5 seconds in front of it
+// (internal/rpc, readyCache), and a program that calls it often keeps an answer of its own.
 func (p *Provider) Preflight(ctx context.Context) error {
 	if err := p.cfg.validate(); err != nil {
 		return err
 	}
-	return p.pf.Run(func() error {
-		_, _, err := p.checkDriver(ctx)
-		return err
-	})
+	_, _, err := p.checkDriver(ctx)
+	return err
 }
 
 // driverCheckBudget bounds one driver check, which runs detached from whoever asked for

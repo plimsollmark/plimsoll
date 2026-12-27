@@ -93,7 +93,7 @@ footer { color: var(--faint); font-size: 0.76rem; margin-top: 40px; border-top: 
 <div class="wrap">
 <header class="top">
   <div class="brand">
-    <div class="mark">c/r</div>
+    <div class="mark">p</div>
     <div>
       <h1>{{.Title}}</h1>
       <div class="sub">API Efficiency Advisor — rendered from the exported audit stream</div>
@@ -191,7 +191,7 @@ footer { color: var(--faint); font-size: 0.76rem; margin-top: 40px; border-top: 
       <td class="num">{{ms .AddedLatencyMs}}</td>
     </tr>
     {{if .Findings}}
-    <tr class="findings-row" id="run-{{.ID}}" hidden><td colspan="8">
+    <tr class="findings-row" id="run-{{.ID}}" hidden><td colspan="9">
       <div class="findings-inner">
       {{range .Findings}}
         <div class="finding sev-{{sevKey .Severity}}">

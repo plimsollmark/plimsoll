@@ -1441,11 +1441,6 @@ class PlimsollEnvironment(BaseEnvironment):
             self._close_for_room(victim)
             closed = True
 
-    def _take_finished(self, opening: Optional[_Slot]) -> Optional[_Slot]:
-        """:meth:`_take` for room at capacity, under its lock."""
-        with self._state_lock:
-            return self._take(opening=opening)
-
     def _take(self, *, opening: Optional[_Slot] = None, for_limit: bool = False) -> Optional[_Slot]:
         """Under _state_lock, the lock every call takes to count itself in flight (_call), so a
         call either counted before this looked or finds its sandbox gone: takes out the least

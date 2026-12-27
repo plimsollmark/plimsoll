@@ -358,8 +358,8 @@ it checks and no others, and the smoke test proves the rest (where the guest can
 it can reach) for one template. So once it passes, a template whose name or spec differs
 from the one it ran on fails Preflight and readiness, and its runs are refused before
 anything is claimed (reason `environment`), until a restart proves it, as a docker tag
-re-pointed after startup is. `Preflight`'s answer is reused for 5 seconds (`/readyz` is
-unauthenticated); every run reads the warm pool, the template and the runtime class again
+re-pointed after startup is. plimsolld reuses `Preflight`'s answer for 5 seconds, since `/readyz` is
+unauthenticated; `Preflight` itself asks each time. Every run reads the warm pool, the template and the runtime class again
 before it claims a pod.
 
 **The proven network policy set.** Before the smoke test sends a command, plimsoll records
@@ -368,7 +368,9 @@ digest of the complete spec, including fields the semantic checker does not deco
 claimed pods and a final read must see that same set. Every later pod read-back refuses
 an added, removed, replaced or changed policy before dispatch, reason `environment`; restart
 plimsolld to prove a new set. Once observed, a difference remains a refusal even if the
-original set is restored. Metadata-only edits and list ordering do not change the pin.
+original set is restored, and Preflight (`/readyz`) fails from then on. Nothing but a claimed
+pod's read-back looks at the policies, or at a pod's image, so readiness does not see a change
+before a run meets it. Metadata-only edits and list ordering do not change the pin.
 The whole namespace set is pinned, including policies that select other pods, because a
 policy's selector can change which pods it affects. A recreated deny policy cannot borrow
 its predecessor's proof while the network plugin is still applying it. Cluster-scoped
@@ -410,7 +412,9 @@ so an operator who changes the class restarts the daemon, as for a changed templ
    agent-sandbox deletes it even if plimsolld is gone. A claim is refused when the API
    server's clock is more than a minute from plimsolld's.
 3. Reads the claimed pod back (the same checks, its image by digest, every network policy
-   that selects it, the runtime class again) before any code is sent.
+   that selects it, the runtime class again) before any code is sent. An error of the API
+   server's while the run waits for its pod, a 429 included, refuses the run at once, marked not
+   dispatched, so it can be sent again.
 4. Runs one command of its own in the pod, as the guest, before any of the run's code, over
    the TLS channel, so a pod whose terminator cannot prove itself is refused here: the
    first line of the kernel log, which under the kernel tier must be gVisor's boot line and

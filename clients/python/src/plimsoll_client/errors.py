@@ -52,6 +52,11 @@ __all__ = [
     "IsolationEvidenceMismatchError",
     "SoftwareEvidenceMismatchError",
     "ResultKindMismatchError",
+    "AnswerNotBoundError",
+    "CheckpointMismatchError",
+    "HeadMismatchError",
+    "RecoveringError",
+    "StaleOwnerError",
 ]
 
 

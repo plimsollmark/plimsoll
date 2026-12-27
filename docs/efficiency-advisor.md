@@ -129,7 +129,9 @@ detailed` chooses what reaches the audit log the operator keeps, from nothing to
 metadata-only record per finding; those records are what
 [prospector-report](../cmd/prospector-report) renders as HTML. `/metrics` carries counts
 labeled only by profile, pattern, severity, remedy and whether the finding is agent-fixable, on the daemon's separate metrics
-port (`PLIMSOLL_METRICS_ADDR`, reachable only from this machine by default).
+port (`PLIMSOLL_METRICS_ADDR`, reachable only from this machine by default). The advisor and
+every metric of host calls read the calls a run's trace keeps, its first 256; the audit log's
+line for the run states how many more there were.
 
 Two rules hold everywhere advice appears. Advice is **evidence, never authority**: it
 is computed after the run, over its already-final result, so a run with advice executes

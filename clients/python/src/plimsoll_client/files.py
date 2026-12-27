@@ -124,7 +124,7 @@ class FilesList:
     """One page of a folder's entries, sorted by their bytes, folders depth first with
     ``recursive``. ``match`` is a glob matched part by part (docs/session-files.md, "Glob");
     empty lists every entry. ``after`` is the last path of the page before, empty for the
-    first page; ``budget_bytes`` (8 KiB to 8 MiB) ends a page, and the answer's ``more``
+    first page; ``budget_bytes`` (8 KiB to 6 MiB) ends a page, and the answer's ``more``
     says one did."""
 
     path: FilesPath = b"."

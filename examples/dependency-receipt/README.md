@@ -102,8 +102,9 @@ files written); gunzip one before `-check`, which reads a receipt only as writte
 `runsclog.Read` takes one runsc boot log and returns a `Trace`. It refuses a log whole
 when the log is not in runsc's JSON format, ends inside an entry, lacks runsc's closing
 line, carries anything between entries (gVisor writes its lost-lines marker there),
-names a runsc release the reader has not been checked against (`runsclog.Supported`), or is
-larger than the reader takes: 256 MiB uncompressed, or an entry over 1 MiB
+names a runsc release the reader has not been checked against (`runsclog.Supported`; the
+one `docker/gvisor.versions` pins now, release-20261226.0, is not in it yet), or is larger
+than the reader takes: 256 MiB uncompressed, or an entry over 1 MiB
 (`runsclog.MaxLogBytes`, `runsclog.MaxEntryBytes`). Whoever checks a receipt reads the log
 its signer hands over, and before those limits a 204 KB gzip file holding one 200 MiB entry
 took the checker to 685 MB of memory; it is now refused at 15 MB. The longest entry in the

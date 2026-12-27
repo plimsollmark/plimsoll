@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -132,7 +133,13 @@ func (r e2bCallRule) lend(ctx context.Context, s *e2bSession, grant *HostAPIGran
 			cleanup()
 			ctx, cancel := context.WithTimeout(context.Background(), e2bNetworkBudget)
 			defer cancel()
-			_ = s.e.setNetwork(ctx, id, nil)
+			err := s.e.setNetwork(ctx, id, nil)
+			if err != nil {
+				err = s.e.setNetwork(ctx, id, nil)
+			}
+			if err != nil {
+				slog.Warn("e2b: could not confirm that a call's network rule was removed; if it is still on, the session's next call ends the session", "sandbox", id, "error", err)
+			}
 		})
 	}
 	return core, release, nil

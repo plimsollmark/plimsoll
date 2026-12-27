@@ -570,7 +570,7 @@ func TestQuantities(t *testing.T) {
 			t.Errorf("memory %q: %d, %v", q, got, err)
 		}
 	}
-	for q, want := range map[string]int64{"1": 1000, "500m": 500, "0.25": 250, "2": 2000} {
+	for q, want := range map[string]int64{"1": 1000, "500m": 500, "0.25": 250, "2": 2000, "1.001": 1001, "63.999": 63999} {
 		if got, err := milliCPU(q); err != nil || got != want {
 			t.Errorf("cpu %q: %d, %v", q, got, err)
 		}
@@ -580,7 +580,7 @@ func TestQuantities(t *testing.T) {
 			t.Errorf("memory %q accepted", q)
 		}
 	}
-	for _, q := range []string{"", "0.0001", "-1", "1.5m"} {
+	for _, q := range []string{"", "0.0001", "1.0001", "-1", "1.5m"} {
 		if _, err := milliCPU(q); err == nil {
 			t.Errorf("cpu %q accepted", q)
 		}
@@ -689,7 +689,6 @@ func TestDiskBudgetBoundsTheVolumes(t *testing.T) {
 // accepted.
 func TestOnlyTheProvenTemplateRuns(t *testing.T) {
 	p, api, sd := testProvider(t)
-	p.pf.TTL = 0
 	ctx := context.Background()
 	if err := p.Preflight(ctx); err != nil {
 		t.Fatal(err)

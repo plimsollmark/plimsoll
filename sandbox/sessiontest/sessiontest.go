@@ -1141,7 +1141,9 @@ globalThis.kept = "yes"; "spawned"`, 30*time.Second)
 // A provider may stop the interpreter while it clears what a call left. Linux sends SIGHUP to a
 // stopped process whose group loses its last tie to the session: here a program that started a
 // helper, left the group, and is killed. The interpreter keeps its state. Node has no way to
-// leave a group, so its cell sends itself the signal.
+// leave a group, so its cell sends itself the signal: every provider's interpreter must outlive
+// it, one that is never stopped too. A runtime that sends no signal (gVisor) passes the Python
+// half whether or not the handler is there.
 func cellHangup(t *testing.T, p sandbox.SessionProvider, cfg Config, lang sandbox.Language) {
 	s := open(t, p, cfg.Lifetime)
 	code := `globalThis.kept = "yes"; process.kill(process.pid, "SIGHUP")`
@@ -1156,10 +1158,10 @@ time.sleep(7793)"""], stdout=subprocess.PIPE)
 p.stdout.readline()`
 	}
 	if res := cell(t, s, lang, code, 30*time.Second); res.ExitCode != 0 {
-		t.Fatalf("the first cell: %+v", res)
+		t.Fatalf("the cell that brings the interpreter a SIGHUP: %+v", res)
 	}
 	if got := cell(t, s, lang, "kept", 30*time.Second); strings.TrimSpace(got.Stdout) != "'yes'" || got.InterpreterStarted {
-		t.Fatalf("the interpreter did not survive: %+v", got)
+		t.Fatalf("the interpreter did not outlive a SIGHUP: %+v", got)
 	}
 }
 

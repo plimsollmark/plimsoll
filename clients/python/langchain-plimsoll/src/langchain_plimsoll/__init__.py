@@ -30,7 +30,7 @@ from plimsoll_client.execution import CodeExecutor
 from plimsoll_client.langchain import PlimsollCodeTool
 
 __all__ = ["Client", "CodeExecutor", "PlimsollCodeTool", "PlimsollSandbox", "retry_on"]
-__version__ = "0.39.0"
+__version__ = "0.39.1"
 
 
 def __getattr__(name: str) -> Any:

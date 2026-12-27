@@ -248,7 +248,7 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 		return fmt.Errorf("agentsandbox smoke: %w", err)
 	}
 	// The runtime class is bound before the behavioral tests, and the evidence they start
-	// from is read after it (Preflight's answer can be a cached one from before), so the
+	// from is read after it (Preflight read it before), so the
 	// tier tested is the bound class's.
 	if err := p.bindClass(ctx); err != nil {
 		return fmt.Errorf("agentsandbox smoke: %w", err)

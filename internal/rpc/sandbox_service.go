@@ -561,8 +561,8 @@ func describedEnvironment(actual, described string) string {
 
 // isInfraErr reports whether a sandbox error is a true infrastructure fault, as
 // opposed to a deterministic client/config condition (a disabled provider, an
-// unsupported operation, or ordinary load shedding). Only infra faults count
-// toward plimsoll_runs_failed_total.
+// unsupported operation, or ordinary load shedding): one a caller is told as an internal
+// error. Only infra faults count toward plimsoll_runs_failed_total.
 func isInfraErr(err error) bool {
 	// A session's end is an infrastructure failure only when the sandbox failed under it
 	// (its boundary could not be proved, or it changed); one closed, expired, replaced or
@@ -571,16 +571,7 @@ func isInfraErr(err error) bool {
 	if end := sandbox.SessionEndReason(err); end != sandbox.SessionOpen {
 		return end == sandbox.SessionBoundaryFailed || end == sandbox.SessionSandboxChanged
 	}
-	return err != nil &&
-		!errors.Is(err, sandbox.ErrUnsupported) &&
-		!errors.Is(err, sandbox.ErrDisabled) &&
-		!errors.Is(err, sandbox.ErrAtCapacity) &&
-		!errors.Is(err, sandbox.ErrInvalidRequest) &&
-		!errors.Is(err, sandbox.ErrInsufficientIsolation) &&
-		!errors.Is(err, sandbox.ErrSoftwareMismatch) &&
-		!errors.Is(err, sandbox.ErrGrantNotForSessions) &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded)
+	return err != nil && sandboxErrCode(err) == connect.CodeInternal
 }
 
 // mapSandboxErr translates a sandbox error to a Connect code. A disabled provider
@@ -672,7 +663,7 @@ func errAttr(err error) slog.Attr {
 }
 
 // logKept logs text a caller is not shown, cut to internalErrorLogBytes, under a fresh ID,
-// and returns the ID.
+// and returns the ID. It writes to slog's default logger, not the service's Logger.
 func logKept(msg, text string) string {
 	id := internalErrorID()
 	slog.Warn(msg, "error_id", id, "error", wireString(cutForLog(text)))

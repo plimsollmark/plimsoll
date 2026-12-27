@@ -17,7 +17,7 @@ import (
 
 // adviceKey labels one advice metric series. Every dimension is operator-bounded and
 // cardinality-safe: profile comes from configured grants, pattern and remedy from the
-// four/five-value detector vocabulary, severity is one of four ranks, and agentFixable
+// detectors' fixed vocabulary, severity is one of four ranks, and agentFixable
 // is a bool — so no guest-controlled input can inflate the series set. The matched
 // route TEMPLATE is deliberately NOT a label here: it already labels the host-call
 // series, and adding it would multiply this family's cardinality without adding an

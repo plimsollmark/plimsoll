@@ -9,6 +9,7 @@ expects a suite to fail. A change the suites pass with is a behavior no test hol
 Run it with a Python that has h11 (make py-client builds one). It changes a copy of src/ in a temporary directory
 and never the checkout. A change whose text is no longer in the file stops the run: the table is then out of date.
 The suites it runs need no daemon."""
+import h11  # noqa: F401  without it no suite imports and every change would read as caught
 import os, shutil, subprocess, sys, tempfile
 
 CLIENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # clients/python

@@ -38,6 +38,7 @@ const stopTestProvider = "stop-test"
 type stopRecorder struct {
 	startupRecorder
 	draining atomic.Bool
+	panicked atomic.Bool
 	removed  chan struct{} // made by Drain, closed by the ReconcileOrphans pass that removes
 }
 
@@ -117,6 +118,9 @@ func (r *stopRecorder) Drain(ctx context.Context) error {
 
 // ReconcileOrphans removes what Drain waits for once the test allows it.
 func (r *stopRecorder) ReconcileOrphans(context.Context) (int, error) {
+	if os.Getenv("PLIMSOLLD_STOP_TEST_RECONCILE_PANICS") == "1" && r.panicked.CompareAndSwap(false, true) {
+		panic("the provider's own secret-7f3a")
+	}
 	if _, err := os.Stat(r.record + ".release"); err == nil && r.draining.CompareAndSwap(true, false) {
 		close(r.removed)
 	}
@@ -125,7 +129,8 @@ func (r *stopRecorder) ReconcileOrphans(context.Context) (int, error) {
 
 // shortenStopTimes, in a child daemon, makes the background loop's pause and the wait for
 // requests in flight short enough for a test to see both, and with
-// PLIMSOLLD_STOP_TEST_HURRY=1 the time a second stop signal leaves.
+// PLIMSOLLD_STOP_TEST_HURRY=1 the time a second stop signal leaves, with
+// PLIMSOLLD_STOP_TEST_DRAIN=1 the drain's own.
 func shortenStopTimes() {
 	if os.Getenv("PLIMSOLLD_STOP_TEST_SHORT") == "1" {
 		maintenanceEvery = 20 * time.Millisecond
@@ -134,6 +139,9 @@ func shortenStopTimes() {
 	}
 	if os.Getenv("PLIMSOLLD_STOP_TEST_HURRY") == "1" {
 		hurryBound = 500 * time.Millisecond
+	}
+	if os.Getenv("PLIMSOLLD_STOP_TEST_DRAIN") == "1" {
+		drainBound = 500 * time.Millisecond
 	}
 }
 
@@ -165,10 +173,12 @@ func recorded(t *testing.T, record, step string) {
 }
 
 // startChild runs the real main() in a child process without waiting for it to listen: log
-// is what it has logged so far, and wait returns how it ended, killing it after limit.
-func startChild(t *testing.T, env []string, limit time.Duration) (p *os.Process, log func() string, wait func() *os.ProcessState) {
+// is what it has logged so far, and wait returns how it ended, killing it after limit. under
+// names a program that starts it in its own place, as nohup does.
+func startChild(t *testing.T, env []string, limit time.Duration, under ...string) (p *os.Process, log func() string, wait func() *os.ProcessState) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
+	argv := append(under, os.Args[0])
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append([]string{"PLIMSOLLD_RUN_MAIN=1"}, env...)
 	path := filepath.Join(t.TempDir(), "log")
 	f, err := os.Create(path)
@@ -338,6 +348,43 @@ func TestAClosedTerminalOnlyEverAsksForAStop(t *testing.T) {
 	}
 }
 
+// The real main(), started by nohup: a closed terminal's SIGHUP does not stop it, and a stop
+// signal still does (hunt-quality-1036).
+func TestADaemonUnderNohupOutlivesItsTerminal(t *testing.T) {
+	nohup, err := exec.LookPath("nohup")
+	if err != nil {
+		t.Skip("no nohup here")
+	}
+	record := filepath.Join(t.TempDir(), "record")
+	p, log, wait := startChild(t, stopTestEnv(record), 30*time.Second, nohup)
+	until(t, "listening", func() bool { return strings.Contains(log(), "plimsolld listening") })
+	if err := p.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	// fixed-wait: a look for something that must not happen, the hangup asking for a stop
+	time.Sleep(300 * time.Millisecond)
+	if strings.Contains(log(), "shutdown signal received") {
+		t.Fatalf("a closed terminal stopped a daemon that nohup started; log:\n%s", log())
+	}
+	term(t, p)
+	if state := wait(); state.ExitCode() != 0 {
+		t.Fatalf("%v; want exit 0 after a stop signal; log:\n%s", state, log())
+	}
+}
+
+// The real main(): after one stop signal a cleanup that does not finish is given up once
+// drainBound has passed, with what it left in the log, and the daemon ends by itself
+// (hunt-quality-1036).
+func TestADrainThatDoesNotFinishIsGivenUp(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "record")
+	p, log, wait := startChild(t, stopTestEnv(record, "PLIMSOLLD_STOP_TEST_DRAIN=1", "PLIMSOLLD_STOP_TEST_AT=drain waits"), 30*time.Second)
+	until(t, "listening", func() bool { return strings.Contains(log(), "plimsolld listening") })
+	term(t, p)
+	if state := wait(); state.ExitCode() != 0 || !strings.Contains(log(), "the drain step's own reason") {
+		t.Fatalf("%v; want exit 0 with what the drain left in the log:\n%s", state, log())
+	}
+}
+
 // startRun sends d's daemon the one run its provider then holds.
 func startRun(t *testing.T, addr string) {
 	t.Helper()
@@ -478,5 +525,18 @@ func TestAStopWithARunThatNeverEndsStillDrains(t *testing.T) {
 	}
 	if log := d.logText(); !strings.Contains(log, "graceful shutdown timed out") {
 		t.Fatalf("the run did not use up the shutdown's limit, so this proved nothing; log:\n%s", log)
+	}
+}
+
+// The real main(): a provider that panics in the once-a-minute background checks ends
+// neither the daemon nor those checks. The panic is logged by its type, never its value,
+// and the next pass runs: here the one that lets the drain finish (hunt-quality-639).
+func TestAPanicInTheBackgroundChecksDoesNotEndTheDaemon(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "record")
+	p, log, wait := startChild(t, stopTestEnv(record, "PLIMSOLLD_STOP_TEST_SHORT=1", "PLIMSOLLD_STOP_TEST_RECONCILE_PANICS=1"), 30*time.Second)
+	until(t, "a panic in the background checks", func() bool { return strings.Contains(log(), "panicked in the background checks") })
+	term(t, p)
+	if state := wait(); state.ExitCode() != 0 || strings.Contains(log(), "secret-7f3a") {
+		t.Fatalf("%v; want exit 0 and a log without the panic's value:\n%s", state, log())
 	}
 }

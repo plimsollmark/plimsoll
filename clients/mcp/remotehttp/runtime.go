@@ -21,7 +21,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
-	ctl, err := listenControl(filepath.Join(e.cfg.StateDir, "control.sock"))
+	ctl, err := listenControl(filepath.Join(e.cfg.StateDir, controlSocket))
 	if err != nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func Operator(ctx context.Context, dir, command string) (OperatorResult, error) 
 	if err := privateDir(dir); err != nil {
 		return OperatorResult{}, err
 	}
-	result, connected, err := callControl(ctx, filepath.Join(dir, "control.sock"), command)
+	result, connected, err := callControl(ctx, filepath.Join(dir, controlSocket), command)
 	if connected || err != nil {
 		return result, err
 	}

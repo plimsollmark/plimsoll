@@ -387,8 +387,8 @@ func ScanTestSource(rel string, src []byte) ([]Site, error) {
 			if sel.Sel.Name == "After" {
 				// Only a timer that is read where it is made: one kept in a variable is read
 				// somewhere the scan does not follow.
-				recv, ok := stack[len(stack)-2].(*ast.UnaryExpr)
-				if len(stack) < 2 || !ok || recv.Op != token.ARROW {
+				recv, ok := stack[len(stack)-2].(*ast.UnaryExpr) // a call is never the file itself
+				if !ok || recv.Op != token.ARROW {
 					return true
 				}
 			}

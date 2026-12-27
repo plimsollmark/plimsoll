@@ -23,7 +23,7 @@ import (
 // panic would end the daemon.
 //
 // why is a fixed word of this package's: caller, unclaimed, unpaid, replaced,
-// caller_gone, software_rule, below_floor, no_id or pool_member. session is the session's
+// caller_gone, software_rule, no_tier, below_floor or pool_member. session is the session's
 // fingerprint, "" for one never handed over.
 //
 // A session's lifetime end and a drain are the provider's (sandbox/internal/sessionkit

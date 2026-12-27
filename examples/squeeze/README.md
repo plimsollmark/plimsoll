@@ -107,8 +107,10 @@ with a mechanism:
   the bundle, so anyone can recheck every score.
 - **Grading in parts.** A set of more than 8 flights is graded in runs of at most 8 (the fresh 64
   in 8 runs), each holding exactly its part, which `-verify` recomputes from the set. 8 flights at
-  the 5-second CPU allowance are 40 seconds, a third of a run's 120-second ceiling, so a slow but
-  legal controller cannot run out of time and lose every fresh flight at once. A grading run that
+  the 5-second CPU allowance are 40 seconds of the controller's own CPU. The simulator's work and
+  starting node come on top, about half a second a flight with small controllers, so by arithmetic
+  such a run takes about 45 seconds of a 120-second ceiling. On a machine at a third of its speed
+  it would run out of time. A grading run that
   still fails is a failure of the grading, not of the controller: `agents.json` says why
   (`grade_problem`), apart from a controller the course refused (`invalid`, 0 landed by rule).
   Runs made before this graded each set in one run, and still verify.
@@ -268,6 +270,8 @@ code: it refuses a checkout whose design document, recomputed from the job and t
 program embeds, is not the one the run's `run.json` names, and a checkout whose code holds a
 change, before any grading run. Its `run.json` records its own harness and design digest, and
 `-verify` refuses a regrade whose record names another design or code that was not a commit's.
+
+Give each run an `-out` of its own: a run writes over the files an earlier one left there.
 
 What a run keeps when it does not finish: `run.json` names the harness's commit and whether its
 code was the commit's (`harness`; `-paid` refuses code that is not); each agent's transcript is

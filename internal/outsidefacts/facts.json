@@ -1224,7 +1224,7 @@
       "version": "docs.docker.com, read 2026-12-23",
       "read": "read 2026-12-23: the table of credential types in https://docs.docker.com/reference/api/ai-governance/api.yaml (bearerAuth), and the example tokens in https://docs.docker.com/reference/api/hub/latest.yaml",
       "fails": "not-applicable",
-      "refusal": "Nothing is refused: the pattern is a second line. The token goes to the token exchange alone, whose refusal's body is never put in an error (TestDockerCloudRefusedExchangeHidesSecret) and whose broken answer, which Go's HTTP client quotes in its own error, has the token removed by value (TestDockerCloudBrokenExchangeAnswerHidesSecret); a token of another form (one made before the prefixes, or a password) in some other text of a service's would not be removed.",
+      "refusal": "Nothing is refused: the pattern is a second line. The token goes to the token exchange alone, whose refusal's body is never put in an error (TestDockerCloudRefusedExchangeHidesSecret) and whose broken answer, which Go's HTTP client quotes in its own error, has the token removed as written, so always for one of letters, digits, - and _ (TestDockerCloudBrokenExchangeAnswerHidesSecret); a token of another form (one made before the prefixes, or a password) in some other text of a service's would not be removed.",
       "real_test": "none: the prefixes are read from Docker's documentation, and a test holds the scrubber to each",
       "boundary": "refuse-list",
       "number": "none"
@@ -1280,7 +1280,7 @@
     {
       "id": "dockercloud-ttl-from-create",
       "file": "sandbox/dockercloud_lifecycle.go",
-      "symbol": "DockerCloud.createLabeled",
+      "symbol": "DockerCloud.create",
       "kind": "behavior",
       "fact": "A cloud sandbox's TTL (the create's timeout, with delete on timeout) runs from when the service makes the sandbox, no later than the create's answer, so it ends no later than the answer plus the TTL, and no earlier than the request plus the TTL.",
       "owner": "Docker (Docker Cloud Sandboxes)",

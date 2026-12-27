@@ -683,8 +683,8 @@ class WorkspaceOnDocker(unittest.TestCase):
         # A command's own files had one name each, the same in every call. A link left there
         # failed every later command (finding release-144); a second name (a hard link) kept
         # what the next run wrote there, its environment and stdin, since the runner writes a
-        # file that is there in place. Each name now ends in digits, and those of a call
-        # with an environment or a stdin are its own.
+        # file that is there in place. Each name now ends in digits: the same for the same
+        # command, and a call's own when it has an environment or a stdin.
         with self.workspace() as w:
             w.write("victim.txt", b"keep")
             fixed = ("cmd", "run", "in", "in.b64")

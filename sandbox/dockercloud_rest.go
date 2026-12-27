@@ -187,12 +187,11 @@ type dcRESTSandbox struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Core        struct {
-		Status    string            `json:"status"`
-		CreatedAt time.Time         `json:"createdAt"`
-		Etag      string            `json:"etag"`
-		ImageRef  string            `json:"imageRef"`
-		Image     string            `json:"image"`
-		Labels    map[string]string `json:"labels"`
+		Status    string    `json:"status"`
+		CreatedAt time.Time `json:"createdAt"`
+		Etag      string    `json:"etag"`
+		ImageRef  string    `json:"imageRef"`
+		Image     string    `json:"image"`
 		Platform  *struct {
 			OS           string `json:"os"`
 			Architecture string `json:"architecture"`
@@ -205,37 +204,12 @@ type dcRESTSandbox struct {
 			URI          string   `json:"uri"`
 			Protocol     string   `json:"protocol"`
 			Capabilities []string `json:"capabilities"`
-			// Sandbox (sandboxes/{uid}) and SandboxUID name the sandbox the endpoint
-			// serves; a session uses an endpoint only when both name the one it opened.
-			Sandbox    string `json:"sandbox"`
-			SandboxUID string `json:"sandboxUid"`
 		} `json:"endpoint"`
 	} `json:"core"`
-	// EffectiveFeatures is what the service guarantees this sandbox (a session reads its
-	// stop guarantee and its armed deadline; runs read none of it).
-	EffectiveFeatures *dcRESTFeatures `json:"effectiveFeatures"`
-	Failure           *struct {
+	Failure *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"failure"`
-}
-
-// dcRESTFeatures is a sandbox's effectiveFeatures, the fields a session checks.
-type dcRESTFeatures struct {
-	Lifecycle *struct {
-		// StopMemoryOutcome is preserve (a start resumes the stopped process tree) or
-		// discard (disk kept, a fresh process tree).
-		StopMemoryOutcome string `json:"stopMemoryOutcome"`
-		AutoResume        *bool  `json:"autoResume"`
-	} `json:"lifecycle"`
-	Timeouts *struct {
-		OnTimeout  string `json:"onTimeout"`
-		AutoResume *bool  `json:"autoResume"`
-		// ExpiresAt is the armed deadline: absent while stopped.
-		ExpiresAt      *time.Time `json:"expiresAt"`
-		InitialTimeout string     `json:"initialTimeout"`
-		ResumeTimeout  string     `json:"resumeTimeout"`
-	} `json:"timeouts"`
 }
 
 // dcRESTEndpointNeeds are the endpoint capabilities a run uses.
@@ -306,9 +280,6 @@ func (d dcREST) createSandbox(ctx context.Context, spec dcCreateSpec) (dcReporte
 		// 409 failedPrecondition, "network_policies cannot be enforced while a local
 		// account-default policy governs this sandbox"). verifyEgressDenied reads the
 		// effective policy back before any guest code runs.
-	}
-	if len(spec.labels) > 0 {
-		in["labels"] = spec.labels
 	}
 	// The key replays to the same sandbox for 24 hours (probe: same uid, 201), so a
 	// retried create cannot make a second one.
@@ -489,7 +460,7 @@ func (d dcREST) listSandboxes(ctx context.Context, pageToken string) ([]dcListed
 	}
 	page := make([]dcListed, 0, len(out.Sandboxes))
 	for _, sb := range out.Sandboxes {
-		page = append(page, dcListed{name: sb.DisplayName, id: sb.UID, createdAt: sb.Core.CreatedAt, labels: sb.Core.Labels})
+		page = append(page, dcListed{name: sb.DisplayName, id: sb.UID, createdAt: sb.Core.CreatedAt})
 	}
 	return page, out.NextPageToken, nil
 }

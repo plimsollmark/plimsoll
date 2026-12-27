@@ -101,7 +101,8 @@ typed errors and never retries or installs packages. Each call starts fresh.
 ## Async and canceling
 
 `AsyncClient` and `AsyncSession` in the same package take the same arguments and run
-each call in a worker thread, for async agent frameworks.
+each call in a worker thread, for async agent frameworks. An `AsyncSession`'s `sync` is the `Session` its calls
+go through, where `last_record_sha256`, `lost_request_sha256` and `lost_while_recovering` are read.
 Cancelling an awaiting task cancels its request too:
 
 - **Not sent yet** (a session call waiting for the one before it, say): it is never
@@ -126,7 +127,7 @@ can take a few times that. A second cancel ends the wait. A close that could not
 leaves the session to the daemon, which suspends it when it is idle and ends it at its lifetime
 ([suspend and close](sessions.md#suspend-and-close)). Your code sees what ended the body: a timeout, a cancel, Ctrl-C
 or its own error, as Python documents each. A close that fails too, for example because the daemon counts the call that was cut
-and this client never saw its answer, is a note on that error (Python 3.11 and later, on an error that takes notes). A body ended by `sys.exit()`, or in a
+and this client never saw its answer, is a note on that error (Python 3.11 and later, on an error that takes notes; on 3.10 it leaves no trace). A body ended by `sys.exit()`, or in a
 generator left early, counts as ended without an error, since Python prints neither: the close's error is raised.
 Close an async generator you leave early (`contextlib.aclosing`), or its error is lost; so is a note on an error your
 framework catches in silence.
@@ -195,7 +196,9 @@ Results are frozen dataclasses. Guest output (`stdout`, `stderr`, artifact conte
 bytes; `stdout_text` and `stderr_text` decode it as UTF-8 with invalid sequences
 replaced. A non-zero `exit_code` is a normal result (the guest's code failed), not an
 error. Durations that come back are whole milliseconds (`duration_ms`); durations you
-pass in (`timeout`, `request_timeout`, a session's `lifetime`) are seconds.
+pass in (`timeout`, `request_timeout`, a session's `lifetime`) are seconds. A run's `timeout`, a
+session's `lifetime` and its `idle_timeout` of zero or less ask for the daemon's own default, as
+leaving them out does; `Workspace` refuses such a `timeout`.
 
 ## Carrying a session on from another process
 
@@ -826,7 +829,11 @@ own; it is never repeated for you, so read the file or write it again from the s
 needs room in the work folder for the new content twice, beside the old file: the pieces and the
 joined file exist together until the join is done. `glob` is matched by the helper, part by part (`*`, `?`, `[...]` within a part,
 `**` as a whole part for any depth), and a leading dot is not special: `*` matches dot files.
-`grep` runs `grep -rnHE` in the sandbox as a program, so only matching lines come back.
+It returns the first 200 paths in byte order and does not say when there are more; `list` with
+`match` yields every one.
+`grep` runs `grep -rnHE` in the sandbox as a program, so only matching lines come back;
+when it could not read some file, the matches of the others come back with a last line that starts
+`[not all searched:`.
 `persist` runs `tar` in the sandbox and reads the archive back by file calls (up to its `limit`,
 64 MiB unless you pass another), leaving out each path of `exclude` (relative to the work
 directory, with everything under it, matched as written rather than as a pattern); `hydrate` writes one back the same way and extracts it. Both
@@ -1036,7 +1043,9 @@ is a runtime plugin for verifiers, Prime Intellect's library of reinforcement-le
 environments ([runtimes: EXTERNAL · official docs ↗](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/runtimes.md)).
 A verifiers environment runs a task's setup, commands, files and grading through a
 *runtime*; with this one each of those is a call of one plimsoll session, and every call's
-run record goes to a log that `check_record_log` rechecks with nothing but the file.
+run record goes to a log that `check_record_log` rechecks with nothing but the file. If the log
+cannot be written after a call ran, the call's answer stands, its line is lost and the program's own
+log has an error.
 verifiers loads a runtime from outside its own tree by import path (0.4.1.dev97 and later):
 
 ```toml
@@ -1181,7 +1190,9 @@ Tested offline by `tests/test_tripwire.py`.
   (`TransportError`), never handed over as a result. None of these says that nothing ran.
 - **The response size and the time.** An answer over 32 MiB is refused, and
   `request_timeout` (default 420 seconds, above the daemon's five-minute ceiling on a run plus a provider's 30-second start and its teardown)
-  bounds the whole HTTP exchange, not each socket read. A call sent again after a
+  bounds the whole HTTP exchange, not each socket read. The client does not compare it with a run's own
+  `timeout`: where the daemon allows longer runs, raise it to that `timeout` plus about 70 seconds, or a
+  run past it goes on (and is billed) with its answer lost. A call sent again after a
   [rate refusal](run-results.md) waits up to `rate_limit_max_wait` (default 30 seconds) in all
   between its sends, at most three, and each send has the whole `request_timeout`. Redirects are never followed and
   proxy settings in the environment are not used.
@@ -1231,7 +1242,7 @@ a procedure (sessions, for one) answers it `unimplemented` without the mark:
 | `InvalidRequestError` | The request is malformed or out of bounds; the client or the daemon refused it. |
 | `InsufficientIsolationError` | The daemon's tier is below the floor. |
 | `SoftwareMismatchError` | The software the daemon would run is outside the request's software rule. |
-| `UnsupportedError`, `DisabledError` | The daemon's provider cannot do this, or runs nothing. |
+| `UnsupportedError`, `DisabledError` | The daemon's provider cannot do this, or runs nothing. `DisabledError` is also the class of a `failed_precondition` answer with no class of its own, and which refusals have one differs by client, so decide by `not_dispatched`. |
 | `ProtocolMismatchError` | The daemon serves another protocol number. |
 | `AtCapacityError` | Shed by one of the daemon's limits; retry later or elsewhere. `limit` says which, as the daemon states it: `sessions`, `caller_sessions` (closing one of your sessions frees a place), `runs`, `caller_runs` (a running session holds one, so a close may free it), `owner_sessions`, `rate` (only time helps), `paid_seconds`, `queue`, `provider`, or `unknown` (a daemon that does not state it). Every capacity refusal also carries it as `capacity_limit`, including `deadline` (the call's own time ran out before any of it was sent), which comes with the code `deadline_exceeded` or `canceled` and so is not an `AtCapacityError`. The full table: [docs/run-results.md](run-results.md). |
 | `SessionEndedError` | The session has ended; `reason` says why (`closed`, `expired`, `disk_exceeded`, `main_process_ended`, `boundary_failed`, `sandbox_changed`, `shutdown`; `replaced`: the daemon closed it to open a newer session for the same `owner`, at its `SANDBOX_MAX_SESSIONS_PER_OWNER`; `not_found`: the daemon has no such session, after a restart, say; `unclaimed`: no request named it before its first idle timeout, so the daemon closed it, as it does a session whose open answer was lost; or `unknown`: an end a newer daemon has). Nothing of the refused call ran: open a new session. |

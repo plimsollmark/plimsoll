@@ -209,9 +209,6 @@ func newFakeWith(t *testing.T, adjust func(*Config)) (*fakeGateway, *Provider) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Every Preflight checks the fake again, as the driver tests expect;
-	// TestPreflightIsCached turns the cache back on.
-	p.pf.TTL = 0
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

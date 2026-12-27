@@ -172,7 +172,9 @@ a profile's `base_url` is an origin only; servers that disagree on that path, or
 variable in it, fail generation, and an operation served from servers of its own is
 skipped, since a grant reaches one origin. An operation
 with optional ones is generated with a warning that the method always calls the bare
-route. A `$ref` path item or parameter (a pointer to a definition elsewhere in the
+route. A path a grant cannot hold (one with a trailing slash, say) is
+skipped with its reason too, and a `requestBody` on a `GET` or `DELETE` is left out with a
+warning. A `$ref` path item or parameter (a pointer to a definition elsewhere in the
 document) is an error, not a silent omission. The project's own tests run the generated
 client library in <dfn>*QuickJS*</dfn>, the small JavaScript engine plimsoll embeds, so a
 generated method that cannot parse or throws on its first call fails the build rather
@@ -324,7 +326,8 @@ loop that reacts to a 429 by trying again, faster.**
 Nothing in a model's training makes it back off, so the broker backs off for it, outside
 the sandbox. When your API returns 429 (too many requests) or 503 (unavailable), a
 per-run <dfn>*circuit breaker*</dfn> opens: for a cooldown that honours `Retry-After`
-(capped at 30s), the broker stops forwarding calls. Further permitted calls are
+(capped at 30s), the broker stops forwarding the run's calls, to every route and not only the
+one that answered so. Further permitted calls are
 <dfn>*shed*</dfn>, refused at once with a fast 503, rather than piled onto an API that
 has already asked for room.
 
@@ -369,7 +372,7 @@ hammering an endpoint that is already struggling. In a
 routes together. On an API where one route costs money, such as a GPU job service whose
 submit route starts a paid job while its status route can be polled for free, a run
 allowed to poll 200 times could also start 200 jobs. `route_max_calls` caps one `allow`
-entry, written as it is in `allow`; past the cap the broker answers 429 and the call never
+entry, written as it is in `allow` (a cap above the run's `max_calls`, 256 when unset, never acts); past the cap the broker answers 429 and the call never
 reaches the API. A call counts against every capped entry it matches, in whichever order
 they are written, so a capped `POST /v2/*/run` also charges the calls an exact
 `POST /v2/abc123/run` beside it allows. The reverse is refused when the profile loads: a
@@ -699,10 +702,12 @@ profile fields let a route take one, and each is a number the operator chose:
   The default is 1 MiB, and the most a profile may set is 512 MiB, so the Claude Files API's
   500 MB request limit fits under it. The limit is the matched entry's: when two entries
   match the same path, the first in `allow` decides, so an entry with a raised limit goes
-  first or stands alone.
+  first or stands alone. The same first entry gives the call its `route_content_types` and its
+  name in the trace: list `POST /v1/files/upload` before `POST /v1/files/*`.
 - **`route_content_types`** names the media types the broker takes from the guest's
   `Content-Type` on that entry. Every route takes `application/json`. On a route that lists
-  types, a body of any other type is refused with 415 before a byte is read or sent; on a
+  types, a body of any other type is refused with 415 before a byte is read or sent, and one
+  with no `Content-Type` is sent as `application/json`; on a
   route that lists none, every body is sent as `application/json`, as it always was, whatever
   the guest's header said. The `Content-Type` the API receives is the broker's own text: the
   guest's media type, written with only these parameters. A multipart type keeps its
@@ -750,7 +755,10 @@ buffer grows to the last size (the old buffer and the new one at once), plus one
 1 MiB limit a run holds at most 24 MiB of bodies (16 of 1 MiB, each half again while it grows),
 and 128 MiB more if all 16 are checked at once. These are what the broker holds; Go's garbage
 collector reclaims memory only after the heap has grown past what is live (by default, to about
-twice it), so the daemon's resident memory can stand at up to about twice these figures. A
+twice it), so the daemon's resident memory can stand at up to about twice these figures.
+Answers are held too: a run with 16 calls in flight, each answered with the 4 MiB an answer read
+whole may have, held about 140 MiB when measured. `SANDBOX_TOTAL_MEMORY_MB` counts sandboxes
+and none of this. A
 declared length over the route's limit or over what is left of the run's total is
 refused with 413 and `X-Should-Retry: false` before a byte is read; an undeclared body is cut
 at the limit, which the API sees as a request that broke off, and the guest gets the 413. Both

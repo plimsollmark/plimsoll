@@ -66,6 +66,9 @@ func helperGuestFlags(d *DockerSandbox) []string {
 	flags := []string{"--network", "none", "--cap-drop", "ALL", "--user", d.guestUser()}
 	if d.Runtime != "" {
 		flags = append(flags, "--runtime", d.Runtime)
+		if d.Runtime == "runsc" {
+			flags = append(flags, "--security-opt", "seccomp=unconfined") // as every run under gVisor (lockdownFlags)
+		}
 	}
 	return flags
 }

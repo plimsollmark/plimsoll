@@ -43,13 +43,12 @@ func unavailable(w http.ResponseWriter) {
 
 // The API server loses one answer of a run's check and is well again: that run is refused
 // with nothing claimed, and the next caller that states a minimum isolation is let in at
-// once, with the tier as it was, though a check that passed just before still stood in both
-// caches. While the server stays gone, callers are refused for the isolation reason and
+// once, with the tier as it was, though a check that passed just before still stood in the
+// daemon's cache. While the server stays gone, callers are refused for the isolation reason and
 // share one check.
 func TestTheNextCallerAsksAfterALostAnswer(t *testing.T) {
 	for _, path := range []string{"/sandboxwarmpools/", "/sandboxtemplates/", "/runtimeclasses/"} {
 		p, api, _ := testProvider(t)
-		p.pf.TTL = preflightTTL
 		runtimeDefault(api)
 		var down atomic.Bool
 		var asked atomic.Int64
@@ -167,7 +166,6 @@ func judged(p *Provider, fault func() int) *judge {
 // back: one check lets them all in, and each run still claims behind a passed check of its own.
 func TestManyCallersShareTheDoorAndNotTheCheck(t *testing.T) {
 	p, api, _ := testProvider(t)
-	p.pf.TTL = preflightTTL
 	runtimeDefault(api)
 	j := judged(p, func() int {
 		// fixed-wait: the fake server's own answer time, so every caller arrives during the shared check

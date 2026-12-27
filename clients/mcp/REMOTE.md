@@ -120,14 +120,10 @@ of 32 entries for future policy changes; it never evicts an existing entry. Clie
 IDs are public identities shared by those callback sets, while every approved
 connection receives its own grant and workspace.
 
-Discovery currently defaults to dynamic client registration. Claude selects
-client-metadata discovery when advertised, but its exact hosted metadata URL has
-not been confirmed in a live connection, so that mode is not advertised. The
-verified ChatGPT metadata URL, `https://chatgpt.com/oauth/client.json`, can identify
-a client directly. Only that exact URL is fetched: no redirects, proxy environment,
-internal IP addresses, logos or keys supplied by a client. Fetches have a five-second
-limit and 32 KiB response limit, with two slots and a one-hour cache. These limits
-bound slow discovery and storage while allowing normal small metadata documents.
+Discovery offers dynamic client registration, and that is the one way a client can say who
+it is. The MCP authorization rules of 2026-07-28 prefer a newer way, a client metadata
+document (the client's identity is the web address of a page about it), and keep registration
+for at least a year from then. This server does not read such documents.
 Actual hosted connections still require a live verification at deployment; local
 tests do not prove vendor interoperability.
 

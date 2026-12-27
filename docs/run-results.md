@@ -104,7 +104,9 @@ on a local provider and through the Go client: on the wire the mark is the
 `plimsoll.v1.NotDispatched` error detail, a typed message attached to the RPC error,
 and the client turns it back into the same Go error. A failure while authenticating
 that is not a refusal (the caller canceled, the token verifier was unreachable) is not
-marked either.
+marked either. An unmarked `deadline_exceeded` with your own deadline still ahead is a time
+limit of the provider's (a cluster or a gateway that did not answer in time); the daemon does
+not count that run in `plimsoll_runs_failed_total`.
 
 **On the docker provider, a run's own output never marks it.** A mark there is never
 decided from what the run's command wrote or the code it exited with, since the run's code
@@ -120,9 +122,10 @@ caller's exists, is marked from it.
 
 A few refusals happen before the daemon's own code sees the request: the RPC library
 refuses a body it cannot parse, one over its size cap, or an unsupported content type,
-and the HTTP server answers 404 for a procedure it does not serve. Nothing can have run
+and the HTTP server answers 404 for a procedure it does not serve (501 when callers must
+authenticate). Nothing can have run
 for any of them, but they carry no error detail, so the daemon marks them with the
-`Plimsoll-Not-Dispatched` response header instead (`unsupported` for a 404, `request`
+`Plimsoll-Not-Dispatched` response header instead (`unsupported` for a 404 or a 501, `request`
 otherwise). The clients read the header when the error has no detail. This covers the
 Connect protocol, the only one the official clients speak. The daemon also answers gRPC
 and gRPC-Web, where a body it cannot parse or one over its size cap is refused with no mark, so it

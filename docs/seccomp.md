@@ -18,7 +18,7 @@ SANDBOX_DOCKER_SECCOMP=/etc/plimsoll/seccomp.json \
 plimsolld
 ```
 
-The profile is skipped automatically under <dfn>*gVisor*</dfn>
+The profile is not used under <dfn>*gVisor*</dfn>
 (`SANDBOX_DOCKER_RUNTIME=runsc`), a stand-in kernel that runs as an ordinary program
 and intercepts the container's syscalls itself. A host seccomp filter there is
 redundant for guarding the host kernel and can conflict. The profile's refusals then do
@@ -183,7 +183,11 @@ The rules, in the order they are applied (`dockerSeccomp.seccompFor` in
 `sandbox/docker_seccomp.go`):
 
 - Under gVisor (`runsc`) no host profile is applied to any run, and the run's record says
-  `seccomp:skipped:runsc` rather than naming a profile that was not in force.
+  `seccomp:skipped:runsc` rather than naming a profile that was not in force. gVisor's releases
+  from `release-20261130.0` on apply the profile docker hands them, and docker hands over its
+  built-in one when nothing is said, so since v0.39.1 plimsoll asks docker for none by name
+  (`--security-opt seccomp=unconfined`). v0.39.0 and earlier on such a gVisor run under docker's
+  built-in profile while the record says it was skipped.
 - A run whose grant does not set `sdk_env` (a plain grant, or none) gets
   `SANDBOX_DOCKER_SECCOMP`, always. It also gets no forwarder and no loopback address.
 - A run whose grant sets `sdk_env` gets `SANDBOX_DOCKER_SECCOMP_SDK` when it is set. With
@@ -293,7 +297,7 @@ refused as above, then an ordinary request that works. In the project image, whi
 run, it does so a second time in a session's shape, with the guest guard as process 1 in its
 process-1 mode and the check as its child. Under gVisor it also requires the line of
 `/proc/1/status` and of the check's own status that says whether a seccomp filter is on the
-process (`Seccomp: 2`) in both shapes: gVisor applies no host profile, so a 2 there can only be
+process (`Seccomp: 2`) in both shapes: no host profile applies there, so a 2 can only be
 the guest guard's filter, and process 1's says the container's first process is behind it (with
 docker's `--init` as a session's process 1 the line read 0). Under `runc` the line reads 2 with
 or without the guest guard, since docker's profile is a filter too, so there it is not required

@@ -84,6 +84,12 @@ func run() error {
 	outdir := flag.String("outdir", "", "write generated profile artifacts into this dir")
 	onlyFile := flag.String("only", "", "the profile's trimmed allow list (a JSON array of \"METHOD /path\", as -emit allow writes it): the preamble, the description and allow then name only its routes; a kept route with a * still opens a trimmed route it matches, and a warning names each")
 	flag.Parse()
+	if flag.NArg() > 1 { // the flag package stops reading options at the first other word
+		return fmt.Errorf("one document only, after every option: %q is left over", flag.Args()[1:])
+	}
+	if *onlyFile != "" && *emit == "catalog" {
+		return errors.New("-emit catalog is every route of the document: leave -only out")
+	}
 
 	var keep []sandbox.HostRoute
 	if *onlyFile != "" {

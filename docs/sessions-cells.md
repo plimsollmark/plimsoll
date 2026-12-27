@@ -247,10 +247,14 @@ request, a daemon that keeps a warm pool runs it in a waiting pool sandbox, whic
 only plimsoll's own programs and already has the cell's interpreter running, claimed for
 this call alone and deleted after it, so the call answers without a sandbox being made for
 it. Otherwise, and whenever none fits (no pool, none waiting, a session image that does not
-run the language or meet the request's software rule), the daemon runs the cell in a
+run the language or meet the request's software rule, a cell whose limit
+(its `timeout_ms`, at most the daemon's own) is longer than `SANDBOX_SESSION_LIFETIME`), the daemon runs the cell in a
 sandbox made for it: as a project of one step, the cell's files, its code and a runner that
 starts with the same program text as a session's interpreter, or on a daemon that runs no
-projects (`wasm`) as a JavaScript snippet. A miss is never a refusal. `RunResponse.warm` says which sandbox ran
+projects (`wasm`) as a JavaScript snippet. A miss is never a refusal. A cell that states no `timeout_ms` is not held to that comparison: in
+a pool sandbox it ends in an error at `SANDBOX_SESSION_LIFETIME`, when that is shorter than the
+provider's own limit for such a cell (30 seconds on docker), where a sandbox made for it would
+let it finish. `RunResponse.warm` says which sandbox ran
 it. The call goes through everything a `Run` does, before either sandbox is touched: the
 isolation floor, the software rule, the ship scan, the caller's limits and, on a provider
 billed by the second, the paid-time reservation. A call canceled before its pool sandbox

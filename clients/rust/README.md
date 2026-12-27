@@ -102,6 +102,10 @@ let answer = s.run_cell("python", "x + 1")?; // answer.record() is checked and c
 let summary = s.close()?;                     // the daemon's count equals the chain
 ```
 
+Dropping a `Session` does not close it: one left by an early return (the `?` above) keeps its
+place on the daemon until the daemon ends it, at its lifetime at the latest. A program that opens
+many runs its calls in a function of their own and calls `close` whatever that returned.
+
 ## Encrypted connections (`https://`), with the `tls` feature
 
 Built as it is by default, this library speaks plain `http://` only and has no outside

@@ -31,7 +31,10 @@ func init() {
 		resourceLog: func(sb sandbox.Sandbox, res sandbox.Resources) []any {
 			args := []any{"max_mem_mb", res.MemoryMB, "max_cpus", res.CPUs, "max_disk_mb", res.DiskMB}
 			p, ok := sb.(*wslc.Provider)
-			if ok && p.Mode() == wslc.ModePerRun {
+			if !ok {
+				return args
+			}
+			if p.Mode() == wslc.ModePerRun {
 				// The tier is stated with its qualification wherever it is stated.
 				args = append(args, "wslc_mode", p.Mode(), "isolation_qualification", p.Qualification(),
 					"pids", "no per-container limit (--ulimit nproc counts per uid in the run's own VM)")
@@ -45,7 +48,7 @@ func init() {
 			// Which runtime starts a run's container: runsc (gVisor) only in the per-run mode
 			// with SANDBOX_WSLC_GVISOR=1, runc otherwise.
 			runtime := "runc"
-			if ok && p.GVisor() {
+			if p.GVisor() {
 				runtime = "runsc (gVisor, systrap): proven on at each run, and a run that cannot be is refused, never started under runc"
 			}
 			args = append(args, "wslc_runtime", runtime, "absent_controls", strings.Join(wslcAbsentShort, ", "))

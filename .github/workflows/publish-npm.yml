@@ -9,7 +9,8 @@
 # fixed workflow is run by hand from main. Either way it publishes only what a release tag
 # names: the client's version must have a tag `v<version>`, a release's tag must be that
 # tag, and clients/typescript must be byte-identical to it at the commit being built.
-# The release itself is gated by audit.yml on the tagged commit, so no test run here.
+# No test runs here, and nothing here checks that audit.yml passed: a person waits for it
+# on the commit before making the release.
 #
 # The build job runs the compiler and holds no identity token. The publish job holds the
 # token, installs and runs nothing of the package's, and publishes the packed file only

@@ -93,9 +93,11 @@ func TestDockerGuestGuardFilterInstalls(t *testing.T) {
 	if d.Runtime != "" {
 		args = append(args, "--runtime", d.Runtime)
 	}
-	if d.Runtime != "runsc" { // gVisor filters requests itself; the provider sets no profile there either
-		args = append(args, "--security-opt", "seccomp="+d.Seccomp)
+	profile := d.Seccomp
+	if d.Runtime == "runsc" {
+		profile = "unconfined" // as every run under gVisor is started (lockdownFlags)
 	}
+	args = append(args, "--security-opt", "seccomp="+profile)
 	args = append(args, "--entrypoint", "/usr/bin/env", d.ProjectImage, "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "python3", "-I", "-")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

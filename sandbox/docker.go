@@ -433,12 +433,19 @@ func (d *DockerSandbox) lockdownFlags(workTmpfs bool, runtime, seccomp string) [
 	// is reduced by an audited profile rather than whatever the daemon defaults to
 	// (some configs disable the default profile outright when an alternate runtime is
 	// set). "" leaves docker's built-in default in force (there is no keyword to name
-	// it explicitly — only a path or "unconfined"). gVisor (runsc) intercepts syscalls
-	// in its own user-space kernel, so a host seccomp profile is redundant/conflicting
-	// there — skip it for that runtime. The profile is the caller's per-run selection
+	// it explicitly — only a path or "unconfined"). gVisor (runsc) answers syscalls in its
+	// own user-space kernel, and plimsoll applies no profile there. That is said by name:
+	// since release-20261130.0 runsc applies the profile docker hands it to the guest
+	// (-oci-seccomp, off by default before), and docker hands it the built-in one when
+	// nothing is said, so silence would put a profile in force that the run's record
+	// (seccompPolicySkippedRunsc) says was not. The guest guard's filter and the filter
+	// around gVisor's own process are not docker's and stay. The profile is the caller's per-run selection
 	// (a pinned copy, docker_seccomp.go), never read from the provider's settings here,
 	// so two runs at once can apply different profiles with nothing shared.
-	if runtime != "runsc" && seccomp != "" {
+	if runtime == "runsc" {
+		seccomp = "unconfined"
+	}
+	if seccomp != "" {
 		args = append(args, "--security-opt", "seccomp="+seccomp)
 	}
 	// Always fully network-isolated. When a host-API capability is granted, the

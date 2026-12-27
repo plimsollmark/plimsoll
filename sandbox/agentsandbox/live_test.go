@@ -155,10 +155,8 @@ func TestSmokeLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("smoke evidence:\n%s", b)
-	// The smoke test pinned the template it proved; past the check's cache, a fresh read of
-	// the same template must still match it, or every later run would be refused.
-	// fixed-wait: the wait is the thing under test: past the check's cache, so the next Preflight reads the template again
-	time.Sleep(preflightTTL + time.Second)
+	// The smoke test pinned the template it proved; a fresh read of the same template
+	// must still match it, or every later run would be refused.
 	if err := p.Preflight(context.Background()); err != nil {
 		t.Fatalf("the proven template, read again: %v", err)
 	}

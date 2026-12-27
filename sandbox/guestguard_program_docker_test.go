@@ -131,17 +131,16 @@ func TestDockerGuestGuardProgram(t *testing.T) {
 
 	// Behind the guard, under plimsoll's lockdown.
 	lock := []string{"--security-opt", "no-new-privileges"}
-	if d.Runtime != "runsc" {
-		lock = append(lock, "--security-opt", "seccomp="+d.Seccomp)
+	profile := d.Seccomp
+	if d.Runtime == "runsc" {
+		profile = "unconfined" // as every run under gVisor is started (lockdownFlags)
 	}
+	lock = append(lock, "--security-opt", "seccomp="+profile)
 	behind := runGuestGuardContainer(t, d, guard, lock, append([]string{guestGuardInContainer, "--"}, env...),
 		prelude(`["behind"]`)+read("guest_guard_attempts.py")+read("guest_guard_program_checks.py"))
 
 	// Without it: the control, and the guard's failures.
-	unguarded := []string{}
-	if d.Runtime != "runsc" {
-		unguarded = append(unguarded, "--security-opt", "seccomp=unconfined")
-	}
+	unguarded := []string{"--security-opt", "seccomp=unconfined"}
 	without := runGuestGuardContainer(t, d, guard, unguarded, env,
 		prelude(`["control"]`)+read("guest_guard_attempts.py")+read("guest_guard_program_codes.py"))
 

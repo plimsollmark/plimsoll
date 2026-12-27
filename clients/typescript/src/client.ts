@@ -145,7 +145,8 @@ export type ClientOptions = {
    * Default 7 minutes, as the Go, Python and Rust clients: the daemon's five-minute
    * ceiling on a run, plus 30 s to start a provider's sandbox and 38 s to read its
    * artifacts and delete it (6 min 8 s), with margin. A run's timeoutMs bounds what
-   * the daemon executes, not a stalled connection; a call cut off here may have run.
+   * the daemon executes, not a stalled connection; a call cut off here may have run. The two are not compared:
+   * where the daemon allows longer runs, raise this too.
    */
   requestTimeoutMs?: number;
   /**

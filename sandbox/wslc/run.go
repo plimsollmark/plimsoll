@@ -240,7 +240,7 @@ func (p *Provider) forceRemove(name string) {
 			return
 		}
 	}
-	slog.Error("wslc: could not remove a run's container", "container", name, "err", err)
+	slog.Error("wslc: could not remove a run's container, if it made one", "container", name, "err", err)
 }
 
 // noReport is the result of a run whose runner wrote no authenticated report. Nothing

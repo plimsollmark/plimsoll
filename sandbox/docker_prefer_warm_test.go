@@ -2,6 +2,7 @@ package sandbox_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -93,5 +94,37 @@ func TestDockerPreferWarmCell(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the members %v were not deleted after their calls (containers now %v)", members, now)
 		}
+	}
+}
+
+// A cell that prefers a pool sandbox and states no time limit ends with that sandbox, at the
+// daemon's session lifetime, where a sandbox made for it lets it finish: what
+// docs/sessions-cells.md says of a lifetime shorter than the provider's own cell limit (30 s
+// here for a cell that states none).
+func TestDockerPreferWarmCellEndsAtTheSessionLifetime(t *testing.T) {
+	t.Parallel()
+	sandbox.HeavyDockerTest(t)
+	d := pythonSessionDocker(t)
+	startPool(t, d, 1)
+	svc := rpc.NewSandboxService(d)
+	svc.Logger = slog.New(slog.DiscardHandler)
+	svc.Sessions = rpc.SessionConfig{MaxSessions: 2, Pool: 1, Lifetime: 3 * time.Second, IdleTimeout: time.Minute}
+	mux := http.NewServeMux()
+	path, h := rpc.NewHandler(svc, connect.WithInterceptors(rpc.AuthInterceptor(nil)))
+	mux.Handle(path, h)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	r, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cell := sandbox.CellRequest{Language: sandbox.LanguagePython, Code: "import time\ntime.sleep(6)\nprint('finished')", MinimumIsolation: sandbox.IsolationContainer}
+	if res, err := r.RunCell(ctx, cell, client.CellOptions{PreferWarm: true}); !errors.Is(err, sandbox.ErrSessionEnded) {
+		t.Errorf("a 6 s cell in a pool sandbox under a 3 s session lifetime: %+v, %v; want it ended with its sandbox", res, err)
+	}
+	if res, err := r.RunCell(ctx, cell, client.CellOptions{}); err != nil || res.Warm || res.Stdout != "finished\n" {
+		t.Errorf("the same cell in a sandbox made for it: %+v, %v; want it to finish", res, err)
 	}
 }

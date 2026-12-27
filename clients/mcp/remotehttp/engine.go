@@ -72,7 +72,6 @@ type Engine struct {
 	keys          *webauthn.WebAuthn
 	tools         *server.Server
 	mcp           http.Handler
-	clients       *clientResolver
 	audit         *auditLog
 	seals         sealer
 	marks         marks
@@ -120,7 +119,7 @@ func New(cfg Config) (*Engine, error) {
 		return fail(err)
 	}
 	e := newEngine(cfg, s)
-	e.keys, e.clients, e.audit = keys, newResolver(), audit
+	e.keys, e.audit = keys, audit
 	if !cfg.Enrollment {
 		cfg.Daemon.RequireGrant = true
 		cfg.Daemon.Logger = slog.New(auditHandler{audit: audit})

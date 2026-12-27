@@ -755,8 +755,8 @@ def _not_text(raw: bytes, why: str) -> Tuple[None, Tuple[str, str]]:
     kind = _magic(raw)
     if kind in _PACKED_NAMES:
         return None, ("container_not_opened", f"{kind}, which is not opened (unpack it first)")
-    return None, ("not_text", why + (f" ({kind})" if kind else ": text in another encoding (UTF-16, Windows-1252) "
-                                                                "or binary data"))
+    return None, ("not_text", why + (f" ({kind})" if kind else ": a terminal capture, text in another encoding "
+                                                                "(UTF-16, Windows-1252) or binary data"))
 
 
 def _unit(raw: bytes, st: _State, where: str, name: str) -> None:
@@ -926,7 +926,7 @@ def _string(s: str, lv: int, st: _State, at: str, strings: List[Tuple[str, str]]
     document written as text, is unread (nothing is decoded past its first 16 letters, and no field name is listed). A data URL, which is a string that starts with ``data:`` (any letter case) and holds a comma,
     has its body decoded in the order the Fetch standard gives (percent codes, then base64 when the part before the
     first comma ends in ``;base64``, :data:`_BASE64_HEAD`), not as Fetch does in three ways: only spaces may stand around
-    ``base64`` (Fetch strips tab, line feed, form feed and carriage return there first; the page's "Not checked", line
+    ``base64`` (a browser drops tab, line feed and carriage return from the URL first; the page's "Not checked", line
     14), the body is all that follows the first comma (Fetch drops a ``#`` fragment first, so a base64 body with one does
     not decode here and is unread), and the base64 reader also takes the URL-safe alphabet; the body is then searched
     (:func:`_declared`). A string that starts with ``{``, ``[``
@@ -1535,7 +1535,7 @@ def add_canary_command(sub: Any) -> argparse.ArgumentParser:
     csub = c.add_subparsers(dest="canary_command", required=True)
     cm = csub.add_parser("make", help="write a sealed-values file of fresh markers, two per hidden place")
     cm.add_argument("places", nargs="+", help="names of the hidden places (truth, reference-times, plan-names, ...)")
-    cm.add_argument("-o", "--output", help="write here instead of stdout")
+    cm.add_argument("-o", "--output", help="write here instead of stdout, as a shell's > does: a file there is overwritten, a link followed")
     cm.set_defaults(run=_cmd_canary_make)
     cc = csub.add_parser("check", help="every place planted, no marker in any request")
     cc.add_argument("--sealed", required=True, help="the file canary make wrote")
@@ -1589,7 +1589,8 @@ def main(argv: Optional[Sequence[str]] = None, out: Optional[TextIO] = None) -> 
 #
 # plimsoll_client.recorder writes every request a model SDK sends in one format, "plimsoll.requests" version 2. Each line
 # is searched as written and read as JSON (a body kept as text is a JSON string, read one level down when it parses). A
-# body kept as base64 is decoded and read the same way when it is text; any other body (gzip, an image, another charset)
+# body kept as base64 is decoded and read the same way when it is text, except that an image's base64 in it, outside a
+# JSON string, is searched as written and not named unread; any other body (gzip, an image, another charset)
 # is unread. The check here only adds unread marks: every request numbered from 1 with no gap and in the format's shape,
 # each body's bytes against their recorded SHA-256, each upload beside the recording read (as a unit of its own) and
 # held to its recorded size and SHA-256.

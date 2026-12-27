@@ -19,6 +19,7 @@ import http.client
 import os
 import random
 import re
+import sys
 import time
 import traceback
 import unittest
@@ -395,6 +396,8 @@ class Request(unittest.TestCase):
             ("[fe80::1%eth0]", 8080, False, "", None, b"{}"),
             ("under_score.internal", 1, False, "/x%20y", "a.b-c_d~e+f/g=", bytes(range(256))),
         ):
+            if host.startswith("[") and port and sys.version_info < (3, 11):
+                continue  # Python 3.10's http.client, compared with here, brackets a bracketed address twice when there is a port
             with self.subTest(host=host, port=port, https=https):
                 built = exchange.build_request(exchange.host_field(host, port, https), exchange.request_target(prefix, "Run"), token, ID, body)
                 self.assertEqual(built, self.today(host, port, https, prefix, token, body))

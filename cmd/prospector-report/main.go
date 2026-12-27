@@ -48,6 +48,9 @@ func run() error {
 	title := flag.String("title", "", "report title")
 	source := flag.String("source", "", "provenance note shown in the header (default: the input file name)")
 	flag.Parse()
+	if flag.NArg() > 1 { // the flag package stops reading options at the first other word
+		return fmt.Errorf("one audit file only, after every option: %q is left over", flag.Args()[1:])
+	}
 
 	// Input: a positional file argument, else stdin.
 	var (

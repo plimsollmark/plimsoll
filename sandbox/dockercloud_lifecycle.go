@@ -67,11 +67,6 @@ func (d *DockerCloud) namePrefix() string { return dcNamePrefix + d.instance() +
 // the next reconciliation or its TTL. So unless the delete removed the sandbox, the
 // run is charged as one whose delete gave up (TeardownGaveUp).
 func (d *DockerCloud) create(ctx context.Context, budget time.Duration) (dcVM, error) {
-	return d.createLabeled(ctx, budget, nil)
-}
-
-// createLabeled is create with labels recorded on the sandbox (REST only).
-func (d *DockerCloud) createLabeled(ctx context.Context, budget time.Duration, labels map[string]string) (dcVM, error) {
 	vm := dcVM{name: d.namePrefix() + providerkit.RandHex(8)}
 	d.leases.Track(vm.name) // before the request, so the reconciler never races this create
 	// The cloud TTL: for a run, its start allowance and its own budget (start), and
@@ -100,7 +95,6 @@ func (d *DockerCloud) createLabeled(ctx context.Context, budget time.Duration, l
 		ttl:       ttl,
 		cpus:      cpus,
 		memoryMiB: memMiB,
-		labels:    labels,
 	}
 	if s := strings.TrimSpace(d.StoreImage); s != "" {
 		id, _, err := parseStoreImage(s)
@@ -290,35 +284,11 @@ func (d *DockerCloud) Drain(ctx context.Context) error {
 	return nil
 }
 
-const (
-	// The labels every session sandbox carries: that it is one, and its expiry in Unix
-	// seconds.
-	dcSessionLabel = "plimsoll-session"
-	dcExpiresLabel = "plimsoll-expires"
-	// dcSessionReap is how far past its declared expiry a session sandbox is deleted by
-	// any instance.
-	dcSessionReap = 5 * time.Minute
-)
-
-// sessionPastExpiry reports whether a listed sandbox is a session's whose declared expiry
-// passed more than dcSessionReap ago: any instance reaps it, since a stopped sandbox has
-// no deadline of its own.
-func sessionPastExpiry(labels map[string]string, now time.Time) bool {
-	if labels[dcSessionLabel] != "1" {
-		return false
-	}
-	secs, err := strconv.ParseInt(labels[dcExpiresLabel], 10, 64)
-	return err == nil && now.After(time.Unix(secs, 0).Add(dcSessionReap))
-}
-
 // ReconcileOrphans deletes every sandbox named with this instance's prefix that no
 // run is tracking: a create whose answer never arrived and whose delete-by-name
 // also failed, or a teardown whose retries all failed. Names are tracked before a
 // create is sent, so an in-flight run is never touched, and sandboxes of other
-// instances (even under the same token) never match the prefix. It also deletes,
-// whichever instance made it, a session sandbox more than dcSessionReap past the expiry
-// its labels declare: a stopped sandbox has no deadline of its own, so one a crashed
-// daemon left would otherwise stay.
+// instances (even under the same token) never match the prefix.
 //
 // One pass reads at most dcMaxListPages pages, from where the last pass stopped, and the
 // next pass goes on from where this one stops, back to the first page after the last:
@@ -356,8 +326,7 @@ func (d *DockerCloud) ReconcileOrphans(ctx context.Context) (int, error) {
 		}
 		for _, sb := range sandboxes {
 			name := sb.name
-			mine := strings.HasPrefix(name, prefix)
-			if d.leases.Tracked(name) || (!mine && (!strings.HasPrefix(name, dcNamePrefix) || !sessionPastExpiry(sb.labels, time.Now()))) {
+			if !strings.HasPrefix(name, prefix) || d.leases.Tracked(name) {
 				continue
 			}
 			if _, err := d.wire().deleteSandbox(ctx, dcVM{name: name, id: sb.id}, "reap-"+name); err != nil {

@@ -85,7 +85,7 @@ func (p *Provider) lastSmoke() *smokeEvidence {
 
 // SmokeTest proves on one throwaway sandbox what every run relies on, using the run
 // paths themselves:
-//   - the gateway runs the docker driver (the tier);
+//   - the gateway runs the docker driver, or the kubernetes one with a Kata class (the tier);
 //   - a sandbox is created with the run policy and limits and reads both back exactly;
 //   - from inside, a write attempted at every candidate path succeeds only under /tmp
 //     (Landlock enforces the policy; this is proven, not assumed), no connection leaves
@@ -155,7 +155,7 @@ func (p *Provider) SmokeTest(ctx context.Context) error {
 }
 
 // smokeLanguages runs each interpreter once (sandbox.LanguageProbe); node must answer,
-// since the runner is node, and the others may.
+// since a snippet runs on it, and the others may.
 func (p *Provider) smokeLanguages(ctx context.Context, b box, ev *smokeEvidence, proof *boundary.Proof) error {
 	argv := []string{"sh", "-c", sandbox.LanguageProbe()}
 	out, err := p.exec(ctx, b, argv, nil, nil, 4096, 4096)

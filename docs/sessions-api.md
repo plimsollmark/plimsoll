@@ -69,7 +69,9 @@ Four procedures beside `Run`, which also runs a cell by itself
   many calls ran and the <dfn>*digest*</dfn> (the SHA-256 hash) of the last call's record.
   Closing a session again in any of the official clients, once the daemon has answered a
   close with that count, returns the first close's answer and sends nothing, while a close
-  that got no count back (lost on the way, timed out, or refused) is sent again.
+  that got no count back (lost on the way, timed out, or refused) is sent again. The daemon forgets a session once
+  a close has worked, so a close sent again after its answer was lost gets `not_found`, never
+  the count.
 - `AttachSession` lets another process take an open session over
   ([carrying a session on](sessions-takeover.md)). It runs no code.
 
@@ -122,7 +124,9 @@ summary, err := s.Close(ctx)
 - **One call at a time, in order.** Calls run one after another, never at once. While
   one runs, one more call (or the close) may wait for its turn; any further one is refused
   at once, `ResourceExhausted` marked not dispatched (reason `capacity`), since a client
-  makes one call at a time and a parked request holds a handler and a connection. Each
+  makes one call at a time and a parked request holds a handler and a connection. The daemon
+  has 6 minutes 30 seconds to answer a call, its wait for the turn included, so one that waited
+  more than about a minute and a half and then ran for its whole 5 minutes can lose its answer. Each
   call's record names the digest of the previous call's record and its own number,
   counting from 1. Every official client checks every record against the
   chain it has seen, so a call made by anyone else holding the ID shows as a gap at the
@@ -304,7 +308,8 @@ request ID makes an answer trustworthy, not a call repeatable.
 | Pieces in one `join` | 512 | each piece holds an open file in the helper from its check to the join's end, and 512 is half of the 1,024 open files a process gets by default; at 4 MiB a piece that is 2 GiB. The work folder must hold the content twice until the join is done |
 | One read, and one `read_many` file | 8 MiB | the most one answer takes; a longer file is read in pieces, each checked against the size its open stated |
 | Paths in one `read_many` | 16,384 | the helper's own bound. The 8 MiB request cap bounds the paths' bytes too, since they travel in base64, so `Workspace.read_many` and the Agent Framework file store send at most 4 MiB of path bytes a call |
-| A `list` or `read_many` page (`budget_bytes`) | 8 KiB to 8 MiB | the least page (8,192 bytes) holds the largest entry a listing can answer, a path of 4,096 bytes with its kind and size, so a page that ends with `more` always holds at least one entry and asking again always makes progress |
+| A `list` page (`budget_bytes`) | 8 KiB to 6 MiB | the least page (8,192 bytes) holds the largest entry a listing can answer, a path of 4,096 bytes with its kind and size, so a page that ends with `more` always holds at least one entry and asking again always makes progress. The largest is 6 MiB so that every page fits the 32 MiB answer the clients accept: a page of the shortest names is up to 5 times as long in the JSON the Python and TypeScript clients read. Up to v0.39.0 it was 8 MiB, and such a page could be refused |
+| A `read_many` page (`budget_bytes`) | 8 KiB to 8 MiB | the most one answer takes; its contents are a third longer in base64, well inside the 32 MiB |
 | One path | 4,096 bytes | Linux's own bound on a path |
 
 A recursive listing also stops at bounds of its own (entries read, names held, depth), past which

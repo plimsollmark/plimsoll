@@ -172,6 +172,36 @@ func TestLockdownStatesUlimitsAndIPC(t *testing.T) {
 	}
 }
 
+// Under gVisor every container asks docker for no seccomp profile by name
+// (seccomp=unconfined), whatever profile is configured. gVisor applies a container's
+// profile to the guest since release-20261130.0 (its -oci-seccomp flag, on by default from
+// there), and docker sends its built-in one unless told otherwise, so a command that said
+// nothing would put a profile in force that the run's record (seccomp:skipped:runsc) denies.
+// Under runc the command names the configured profile, or nothing for docker's own.
+func TestLockdownAsksForNoSeccompProfileUnderGVisor(t *testing.T) {
+	t.Parallel()
+	d := DefaultDocker("")
+	for _, c := range []struct{ runtime, seccomp, want string }{
+		{"runsc", "", "seccomp=unconfined"},
+		{"runsc", "/pin/a.json", "seccomp=unconfined"},
+		{"runc", "/pin/a.json", "seccomp=/pin/a.json"},
+		{"", "/pin/a.json", "seccomp=/pin/a.json"},
+		{"runc", "", ""},
+		{"", "", ""},
+	} {
+		var got []string
+		args := d.lockdownArgs("c", time.Now(), true, c.runtime, c.seccomp)
+		for i, a := range args {
+			if i > 0 && args[i-1] == "--security-opt" && strings.HasPrefix(a, "seccomp=") {
+				got = append(got, a)
+			}
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("runtime %q, profile %q: the command asks for %q, want %q", c.runtime, c.seccomp, got, c.want)
+		}
+	}
+}
+
 // Every container mounts plimsoll's fixed resolv.conf over /etc/resolv.conf, once,
 // read-only, through --mount (which refuses a missing source), and asks docker for no
 // DNS setting of its own: docker builds the file it would mount there from the

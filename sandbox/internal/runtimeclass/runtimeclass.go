@@ -107,7 +107,9 @@ func CheckBootID(boot string) error {
 	return nil
 }
 
-// seenCap bounds the boot IDs a BootIDs remembers: the oldest is forgotten past it.
+// seenCap bounds the boot IDs a BootIDs remembers, and so its memory: the oldest is
+// forgotten past it, so a node's kernel seen once passes Fresh again 65,536 sandboxes later.
+// The other reads of a sandbox's kernel (its boot line, its uptime) do not depend on it.
 const seenCap = 1 << 16
 
 // BootIDs is the boot IDs one provider has seen, to refuse a guest kernel seen before: two

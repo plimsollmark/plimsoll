@@ -1,4 +1,4 @@
-# Dependabot exists here for one reason: .github/workflows/audit.yml pins its actions
+# Dependabot exists here for one reason: the workflows in .github/workflows pin their actions
 # by commit SHA rather than by tag, because a tag is mutable and this repository is
 # careful about that everywhere else. The cost of a SHA pin is that it never updates
 # itself, including through a security fix, so without something watching them the
@@ -23,8 +23,7 @@ updates:
     labels:
       - dependencies
     groups:
-      # One pull request for all of them. Two actions are pinned; separate PRs for a
-      # checkout bump and a setup-go bump is noise, not signal.
+      # One pull request for all of them.
       actions:
         patterns:
           - "*"

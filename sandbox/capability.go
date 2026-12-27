@@ -1373,9 +1373,11 @@ func hostWasmPreamble(global string, allow []HostRoute) string {
 	return strings.ReplaceAll(s, "__ALLOW_JSON__", allowJSON(allow))
 }
 
-const hostNetClientTmpl = `
-globalThis[__HOST_JSON__] = (function () {
-  // An answer outside 2xx rejects with an Error whose message keeps the long-standing
+// hostClientCommonJS is what every provider's client starts with: the error an answer
+// outside 2xx rejects with, and the allow list, held to matchRoute's rule so that the
+// client offers no call the broker refuses (TestInjectedClientOffersWhatTheBrokerTakes).
+// The broker outside the sandbox is the boundary.
+const hostClientCommonJS = `  // An answer outside 2xx rejects with an Error whose message keeps the long-standing
   // "host api STATUS: BODY" form, and which carries the status as a number and the
   // body (parsed JSON when it parses), so code can branch on e.status.
   function hostError(status, text, data) {
@@ -1383,34 +1385,28 @@ globalThis[__HOST_JSON__] = (function () {
     e.status = status; e.body = data;
     return e;
   }
-  const socket = process.env.HOST_API_SOCKET;
+  const __allow = __ALLOW_JSON__;
+  function __allowed(method, path) {
+    try { if (decodeURIComponent(path) !== path || encodeURI(path) !== path) return false; } catch { return false; }
+    if (!path.startsWith("/") || /[\\?#;\u0000-\u001f\u007f]/.test(path)) return false;
+    const segs = path.split("/");
+    if (segs.some((s) => /^\.+$/.test(s))) return false;
+    const m = String(method).toUpperCase();
+    // A "*" binds RFC 3986's unreserved characters alone, as pathMatches has it.
+    return __allow.some((r) => {
+      const ps = r.p.split("/");
+      return String(r.m).toUpperCase() === m && ps.length === segs.length &&
+        ps.every((p, i) => (p === "*" ? /^[A-Za-z0-9._~-]+$/.test(segs[i]) : p === segs[i]));
+    });
+  }
+`
+
+const hostNetClientTmpl = `
+globalThis[__HOST_JSON__] = (function () {
+` + hostClientCommonJS + `  const socket = process.env.HOST_API_SOCKET;
   // A run with sdk_env also has the loopback forwarder (HOST_API_LISTEN), a process of
   // plimsoll's that listens before this one starts (hostForwarderWrapperJS); this
   // client needs nothing of it and keeps the socket.
-  // Allowlist baked in host-side; the client offers only Allow-ed calls. Mirrors the
-  // Go routeAllowed check (decoded==raw, no query/fragment, no . / .. segments,
-  // segment-wise "*" match) so the client and the docker broker agree on what a grant
-  // permits. The host-side shared broker remains the authoritative boundary.
-  const __allow = __ALLOW_JSON__;
-  function __segMatch(pattern, segs) {
-    const ps = pattern.split("/");
-    if (ps.length !== segs.length) return false;
-    for (let i = 0; i < ps.length; i++) {
-      if (ps[i] === "*") { if (segs[i] === "") return false; continue; }
-      if (ps[i] !== segs[i]) return false;
-    }
-    return true;
-  }
-  function __allowed(method, path) {
-    try { if (decodeURIComponent(path) !== path) return false; } catch { return false; }
-    if (encodeURI(path) !== path) return false;
-    if (!path.startsWith("/") || path.indexOf("\\") >= 0 || path.indexOf("?") >= 0 || path.indexOf("#") >= 0 || /[\u0000-\u001f\u007f]/.test(path)) return false;
-    const segs = path.split("/");
-    for (const s of segs) { if (s === "." || s === "..") return false; }
-    const m = String(method).toUpperCase();
-    for (const r of __allow) { if (String(r.m).toUpperCase() === m && __segMatch(r.p, segs)) return true; }
-    return false;
-  }
   function headers(payload) {
     return {
       "content-type": "application/json",
@@ -1459,35 +1455,7 @@ globalThis[__HOST_JSON__] = (function () {
 
 const hostE2BClientTmpl = `
 globalThis[__HOST_JSON__] = (function () {
-  // An answer outside 2xx rejects with an Error whose message keeps the long-standing
-  // "host api STATUS: BODY" form, and which carries the status as a number and the
-  // body (parsed JSON when it parses), so code can branch on e.status.
-  function hostError(status, text, data) {
-    const e = new Error("host api " + status + ": " + text);
-    e.status = status; e.body = data;
-    return e;
-  }
-  const __guardURL = __GUARD_URL_JSON__;
-  const __allow = __ALLOW_JSON__;
-  function __segMatch(pattern, segs) {
-    const ps = pattern.split("/");
-    if (ps.length !== segs.length) return false;
-    for (let i = 0; i < ps.length; i++) {
-      if (ps[i] === "*") { if (segs[i] === "") return false; continue; }
-      if (ps[i] !== segs[i]) return false;
-    }
-    return true;
-  }
-  function __allowed(method, path) {
-    try { if (decodeURIComponent(path) !== path) return false; } catch { return false; }
-    if (encodeURI(path) !== path) return false;
-    if (!path.startsWith("/") || path.indexOf("\\") >= 0 || path.indexOf("?") >= 0 || path.indexOf("#") >= 0 || /[\u0000-\u001f\u007f]/.test(path)) return false;
-    const segs = path.split("/");
-    for (const s of segs) { if (s === "." || s === "..") return false; }
-    const m = String(method).toUpperCase();
-    for (const r of __allow) { if (String(r.m).toUpperCase() === m && __segMatch(r.p, segs)) return true; }
-    return false;
-  }
+` + hostClientCommonJS + `  const __guardURL = __GUARD_URL_JSON__;
   async function viaGuard(method, path, body) {
     if (!__guardURL) throw new Error("host api guard unavailable");
     const payload = { method: String(method).toUpperCase(), path: path };
@@ -1529,35 +1497,7 @@ globalThis[__HOST_JSON__] = (function () {
 
 const hostWasmClientTmpl = `
 globalThis[__HOST_JSON__] = (function () {
-  // An answer outside 2xx rejects with an Error whose message keeps the long-standing
-  // "host api STATUS: BODY" form, and which carries the status as a number and the
-  // body (parsed JSON when it parses), so code can branch on e.status.
-  function hostError(status, text, data) {
-    const e = new Error("host api " + status + ": " + text);
-    e.status = status; e.body = data;
-    return e;
-  }
-  const __allow = __ALLOW_JSON__;
-  function __segMatch(pattern, segs) {
-    const ps = pattern.split("/");
-    if (ps.length !== segs.length) return false;
-    for (let i = 0; i < ps.length; i++) {
-      if (ps[i] === "*") { if (segs[i] === "") return false; continue; }
-      if (ps[i] !== segs[i]) return false;
-    }
-    return true;
-  }
-  function __allowed(method, path) {
-    try { if (decodeURIComponent(path) !== path) return false; } catch { return false; }
-    if (encodeURI(path) !== path) return false;
-    if (!path.startsWith("/") || path.indexOf("\\") >= 0 || path.indexOf("?") >= 0 || path.indexOf("#") >= 0 || /[\u0000-\u001f\u007f]/.test(path)) return false;
-    const segs = path.split("/");
-    for (const s of segs) { if (s === "." || s === "..") return false; }
-    const m = String(method).toUpperCase();
-    for (const r of __allow) { if (String(r.m).toUpperCase() === m && __segMatch(r.p, segs)) return true; }
-    return false;
-  }
-  function call(method, path, body) {
+` + hostClientCommonJS + `  function call(method, path, body) {
     method = String(method).toUpperCase();
     path = String(path);
     if (!__allowed(method, path)) {

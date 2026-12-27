@@ -240,14 +240,21 @@ func (s *session) stop(ctx context.Context) error {
 	}
 	for {
 		resp, err := s.p.client.GetSandbox(ctx, connect.NewRequest(&openshellv1.GetSandboxRequest{WorkspaceScope: ws(), Name: s.b.name}))
-		if err != nil {
+		if connect.CodeOf(err) == connect.CodeNotFound {
 			return fmt.Errorf("openshell get sandbox: %w", err)
 		}
-		switch ph := resp.Msg.GetSandbox().GetStatus().GetPhase(); ph {
+		// A read that fails, or a phase the gateway does not know, is looked at again until
+		// stopBudget ends: giving up on the stop ends the session, files too.
+		ph := openshellv1.SandboxPhase_SANDBOX_PHASE_UNKNOWN
+		if err == nil {
+			ph = resp.Msg.GetSandbox().GetStatus().GetPhase()
+		}
+		switch ph {
 		case openshellv1.SandboxPhase_SANDBOX_PHASE_STOPPED:
 			s.life.Interps.Clear()
 			return nil
-		case openshellv1.SandboxPhase_SANDBOX_PHASE_STOPPING, openshellv1.SandboxPhase_SANDBOX_PHASE_READY:
+		case openshellv1.SandboxPhase_SANDBOX_PHASE_STOPPING, openshellv1.SandboxPhase_SANDBOX_PHASE_READY,
+			openshellv1.SandboxPhase_SANDBOX_PHASE_UNKNOWN, openshellv1.SandboxPhase_SANDBOX_PHASE_UNSPECIFIED:
 		default:
 			return fmt.Errorf("openshell stop sandbox: phase %v while stopping", ph)
 		}
@@ -257,12 +264,10 @@ func (s *session) stop(ctx context.Context) error {
 	}
 }
 
-// start starts a stopped sandbox, waits until it is ready, checks it from inside again at the
-// vm tier and records its processes again: the main process is a new one after a start, and
-// under Kata the start boots a new VM, possibly on another node, so the evidence read at open
-// no longer describes it (finding openshell-vm-10).
+// start starts a stopped sandbox, waits until it is ready and records its processes again:
+// the main process is a new one after a start. Only the docker driver's sessions stop and
+// start; at the vm tier a session's sandbox runs from its open to its end (hooks, recover).
 func (s *session) start(ctx context.Context) error {
-	asked := time.Now()
 	if _, err := s.p.client.StartSandbox(ctx, connect.NewRequest(&openshellv1.StartSandboxRequest{WorkspaceScope: ws(), Name: s.b.name})); err != nil {
 		return fmt.Errorf("openshell start sandbox: %w", err)
 	}
@@ -284,9 +289,6 @@ func (s *session) start(ctx context.Context) error {
 		if err := providerkit.Sleep(ctx, readyPoll); err != nil {
 			return err
 		}
-	}
-	if _, err := s.p.proveInside(ctx, s.b, asked); err != nil {
-		return err
 	}
 	return s.recordBaseline(ctx)
 }
@@ -420,6 +422,10 @@ func (s *session) readBack(ctx context.Context) error {
 	case openshellv1.SandboxPhase_SANDBOX_PHASE_READY:
 	case openshellv1.SandboxPhase_SANDBOX_PHASE_ERROR, openshellv1.SandboxPhase_SANDBOX_PHASE_COMPLETED:
 		return &sandbox.SessionEndedError{Reason: sandbox.SessionMainProcessEnded, Detail: conditionSummary(sb)}
+	case openshellv1.SandboxPhase_SANDBOX_PHASE_UNKNOWN, openshellv1.SandboxPhase_SANDBOX_PHASE_UNSPECIFIED,
+		openshellv1.SandboxPhase_SANDBOX_PHASE_PROVISIONING, openshellv1.SandboxPhase_SANDBOX_PHASE_STARTING:
+		// What waitReady waits out: the gateway does not know yet, which shows no change.
+		return fmt.Errorf("openshell get sandbox: the gateway reports phase %v, not ready", ph)
 	default:
 		return &sandbox.SessionEndedError{Reason: sandbox.SessionSandboxChanged, Detail: fmt.Sprintf("the sandbox is in phase %v, not ready", ph)}
 	}
@@ -704,7 +710,7 @@ func (a *streamAttached) Close() {
 // gateway walling each exec's processes off from the others' (measured on v0.1.2,
 // 2026-10-01), which sandbox.SessionSmokeTest checks at startup, refusing sessions on
 // a gateway where a call can open a running relay's pipes; the sweep's verdict stays
-// protected by the ptrace_scope check OpenSession makes.
+// protected by the attach test each open makes (proveNoAttach).
 //
 // A relay is one of plimsoll's own programs: its frames carry every cell's result. It
 // starts under sessionkit.ControlArgv, with env as its only variables (control).

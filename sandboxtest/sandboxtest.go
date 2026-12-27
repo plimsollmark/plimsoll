@@ -115,7 +115,7 @@ func RequireNoImport(t testing.TB, modulePath string) {
 		t.Fatalf("%s is imported (banned — use plimsoll/sandbox) in:\n  %s", modulePath, strings.Join(hits, "\n  "))
 	}
 
-	cmd := exec.Command("go", "list", "-mod=mod", "-test", "-deps", "./...")
+	cmd := exec.Command("go", "list", "-mod=readonly", "-test", "-deps", "./...")
 	cmd.Dir = root
 	out, lerr := cmd.Output()
 	if strings.Contains(string(out), modulePath) {

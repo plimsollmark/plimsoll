@@ -229,3 +229,22 @@ func TestLoadRefusesNegativeJWTTTL(t *testing.T) {
 		t.Errorf("the error holds the secret: %v", err)
 	}
 }
+
+// A key of the other token type is refused by name: a block meant as a jwt, its type
+// forgotten, loaded as a static token sent as it stands (hunt-security-125).
+func TestLoadRefusesAKeyOfTheOtherTokenType(t *testing.T) {
+	t.Setenv("CR_STATIC", strings.Repeat("s", 40))
+	t.Setenv("CR_SECRET", strings.Repeat("j", 40))
+	load := func(token string) error {
+		_, err := Load(writeGrants(t, `{"profiles":{"p":{"base_url":"https://x","allow":["GET /a"],"allowed_callers":["test"],"token":`+token+`}}}`))
+		return err
+	}
+	for _, key := range []string{`"secret_env":"CR_SECRET"`, `"ttl_sec":60`, `"issuer":"i"`, `"audience":"a"`, `"key_id":"k"`} {
+		if err := load(`{"env":"CR_STATIC",` + key + `}`); err == nil || !strings.Contains(err.Error(), `need token.type "jwt"`) {
+			t.Errorf("a static token with %s: %v; want it refused", key, err)
+		}
+	}
+	if err := load(`{"type":"jwt","secret_env":"CR_SECRET","audience":"a","env":"CR_STATIC"}`); err == nil || !strings.Contains(err.Error(), "token.env belongs to") {
+		t.Errorf("a jwt token with env: %v; want it refused", err)
+	}
+}

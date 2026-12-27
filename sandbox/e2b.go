@@ -708,6 +708,9 @@ func (e *E2B) RunJavaScript(ctx context.Context, req Request) (res Result, err e
 		code = withGuardHostSDK(code, req.Grant, guard.Endpoint.URL, "")
 	}
 	if err := e.writeFile(runCtx, vm, snippetPath, code); err != nil {
+		if deadline.Expired(runCtx) == context.DeadlineExceeded {
+			return Result{Sandbox: "e2b", Isolation: IsolationVM, ExitCode: 124, TimedOut: true}, nil
+		}
 		return Result{Sandbox: "e2b", Isolation: IsolationVM}, fmt.Errorf("e2b write snippet: %w", err)
 	}
 	start := time.Now()
@@ -796,9 +799,16 @@ func (e *E2B) RunProject(ctx context.Context, req ProjectRequest) (res ProjectRe
 	if req.Grant != nil {
 		staged = append(staged, File{Path: "/tmp/plimsoll-e2b-host.mjs", Content: hostGuardSDKModule(req.Grant, guard.Endpoint.URL, "")})
 	}
+	// unstaged is the answer when the files or the folder could not be put in place.
+	unstaged := func(what string, err error) (ProjectResult, error) {
+		if deadline.Expired(runCtx) == context.DeadlineExceeded {
+			return ProjectResult{Sandbox: "e2b", Isolation: IsolationVM, Outcome: ProjectOutcomeTimedOut, Detail: "run exceeded the time budget before its steps ran"}, nil
+		}
+		return ProjectResult{Sandbox: "e2b", Isolation: IsolationVM}, fmt.Errorf("could not %s: %w", what, err)
+	}
 	// One multipart round trip for the whole project, not one POST per file.
 	if err := e.writeFiles(runCtx, vm, staged); err != nil {
-		return ProjectResult{Sandbox: "e2b", Isolation: IsolationVM}, fmt.Errorf("could not write project files: %w", err)
+		return unstaged("write project files", err)
 	}
 	// A file's upload makes the work directory; a project of steps alone needs it made,
 	// or its first step cannot start there (found by projecttest, 2026-10-24).
@@ -808,7 +818,7 @@ func (e *E2B) RunProject(ctx context.Context, req ProjectRequest) (res ProjectRe
 			err = fmt.Errorf("mkdir exited %d: %s", out.exitCode, out.stderr)
 		}
 		if err != nil {
-			return ProjectResult{Sandbox: "e2b", Isolation: IsolationVM}, fmt.Errorf("could not create the project directory: %w", err)
+			return unstaged("create the project directory", err)
 		}
 	}
 
@@ -855,7 +865,8 @@ func (e *E2B) RunProject(ctx context.Context, req ProjectRequest) (res ProjectRe
 	var truncated bool
 	if len(req.Artifacts) > 0 {
 		var out procOutput
-		out, err = e.runProcess(actx, vm, "sh", append([]string{"-c", artifactScript, "plimsoll-artifacts", dir}, req.Artifacts...), dir)
+		// 1 MiB, as on Docker Cloud: the list repeats each path twice.
+		out, err = e.envdRun(actx, vm, envdProcess{cmd: "sh", args: append([]string{"-c", artifactScript, "plimsoll-artifacts", dir}, req.Artifacts...), cwd: dir}, 1<<20, 1<<20)
 		var files []artifactFile
 		if err == nil {
 			files, err = selectorAnswer(out.stdout, out.exitCode, out.stdoutTruncated || !out.exited, req.Artifacts)
@@ -961,10 +972,6 @@ func (vm e2bVM) authorize(req *http.Request) {
 	}
 }
 
-// create starts a microVM. Per-run CPU/RAM/disk are NOT set here: E2B sizes those
-// at the template level. Immediately after create, verifyResources reads the live
-// allocation and rejects any configured maximum that is exceeded. The per-create
-// timeout below caps VM lifetime and is the leak safety net.
 // e2bCreate is what a create adds to a run's plain microVM: a guard (a granted run)
 // and metadata beyond the instance and lease stamps (a session's).
 type e2bCreate struct {
@@ -1168,13 +1175,6 @@ func createMetadata(instance, lease string, extra map[string]string) map[string]
 	return md
 }
 
-// lostCreate handles a create that may have made a microVM whose ID never reached us. It
-// carries our instance stamp and this create's lease key: untracked here, the key no
-// longer covers it, so a reconciliation started now reaps it and spares every create
-// still in flight; the create "timeout" remains the backstop if this process dies
-// first. Until it is reaped it bills, at most until that timeout (the start allowance,
-// the run's budget and 10 s from its create), so a caller that meters runs charges the
-// whole reservation, and until that timeout when it is later (TeardownGaveUpUntil).
 // killIfOurs deletes the sandbox a failed create's answer named only once the control
 // plane's record of it carries this create's stamp (instance and lease). An answer
 // already found malformed or incomplete names a sandbox by a claim, and deleting by an
@@ -1191,6 +1191,13 @@ func (e *E2B) killIfOurs(ctx context.Context, vm e2bVM, cause error) {
 	e.kill(ctx, vm)
 }
 
+// lostCreate handles a create that may have made a microVM whose ID never reached us. It
+// carries our instance stamp and this create's lease key: untracked here, the key no
+// longer covers it, so a reconciliation started now reaps it and spares every create
+// still in flight; the create "timeout" remains the backstop if this process dies
+// first. Until it is reaped it bills, at most until that timeout (the start allowance,
+// the run's budget and 10 s from its create), so a caller that meters runs charges the
+// whole reservation, and until that timeout when it is later (TeardownGaveUpUntil).
 func (e *E2B) lostCreate(ctx context.Context, key string, billEnd time.Time, why string, cause error) {
 	slog.Error("e2b create sandbox: "+why+"; scheduling orphan reconciliation by instance stamp",
 		"error", cause, "instance", e.instance())

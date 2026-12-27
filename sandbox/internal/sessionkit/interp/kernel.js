@@ -59,10 +59,10 @@ for (const [fd, name] of [[1, "stdout"], [2, "stderr"]]) {
   Object.defineProperty(process, name, { get: () => s, enumerable: true, configurable: true });
 }
 
+// Linux may send SIGHUP while the sweep has this process stopped (kernel.py says when).
+process.on("SIGHUP", () => {});
 // Errors outside a cell (a timer, a rejected promise nobody awaited) are printed,
 // never fatal: the interpreter's state belongs to the session.
-// SIGHUP: Linux may send it while the sweep has this process stopped (kernel.py says when).
-process.on("SIGHUP", () => {});
 process.on("uncaughtException", (e) => printError(e));
 process.on("unhandledRejection", (e) => printError(e));
 

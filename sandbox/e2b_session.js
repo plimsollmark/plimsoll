@@ -699,8 +699,8 @@ function open([guestArg, work, stage, helper]) {
   }
   // envd's port answers inside the machine too, and plimsoll's own programs run as root
   // through it, so the guest, holding no access token, must be refused a process start
-  // and a token reset at every address the machine has: loopback and each interface of
-  // its own. envd answers 401 to any request without the token except its health and
+  // and a token reset at every IPv4 address the machine has: loopback and each interface
+  // of its own (IPv6 is not tried). envd answers 401 to any request without the token except its health and
   // signed file endpoints, and /init takes a token only when it matches the sandbox's or
   // the orchestrator's hash of it, a reset to none included (its auth.go and init.go, read
   // 2026-10-26). An address where nothing listens (connection refused) is one the guest

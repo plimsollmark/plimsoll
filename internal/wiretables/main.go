@@ -192,41 +192,41 @@ func constants() []constant {
 }
 
 func main() {
-	py, ts, js, err := render()
+	out, err := files(".")
+	for path, b := range out {
+		if err == nil {
+			err = os.WriteFile(path, b, 0o644)
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wiretables:", err)
 		os.Exit(1)
+	}
+}
+
+// files returns every file the generator writes, by its path in the tree at root.
+func files(root string) (map[string][]byte, error) {
+	py, ts, js, err := render()
+	if err != nil {
+		return nil, err
 	}
 	gpy, gts, err := renderGranted()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "wiretables:", err)
-		os.Exit(1)
+		return nil, err
 	}
 	out := map[string][]byte{pythonOut: py, typescriptOut: ts, checkerOut: js, grantedPythonOut: gpy, grantedTypescriptOut: gts}
-	// The Rust client's table, where the crate is in the tree (rust.go).
-	if in, err := rustCrateInTree("."); err != nil {
-		fmt.Fprintln(os.Stderr, "wiretables:", err)
-		os.Exit(1)
-	} else if in {
-		rs, err := renderRust()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "wiretables:", err)
-			os.Exit(1)
-		}
-		out[rustOut] = rs
-		sc, err := renderRustSchema()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "wiretables:", err)
-			os.Exit(1)
-		}
-		out[rustSchemaOut] = sc
+	// The Rust client's tables, where the crate is in the tree (rust.go).
+	in, err := rustCrateInTree(root)
+	if err != nil || !in {
+		return out, err
 	}
-	for path, b := range out {
-		if err := os.WriteFile(path, b, 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, "wiretables:", err)
-			os.Exit(1)
-		}
+	if out[rustOut], err = renderRust(); err != nil {
+		return nil, err
 	}
+	if out[rustSchemaOut], err = renderRustSchema(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func render() (py, ts, js []byte, err error) {

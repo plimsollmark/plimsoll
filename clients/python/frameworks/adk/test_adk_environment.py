@@ -2016,7 +2016,9 @@ class SessionLifetimeTests(FreshTurns, unittest.TestCase):
 
             def ready_then_taken(c: Any) -> Any:
                 answer = ready(c)
-                env._close_for_room(env._take_finished(None))  # type: ignore[arg-type]
+                with env._state_lock:
+                    victim = env._take()
+                env._close_for_room(victim)  # type: ignore[arg-type]
                 return answer
             env._ready = ready_then_taken  # type: ignore[method-assign]
             sent = len(client.session.log)

@@ -85,9 +85,14 @@ func (s *SandboxService) warmCell(ctx context.Context, req sandbox.CellRequest) 
 		return res, false, nil
 	}
 	// The session must outlive its one cell: the call's budget, or with none the longest a
-	// cell may take there, at most the RPC ceiling, plus the margin; never longer than the
-	// daemon's session lifetime, for which the pool made its members.
+	// cell may take there, at most the RPC ceiling, plus the margin where the lifetime has
+	// it. The pool made its members for the daemon's session lifetime, so a cell whose stated
+	// limit is longer runs fresh; one that states none gets the member for as long as that
+	// lifetime lasts.
 	budget := cellBudget(req.Timeout, stated.Project.MaxTimeout, s.EdgeCeiling())
+	if req.Timeout > 0 && budget > s.Sessions.Lifetime {
+		return res, false, nil
+	}
 	sess, err := sp.OpenSession(ctx, sandbox.SessionOptions{
 		MinimumIsolation: req.MinimumIsolation,
 		Lifetime:         min(s.Sessions.Lifetime, budget+oneCallMargin),

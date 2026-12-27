@@ -286,11 +286,12 @@ func smokeSeccompLines(stdout string) (map[string]string, string) {
 }
 
 // checkSmokeSeccomp requires, under gVisor, process 1's Seccomp line and the guest's to read 2,
-// a filter in force (finding guest-guard-18). Measured under release-20260907.0
-// (docker/gvisor.versions), in a container started as a run is started and behind the guard:
+// a filter in force (finding guest-guard-18). Measured under release-20260907.0,
+// in a container started as a run is started and behind the guard:
 // process 1 is the guard's own process, which the start script and the check replace in turn,
-// and both lines read 2; without the guard both read 0, since gVisor applies no host profile to
-// the processes it runs. In a session's shape process 1 is the guard in its process-1 mode,
+// and both lines read 2; without the guard both read 0, since no profile applies there: that
+// gVisor applied none of docker's, and one that does (release-20261130.0 on) is asked for none
+// (lockdownFlags). In a session's shape process 1 is the guard in its process-1 mode,
 // which stays and starts the check as its child, and both lines read 2 again (2026-11-20); with
 // docker's --init as process 1 its line read 0. So under gVisor a 2 can only be a filter
 // installed inside the container, and process 1's says the container's first process is behind it. Under runc both
@@ -313,7 +314,7 @@ func checkSmokeSeccomp(runtime string, lines map[string]string) error {
 }
 
 // smokeGuestGuardUnder is one run of smokeGuestGuard's check, under the host seccomp profile
-// seccomp (which lockdownArgs leaves out under gVisor, as for every run); with pid1, in a
+// seccomp (for which lockdownArgs asks for none under gVisor, as for every run); with pid1, in a
 // session's shape, the guard staying as process 1 (launchPID1).
 func (d *DockerSandbox) smokeGuestGuardUnder(ctx context.Context, state dockerExecutionState, image string, workTmpfs bool, seccomp string, pid1 bool) error {
 	files, err := dockerProcessFiles()

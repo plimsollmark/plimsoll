@@ -97,8 +97,11 @@ for entry in filter(None, tree.split(b'\0')):
 if not files or len(files) > 199:
     raise SystemExit('Use a project with 1 to 199 tracked text files; the receipt subject is the 200th')
 files.append({'path': SUBJECT, 'content': subject})
-if base:
-    changed = subprocess.check_output(['git', '-C', str(project), 'diff', '--name-only', '--diff-filter=ACMR', '-z', base, commit])
+if base:  # since the two parted (three dots): what the base branch changed meanwhile is not the pull request's
+    diff = subprocess.run(['git', '-C', str(project), 'diff', '--name-only', '--diff-filter=ACMR', '-z', base + '...' + commit], capture_output=True)
+    if diff.returncode != 0:
+        raise SystemExit("PR_BASE_SHA and the head must share a commit in the project's history (fetch the full history)")
+    changed = diff.stdout
 else:  # the commit's own changes; every file of a first commit
     changed = subprocess.check_output(['git', '-C', str(project), 'diff-tree', '--root', '--no-commit-id', '-r',
                                        '--name-only', '--diff-filter=ACMR', '-z', commit])

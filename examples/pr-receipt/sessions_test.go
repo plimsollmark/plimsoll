@@ -20,7 +20,7 @@ func TestReceiptAgentSessionsInTheSubject(t *testing.T) {
 	}
 	commit := func(name, message string) string {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(project, name), []byte(name+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(project, name), []byte(name+"\n"+message+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		for _, args := range [][]string{{"add", name},
@@ -96,6 +96,31 @@ func TestReceiptAgentSessionsInTheSubject(t *testing.T) {
 	}
 	if !reflect.DeepEqual(s["agent_sessions"], []any{a, b}) || s["base"] != base || s["commit"] != head {
 		t.Errorf("with base: %s", content)
+	}
+	// The changed files are the pull request's own: a file the base branch changed since the
+	// two parted is not listed.
+	checkout := func(rev string) {
+		t.Helper()
+		if out, err := receiptCommand(t, nil, "git", "-C", project, "checkout", "-q", "--detach", rev); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+	}
+	checkout(base)
+	moved := commit("base.mjs", "the base branch moved on")
+	checkout(head)
+	if _, content, err = subject("base-moved-on", "PR_BASE_SHA="+moved); err != nil {
+		t.Fatalf("a base that moved on: %v: %s", err, content)
+	}
+	var c struct {
+		Changed []string `json:"changed_files"`
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "base-moved-on", "context.json")); err != nil {
+		t.Fatal(err)
+	} else if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.Changed, []string{"one.mjs", "three.mjs", "two.mjs"}) {
+		t.Errorf("a base that moved on: changed files %q, want the pull request's own", c.Changed)
 	}
 	// A trailer holding something other than session IDs, and a base outside the history,
 	// are refused rather than half read.

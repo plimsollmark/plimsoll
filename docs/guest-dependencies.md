@@ -302,13 +302,17 @@ file in the image root, named by a step.
   against the simulator, and <dfn>*fingerprints*</dfn> the <dfn>*trajectory*</dfn>: it
   takes the SHA-256 hash of the record of every state at every step, so equal
   fingerprints mean identical runs. `examples/oracle` is the demonstration; the page it
-  writes replays the recorded runs.
+  writes replays the recorded runs. The runner does not check the start angle and the length it is
+  given: one that is no number, or a length under one time step (0.01 s), ends with exit 0 and a
+  result that says nothing about the controller.
 - Seven more simulators in the same form, each a `.wasm` file under `/models` that
   the generic trial runner (`/oracle/judge.mjs`) steps one <dfn>*tick*</dfn> (one fixed time step) at
   a time, with the controller in its own process. The runner takes each scenario from a
   file it deletes before the controller starts and closes its own memory and open files to
   the controller, so a controller can neither read a hidden scenario parameter nor touch
-  the plant or the record. The sources are under
+  the plant or the record. A simulator's `sim_jac` measures how fast the state answers the command
+  by moving the last command a little both ways, so with that command exactly on a limit it
+  reads half the true value, and past the limit 0. The sources are under
   [docker/sim/models](../docker/sim/models):
   - `shower.wasm` ([replay page, INTERNAL · plimsoll site →](https://plimsollmark.github.io/plimsoll/examples/envs/shower/index.html)): a mixing valve, a pipe modeled as a transport delay (water takes a fixed time
     to travel it), and a shower head; a toilet flush drops the cold pressure mid-run. The

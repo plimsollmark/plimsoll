@@ -1119,7 +1119,7 @@ func (x *RunResources) GetDiskMb() uint32 {
 // AdviceFinding is one metadata-only efficiency observation about a run's brokered
 // host.* calls (Prospector). It is EVIDENCE, never authoritative: its presence
 // never changes a run's exit_code, output, or isolation. Every string field is
-// templated from trusted inputs alone — the profile's route templates, one of four
+// templated from trusted inputs alone — the profile's route templates, one of five
 // HTTP verbs, and a sentence built from those plus numbers — so a finding can
 // neither echo a guest id/body/token nor become a prompt-injection channel.
 type AdviceFinding struct {
@@ -1799,7 +1799,7 @@ func (*RunResponse_Files) isRunResponse_Result() {}
 // library.
 type RunRecord struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// version is the encoding version, 5: every field below, every time. A
+	// version is the encoding version, 6: every field below, every time. A
 	// session call that may have run but ended in an error sets unanswered and
 	// leaves result_sha256 empty. A live answer must carry this version; a verifier
 	// of stored evidence reads every published version (record.published).
@@ -3375,7 +3375,7 @@ func (x *SessionHeadMismatch) GetHead() *SessionCheckpoint {
 // SessionRunRequest is a RunRequest with a session ID, for a call in a session.
 // It is a separate message so that a daemon that predates sessions refuses it
 // (Unimplemented) instead of dropping the ID and running the payload alone. A
-// module payload has no session form; a cell exists only in a session. A daemon
+// module payload has no session form. A daemon
 // that predates cells drops the cell payload and refuses the request as having
 // none, marked not dispatched, so cells did not move the protocol number.
 type SessionRunRequest struct {
@@ -4216,7 +4216,7 @@ func (x *FilesJoin) GetSha256() []byte {
 }
 
 // FilesList lists a folder, one page at a time: entries sorted by their bytes, folders
-// depth first, until budget_bytes (8 KiB to 8 MiB) ends the page (FilesListAnswer.more), a
+// depth first, until budget_bytes (8 KiB to 6 MiB) ends the page (FilesListAnswer.more), a
 // page that ends with more always holding an entry.
 // A listing is not isolated from changes made while it pages.
 type FilesList struct {
@@ -4298,7 +4298,7 @@ func (x *FilesList) GetBudgetBytes() uint32 {
 }
 
 // FilesReadMany reads at most 16,384 files in order, each up to max_bytes_each, until
-// budget_bytes ends the answer (FilesReadManyAnswer.more). One file's error does not
+// budget_bytes (8 KiB to 8 MiB) ends the answer (FilesReadManyAnswer.more). One file's error does not
 // fail the call.
 type FilesReadMany struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`

@@ -2,18 +2,27 @@ package remotehttp
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/plimsollmark/plimsoll/clients/mcp/server"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
 const mcpBodyLimit int64 = 32 << 20 // 5 MiB decoded tool input, worst-case JSON escaping plus framing.
+
+// controlSocket is the operator commands' socket in the state directory.
+const controlSocket = "control.sock"
+
+// maxSocketPath is the longest path a Unix socket takes on the system this is built for: the
+// system's own field for it, less its final NUL. 107 bytes on Linux, 103 on macOS and the BSDs.
+const maxSocketPath = len(syscall.RawSockaddrUnix{}.Path) - 1
 
 // Config keeps the public HTTP origin separate from the private daemon endpoint.
 type Config struct {
@@ -80,6 +89,9 @@ func (c *Config) validate() error {
 	c.PublicURL = strings.TrimSuffix(c.PublicURL, "/")
 	if !filepath.IsAbs(c.StateDir) {
 		return errors.New("PLIMSOLL_MCP_STATE_DIR must be an absolute owner-only directory")
+	}
+	if n := len(filepath.Join(c.StateDir, controlSocket)); n > maxSocketPath {
+		return fmt.Errorf("PLIMSOLL_MCP_STATE_DIR is too long: the path of its %s is %d bytes, and a socket's path may hold at most %d on this system", controlSocket, n, maxSocketPath)
 	}
 	if c.Daemon.MinimumIsolation == sandbox.IsolationUnknown {
 		c.Daemon.MinimumIsolation = sandbox.IsolationKernel

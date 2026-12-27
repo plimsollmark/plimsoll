@@ -377,8 +377,16 @@ func (k *javascriptKind) ran() evidence {
 	return evidence{k.res.Sandbox, k.res.Isolation, k.res.SoftwareIdentity, k.res.EnvironmentIdentity, k.res.Instance, k.res.Policy}
 }
 func (k *javascriptKind) took(time.Time) time.Duration { return k.res.Duration }
+
+// cutAttrs says which of a call's output streams were cut (for a project, in any step), so
+// how often a cut happens can be counted from the audit log.
+func cutAttrs(stdout, stderr bool) []slog.Attr {
+	return []slog.Attr{slog.Bool("stdout_truncated", stdout), slog.Bool("stderr_truncated", stderr)}
+}
+
 func (k *javascriptKind) resultAttrs() []slog.Attr {
-	return []slog.Attr{slog.Int("exit_code", k.res.ExitCode), slog.Bool("timed_out", k.res.TimedOut)}
+	return append([]slog.Attr{slog.Int("exit_code", k.res.ExitCode), slog.Bool("timed_out", k.res.TimedOut)},
+		cutAttrs(k.res.StdoutTruncated, k.res.StderrTruncated)...)
 }
 func (k *javascriptKind) answer(resp *plimsollv1.RunResponse, advice []*plimsollv1.AdviceFinding) {
 	resp.Result = &plimsollv1.RunResponse_Javascript{Javascript: &plimsollv1.JavaScriptResult{
@@ -468,7 +476,11 @@ func (k *projectKind) resultAttrs() []slog.Attr {
 		timedOut = timedOut || last.TimedOut
 		attrs = append(attrs, slog.Int("exit_code", last.ExitCode))
 	}
-	return append(attrs, slog.Bool("timed_out", timedOut))
+	var out, errb bool
+	for _, st := range k.res.Steps {
+		out, errb = out || st.StdoutTruncated, errb || st.StderrTruncated
+	}
+	return append(append(attrs, slog.Bool("timed_out", timedOut)), cutAttrs(out, errb)...)
 }
 func (k *projectKind) answer(resp *plimsollv1.RunResponse, advice []*plimsollv1.AdviceFinding) {
 	result := &plimsollv1.ProjectResult{
@@ -636,6 +648,7 @@ func (k *cellKind) resultAttrs() []slog.Attr {
 		slog.Bool("interpreter_started", k.res.InterpreterStarted),
 		slog.Bool("interpreter_ended", k.res.InterpreterEnded),
 	}
+	attrs = append(attrs, cutAttrs(k.res.StdoutTruncated, k.res.StderrTruncated)...)
 	if k.run {
 		// Which sandbox a cell Run ran by itself was in: a waiting pool member, or one
 		// made for it.

@@ -8,7 +8,7 @@ so the daemon's guarantees hold the same for each: the isolation floor the sessi
 opened with, a run record on every call, no network unless a call carries a grant (a
 Workspace call never does).
 
-Mechanism. **Every file operation is one file call of the session**
+Mechanism. **A file operation is file calls of the session, most of them one**
 (``Session.run_files``, :mod:`plimsoll_client.files`): plimsoll's own helper carries it
 out inside the sandbox as the guest's own user (docs/session-files.md), and its answer is
 typed, so a missing file, a folder where a file was meant or a refused link comes back as
@@ -110,7 +110,8 @@ __all__ = ["ExecOutcome", "Workspace", "WorkspaceCallError", "WorkspaceChangedEr
 #: the work directory that begins with it and a dot (each command's own files, an archive of
 #: ``persist`` or ``hydrate``) are plimsoll's: never captured by ``persist``, refused by name as a
 #: path by every file method, and left out of a ``glob``, ``grep`` or ``list`` that starts at the
-#: work directory. A ``glob`` or ``list`` that starts above it (``confined=False`` alone) shows them.
+#: work directory. A ``glob``, ``grep`` or ``list`` that starts above it (``confined=False``) or that
+#: reaches it through a link in the work directory (``self -> .``) shows them.
 STATE_DIR = ".plimsoll-shell"
 
 #: The most one file call reads: a ``read``'s ``max_bytes`` at most, and each piece of a
@@ -297,6 +298,12 @@ class ExecOutcome:
     @property
     def stderr_text(self) -> str:
         return self.stderr.decode("utf-8", errors="replace")
+
+
+def _one_line(text: str) -> str:
+    """What a program printed, as one line of at most 300 characters."""
+    line = "; ".join(p.strip() for p in text.splitlines() if p.strip())
+    return line if len(line) <= 300 else line[:300] + " (cut)"
 
 
 def _grep_key(line: str):
@@ -976,8 +983,8 @@ class Workspace:
         scope, a mount below the work directory) is an entry of type ``unreadable``, and the
         walk goes on past it, so no subtree is left out unnamed. ``match`` keeps the entries
         whose path matches a glob (see :meth:`glob`). The workspace's own state directory is
-        left out of a listing of the work directory; one that starts above it, which
-        ``confined=False`` allows, shows it. A listing is not isolated from changes made while it runs.
+        left out of a listing of the work directory; one that starts above it (``confined=False``)
+        or at a link that leads back to it shows it. A listing is not isolated from changes made while it runs.
 
         FileNotFoundError, NotADirectoryError; PermissionError when the guest may not read
         or search the folder ``path`` itself; :class:`WorkspaceTooLargeError` past a listing's bounds inside the sandbox
@@ -1089,7 +1096,8 @@ class Workspace:
 
     def glob(self, pattern: str, path: Optional[str] = None) -> List[str]:
         """Paths under ``path`` (the work directory by default) matching ``pattern``,
-        relative to ``path``, sorted by their bytes, at most ``GLOB_LIMIT``: files,
+        relative to ``path``, sorted by their bytes, the first 200 (``GLOB_LIMIT``) with no
+        sign that there are more (:meth:`list` with ``match`` yields them all): files,
         folders and links (a link is matched by its own name, never entered). The pattern
         is matched by plimsoll's helper inside the sandbox, part by part
         (docs/session-files.md, "Glob"): ``*`` any run of characters within one part, ``?``
@@ -1100,7 +1108,7 @@ class Workspace:
         refused, and so is a pattern the helper does not read (``**`` inside a part, an
         unclosed ``[``): ValueError. FileNotFoundError when ``path`` is not there. The
         workspace's own state directory is left out, except of a search that starts above
-        the work directory (``confined=False`` alone)."""
+        the work directory (``confined=False``) or at a link that leads back to it."""
         _check_text("pattern", pattern, allow_newline=False)
         if pattern == "":
             raise ValueError("pattern is required")
@@ -1158,7 +1166,8 @@ class Workspace:
         (the work directory by default, a directory or a file), as ``file:line:text``
         lines relative to the work directory; empty when nothing matches. ValueError
         for a pattern grep refuses. A final line ``[output truncated]`` marks a result
-        the daemon cut. The search runs in the sandbox (``grep -rnHE``, through
+        the daemon cut, and one that starts ``[not all searched:`` matches found although
+        grep could not read everything, with what it said. The search runs in the sandbox (``grep -rnHE``, through
         :meth:`run`), so only the matching lines come back."""
         _check_text("pattern", pattern, allow_newline=False)
         if pattern == "":
@@ -1169,7 +1178,7 @@ class Workspace:
             raise TimeoutError("plimsoll: grep ran past its budget")
         if out.exit_code == 1:
             return ""
-        if out.exit_code != 0:
+        if out.exit_code != 0 and not (out.exit_code == 2 and out.stdout):
             raise ValueError(f"grep: {out.stderr_text.strip() or 'failed'}")
         lines = []
         for line in out.stdout_text.split("\n"):
@@ -1185,6 +1194,8 @@ class Workspace:
         lines.sort(key=_grep_key)
         if out.stdout_truncated:
             lines.append("[output truncated]")
+        if out.exit_code == 2:  # an unreadable file beside matches: the matches count
+            lines.append(f"[not all searched: {_one_line(out.stderr_text)}]")
         return "\n".join(lines)
 
     # ---- the whole tree ----

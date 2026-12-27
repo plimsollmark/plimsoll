@@ -78,8 +78,9 @@ type Row struct {
 	// Hosted marks a fact about a hosted service's machines, which only a call to that service
 	// can measure again; what that call is and costs is in the local file.
 	Hosted bool `json:"hosted,omitempty"`
-	// Finding is the finding that tracks what is wrong here, when something is; "open since
-	// <date>: <what>" when nothing numbered does.
+	// Finding is the finding about what is wrong here, when something is; "open since
+	// <date>: <what>" when nothing numbered is. Whether that finding is open or closed is not
+	// checked: the ledger says.
 	Finding string `json:"finding,omitempty"`
 	// Note is anything else a reader needs.
 	Note string `json:"note,omitempty"`
@@ -255,7 +256,7 @@ func (t *Table) Validate() []error {
 			bad("real_test is %q: write path::Name, or \"none: \" and why", r.RealTest)
 		}
 		if r.Fails == "open" && r.Finding == "" {
-			bad("a place that fails open names the finding that tracks it")
+			bad("a place that fails open names the finding about it (open or closed: the ledger says)")
 		}
 	}
 	for id := range t.Hosted {

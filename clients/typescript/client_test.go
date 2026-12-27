@@ -6,6 +6,7 @@ package typescript
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/internal/clientcases"
 	"github.com/plimsollmark/plimsoll/internal/clientsuite"
 )
@@ -151,13 +153,36 @@ func TestTypeScriptUsesOrDeclinesEveryDaemon(t *testing.T) {
 	clientsuite.CheckDeclined(t, typescriptDeclined, filepath.Join("test", "*.ts"), filepath.Join("test", "addons", "*.ts"))
 }
 
+// The two clients that decode an unanswered call's RunRecord by hand (a protobuf error detail)
+// know every field of it by the number and name the proto gives: a field missing from either
+// would change the digest the client recomputes, and stop the session with no cause named.
+func TestHandWrittenRecordDecodersKnowEveryField(t *testing.T) {
+	for _, path := range []string{filepath.Join("src", "errors.ts"), filepath.Join("..", "python", "src", "plimsoll_client", "_wire.py")} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := (&plimsollv1.RunRecord{}).ProtoReflect().Descriptor().Fields()
+		for i := range fields.Len() {
+			f := fields.Get(i)
+			// `2: "requestSha256"` or `1: ("version", 32)` in a table, `field === 1) m.version` in code.
+			if !regexp.MustCompile(fmt.Sprintf(`\b%d(: \(?"|\) m\.)%s\b`, f.Number(), f.JSONName())).Match(b) {
+				t.Errorf("%s does not decode RunRecord field %d, %s", path, f.Number(), f.JSONName())
+			}
+		}
+	}
+}
+
 // Both client packages carry the version of the plimsoll release they ship in, so a
 // reader can tell which daemon release a package was built and tested with: the npm
 // package, its lockfile, the Python distribution and the version the Python client
 // sends.
 func TestClientVersionsAgree(t *testing.T) {
 	var pkg, lock struct {
-		Version string `json:"version"`
+		Version  string `json:"version"`
+		Packages map[string]struct {
+			Version string `json:"version"`
+		} `json:"packages"` // the lock's only: its second place for the package's own version is ""
 	}
 	for _, f := range []struct {
 		path string
@@ -185,6 +210,7 @@ func TestClientVersionsAgree(t *testing.T) {
 	versions := map[string]string{
 		"package.json":                           pkg.Version,
 		"package-lock.json":                      lock.Version,
+		"package-lock.json packages[\"\"]":       lock.Packages[""].Version,
 		"python/pyproject.toml":                  python("pyproject.toml", `^version = "([^"]+)"$`),
 		"python/src/plimsoll_client/_version.py": python(filepath.Join("src", "plimsoll_client", "_version.py"), `^__version__ = "([^"]+)"$`),
 	}

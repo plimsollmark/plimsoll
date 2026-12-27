@@ -47,8 +47,10 @@ print(r.exit_code, r.stdout_text, r.record.sha256)
 
 A non-zero `exit_code` is a normal result: the guest's code failed. `minimum_isolation` is the floor, the weakest tier
 the request accepts: `process`, `container`, `kernel` or `vm`, weakest first. A tier is the daemon's configuration and
-provider evidence, never runtime attestation (cryptographic proof of what a machine runs). `r.record` is the run record,
-the daemon's statement of the run, which the client has already checked against what it sent and received.
+provider evidence plus a startup smoke test, never runtime attestation (cryptographic proof of what a machine runs).
+`r.record` is the run record, the daemon's statement of the run. Before you see an answer the client has checked its
+protocol number, that it carries this request's own ID, that its tier meets your floor, that the record's digests are
+those of what was sent and received, and, in a session, that the record follows the one before it.
 
 A plain `http` address works for a local daemon only: for any other host the client refuses it unless you pass
 `insecure_http=True`, since your token and your code would cross the network unencrypted.
@@ -230,8 +232,9 @@ with Workspace(client.open_session(minimum_isolation="kernel")) as w:
     snapshot = w.persist()                           # a tar of the tree, to hydrate elsewhere
 ```
 
-Every file operation is one call of the session, carried out by plimsoll's helper as the sandbox's own user, and every
-call has a run record. In a confined workspace (the default) a path names a file in the work directory, and a symbolic
+File operations are calls of the session, carried out by plimsoll's helper as the sandbox's own user: one each, but two
+for `edit` and several for a read past 8 MiB, a write past 4 MiB or a listing of a very large folder. `grep`, `persist` and `hydrate` run a program in the
+sandbox. Every call has a run record. In a confined workspace (the default) a path names a file in the work directory, and a symbolic
 link is followed only while it stays inside it. **On OpenShell a confined workspace follows a link that points out of
 the work directory**, to whatever the sandbox's user may reach there.
 
@@ -246,8 +249,8 @@ not a symbolic link: code in the sandbox that makes it a link gets the link remo
 folder (the saved directory and exports lost), and one that puts anything else there gets the
 command refused with exit 125, so no call writes through it. The state folder and every name
 beside it that begins `.plimsoll-shell.` are plimsoll's: refused as paths by name, and left out of
-`persist` and of a listing or search that starts at the work directory. With `confined=False`, one
-that starts above it (at `/`) shows them. Files persist as in any session. What does not
+`persist` and of a listing or search that starts at the work directory. One that starts above it (at `/`,
+with `confined=False`) or at a link that leads back to it shows them. Files persist as in any session. What does not
 persist: a process a command leaves running (the session's sweep ends it with the call), and `exit` in a command ends the step before its state is
 saved. Output limits are the daemon's, reported by the truncation flags on the outcome. Paths are
 resolved against the work directory, not the shell's current directory; an absolute path inside

@@ -507,9 +507,7 @@ func (s *Server) forgetDescribe() {
 func (s *Server) forgetDescribeOn(err error) {
 	switch reason, _ := sandbox.NotDispatchedReason(err); reason {
 	case sandbox.RefusalUnsupported, sandbox.RefusalIsolation, sandbox.RefusalEnvironment, sandbox.RefusalProtocol:
-		s.mu.Lock()
-		s.info = nil
-		s.mu.Unlock()
+		s.forgetDescribe()
 	}
 }
 

@@ -1227,7 +1227,9 @@ func dockerExitDetail(runtime, status string, exitCode int, oomKilled bool, memo
 // container's end. Under gVisor a process over the memory limit ends the whole sandbox, but
 // docker can record the container as stopped after the interpreter's relay has broken: in the
 // lab on 16 October 2026 a Python cell over 1024 MB answered a bare exit 1, and docker reported
-// the memory kill 80 ms later, to the next call. An interpreter ends on its own rarely (a crash,
+// the memory kill 80 ms later, to the next call. On a host where docker takes longer than this,
+// the cell is answered as one whose interpreter ended, and the next call says that the session
+// did. An interpreter ends on its own rarely (a crash,
 // os._exit), so only such calls pay for the wait, and only while the container goes on running.
 const dockerEndGrace = 2 * time.Second
 

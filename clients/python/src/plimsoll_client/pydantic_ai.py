@@ -1215,6 +1215,8 @@ class PlimsollWorkspaceBackend:
             raise FileNotFoundError(path) from None
         except WorkspacePathError as e:
             raise ValueError(str(e)) from e
+        except WorkspaceChangedError as e:
+            raise WorkspaceError(f"plimsoll: {path!r} changed while it was read") from e
         except WorkspaceTooLargeError as e:
             raise WorkspaceError(f"plimsoll: {path!r} grew past the {MAX_WHOLE_BYTES} bytes a whole read takes while it was read") from e
         if len(data) != size:
@@ -1633,6 +1635,8 @@ class PlimsollWorkspace(AbstractCapability[AgentDepsT]):
 
     def _register(self, env: _Environment) -> None:
         with self._open_lock:
+            for ref in [r for r, e in self._open.items() if e.session.ended is not None]:
+                del self._open[ref]
             self._open[env.ref.id] = env
 
     def _forget(self, env: _Environment) -> None:

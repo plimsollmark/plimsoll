@@ -1042,6 +1042,70 @@ func (p *panickingSessions) OpenSession(ctx context.Context, opts sandbox.Sessio
 	return &panickingSession{Session: s}, nil
 }
 
+// panickingOpens panics with a value a log line must not carry: nothing bounds its size
+// and the guest may have written it.
+type panickingOpens struct{ *sandboxtest.Sessions }
+
+func (panickingOpens) OpenSession(context.Context, sandbox.SessionOptions) (sandbox.Session, error) {
+	panic("guest-secret-7f3a" + strings.Repeat("x", 1<<20))
+}
+
+// A provider's panic in an open is logged by its type and stack, never its value, as one
+// in a run is (hunt-quality-221).
+func TestAPanicInAnOpenIsLoggedWithoutItsValue(t *testing.T) {
+	_, p := sessionService()
+	svc := NewSandboxService(panickingOpens{p})
+	svc.Sessions = SessionConfig{MaxSessions: 1, Lifetime: time.Minute, IdleTimeout: time.Minute}
+	var log lockedLog
+	svc.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+	if _, err := svc.OpenSession(authenticatedContext("alice"), openReq()); err == nil {
+		t.Fatal("an open whose provider panicked answered")
+	}
+	if out := log.String(); !strings.Contains(out, "session open panicked") || strings.Contains(out, "guest-secret-7f3a") || len(out) > 32<<10 {
+		t.Fatalf("the log of a panic in an open is %d bytes and must name the panic, never its value", len(out))
+	}
+}
+
+// panickingSuspends hands over sessions whose suspend panics with a value a log line must
+// not carry.
+type panickingSuspends struct{ *sandboxtest.Sessions }
+
+func (p panickingSuspends) OpenSession(ctx context.Context, opts sandbox.SessionOptions) (sandbox.Session, error) {
+	s, err := p.Sessions.OpenSession(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return panickingSuspend{s}, nil
+}
+
+type panickingSuspend struct{ sandbox.Session }
+
+func (panickingSuspend) Suspend(context.Context) (bool, error) { panic("guest-secret-7f3a") }
+
+// A provider's panic in an idle session's suspend is logged by its type, never its value,
+// as one in an open is (hunt-quality-1035).
+func TestAPanicInASuspendIsLoggedWithoutItsValue(t *testing.T) {
+	_, p := sessionService()
+	svc := NewSandboxService(panickingSuspends{p})
+	svc.Sessions = SessionConfig{MaxSessions: 1, Lifetime: time.Minute, IdleTimeout: 50 * time.Millisecond}
+	var log lockedLog
+	svc.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+	ctx := authenticatedContext("alice")
+	open, err := svc.OpenSession(ctx, openReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimSession(t, svc, ctx, open.Msg.GetSessionId())
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(log.String(), "panicked while suspending"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the log never named the panic of the suspend:\n%s", log.String())
+		}
+	}
+	if strings.Contains(log.String(), "guest-secret-7f3a") {
+		t.Fatalf("the log carries the panic's value:\n%s", log.String())
+	}
+}
+
 type panickingSession struct{ sandbox.Session }
 
 func (s *panickingSession) RunJavaScript(ctx context.Context, req sandbox.Request) (sandbox.Result, error) {
@@ -1995,5 +2059,32 @@ func TestSessionRequiresCurrentGeneration(t *testing.T) {
 	closed, err := svc.CloseSession(ctx, closeReq(id))
 	if err != nil || closed.Msg.GetCalls() != 1 {
 		t.Fatalf("current owner: %v, %v", closed, err)
+	}
+}
+
+// An open takes over the slot of the session it replaces and is then refused for its rate;
+// that session ended by itself in between. Its watch has run and will not give the slot
+// back, so the refused open does (hunt-quality-638).
+func TestASlotTakenFromASessionThatEndsMeanwhileComesBack(t *testing.T) {
+	svc, p := sessionService()
+	svc.Sessions.MaxPerOwner = 1
+	svc.Limiter = NewCodeLimiter(4, 4, Rate{PerMin: 1, Burst: 1}, Rate{})
+	alice := authenticatedContext("alice")
+	first, err := svc.OpenSession(alice, ownerOpen("u1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _ := svc.sessions.get(first.Msg.GetSessionId(), "alice")
+	at := time.Now()
+	svc.Limiter.now = func() time.Time { // read by the rate check, between the take and the giving back
+		p.Opened()[0].End(sandbox.SessionExpired)
+		waitGone(t, e, "the replaced session")
+		return at
+	}
+	if _, err := svc.OpenSession(alice, ownerOpen("u1")); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("an open past the rate: %v; want it refused", err)
+	}
+	if n := svc.Limiter.Stats().InFlight; n != 0 {
+		t.Fatalf("%d slots in use with no session left; want 0", n)
 	}
 }

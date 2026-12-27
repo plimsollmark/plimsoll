@@ -27,7 +27,7 @@ import (
 // REFERENCE SANDBOX (2026-06-19): this package is the canonical sandbox, and
 // embedders are expected to unify onto it rather than roll their own: wazero
 // driven directly with WithMemoryLimitPages (a real per-run memory cap) plus the
-// docker/e2b microVM providers, never the github.com/fastschema/qjs wrapper (its
+// docker provider (a container) and the e2b one (a microVM), never the github.com/fastschema/qjs wrapper (its
 // MemoryLimit is a no-op).
 
 // qjsWasm is a WASI build of QuickJS-ng (MIT). See wasm/README.md.

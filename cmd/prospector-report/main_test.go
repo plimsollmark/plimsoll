@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,5 +116,22 @@ func TestAttachPrompts(t *testing.T) {
 	}
 	if grantRoute.DesignPrompt != "" {
 		t.Errorf("a route the API already exposes must not get an API-design prompt:\n%s", grantRoute.DesignPrompt)
+	}
+}
+
+// runWith is the command run with args.
+func runWith(t *testing.T, args ...string) error {
+	t.Helper()
+	was, flags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = was, flags })
+	os.Args = append([]string{"test"}, args...)
+	flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
+	return run()
+}
+
+// An option after the file name was ignored without a word (hunt-quality-653).
+func TestAnOptionAfterTheFileNameIsRefused(t *testing.T) {
+	if err := runWith(t, "audit.jsonl", "-o", "report.html"); err == nil || !strings.Contains(err.Error(), "left over") {
+		t.Fatalf("an option after the file name: %v; want it refused", err)
 	}
 }

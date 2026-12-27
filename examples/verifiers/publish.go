@@ -25,7 +25,8 @@ func assemble(ctx context.Context, c config, files map[string]string, cs census)
 		Task:     pinned{Repo: strings.TrimPrefix(primeRepo, "https://github.com/"), Commit: primeCommit, Path: primePath, Files: files},
 		Census:   cs,
 	}
-	// The logs of an earlier run go only once this run's have all been produced.
+	// The logs published before go first, so an assembly that fails (an incomplete work
+	// directory) leaves the published directory without them; git has them.
 	if err := os.RemoveAll(filepath.Join(c.out, "records")); err != nil {
 		return nil, err
 	}
@@ -259,7 +260,9 @@ func publish(c config, ev *evidence) error {
 }
 
 // noLocalPaths refuses bytes holding the home directory, the repository's path or the
-// account name: published evidence must not locate the machine.
+// account name: published evidence must not locate the machine. The account name counts
+// inside other words too, so a run as root, node or runner is refused at the end: run it
+// under another account.
 func noLocalPaths(b []byte, repo string) error {
 	home, _ := os.UserHomeDir()
 	for _, s := range []string{home, repo, os.Getenv("USER")} {

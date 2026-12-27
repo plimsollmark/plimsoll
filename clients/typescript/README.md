@@ -102,7 +102,8 @@ the daemon's image (`plimsoll/sandbox-python` has it, with NumPy and SciPy);
 `describe()` lists the languages a session's cells run in on `sessionEnvironment.languages`.
 
 `close()` sends one `CloseSession` however many times it is called, and every later call
-gets the first one's summary; a close that got no summary back is sent again. The daemon forgets a session at its first close and
+gets the first one's summary, or its error when the daemon's call count differs from the client's; a close
+that got no count back is sent again. The daemon forgets a session at its first close and
 would answer a second with NotFound. A close refused not dispatched (aborted before it was
 sent, say) closed nothing, so a later `close()` tries again.
 
@@ -343,7 +344,9 @@ The model sees only a run record's digest (`recordSha256`). The record itself, c
 the client, goes to `onRecord(record, key)`, once for every call that ran: an answered call's,
 and the record a session call that may have run carries on its error (no result, the error's code). That is where an
 application keeps receipts (a store, or a signer such as plimsoll's `attest` harness); a refusal
-calls nothing, since nothing ran. An `onRecord` that throws, or returns a promise that rejects, is
+calls nothing, since nothing ran. A record's `startedUnixMs`, `endedUnixMs` and `sequence` are `bigint`,
+which `JSON.stringify` refuses, so write it with a replacer:
+`JSON.stringify(record, (_, v) => (typeof v === "bigint" ? v.toString() : v))`. An `onRecord` that throws, or returns a promise that rejects, is
 logged and never changes the result the model gets.
 
 Closing a sandbox checks the daemon's count of calls against the chain the client saw; a

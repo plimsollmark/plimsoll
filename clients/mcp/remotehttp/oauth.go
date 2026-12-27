@@ -15,6 +15,12 @@ import (
 	"time"
 )
 
+// The hosted apps' callback addresses, the only ones a client may register.
+const claudeRedirect = "https://claude.ai/api/mcp/auth_callback"
+const chatgptRedirect = "https://chatgpt.com/connector_platform_oauth_redirect"
+
+func approvedRedirect(s string) bool { return s == claudeRedirect || s == chatgptRedirect }
+
 func parseJSON(r *http.Request, out any) error { return decodeJSON(r, out, true) }
 
 func decodeJSON(r *http.Request, out any, strict bool) error {
@@ -136,10 +142,7 @@ func (e *Engine) registered(w http.ResponseWriter, c clientRecord) {
 	jsonReply(w, 201, map[string]any{"client_id": c.ID, "client_name": c.Name, "redirect_uris": c.Redirects, "token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"}})
 }
 
-func (e *Engine) resolveClient(r *http.Request, id string) (clientRecord, error) {
-	if approvedMetadata(id) {
-		return e.clients.resolve(r.Context(), id)
-	}
+func (e *Engine) resolveClient(id string) (clientRecord, error) {
 	e.state.mu.Lock()
 	c, ok := e.state.data.Clients[id]
 	e.state.mu.Unlock()
@@ -193,7 +196,7 @@ func (e *Engine) authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c, err := e.resolveClient(r, q.Get("client_id"))
+	c, err := e.resolveClient(q.Get("client_id"))
 	redirect := q.Get("redirect_uri")
 	if err != nil || !approvedRedirect(redirect) || !slices.Contains(c.Redirects, redirect) {
 		// The audit line says which of the three it was, as a fixed word: the

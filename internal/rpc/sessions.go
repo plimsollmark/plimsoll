@@ -712,7 +712,7 @@ func (s *SandboxService) OpenSession(ctx context.Context, req *connect.Request[p
 		// have made a sandbox.
 		defer func() {
 			if r := recover(); r != nil {
-				s.logger().LogAttrs(ctx, slog.LevelError, "session open panicked", slog.Any("panic", r))
+				s.logger().LogAttrs(ctx, slog.LevelError, "session open panicked", panicAttrs(r)...)
 				sess, err = nil, errors.New("the provider failed while opening the session")
 			}
 		}()
@@ -758,10 +758,7 @@ func (s *SandboxService) OpenSession(ctx context.Context, req *connect.Request[p
 		return nil, mapSandboxErr(err)
 	}
 	id := make([]byte, 16)
-	if _, err := rand.Read(id); err != nil {
-		abandon(sess, "no_id")
-		return nil, mapSandboxErr(err)
-	}
+	_, _ = rand.Read(id) // never an error since Go 1.24: it ends the process instead
 	p, present := PrincipalFrom(ctx)
 	e := &sessionEntry{
 		authenticated: present && p.UserID != "",
@@ -924,8 +921,12 @@ func (s *SandboxService) admitOpen(ctx context.Context, principal string, victim
 	giveBack := func() {
 		if src != nil {
 			src.mu.Lock()
+			defer src.mu.Unlock()
+			if src.ended { // by itself, since the slot was taken: watch has run and gives nothing back now
+				release()
+				return
+			}
 			src.release = release
-			src.mu.Unlock()
 		} else if release != nil {
 			release()
 		}
@@ -1095,7 +1096,7 @@ func (s *SandboxService) suspend(e *sessionEntry, gen uint64) {
 		// provider that panics while suspending has failed to suspend.
 		defer func() {
 			if r := recover(); r != nil {
-				holds, err = false, fmt.Errorf("the provider panicked while suspending: %v", r)
+				holds, err = false, fmt.Errorf("the provider panicked while suspending (%T)", r)
 			}
 		}()
 		return e.sess.Suspend(ctx)

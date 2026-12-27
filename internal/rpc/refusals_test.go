@@ -22,6 +22,7 @@ import (
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
 	"github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1/plimsollv1connect"
 	"github.com/plimsollmark/plimsoll/internal/grants"
+	"github.com/plimsollmark/plimsoll/protocol"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
@@ -116,7 +117,7 @@ func refusalServer(t *testing.T, sb sandbox.Sandbox) (*syncBuffer, func(time.Dur
 		tokenNoScope: {UserID: "mcp-n"},
 	}
 	_, h := NewHandler(svc, connect.WithInterceptors(AuthInterceptor(verifier)))
-	srv := httptest.NewServer(AuthenticateHTTP(verifier, h, svc))
+	srv := httptest.NewServer(BindAnswers(AuthenticateHTTP(verifier, h, svc)))
 	t.Cleanup(srv.Close)
 	return logs, advance, srv.URL
 }
@@ -193,6 +194,10 @@ func TestScopeRefusalsAreNotedAndThePathIsNotEchoed(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
+	// No such procedure is the daemon's lack, not the token's (hunt-quality-634).
+	if got := resp.Header.Get(protocol.NotDispatchedHeader); resp.StatusCode != http.StatusNotImplemented || got != "unsupported" {
+		t.Errorf("an unknown procedure answered %d, not dispatched %q; want 501, unsupported", resp.StatusCode, got)
+	}
 	raw := logs.String()
 	lines := refusalLines(t, raw)
 	if len(lines) != 2 {

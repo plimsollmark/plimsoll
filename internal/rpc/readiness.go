@@ -28,10 +28,7 @@ import (
 // runs detached from every request, under readyBudget: a poller that hangs up can neither
 // cancel it nor leave its own cancellation as the answer.
 //
-// It differs from providerkit.Check (openshell's and agentsandbox's cache) in one
-// respect: a request that arrives during a check waits for it instead of being given the
-// previous answer at once, so an answer older than the window is never served. The zero
-// value is ready to use.
+// So an answer older than the window is never served. The zero value is ready to use.
 type readyCache struct {
 	mu     sync.Mutex
 	have   bool      // a check has ended
@@ -48,10 +45,10 @@ const (
 	// endpoint every 10 s unless told otherwise (periodSeconds' default), so at half that
 	// every poll at the default period still gets a check of its own, and pollers that
 	// ask faster share one; a flood gets one check per 5 s, and one more each time a run's own
-	// check loses the tier. It is also the window the
-	// providers' own caches already use (docker, openshell, agentsandbox: 5 s), so it adds
-	// no staleness they did not already have. Readiness changes when a daemon, gateway or
-	// runtime goes away, which nothing reports sooner than the next check anyway.
+	// check loses the tier. It adds to a provider's own cache: docker's check answers from its
+	// last success for 5 s (dockerPreflightCacheTTL), so with this window after it, a readiness
+	// answer can rest on a look at docker up to about 10 s old. No other provider's check
+	// keeps an answer of its own.
 	readyWindow = 5 * time.Second
 	// readyBudget bounds one detached check. It sits above every provider's own bound, so a
 	// slow check is the provider's to report: that bound is sandbox.PreflightBound, which
@@ -122,7 +119,7 @@ func (c *readyCache) run(pf sandbox.Preflighter, tier func() sandbox.IsolationCl
 		// Preflight is not ready, and must not take the daemon down.
 		defer func() {
 			if r := recover(); r != nil {
-				err = fmt.Errorf("the provider's readiness check panicked: %v", r)
+				err = fmt.Errorf("the provider's readiness check panicked (%T)", r) // never its value
 			}
 		}()
 		err = pf.Preflight(ctx)

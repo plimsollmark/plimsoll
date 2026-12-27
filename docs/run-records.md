@@ -589,6 +589,10 @@ go run ./cmd/plimsoll-attest verify-record -pub harness.pub -line 1 runs.jsonl
 go run ./cmd/plimsoll-attest replay -daemon http://127.0.0.1:8746 -pub harness.pub runs.jsonl
 ```
 
+`run` reads the whole bundle before it adds a line, so a run takes longer as its bundle grows:
+at 2,000 runs of 20 KiB of output each, about one second, and 70 MiB of memory held. Start a new bundle file
+before that matters to you.
+
 What the command prints of a daemon's answer, a bundle or a file (a provider's name, an
 isolation tier, an error's text) shows each control character (escape, carriage return and
 line feed among them, and the C1 range), line or paragraph separator and bidirectional

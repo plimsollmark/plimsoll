@@ -11,6 +11,7 @@ import hashlib
 import importlib
 import os
 import sys
+import tempfile
 import unittest
 from typing import Any, Dict, List, Tuple
 
@@ -49,6 +50,15 @@ def crash_logs(**kw: Any) -> Tuple[List[Record], List[Record], Dict[str, Any]]:
 def freeze_logs() -> Tuple[List[Record], List[Record], Dict[str, Any]]:
     records = chain(25)
     return records[:11], records[11:], close_of(records)
+
+
+class LeaseNames(unittest.TestCase):
+    def test_two_conversations_never_share_a_file(self) -> None:
+        lease = importlib.import_module("_conversation_lease")
+        with tempfile.TemporaryDirectory() as d:
+            lease.claim(d, "ana/x__ticket", "worker-a")
+            self.assertEqual(lease.holder(d, "ana__x/ticket"), "")
+            self.assertEqual(lease.holder(d, "ana/x__ticket"), "worker-a")
 
 
 class ChainCheck(unittest.TestCase):

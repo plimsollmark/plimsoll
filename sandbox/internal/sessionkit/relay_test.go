@@ -532,3 +532,37 @@ func attackMarkerSeen(t *testing.T, seen int, what string) {
 		t.Fatalf("positive control: %s was never observed, so the attack never started", what)
 	}
 }
+
+// A relay that ends with the cell's output and its done still queued: the cell is answered
+// whole, whichever of the two a select would take, and the relay reads as gone, so the
+// next cell gets a new one.
+func TestRelayTakesQueuedFramesBeforeItAnswersItsEnd(t *testing.T) {
+	t.Parallel()
+	const trials = 400
+	lost, kept := 0, 0
+	for range trials {
+		a := newStuckRelay()
+		argv := RelayArgv("python", "/work")
+		go func() { _, _ = fmt.Fprintln(a.outW, readyFrame(argv)) }()
+		r, err := startRelay(context.Background(), func([]string, map[string]string) (Attached, error) { return a, nil }, argv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fmt.Fprintln(a.outW, `{"n":"N","o":"Mgo="}`)
+		_, _ = fmt.Fprintln(a.outW, `{"n":"N","done":0}`)
+		_ = a.outW.Close()
+		for len(r.errc) == 0 {
+			time.Sleep(50 * time.Microsecond)
+		}
+		if res, f, err := r.run(context.Background(), "N", "1", 10, 10); err != nil || f.Done == nil || res.Stdout != "2\n" {
+			lost++
+		}
+		if !r.gone() {
+			kept++
+		}
+		r.close()
+	}
+	if lost > 0 || kept > 0 {
+		t.Errorf("a finished cell whose relay then ended: of %d, %d answers lost its output or its end, %d dead relays read as alive", trials, lost, kept)
+	}
+}

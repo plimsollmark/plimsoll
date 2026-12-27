@@ -268,7 +268,7 @@ The provider's variables (`plimsolld -h` lists every variable the daemon reads):
 | `SANDBOX_WSLC_IMAGE` | none: required | The image every run starts. Letters, digits and `. _ : / @ -` only, not starting with `-`, because it becomes an argument to `wslc.exe` ([What crosses to Windows](#what-crosses-to-windows)). |
 | `SANDBOX_REQUIRE_PINNED_IMAGES` | off | `1` requires `SANDBOX_WSLC_IMAGE` in the form `name@sha256:<64 lower-case hex digits>`, and the smoke test then refuses an image whose repository digests, as `wslc image inspect` reports them, do not include that digest. |
 | `SANDBOX_WSLC_PATH` | `/mnt/c/Program Files/WSL/wslc.exe` | `wslc.exe` as the distribution sees it (where the WSL package installs it); an absolute path. |
-| `SANDBOX_WSLC_MAX_SESSIONS` | `2` | Per-run mode only: the most runs in VMs of their own at once, 1 to 16. A run past it is refused before anything starts, marked not dispatched with reason `capacity`; a run also waits while an ended run's VM is still being torn down. The default is 2 because each live VM held about 0.9 GB of Windows memory in a sizing check on the laptop above (one machine, a design figure, not a benchmark). Set in the shared mode, it fails startup. |
+| `SANDBOX_WSLC_MAX_SESSIONS` | `2` | Per-run mode only: the most runs in VMs of their own at once, 1 to 16. A run past it is refused before anything starts, marked not dispatched with reason `capacity`; a run also waits while an ended run's VM is still being torn down. A VM that Windows still lists after its teardown no longer counts, so until the sweep of every minute ends it, each such VM is one more than this. The default is 2 because each live VM held about 0.9 GB of Windows memory in a sizing check on the laptop above (one machine, a design figure, not a benchmark). Set in the shared mode, it fails startup. |
 | `SANDBOX_WSLC_RUN_ROOT` | the Windows user's `%LOCALAPPDATA%\plimsoll-wslc` | Per-run mode only: the folder for the template and the run disks, given as the distribution mounts it (a clean absolute path under a Windows drive, such as `/mnt/d/plimsoll-wslc`). Its Windows path must be a drive letter, then folders named with letters, digits and `. _ -` only, so a Windows user name with a space in it needs this setting. Only names plimsolld creates there are ever deleted, and each plimsolld needs a folder of its own ([One plimsolld to a run folder](#one-plimsolld-to-a-run-folder)). Who may write to it, and to the folders above it, is checked at startup ([The run folder](#the-run-folder)). Set in the shared mode, it fails startup. |
 | `SANDBOX_WSLC_NPROC` | `256` | `--ulimit nproc`: the most processes of the guest user at once in the VM, 16 to 65,536. 256 is the docker provider's default process limit. In the shared mode the count covers the session VM, which runs one run at a time; in the per-run mode, the run's own VM ([Controls](#controls)). |
 | `SANDBOX_WSLC_GVISOR` | off | Per-run mode only: `1` runs every container under gVisor inside its VM ([gVisor inside each per-run VM](#gvisor-inside-each-per-run-vm)). Needs the next two. Set in the shared mode, it fails startup. |
@@ -452,11 +452,11 @@ whose docker settings plimsoll never rewrites.
 - **The template carries gVisor.** gVisor's runtime program, <dfn>*runsc*</dfn>, and the helper programs it needs are
   the operator's files, named with their SHA-512 digests (the variables above); plimsoll's gVisor installer
   ([INTERNAL · gVisor setup →](gvisor.md)) puts a pinned release's `runsc` in `/usr/local/bin` and its helper
-  programs in `/usr/local/bin/gvisor-bin` (seven in release-20261116.0, four in release-20260907.0), the files the
-  live tests used: name every one of them. At startup the template build refuses any file
-  whose digest is not the configured one, streams them onto the template disk on standard input (never as an argument,
-  never through a Windows folder), reads each digest back inside the VM, and refuses a template that holds another
-  digest, a file nobody sent, or a `runsc` that does not print a version.
+  programs in `/usr/local/bin/gvisor-bin`: seven in release-20261226.0, the one pinned now, and in release-20261116.0,
+  four in release-20260907.0. Name every one of them. The live tests used the files of the two older releases. At
+  startup the template build refuses any file whose digest is not the configured one, streams them onto the template
+  disk on standard input (never as an argument, never through a Windows folder), reads each digest back inside the VM,
+  and refuses a template that holds another digest, a file nobody sent, or a `runsc` that does not print a version.
 - **Each run turns it on, and proves it.** WSL rewrites the VM's docker settings (`/etc/docker/daemon.json`) at every
   boot, so a setting written into the template does not survive. Before each run's container starts, plimsoll checks
   that the settings hold exactly what WSL 3.0.5 writes there (or plimsoll's own text), writes them again (WSL's own
@@ -602,6 +602,8 @@ otherwise: `TestProcessesStartOnlyThroughHostCommand`, `TestWSLCEnvironmentIsPat
 - **Judge three readings.** The CPU limit (`--cpus`) is passed and never read back; the session VM's Windows mounts are
   recorded as evidence and a writable one is not refused; and with gVisor on, the process limit is read from
   `/proc/self/limits` and not tested by exceeding it.
+- **Say whether code can start a program from a folder it mounted itself.** The four bounded folders refuse to start a
+  program by its path. Nobody has measured a folder the code mounts for itself on this provider, with gVisor on or off.
 - **State what network the per-run VM itself has.** The run's container has none (`--network none`, tested); the VM
   around it was not examined.
 

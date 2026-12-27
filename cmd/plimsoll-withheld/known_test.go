@@ -193,3 +193,37 @@ func TestKnownUnreadableConcurrentWriterRefuses(t *testing.T) {
 		t.Fatalf("concurrent writer: %d %v", code, err)
 	}
 }
+
+// known-unreadable reads the whole image, so a withheld value it finds there is printed,
+// exit 1 (hunt-quality-655), and the list it replaces keeps its mode (hunt-quality-656).
+func TestKnownUnreadablePrintsAFindAndKeepsTheListsMode(t *testing.T) {
+	set, path, archive := knownCLI(t)
+	args := []string{"known-unreadable", "-set", set, "-known", path, "image"}
+	if _, err := run(args, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imageArchive(t, archive, map[string]string{"app/main.py": "SEED=731904\n"}, `{}`)
+	var out bytes.Buffer
+	if code, err := run(args, &out, io.Discard); code != 1 || err != nil || !strings.Contains(out.String(), "app/main.py") {
+		t.Fatalf("known-unreadable on an image holding a withheld value: exit %d, %v\n%s", code, err, out.String())
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o644 {
+		t.Fatalf("the list's mode after an update: %v, %v; want 0644", st.Mode(), err)
+	}
+}
+
+// Docker's own words about a failed inspect reach the operator (hunt-quality-659).
+func TestDockersOwnErrorIsShown(t *testing.T) {
+	set, path, _ := knownCLI(t)
+	docker := filepath.Join(strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0], "docker")
+	write(t, docker, "#!/bin/sh\necho 'No such image: imgae' >&2\nexit 1\n")
+	for _, args := range [][]string{{"known-unreadable", "-set", set, "-known", path, "imgae"}, {"scan-image", "-set", set, "imgae"}} {
+		var stderr bytes.Buffer
+		if code, err := run(args, io.Discard, &stderr); code != 2 || err == nil || !strings.Contains(stderr.String(), "No such image: imgae") {
+			t.Errorf("%s: exit %d, %v, stderr %q; want docker's words", args[0], code, err, stderr.String())
+		}
+	}
+}

@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +25,7 @@ import (
 
 func TestRemoteConfigurationRefusesUnsafeStartup(t *testing.T) {
 	base := Config{Listen: "127.0.0.1:8750", PublicURL: testOrigin, StateDir: filepath.Join(t.TempDir(), "state"), Daemon: server.Config{Token: "dedicated", MinimumIsolation: sandbox.IsolationKernel, SigningKeyFile: "key", ReceiptsDir: "receipts"}}
-	for _, change := range []func(*Config){func(c *Config) { c.Listen = "0.0.0.0:8750" }, func(c *Config) { c.Listen = "localhost:8750" }, func(c *Config) { c.Listen = "127.0.0.1:0" }, func(c *Config) { c.Listen = "127.0.0.1:65536" }, func(c *Config) { c.PublicURL = "http://mcp.example.test" }, func(c *Config) { c.PublicURL = testOrigin + "/mcp" }, func(c *Config) { c.PublicURL = "https://user@mcp.example.test" }, func(c *Config) { c.PublicURL = testOrigin + "?" }, func(c *Config) { c.PublicURL = "https://127.0.0.1" }, func(c *Config) { c.PublicURL = testOrigin + ":443" }, func(c *Config) { c.PublicURL = testOrigin + ":0" }, func(c *Config) { c.PublicURL = testOrigin + ":08443" }, func(c *Config) { c.VisitorHeader = "X-Forwarded-For: 1" }, func(c *Config) { c.VisitorHeader = "Authorization" }, func(c *Config) { c.StateDir = "relative" }, func(c *Config) { c.Daemon.Token = "" }, func(c *Config) { c.Daemon.MinimumIsolation = sandbox.IsolationContainer }, func(c *Config) { c.Daemon.InsecureHTTP = true }, func(c *Config) { c.Daemon.ReceiptsDir = "" }, func(c *Config) { c.Daemon.MaxSandboxes = 1 }} {
+	for _, change := range []func(*Config){func(c *Config) { c.Listen = "0.0.0.0:8750" }, func(c *Config) { c.Listen = "localhost:8750" }, func(c *Config) { c.Listen = "127.0.0.1:0" }, func(c *Config) { c.Listen = "127.0.0.1:65536" }, func(c *Config) { c.PublicURL = "http://mcp.example.test" }, func(c *Config) { c.PublicURL = testOrigin + "/mcp" }, func(c *Config) { c.PublicURL = "https://user@mcp.example.test" }, func(c *Config) { c.PublicURL = testOrigin + "?" }, func(c *Config) { c.PublicURL = "https://127.0.0.1" }, func(c *Config) { c.PublicURL = testOrigin + ":443" }, func(c *Config) { c.PublicURL = testOrigin + ":0" }, func(c *Config) { c.PublicURL = testOrigin + ":08443" }, func(c *Config) { c.VisitorHeader = "X-Forwarded-For: 1" }, func(c *Config) { c.VisitorHeader = "Authorization" }, func(c *Config) { c.StateDir = "relative" }, func(c *Config) { c.StateDir = "/" + strings.Repeat("d", maxSocketPath-len("//control.sock")+1) }, func(c *Config) { c.Daemon.Token = "" }, func(c *Config) { c.Daemon.MinimumIsolation = sandbox.IsolationContainer }, func(c *Config) { c.Daemon.InsecureHTTP = true }, func(c *Config) { c.Daemon.ReceiptsDir = "" }, func(c *Config) { c.Daemon.MaxSandboxes = 1 }} {
 		cfg := base
 		change(&cfg)
 		if cfg.validate() == nil {
@@ -35,6 +34,11 @@ func TestRemoteConfigurationRefusesUnsafeStartup(t *testing.T) {
 	}
 	if err := base.validate(); err != nil {
 		t.Fatal(err)
+	}
+	longest := base
+	longest.StateDir = "/" + strings.Repeat("d", maxSocketPath-len("//control.sock"))
+	if err := longest.validate(); err != nil {
+		t.Fatalf("a state directory whose socket path just fits was refused: %v", err)
 	}
 	withPort := base
 	withPort.PublicURL = testOrigin + ":8443"
@@ -113,43 +117,6 @@ func TestDedicatedHTTPRouteHostOriginAndDiscoveryPolicy(t *testing.T) {
 		if !strings.Contains(w.Header().Get("WWW-Authenticate"), testOrigin+"/.well-known/oauth-protected-resource") {
 			t.Fatal("missing OAuth discovery challenge")
 		}
-	}
-}
-
-func TestClientMetadataHasBoundedExactPolicy(t *testing.T) {
-	resolver := newResolver()
-	var calls atomic.Int32
-	good := `{"client_id":"https://chatgpt.com/oauth/client.json","client_name":"ChatGPT","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none","private_key_jwt"]}`
-	resolver.fetch = func(context.Context, string) ([]byte, error) { calls.Add(1); return []byte(good), nil }
-	c, err := resolver.resolve(context.Background(), chatgptMetadata)
-	if err != nil || c.Redirects[0] != chatgptRedirect {
-		t.Fatal("verified hosted metadata rejected")
-	}
-	if _, err = resolver.resolve(context.Background(), chatgptMetadata); err != nil || calls.Load() != 1 {
-		t.Fatal("metadata cache did not retain its bounded entry")
-	}
-	for _, id := range []string{"http://chatgpt.com/oauth/client.json", "https://chatgpt.com.evil.test/oauth/client.json", "https://user@chatgpt.com/oauth/client.json", chatgptMetadata + "?x=1", "https://127.0.0.1/client.json", "https://claude.ai/api/oauth/mcp-oauth-client-metadata"} {
-		if _, err = resolver.resolve(context.Background(), id); err == nil {
-			t.Fatal("unapproved metadata address accepted")
-		}
-	}
-	if calls.Load() != 1 {
-		t.Fatal("unapproved address triggered a fetch")
-	}
-	for _, bad := range []string{strings.Replace(good, `"client_id":"https://chatgpt.com/oauth/client.json"`, `"client_id":"https://attacker.test/client.json"`, 1), strings.ReplaceAll(good, chatgptRedirect, chatgptRedirect+"?x=1"), strings.Replace(good, `["none","private_key_jwt"]`, `["private_key_jwt"]`, 1), `null`, `{`, good + good} {
-		r := newResolver()
-		r.fetch = func(context.Context, string) ([]byte, error) { return []byte(bad), nil }
-		if _, err = r.resolve(context.Background(), chatgptMetadata); err == nil {
-			t.Fatal("invalid metadata accepted")
-		}
-	}
-	for _, address := range []string{"127.0.0.1", "::1", "10.0.0.1", "100.64.0.1", "169.254.169.254", "192.0.2.1", "198.18.0.1", "2001:db8::1", "::ffff:192.168.1.1", "fd00::1", "fe80::1", "0.0.0.0"} {
-		if publicIP(net.ParseIP(address)) {
-			t.Fatalf("non-public metadata destination %s accepted", address)
-		}
-	}
-	if !publicIP(net.ParseIP("1.1.1.1")) {
-		t.Fatal("public IP refused")
 	}
 }
 

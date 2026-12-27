@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -356,5 +357,38 @@ func TestAnOldProbeCannotClearANewerQuotaBackoff(t *testing.T) {
 	_, _, g := fresh.gate(now, true)
 	if !fresh.resetIf(g) {
 		t.Fatal("a probe of an unchanged window did not close the breaker")
+	}
+}
+
+// TestBrokerShedsWhateverBecomesOfTheBody: a 429 or 503 whose body is too long or breaks
+// off is a 502 to the guest, and still sheds the next call.
+func TestBrokerShedsWhateverBecomesOfTheBody(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for name, resp := range map[string]func() *http.Response{
+			"declared too long": func() *http.Response {
+				r := jsonResp(status, "10", "{}")
+				r.ContentLength = maxHostResponseBytes + 1
+				return r
+			},
+			"breaks off": func() *http.Response {
+				r := jsonResp(status, "10", "")
+				r.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+				return r
+			},
+		} {
+			upstream := 0
+			core, err := newBrokerSession(&HostAPIGrant{BaseURL: "https://api.internal", Allow: []HostRoute{{Method: "GET", Path: "/work"}}}, "",
+				brokerRoundTripFunc(func(*http.Request) (*http.Response, error) { upstream++; return resp(), nil }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := core.Call(context.Background(), brokerCall{Method: "GET", RawTarget: "/work"})
+			second := core.Call(context.Background(), brokerCall{Method: "GET", RawTarget: "/work"})
+			if first.Status != http.StatusBadGateway || upstream != 1 || !strings.Contains(string(second.Body), "shedding load") {
+				t.Errorf("%d, %s: first %d, then %d %q with %d calls at the API; want 502, a shed and one call", status, name, first.Status, second.Status, second.Body, upstream)
+			}
+			core.Close()
+		}
 	}
 }

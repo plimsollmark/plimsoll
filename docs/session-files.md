@@ -190,8 +190,8 @@ Numbers are plain decimal (no sign, no leading zero). Each answer is framed (nex
 | `mkdir PATH PARENTS` | nothing | nothing; a folder already there is done, anything else there is 84; PARENTS `1` makes the folders on the way |
 | `remove PATH FOLDER` | nothing | nothing; FOLDER `0` removes anything but a folder (82), `1` an empty folder (83 for anything else, 88 when it is not empty) |
 | `rename FROM TO REPLACE` | nothing | nothing; REPLACE `0` refuses a TO already there (84), atomically (`renameat2` with `RENAME_NOREPLACE`) |
-| `list DIR RECURSIVE BUDGET [MATCH]` | nothing, or a cursor | `p` the path from DIR, `k` the kind (`f`, `d`, `l`, `o`, and in a recursive listing `u`: a folder it could not enter), `s` the size (a regular file's; 0 for the rest). RECURSIVE `1` goes depth first into every folder below DIR; each folder's entries are sorted by their bytes. With MATCH, only the entries whose path matches the glob below (the walk still goes everywhere). DIR itself must be a folder the guest may read and search (86 otherwise) |
-| `readmany MAX BUDGET` | at most 16,384 paths, each ended by a NUL | in the order asked, `p` the path, `s` size_at_open (the file's size as its open saw it, as `read` states it), then `b` its bytes; or `p` the path, `s` 0, then `e` the exit code below that says why it was not read (87 for a file past MAX bytes, MAX at most 8,388,608, or for the first item of an answer whose bytes would not fit the budget even alone) |
+| `list DIR RECURSIVE BUDGET [MATCH]` | nothing, or a cursor | `p` the path from DIR, `k` the kind (`f`, `d`, `l`, `o`, and in a recursive listing `u`: a folder it could not enter; an entry whose look failed, as one deleted meanwhile, is `o` with size 0), `s` the size (a regular file's; 0 for the rest). RECURSIVE `1` goes depth first into every folder below DIR; each folder's entries are sorted by their bytes. With MATCH, only the entries whose path matches the glob below (the walk still goes everywhere). DIR itself must be a folder the guest may read and search (86 otherwise) |
+| `readmany MAX BUDGET` | at most 16,384 paths, each ended by a NUL | in the order asked, `p` the path, `s` size_at_open (the file's size as its open saw it, as `read` states it), then `b` its bytes; or `p` the path, `s` 0, then `e` the exit code below that says why it was not read (87 for a file past MAX bytes, MAX from 1 to 8,388,608, or for the first item of an answer whose bytes would not fit the budget even alone) |
 
 A file's bytes are always what was read, never a size measured beforehand: a file that changes
 while it is read is read as it is then, and no frame can run into the next file's bytes.
@@ -297,7 +297,8 @@ Example: `list . 1 8192` over a folder `x` holding a file `f` of 5 bytes answers
 ## Paging
 
 `list` and `readmany` take a BUDGET, from 8,192 to 8,388,608 bytes: the most their whole answer
-may take, its last frame included. An entry that would pass it is left out whole and the answer
+may take, its last frame included. (Of a `list`, plimsolld asks at most 6,291,456 bytes, so that
+the page fits what its clients read: [the limits](sessions-api.md#files).) An entry that would pass it is left out whole and the answer
 ends with `+`. The least budget holds the largest entry a listing can answer (a path of 4,096
 bytes, its kind and a 20-digit size: 4,130 bytes of frames) and the last frame, so **an answer
 that ends with `+` always holds at least one entry**, and asking again always makes progress.

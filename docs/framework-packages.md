@@ -38,7 +38,8 @@ Each package's page says what the floor is for its sandbox kept in a session.
 
 ## What the code tool answers
 
-The model passes code (Python or JavaScript) and optional input files. Each call runs in a fresh sandbox. It gets back
+The model passes code and optional input files. The CrewAI and LangChain tools offer it Python and JavaScript; the
+PydanticAI and Agent Framework tools offer Python alone, unless you pass `languages=("python", "javascript")`. Each call runs in a fresh sandbox. It gets back
 JSON: whether the code ran, the output, the exit code, whether anything was cut short or timed out, the isolation tier
 the code ran behind, and the SHA-256 of the run's record.
 

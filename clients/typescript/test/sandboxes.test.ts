@@ -638,8 +638,9 @@ test("output beyond maxOutputChars is cut and marked", { skip }, async () => {
   assert.equal(all.stdout, "python 1: " + "x".repeat(20_000));
   assert.equal(all.truncated, false);
   await whole.disposeAll();
-  for (const bad of [NaN, -1, 1.5, -Infinity])
-    assert.throws(() => new CodeSandboxes({ client: new PlimsollClient({ baseUrl: sessionsUrl! }), maxOutputChars: bad }), /maxOutputChars must be a whole number/);
+  for (const name of ["maxOutputChars", "maxSessionsPerOwner", "maxSessions"])
+    for (const bad of [NaN, -1, 1.5, -Infinity])
+      assert.throws(() => new CodeSandboxes({ client: new PlimsollClient({ baseUrl: sessionsUrl! }), [name]: bad }), new RegExp(`${name} must be a whole number`));
 });
 
 test("a floor the daemon cannot meet is refused before dispatch, and the default floor is kernel", { skip }, async () => {

@@ -90,7 +90,8 @@ func run(ctx context.Context) error {
 		Timeout: 10 * time.Second,
 	})
 	if err != nil {
-		// A returned error means the run never happened, or infrastructure broke.
+		// A returned error means there is no result: the code may have run, unless the
+		// error is a *sandbox.NotDispatchedError.
 		// Code that merely failed does not come back this way.
 		return fmt.Errorf("dispatch: %w", err)
 	}

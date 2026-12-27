@@ -27,10 +27,14 @@ instead of guessing (``docs/answer-key-tripwire.md`` in the plimsoll repository 
   and its body with the SHA-256 of the bytes sent;
 - a body is kept as its exact text when it is UTF-8 and not compressed or multipart, as its parts when it is a
   multipart form whose parts rebuild it byte for byte, and as base64 otherwise; the tripwire reads each the same way,
-  as the bytes sent under the declared content type;
+  as the bytes sent under the declared content type, except that an image's base64 inside a body kept as base64 that is
+  not JSON is searched as written and not named unread;
 - each part of a multipart form that carries a file name (an upload) is written as a file of its own beside the
   recording, ``<name>.uploads/<request>.<part>``: named by its number, never by the file name it was sent with, which
   stays as sent in the part's ``head``.
+
+Writing a request takes about four times its body's size in memory for a moment (256 to 277 MiB for a 64 MiB body), and
+holds the thread that sends it, an async client's event loop included, until the line is on disk.
 
 The recording is made readable by its owner only (0o600), and the uploads folder (0o700) when the recorder is made.
 

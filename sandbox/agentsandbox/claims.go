@@ -44,7 +44,7 @@ var claims = b.Declare(b.Declaration{
 		b.DeadlineKill: {Not: "a run's sandbox is deleted when the run ends, which ends every process in its pod."},
 		b.OutputCap:    {Not: "plimsolld caps each stream of a command as it reads it."},
 		b.GrantSocket:  {Not: "grants are not supported yet."},
-		b.Languages:    {Not: "the provider states no languages of its own, and the image's node, which the runner needs, runs both tests above."},
+		b.Languages:    {Not: "the provider states no languages of its own, and the image's node, which snippets run on, runs both tests above."},
 		b.Teardown:     {Not: "each sandbox is deleted after its run, and every claim carries this instance's label, by which the orphan sweep finds what a crashed daemon left."},
 	},
 })

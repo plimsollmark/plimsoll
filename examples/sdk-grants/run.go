@@ -303,6 +303,8 @@ func runAll(ctx context.Context, c config) error {
 	if err := os.MkdirAll(c.out, 0o755); err != nil {
 		return err
 	}
+	// Written before the page is derived, so a run that fails before the page is written leaves
+	// its raw files beside the page and evidence.json published before; git has the earlier ones.
 	names := make([]string, 0, len(raw))
 	for name := range raw {
 		names = append(names, name)
@@ -520,7 +522,9 @@ func publicPEM(pub ed25519.PublicKey) (string, []byte, error) {
 }
 
 // noLocalPaths refuses bytes holding the home directory, the repository's path or the
-// account name: published evidence must not locate the machine.
+// account name: published evidence must not locate the machine. The account name counts
+// inside other words too, so a run as root, node or runner is refused at the end: run it
+// under another account.
 func noLocalPaths(b []byte, repo string) error {
 	home, _ := os.UserHomeDir()
 	for _, s := range []string{home, repo, os.Getenv("USER")} {

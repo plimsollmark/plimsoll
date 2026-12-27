@@ -286,7 +286,8 @@ class CrewAITests(ToolCases, unittest.TestCase):
 
         def executor(tool: BaseTool, handler: ToolsHandler) -> str:
             me = SimpleNamespace(agent=None, task=None, crew=None, _tool_name_mapping={tool.name: tool}, original_tools=[tool],
-                                 tools=[tool.to_structured_tool()], tools_handler=handler, _available_functions={tool.name: tool.run})
+                                 tools=[tool.to_structured_tool()], tools_handler=handler, _available_functions={tool.name: tool.run},
+                                 state=SimpleNamespace(finished_tool_results={}))  # 1.15.52 and later keep results there
             return agent_executor.AgentExecutor._execute_single_native_tool_call(me, native_call(tool))["result"]
 
         for call in (text, text_async, native, executor):

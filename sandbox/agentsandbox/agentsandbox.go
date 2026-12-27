@@ -69,8 +69,8 @@ import (
 const Name = "agentsandbox"
 
 const (
-	// The docker provider's timeout defaults and ceilings; a run's budget includes its
-	// claim, as a docker run's includes starting its container.
+	// The docker provider's timeout defaults and ceilings, for the code alone: the claim
+	// has its own clock (providerkit.StartAllowance).
 	snippetDefault = 5 * time.Second
 	snippetMax     = 30 * time.Second
 	projectDefault = 30 * time.Second
@@ -81,9 +81,6 @@ const (
 	// maxOutputBytes caps a snippet's stdout and stderr, and a runner's stderr, per
 	// stream: the docker provider's default.
 	maxOutputBytes = 64 << 10
-	// preflightTTL is how long a Preflight answer is reused, as for openshell: /readyz is
-	// unauthenticated, and every check here is API calls.
-	preflightTTL = 5 * time.Second
 	// checkBudget bounds one evidence check, run detached from its caller.
 	checkBudget = 10 * time.Second
 
@@ -117,7 +114,8 @@ type Config struct {
 	// TokenFile holds the API server's bearer token, read at every request, since a
 	// projected service account token is rotated in place. Its account needs create,
 	// get, list and delete on sandboxclaims; get on sandboxes, sandboxwarmpools,
-	// sandboxtemplates, pods and runtimeclasses; list on networkpolicies.
+	// sandboxtemplates, pods and runtimeclasses, and under Kata on nodes; list on
+	// networkpolicies.
 	TokenFile string
 	// Namespace holds the warm pool, its template and every claim.
 	Namespace string
@@ -268,9 +266,6 @@ type Provider struct {
 	// stands in for the pod); the channel is the same pinned TLS client either way.
 	dialAddr func(ip string) string
 
-	// pf caches Preflight for preflightTTL (a field so tests can turn it off).
-	pf providerkit.Check
-
 	// order numbers the evidence checks, so an old answer never overwrites a newer one.
 	order providerkit.Order
 
@@ -330,7 +325,7 @@ func New(cfg Config) (*Provider, error) {
 	}
 	return &Provider{
 		cfg: cfg, handlers: handlers, kube: k, pool: pool, tokenDigest: hex.EncodeToString(sum[:]),
-		instance: providerkit.RandHex(8), pf: providerkit.Check{TTL: preflightTTL, Err: errors.New("agentsandbox: no check has completed yet")},
+		instance:      providerkit.RandHex(8),
 		deleteTimeout: deleteBudget,
 	}, nil
 }
@@ -393,15 +388,14 @@ func (p *Provider) Environments() sandbox.Environments {
 
 // Preflight validates the configuration and reads the warm pool, its template (whose pod
 // spec must pass the same checks as every pod) and the runtime class, creating nothing.
-// An answer is reused for preflightTTL, unless a run's own check has since lost the tier.
+// Every call asks the API server: plimsolld reuses one answer for 5 seconds in front of it
+// (internal/rpc, readyCache), and a program that calls it often keeps an answer of its own.
 func (p *Provider) Preflight(ctx context.Context) error {
 	if err := p.cfg.validate(); err != nil {
 		return err
 	}
-	return p.pf.Run(func() error {
-		_, err := p.check(ctx)
-		return err
-	})
+	_, err := p.check(ctx)
+	return err
 }
 
 // check reads the evidence every run starts from and records the tier it supports, unless
@@ -422,11 +416,13 @@ func (p *Provider) check(ctx context.Context) (sandbox.IsolationClass, error) {
 	if err == nil && p.proven != "" && ev.templateSum != p.proven {
 		err = fmt.Errorf("agentsandbox: template %s changed after the startup smoke test proved it; plimsoll runs only on the template it proved, so restart plimsolld to prove this one", ev.template)
 	}
+	if err == nil && p.policyChanged {
+		err = errPolicyChanged // so /readyz says what every run's read-back would
+	}
 	newest := p.order.Newest(n)
 	if err != nil {
 		if newest && p.tier != sandbox.IsolationUnknown {
 			p.tier = sandbox.IsolationUnknown
-			p.pf.Forget()
 		}
 		return sandbox.IsolationUnknown, err
 	}

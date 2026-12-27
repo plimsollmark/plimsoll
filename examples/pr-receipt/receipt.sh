@@ -179,7 +179,8 @@ if [ "$verify_status" -gt 1 ]; then
   [ -s "$output_dir/states.json" ] || rm -f -- "$output_dir/states.json"
 fi
 # Everything in the output directory is published: refuse it if any file names a
-# directory of this machine's (the checkout, the project, the output, the home). A
+# directory of this machine's (the checkout, the project, the output, the home). The
+# tested project's own files are in the output, so one that names such a path counts too. A
 # workflow may upload the output even after a failure (a failed command still gets a
 # receipt), so a refused output is moved aside and the output directory left empty.
 for local_path in "$source_dir" "$project_dir" "$output_dir" "$HOME"; do
@@ -187,7 +188,7 @@ for local_path in "$source_dir" "$project_dir" "$output_dir" "$HOME"; do
   if grep -rlF -- "$local_path" "$output_dir" >&2; then
     refused="$output_dir.refused.$$"
     mv -- "$output_dir" "$refused" && mkdir -- "$output_dir"
-    echo "The files above name the local directory $local_path; nothing here is fit to publish (moved aside to ${refused##*/})" >&2
+    echo "The files above name the local directory $local_path; nothing here is fit to publish, even when a file of the tested project is what names it (moved aside to ${refused##*/})" >&2
     exit 1
   fi
 done

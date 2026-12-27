@@ -12,28 +12,18 @@ import (
 // The repository root, two directories above this package.
 const root = "../.."
 
-// TestRustTableIsCurrent holds the Rust client's committed table to what the generator
-// writes now, where the crate is in the tree. The gate's drift check (make buf) diffs a
-// list of generated files that does not name this one, so this test is what fails a stale
-// Rust table.
-func TestRustTableIsCurrent(t *testing.T) {
-	in, err := rustCrateInTree(root)
+// TestEveryTableIsCurrent holds each committed file to what the generator writes now. The
+// gate's drift check (make buf) names neither Rust file, and it is not planned for a change
+// in sandbox/, which one of the TypeScript files is made from.
+func TestEveryTableIsCurrent(t *testing.T) {
+	want, err := files(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !in {
-		t.Skip("no Rust crate in this tree")
-	}
-	want, err := renderRust()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(filepath.Join(root, rustOut))
-	if err != nil {
-		t.Fatalf("%v: run go run ./internal/wiretables", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("%s is stale: run go run ./internal/wiretables (or make generate) and commit it", rustOut)
+	for path, b := range want {
+		if got, err := os.ReadFile(filepath.Join(root, path)); err != nil || !bytes.Equal(got, b) {
+			t.Errorf("%s is stale (%v): run go run ./internal/wiretables (or make generate) and commit it", path, err)
+		}
 	}
 }
 

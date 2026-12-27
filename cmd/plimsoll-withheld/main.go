@@ -538,7 +538,8 @@ func (m *merged) result() withheld.Result {
 	return withheld.Result{Found: found, NotRead: m.notRead}
 }
 
-// check scans the material a set was made from and lists each entry it never finds. The
+// check scans the material a set was made from and lists each label (with its mode) it never
+// finds: entries that share a label and a mode are one here. The
 // daemon cannot tell from a digest whether it was taken of what the scan hashes, so an
 // entry written by hand that never matches (a value hashed with its newline, or in
 // capitals) loads without a word and scans for nothing; this is where that is caught.
@@ -598,7 +599,7 @@ func check(args []string, stdout, stderr io.Writer) (int, error) {
 		fmt.Fprintln(stdout, "an entry these files do not hold is never found in a call either, and one taken as written misses every other copy: rebuild them with plimsoll-withheld build")
 		return code, nil
 	}
-	fmt.Fprintf(stdout, "every entry found: %d entries in %d files, set %s\n", len(set.Entries()), t.read, printable.Text(set.Digest()))
+	fmt.Fprintf(stdout, "every label found: %d in %d files, set %s\n", len(set.Entries()), t.read, printable.Text(set.Digest()))
 	return 0, nil
 }
 
@@ -721,7 +722,9 @@ func scanImage(args []string, stdout, stderr io.Writer) (int, error) {
 	} else {
 		// The ID first, and the save by that ID, so a tag moved meanwhile cannot make the
 		// last line name an image that was not the one read.
-		out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", fl.Arg(0)).Output()
+		inspect := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", fl.Arg(0))
+		inspect.Stderr = stderr
+		out, err := inspect.Output()
 		if err != nil {
 			return 2, fmt.Errorf("docker image inspect %s: %w", fl.Arg(0), err)
 		}

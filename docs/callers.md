@@ -53,7 +53,7 @@ The file now reads:
 ```
 
 A new file is created with mode `0600` (only its owner can read or write it); an existing
-file keeps its mode. The daemon judges the file's permissions as it reads it: a callers
+file keeps its mode, while its owner and group become those of whoever ran the command. The daemon judges the file's permissions as it reads it: a callers
 file that its group or every other user can write, or that sits in a directory they can
 write, could be changed by another user of the machine to add a caller of their own. In
 <dfn>*hardened mode*</dfn> (`PLIMSOLL_HARDENED=1`, the setting under which the daemon refuses to start unless every production safeguard is in force) the daemon refuses to start on such a file; otherwise it logs one warning
@@ -143,7 +143,8 @@ The caller id is the <dfn>*principal*</dfn>, the authenticated identity a reques
 attributed to. A run reaches one of your APIs only through a <dfn>*grant*</dfn>,
 permission attached to that run to call listed routes of one API. Over RPC a caller
 selects a grant by name, from a <dfn>*grant profile*</dfn> stored on the server, and
-each profile's `allowed_callers` list names the caller ids that may select it. So
+each profile's `allowed_callers` list names the caller ids that may select it; a name there that no caller has is
+not reported, and lets nobody in. So
 the `code:run` scope alone never reaches one of your APIs. The id is also what a `jwt` profile stamps
 as the `sub` (subject) claim of the <dfn>*minted*</dfn> token, the credential plimsoll
 creates for one run, when a run is granted one. Pick ids you are happy to see in an
@@ -180,7 +181,7 @@ times it. Before a run starts the daemon reserves its timeout (the provider's ce
 the call sets none) plus the provider's teardown bound (68 seconds on E2B and Docker
 Cloud: up to 30 to start the virtual machine before the run's timeout begins, five to read
 a project's artifacts past its deadline, then up to 33 of delete attempts), refusing the
-run when that does not fit; at the end it charges what the run took,
+run when that does not fit; at the end it charges what the run took, at most what it reserved,
 or the whole reservation when the provider could not delete the virtual machine (its
 delete gave up, or the create may have made one with nothing to delete it by: a create
 whose answer never came back or was neither a success nor a refusal, or on Docker Cloud

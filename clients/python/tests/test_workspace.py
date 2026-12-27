@@ -993,6 +993,8 @@ class GrepTests(unittest.TestCase):
         s.replies.append(result(exit_code=2, stderr=b"grep: bad regex\n"))
         with self.assertRaises(ValueError):
             w.grep("(")
+        s.replies.append(result(exit_code=2, stdout=b"a:1:x\n", stderr=b"grep: ./shut: Permission denied\n"))
+        self.assertEqual(w.grep("x"), "a:1:x\n[not all searched: grep: ./shut: Permission denied]")
         s.replies.append(result(stdout=b"a:1:x\n", stdout_truncated=True))
         self.assertEqual(w.grep("x"), "a:1:x\n[output truncated]")
         with self.assertRaises(ValueError):

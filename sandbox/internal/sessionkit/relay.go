@@ -286,11 +286,24 @@ func (r *relay) run(ctx context.Context, nonce, code string, outCap, errCap int)
 		res.StderrTruncated = res.StderrTruncated || f.ET
 		return res, f, nil
 	}
+	// over answers a cell that err ended (the relay lost, the deadline). A select takes any
+	// one of the cases that are ready, so frames the reader queued before that are taken
+	// first: they hold output, the only word that it was cut, or the relay's done. Only
+	// what the queue holds now is taken, so code of the session that keeps writing frames
+	// cannot hold the deadline off.
+	over := func(err error) (ExecResult, frame, error) {
+		for n := len(r.frames); n > 0; n-- {
+			if f := <-r.frames; take(f) {
+				return ended(f)
+			}
+		}
+		return cutOff(), frame{}, err
+	}
 	for {
 		select {
 		case err := <-wrote:
 			if err != nil {
-				return cutOff(), frame{}, fmt.Errorf("%w: %v", errRelayLost, err)
+				return over(fmt.Errorf("%w: %v", errRelayLost, err))
 			}
 			wrote = nil
 		case f := <-r.frames:
@@ -298,20 +311,14 @@ func (r *relay) run(ctx context.Context, nonce, code string, outCap, errCap int)
 				return ended(f)
 			}
 		case err := <-r.errc:
-			return cutOff(), frame{}, fmt.Errorf("%w: %v", errRelayLost, err)
+			r.errc <- err // gone reads it: a cell answered whole must not leave a dead relay in use
+			return over(fmt.Errorf("%w: %v", errRelayLost, err))
 		case <-ctx.Done():
-			// A select takes any one of the cases that are ready, so frames the reader
-			// queued before the deadline are taken before it is answered: a cut frame
-			// among them is the only word that the cell's output passed its limit. Only
-			// what the queue holds now is taken, so code of the session that keeps writing
-			// frames cannot hold the deadline off.
-			for n := len(r.frames); n > 0; n-- {
-				if f := <-r.frames; take(f) {
-					return ended(f)
-				}
+			res, f, err := over(ctx.Err())
+			if err != nil {
+				r.close()
 			}
-			r.close()
-			return cutOff(), frame{}, ctx.Err()
+			return res, f, err
 		}
 	}
 }

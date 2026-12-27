@@ -207,22 +207,6 @@ func drainTestSandboxes(bound time.Duration, out io.Writer) error {
 	return errors.Join(append(errs, drained...)...)
 }
 
-// TestDockerLockdownAppliesSeccomp verifies a configured seccomp profile is pinned on
-// runc runs and skipped under gVisor (which filters syscalls itself). No daemon
-// needed — inspects the generated flags.
-func TestDockerLockdownAppliesSeccomp(t *testing.T) {
-	t.Parallel()
-	d := DefaultDocker("")
-	d.Seccomp = "/etc/crsbx/seccomp.json"
-	if !strings.Contains(strings.Join(d.lockdownArgs("c", time.Now(), false, d.Runtime, d.Seccomp), " "), "--security-opt seccomp=/etc/crsbx/seccomp.json") {
-		t.Error("configured seccomp profile not applied under runc")
-	}
-	d.Runtime = "runsc"
-	if strings.Contains(strings.Join(d.lockdownArgs("c", time.Now(), false, d.Runtime, d.Seccomp), " "), "seccomp=") {
-		t.Error("gVisor run should not also apply a host seccomp profile")
-	}
-}
-
 func TestDockerLockdownDisablesDaemonLogStorage(t *testing.T) {
 	t.Parallel()
 	d := DefaultDocker("")

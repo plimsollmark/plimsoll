@@ -7,7 +7,8 @@
 # release made before this file existed. Either way it publishes only what a release
 # tag names: the client's version must have a tag `v<version>`, a release's tag must be
 # that tag, and clients/python must be byte-identical to it at the commit being built.
-# The release itself is gated by audit.yml on the tagged commit, so no test run here.
+# No test runs here, and nothing here checks that audit.yml passed: a person waits for it
+# on the commit before making the release.
 #
 # PyPI side, once: a pending publisher (owner plimsollmark, repository plimsoll,
 # workflow publish-python.yml, environment pypi). Actions are pinned by commit SHA.

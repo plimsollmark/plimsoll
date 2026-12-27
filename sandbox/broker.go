@@ -785,6 +785,14 @@ func (b *brokerSession) exchange(ctx context.Context, call brokerCall) brokerRes
 		return brokerError(http.StatusBadGateway, "host api unavailable")
 	}
 	defer resp.Body.Close()
+	// The upstream itself signaling overload is the backpressure signal: open the
+	// breaker so subsequent calls in this run shed instead of piling on, whatever becomes
+	// of this answer's body (too long, broken off, streamed). The two statuses mean
+	// different things: 503 is "the service is struggling" (probeable), 429 is "you have
+	// spent your allowance" (not), so the trip carries which one it was.
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		b.breaker.open(time.Now(), retryAfterCooldown(resp.Header.Get("Retry-After")), resp.StatusCode == http.StatusTooManyRequests)
+	}
 	if call.Stream != nil && resp.StatusCode >= 100 && resp.StatusCode <= 599 && isEventStream(resp.Header.Get("Content-Type")) {
 		return b.stream(call.Stream, resp, route, sentBytes(), started, cancelCall, callTimer)
 	}
@@ -824,14 +832,6 @@ func (b *brokerSession) exchange(ctx context.Context, call brokerCall) brokerRes
 			ReqBytes: sentBytes(),
 			Latency:  latency,
 		})
-	}
-	// The upstream itself signaling overload is the backpressure signal: open the
-	// breaker so subsequent calls in this run shed instead of piling on. The guest still
-	// receives this response; only later calls are affected. The two statuses mean
-	// different things — 503 is "the service is struggling" (probeable), 429 is "you have
-	// spent your allowance" (not) — so the trip carries which one it was.
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-		b.breaker.open(time.Now(), retryAfterCooldown(resp.Header.Get("Retry-After")), resp.StatusCode == http.StatusTooManyRequests)
 	}
 	answerType := string(answerHeader)
 	if answerType == "" || strings.IndexFunc(answerType, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
@@ -892,8 +892,7 @@ func (b *brokerSession) deliver(sink StreamSink, answer brokerResponse, row Call
 // first, so a cut cannot become a 502: the answer is marked Cut, the adapter drops the
 // connection, and the client's read ends in an error. Memory is one piece, never the
 // answer. The row records the bytes delivered; Delivered is true only
-// when the upstream ended the stream itself within the caps. The breaker reads the
-// status as for a buffered answer. Copies of the credential are looked for on the way
+// when the upstream ended the stream itself within the caps. Copies of the credential are looked for on the way
 // (streamScrubber): the unfinished last word of a piece waits for the next, and a
 // stream the broker cuts loses that word, so a cut never hands over part of a copy. A
 // Content-Type that holds a copy is the buffered answer's case (credentialMatched),
@@ -913,9 +912,6 @@ func (b *brokerSession) stream(sink StreamSink, resp *http.Response, route HostR
 			ReqBytes: reqBytes,
 			Latency:  time.Since(started),
 		})
-	}
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-		b.breaker.open(time.Now(), retryAfterCooldown(resp.Header.Get("Retry-After")), resp.StatusCode == http.StatusTooManyRequests)
 	}
 	row := CallRow{
 		Method:   strings.ToUpper(route.Method),

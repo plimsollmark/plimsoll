@@ -231,6 +231,9 @@ own `base` template had no such node when a live check read it on 2026-11-20. A 
   server inside a session is not supported: every process a call starts, an interpreter's
   children included, is killed by the cleanup after the call's answer, before the next call
   starts.
+- **Run one long job without a break.** A call ends at its time limit, a session at its lifetime,
+  and plimsoll does not restart a job that was cut. Split a long job into calls that each save
+  their progress to a file.
 - **Survive a daemon restart.** Session state lives in one daemon's memory. After a
   restart, the cleanup of leftover sandboxes removes the old sessions' sandboxes once their
   declared lifetime plus the 5-minute margin has passed.

@@ -503,7 +503,7 @@ func enforceHardenedPolicy(getenv func(string) string, f hardenedFacts) error {
 	return nil
 }
 
-// hardenedEnvelope is the resource envelope hardened mode requires of each provider
+// hardenedEnvelopeFor is the resource envelope hardened mode requires of each provider
 // sandbox.Build constructs: every dimension the provider enforces and none its
 // configuration rejects, since a policy demanding a variable Build refuses could
 // never be satisfied. A daemon-built provider brings its own (daemonProvider).
@@ -526,12 +526,6 @@ var hardenedEnvelopeDefault = []settings.Size{settings.MemoryMB, settings.CPUs, 
 // how long an orphan can live. Twelve hours covers a working day of agent use.
 const maxSessionLifetime = 12 * time.Hour
 
-// loadSessionConfig reads the session settings. Sessions stay off unless
-// SANDBOX_MAX_SESSIONS is positive; the other values are validated either way, so a
-// typo fails startup instead of lying in wait. The defaults: a 30-minute lifetime,
-// a 5-minute idle timeout, 1 GiB of files (sessions plan, assumptions to revise from
-// use: room for a node_modules tree and a build's output, and an abandoned session
-// frees its slot within minutes).
 // maxSessionDiskMB bounds SANDBOX_SESSION_DISK_MB at 1 TiB: far beyond any disk a
 // session's sandbox holds, and well inside the int64 the byte count is kept in (the
 // shift to bytes wrapped to 0, "no bound", at 2^44).
@@ -550,6 +544,12 @@ const maxKeptAnswerBytes = 16 << 20
 // beyond any daemon's memory, and well inside the int the count is kept in.
 const maxKeptAnswersTotalBytes = 1 << 40
 
+// loadSessionConfig reads the session settings. Sessions stay off unless
+// SANDBOX_MAX_SESSIONS is positive; the other values are validated either way, so a
+// typo fails startup instead of lying in wait. The defaults: a 30-minute lifetime,
+// a 5-minute idle timeout, 1 GiB of files (sessions plan, assumptions to revise from
+// use: room for a node_modules tree and a build's output, and an abandoned session
+// frees its slot within minutes).
 func loadSessionConfig(getenv func(string) string) (rpc.SessionConfig, error) {
 	max, err := settings.MaxSessions.Get(getenv)
 	if err != nil {

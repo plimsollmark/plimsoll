@@ -972,6 +972,9 @@ func (fr *faultRound) plant(t *testing.T, scope string, expiresIn time.Duration)
 			"--mount", "type=bind,src=" + files.resolvConf + ",dst=/etc/fault-mark,ro", "--entrypoint", "sleep"}
 		if fr.d.Runtime != "" {
 			args = append(args, "--runtime", fr.d.Runtime)
+			if fr.d.Runtime == "runsc" {
+				args = append(args, "--security-opt", "seccomp=unconfined") // as every run under gVisor (lockdownFlags)
+			}
 		}
 		args = append(args, fr.d.ProjectImage, "600")
 		if out, err := exec.Command(fr.rig.real, args...).CombinedOutput(); err != nil {

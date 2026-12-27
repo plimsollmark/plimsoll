@@ -3,6 +3,7 @@ package record
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
+	"github.com/plimsollmark/plimsoll/internal/softwarewire"
+	"github.com/plimsollmark/plimsoll/protocol"
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
@@ -775,6 +778,82 @@ func TestCheckUnanswered(t *testing.T) {
 	if err := CheckUnansweredExchange(AsRunRequest(req), backwards); !errors.Is(err, ErrMismatch) {
 		t.Errorf("stored, an unanswered record that ends before it starts: %v; want ErrMismatch", err)
 	}
+	// A software rule no daemon accepts is refused, as it is of an answered call's record.
+	bad := proto.Clone(req).(*plimsollv1.SessionRunRequest)
+	bad.SoftwareRule = &plimsollv1.SoftwareRule{Identities: []string{"oci-manifest:linux/amd64@sha256:" + strings.Repeat("a", 64)}}
+	rec := StampUnanswered(sandbox.RunRecord{RequestSHA256: SessionRunRequestDigest(bad), Provider: "docker", Isolation: "container",
+		SoftwareIdentity: bad.SoftwareRule.Identities[0], SoftwareRuleID: softwarewire.FromWire(bad.SoftwareRule).ID(),
+		Started: time.UnixMilli(1790000000000), Ended: time.UnixMilli(1790000001000), Session: fp, Sequence: 2, PreviousSHA256: "prev"}, "unavailable")
+	_, live := CheckUnanswered(bad, rec, fp, 1, "prev")
+	for _, err := range []error{live, CheckUnansweredExchange(AsRunRequest(bad), FromWire(rec))} {
+		if !errors.Is(err, ErrMismatch) || !strings.Contains(err.Error(), "invalid software rule") {
+			t.Errorf("an unanswered record over an invalid software rule: %v; want it refused", err)
+		}
+	}
+}
+
+// TestMismatchErrorsQuoteTheDaemonsWords holds a record's errors to carrying no control or
+// direction character a daemon wrote: they are printed on a terminal and shown to a model.
+func TestMismatchErrorsQuoteTheDaemonsWords(t *testing.T) {
+	const hostile = "\x1b[2J\u202e"
+	single := jsRequest()
+	answered := func(edit func(*sandbox.RunRecord, *plimsollv1.RunResponse), seal bool) *plimsollv1.RunResponse {
+		resp := signedResponse(single, jsResponse())
+		r := FromWire(resp.GetRecord())
+		edit(&r, resp)
+		if seal {
+			r.SHA256 = Digest(r)
+		}
+		resp.Record = ToWire(r)
+		return resp
+	}
+	for name, resp := range map[string]*plimsollv1.RunResponse{
+		"record digest":  answered(func(r *sandbox.RunRecord, _ *plimsollv1.RunResponse) { r.SHA256 = hostile }, false),
+		"request digest": answered(func(r *sandbox.RunRecord, _ *plimsollv1.RunResponse) { r.RequestSHA256 = hostile }, true),
+		"result digest":  answered(func(r *sandbox.RunRecord, _ *plimsollv1.RunResponse) { r.ResultSHA256 = hostile }, true),
+		"provider":       answered(func(_ *sandbox.RunRecord, resp *plimsollv1.RunResponse) { resp.Sandbox = hostile }, true),
+	} {
+		_, err := Check(single, resp)
+		quoted(t, name, err)
+	}
+
+	req := fixture("cell request", &plimsollv1.SessionRunRequest{})
+	fp := SessionFingerprint("session-id")
+	for name, edit := range map[string]func(*sandbox.RunRecord){
+		"an unanswered call's request digest": func(r *sandbox.RunRecord) { r.RequestSHA256 = hostile },
+		"an unanswered call's session":        func(r *sandbox.RunRecord) { r.Session = hostile },
+		"an unanswered call's previous":       func(r *sandbox.RunRecord) { r.PreviousSHA256 = hostile },
+	} {
+		r := sandbox.RunRecord{RequestSHA256: SessionRunRequestDigest(req), Provider: "docker", Isolation: "container",
+			Started: time.UnixMilli(1790000000000), Ended: time.UnixMilli(1790000001000), Session: fp, Sequence: 1}
+		edit(&r)
+		_, err := CheckUnanswered(req, StampUnanswered(r, "unavailable"), fp, 0, "")
+		quoted(t, name, err)
+	}
+
+	// A session call answered with another session's name, and a lost call's answer whose
+	// record states another result (hunt-quality-1035).
+	call := &plimsollv1.SessionRunRequest{SessionId: "session-id", Protocol: protocol.Number,
+		Payload: &plimsollv1.SessionRunRequest_Javascript{Javascript: single.GetJavascript()}}
+	inSession := func(edit func(*sandbox.RunRecord)) *plimsollv1.RunResponse {
+		return answered(func(r *sandbox.RunRecord, _ *plimsollv1.RunResponse) {
+			r.RequestSHA256, r.Session, r.Sequence = SessionRunRequestDigest(call), fp, 1
+			edit(r)
+		}, true)
+	}
+	_, err := CheckSessionCall(call, inSession(func(r *sandbox.RunRecord) { r.Session = hostile }), fp, 0, "")
+	quoted(t, "a session call's session", err)
+	lost := inSession(func(r *sandbox.RunRecord) { r.ResultSHA256 = hostile })
+	quoted(t, "a lost call's result digest", CheckLostAnswer(lost, lost.GetRecord()))
+}
+
+func quoted(t *testing.T, name string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s: not refused", name)
+	} else if strings.ContainsAny(err.Error(), "\x1b\u202e") {
+		t.Errorf("%s: the error carries the daemon's characters raw: %q", name, err)
+	}
 }
 
 // An answered record stating an unanswered code, a field outside
@@ -841,6 +920,20 @@ func TestAnUncoveredFieldIsNamedTheSameEveryTime(t *testing.T) {
 	for range 50 {
 		if err := CheckStored(r); !errors.Is(err, ErrMismatch) || !strings.Contains(err.Error(), "does not cover warm,") {
 			t.Fatalf("a version 4 record stating warm and a daemon version: %v, want it to name warm", err)
+		}
+	}
+}
+
+// TestTheContractStatesTheCurrentNumbers holds the two numbers the wire contract's comments
+// give to the constants they name.
+func TestTheContractStatesTheCurrentNumbers(t *testing.T) {
+	b, err := os.ReadFile("../proto/plimsoll/v1/sandbox.proto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{fmt.Sprintf("Current number: %d (", protocol.Number), fmt.Sprintf("version is the encoding version, %d:", Version)} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("sandbox.proto does not say %q", want)
 		}
 	}
 }

@@ -26,7 +26,7 @@ func HostCallLatencyBounds() []float64 {
 
 // hostCallKey labels one metric series. All three dimensions are operator-bounded:
 // profile and route come from configured grants (route is always a template, never
-// a raw path), and method is one of four verbs — so the series set is cardinality-
+// a raw path), and method is one of the five a grant may allow — so the series set is cardinality-
 // safe and can never be inflated by guest-controlled input.
 type hostCallKey struct {
 	profile string

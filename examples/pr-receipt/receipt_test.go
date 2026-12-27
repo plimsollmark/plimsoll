@@ -856,12 +856,6 @@ func receiptDaemonSockets(t *testing.T) [][2]string {
 	}
 	want := map[string]int{"sandbox/docker_cli.go": 1, "sandbox/docker_broker.go": 1, "sandbox/docker_smoke.go": 1,
 		"sandbox/internal/e2bfake/envd/main.go": 1}
-	// The Docker Cloud session fake is withheld from the public export with the session code
-	// it stands in for, so its listener is counted only where the file is (the export's dry
-	// run found the public tree failing here, 2026-10-29).
-	if _, err := os.Stat("../../sandbox/internal/dcfake/agent/main.go"); err == nil {
-		want["sandbox/internal/dcfake/agent/main.go"] = 1
-	}
 	if fmt.Sprint(found) != fmt.Sprint(want) {
 		t.Errorf("Unix listeners %v; this test counts %v", found, want)
 	}

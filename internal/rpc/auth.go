@@ -141,8 +141,11 @@ func AuthenticateHTTP(verifier TokenVerifier, next http.Handler, refusals ...Ref
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := authenticatePrincipal(r.Context(), r.Header.Get("Authorization"), verifier)
 		if err != nil {
-			for _, n := range refusals {
-				n.NoteRefusedCredential()
+			// A verifier that could not answer (an embedder's, over a network) refused nothing.
+			if connect.CodeOf(err) == connect.CodeUnauthenticated {
+				for _, n := range refusals {
+					n.NoteRefusedCredential()
+				}
 			}
 			_ = errorWriter.Write(w, r, err)
 			return
@@ -150,6 +153,9 @@ func AuthenticateHTTP(verifier TokenVerifier, next http.Handler, refusals ...Ref
 		scope, mapped := requiredScopes[r.URL.Path]
 		if !mapped || !p.HasScope(scope) {
 			ce := refuse(connect.CodePermissionDenied, sandbox.RefusalPermission, fmt.Errorf("token lacks required scope %q", scope))
+			if !mapped {
+				ce = refuse(connect.CodeUnimplemented, sandbox.RefusalUnsupported, errors.New("no such procedure"))
+			}
 			// The path is the caller's text unless it names a procedure.
 			procedure := "unknown"
 			if mapped {

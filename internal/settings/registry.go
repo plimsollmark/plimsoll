@@ -41,9 +41,10 @@ var (
                              a class changed since is refused until a restart.
 `)
 	sectionOpenshell = section("openshell", "openshell", `
-  SANDBOX_PROVIDER=openshell NVIDIA OpenShell sandboxes through a gateway: the
-                             docker compute driver only, reported as container
-                             isolation (hardened mode refuses it). Each run creates
+  SANDBOX_PROVIDER=openshell NVIDIA OpenShell sandboxes through a gateway:
+                             container isolation on its docker driver, vm on its
+                             kubernetes driver with a Kata runtime class (hardened
+                             mode refuses both). Each run creates
                              a sandbox with no network and deletes it. All five are
                              required (the gateway uses mutual TLS):
 `)
@@ -107,8 +108,10 @@ is refused in hardened mode and warned about otherwise
 	Token = sectionDaemon.text(Meta{Name: "PLIMSOLL_TOKEN", Doc: `one shared bearer granting code:run to every caller
 (at least 32 characters)`})
 	Insecure = sectionDaemon.bool(Meta{Name: "PLIMSOLL_INSECURE", Doc: `=1 (or true) explicitly permits a real provider with
-auth disabled (development only); any value but 0,
-1, false or true refuses startup. Open mode serves
+auth disabled (development only). Hardened mode refuses
+it; otherwise read only when no token and no clients file
+is set, and then any value but 0, 1, false or true
+refuses startup. Open mode serves
 loopback only: it refuses to start unless
 PLIMSOLL_ADDR binds a loopback address (the default
 does; :8746 or 0.0.0.0:8746 is refused), and it
@@ -487,7 +490,12 @@ restart forgets the day's spend`})
 max-concurrent to total/per-run, less one run for
 each SANDBOX_SESSION_POOL container, so concurrent
 runs cannot oversubscribe the host (ignored for e2b
-and dockercloud, whose runners live off-host)`})
+and dockercloud, whose runners live off-host). Per-run
+is SANDBOX_MEMORY_MB, or 256 when that is unset, so
+set it where the provider's own default is more (wslc:
+512). On openshell and agentsandbox it counts the same
+way although their sandboxes may run elsewhere: leave
+it unset then`})
 	MemoryMB    = sectionLimits.count(Meta{Name: "SANDBOX_MEMORY_MB", Doc: `per-run resource envelope applied to the provider`})
 	CPUs        = sectionLimits.amount(Meta{Name: "SANDBOX_CPUS", DocWith: "SANDBOX_MEMORY_MB"})
 	Pids        = sectionLimits.count(Meta{Name: "SANDBOX_PIDS", DocWith: "SANDBOX_MEMORY_MB"})
@@ -536,7 +544,10 @@ paid allowances before it starts, and one that leaves
 its timeout to the default reserves this ceiling.
 dockercloud on the REST API refuses more than 270s`})
 	SessionLifetime = sectionLimits.duration(Meta{Name: "SANDBOX_SESSION_LIFETIME", Default: "30m", Doc: `a session's absolute lifetime (default 30m, at most
-12h); a request may ask for less`})
+12h); a request may ask for less. No longer than
+SANDBOX_SESSION_IDLE, a session ends before it is ever
+suspended. A prefer_warm cell that states no time limit
+may be ended at it too`})
 	SessionIdle = sectionLimits.duration(Meta{Name: "SANDBOX_SESSION_IDLE", Default: "5m", Doc: `suspend a session idle this long (default 5m; 0 =
 never, refused with a provider billed by the
 second; otherwise 1s to 12h); its files are kept and
@@ -565,7 +576,9 @@ SANDBOX_SESSION_KEPT_ANSWERS_TOTAL_BYTES`})
 at once (default 67108864, 64 MiB: sixteen answers
 of the default 4 MiB; 0 = keep none; at most
 1099511627776, 1 TiB). An answer that would pass it
-is not kept (its record still is), and a dropped
+is not kept (its record still is), so a total under
+SANDBOX_SESSION_KEPT_ANSWER_BYTES is the real cap on
+one, and a dropped
 answer gives its bytes back. Without it the daemon
 could hold SANDBOX_MAX_SESSIONS times
 SANDBOX_SESSION_KEPT_ANSWER_BYTES of guest output`})

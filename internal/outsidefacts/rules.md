@@ -79,7 +79,7 @@ reviewer's work, and the row is where the review is kept.
 - `fails`: what the code does when the fact is wrong. `closed`: it refuses or errors, saying what is wrong.
   `wrong-error`: it refuses, with an error that names the wrong cause or none. `open`: it goes on, doing
   what it was meant to stop or passing a check it should fail. A row that fails open names the `finding`
-  that tracks it, or says `open since <date>: ` and what is open.
+  about it (which may be closed since: the ledger says, not this table), or says `open since <date>: ` and what is open.
 - `refusal`: the refusal's words, or what happens instead.
 - `real_test`: the test that runs the real thing (the real program, the real library at its pinned
   version, a committed sample of the real output with its source and date), as `path::Name` (`path::*` for

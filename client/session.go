@@ -364,15 +364,16 @@ func (s *Session) closeRejected(ctx context.Context) {
 // Fingerprint is the SHA-256 of the session ID, as the session's records carry it.
 func (s *Session) Fingerprint() string { return s.fingerprint }
 
-// Provider is the provider the daemon stated at open (docker, e2b, openshell, ...). Every
-// call's record states it too.
+// Provider is the provider the daemon stated at open (docker, e2b, openshell, ...). It
+// is not compared with an answered call's record, whose own provider stands beside its
+// answer; it is with an unanswered call's, which comes with no answer.
 func (s *Session) Provider() string { return s.provider }
 
 // Isolation is the tier the daemon measured when the session opened.
 func (s *Session) Isolation() sandbox.IsolationClass { return s.isolation }
 
 // IsolationQualification is the sentence the daemon stated beside that tier at open, ""
-// when the provider states none. Every call's record states it too.
+// when the provider states none. It is compared with a call's record as Provider is.
 func (s *Session) IsolationQualification() string { return s.qualification }
 
 // ExpiresAt is when the session's lifetime ends.
@@ -771,7 +772,7 @@ func (s *Session) call(ctx context.Context, msg *plimsollv1.SessionRunRequest) (
 		if cerr == nil && (r.Provider != s.provider || r.Isolation != s.isolation.String() || r.SoftwareIdentity != s.identity || r.IsolationQualification != s.qualification) {
 			// With no response to compare it with, the record's evidence must be what
 			// the session stated at open.
-			cerr = fmt.Errorf("%w: the unanswered call's record names %s at %q running %q, the session opened as %s at %q running %q (or the tier's qualification differs from the one stated at open)",
+			cerr = fmt.Errorf("%w: the unanswered call's record names %q at %q running %q, the session opened as %q at %q running %q (or the tier's qualification differs from the one stated at open)",
 				record.ErrMismatch, r.Provider, r.Isolation, r.SoftwareIdentity, s.provider, s.isolation, s.identity)
 		}
 		if cerr != nil {

@@ -27,16 +27,3 @@ func TestDeleteRetriesThenGivesUp(t *testing.T) {
 		t.Fatalf("all fail: %d, %v", n, err)
 	}
 }
-
-func TestCheckIsCached(t *testing.T) {
-	c := &Check{TTL: time.Hour, Err: errors.New("not yet")}
-	calls := 0
-	for range 3 {
-		if err := c.Run(func() error { calls++; return nil }); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("%d checks", calls)
-	}
-}

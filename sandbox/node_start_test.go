@@ -255,10 +255,9 @@ func TestNodeStartScanFindsEachShape(t *testing.T) {
 // of plimsoll's own, keyed "file: literal" (cut at 160 bytes), each with why. The guest's
 // own steps and snippets are guest code: the guest already runs inside that process.
 var nodeStartExceptions = map[string]string{
-	`sandbox/internal/dcfake/agent/main.go: node`: "a user name (the fake agent's default user), not a command",
-	`sandbox/agentsandbox/smoke.go: node`:         "a log line's key, not a command",
-	`sandbox/e2b.go: node`:                        "the word looked for in env's error text when the closed PATH holds no node (e2bNoControlNode), not a command",
-	`sandbox/e2b_session.go: node`:                "the name the open pins node's path under (e2bRequiredBins, Interps.Bins), a map key; every E2B start of node is built by NodeArgv or GuestNodeArgv and names the path through it",
+	`sandbox/agentsandbox/smoke.go: node`: "a log line's key, not a command",
+	`sandbox/e2b.go: node`:                "the word looked for in env's error text when the closed PATH holds no node (e2bNoControlNode), not a command",
+	`sandbox/e2b_session.go: node`:        "the name the open pins node's path under (e2bRequiredBins, Interps.Bins), a map key; every E2B start of node is built by NodeArgv or GuestNodeArgv and names the path through it",
 
 	// The session conformance case on a program a cell starts: the node is the cell's own
 	// program, started by the cell's code as a caller's would be, with no flag of ours.

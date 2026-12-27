@@ -42,7 +42,7 @@ const (
 	// deleteBudget bounds one claim's delete, retries included.
 	deleteBudget = 60 * time.Second
 	maxListPages = 50
-	pollEvery    = 50 * time.Millisecond
+	pollEvery    = 50 * time.Millisecond // so a claim that is ready waits at most this much more
 )
 
 // box is one claimed sandbox, read back.

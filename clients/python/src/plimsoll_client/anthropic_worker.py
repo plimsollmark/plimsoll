@@ -64,7 +64,7 @@ from anthropic.types.beta import (
 from ._transport import to_thread
 from .client import Client
 from .errors import PlimsollError, SessionEndedError
-from .workspace import MAX_READ_BYTES, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError, check_timeout
+from .workspace import GLOB_LIMIT, MAX_READ_BYTES, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError, check_timeout
 from .workspace import close_quietly as _close_quietly
 
 __all__ = ["PlimsollTools", "TOOL_NAMES", "BASH_DEFAULT_TIMEOUT", "BASH_OUTPUT_LIMIT", "MAX_FILE_BYTES", "session_key"]
@@ -436,7 +436,7 @@ class PlimsollTools:
                 raise tools._ended(key, e) from e
             except (WorkspacePathError, WorkspaceTooLargeError, OSError, PlimsollError, ValueError, RuntimeError) as e:
                 raise await tools._failed(key, ws, "write", e) from e
-            return f"wrote {len(content)} bytes to {file_path}"
+            return f"wrote {len(content.encode('utf-8'))} bytes to {file_path}"
 
         return write
 
@@ -478,6 +478,8 @@ class PlimsollTools:
                 raise tools._ended(key, e) from e
             except (FileNotFoundError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
                 raise await tools._failed(key, ws, "glob", e) from e
+            if len(matches) == GLOB_LIMIT:
+                matches.append(f"[the first {GLOB_LIMIT} paths; there may be more, so narrow the pattern]")
             return "\n".join(matches) if matches else "no matches"
 
         return glob

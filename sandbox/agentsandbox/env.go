@@ -10,11 +10,10 @@ import (
 	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
-// The service account files a pod is given, the defaults for plimsolld running in the
-// cluster, which it must to reach the pods' addresses.
 // FromEnv builds the provider from SANDBOX_AGENTSANDBOX_* and the shared variables, as
 // plimsolld does (each is a setting in internal/settings, which -h is printed from). The API
-// server, its CA and the token default to the pod's own service account. sandboxd's token
+// server, its CA and the token default to the pod's own service account, since
+// plimsolld runs in the cluster: it must, to reach the pods' addresses. sandboxd's token
 // is read from a file, never from the environment, which every child process inherits.
 func FromEnv(getenv func(string) string) (sandbox.Provider, error) {
 	res, err := sandbox.ResourcesFromEnv(getenv)

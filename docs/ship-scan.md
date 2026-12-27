@@ -134,7 +134,8 @@ plimsoll-withheld scan -set withheld.json task/   # the same scan, offline; exit
 **A set written or edited by hand is checked with `plimsoll-withheld check`.** A digest
 cannot say what it was taken of, so the daemon cannot tell an entry that will never match
 from one that will, and loads both. `check` scans the files and values files the set was
-made from as the daemon scans a call, and lists each entry none of them holds, such as a
+made from as the daemon scans a call, and lists each label none of them holds (entries that share a label and a mode count
+as one, and one of them found is enough, so give each value its own label), such as a
 value hashed with `echo`, whose newline is part of the digest, or in capitals. Such an entry
 is never found in a call either. It also lists each file entry that is a file's digest as
 written, as `sha256sum` takes it (`as written:`): that entry finds the file shipped byte for
@@ -409,7 +410,9 @@ atomically after a complete scan and successful `docker save`. A `FILE.lock` dir
 covers the read, merge and replacement; a concurrent writer refuses instead of losing
 another image's update. After a killed writer, confirm it has stopped before removing
 that lock directory and retrying the command. A failed scan or save leaves the old
-list intact. Give the daemon's user read access to the resulting file.
+list intact. A replaced list keeps its mode, while its owner and group become those of
+whoever ran the command: give the daemon's user read access to it. A withheld value found in
+what was read is printed, with exit status 1.
 
 A daemon whose image a hosted provider keeps (Docker Cloud's image store, an E2B
 template, an OpenShell or agent-sandbox cluster) cannot scan it: run `scan-image` before

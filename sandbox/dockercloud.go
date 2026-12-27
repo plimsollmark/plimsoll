@@ -495,18 +495,19 @@ func (d *DockerCloud) admit(floor IsolationClass, rule SoftwareRule) error {
 	return nil
 }
 
-// truncateForError bounds text a service or a guest wrote and removes what
-// is formed like a credential (redact.Forms), a second line against a credential echoed back. The
-// providers pass a service's error code, message and body through it (dcRPCError in its
-// Error method) before they enter an error or a log line. The Docker Cloud provider passes
-// every other string of an answer it quotes through it too, and what Go's HTTP client and
-// JSON decoder quote (scrubbedError). In both hosted providers a client's error and a
-// refusal's body have the credentials the request carried removed by value first
-// (sendWithSecrets). The other providers do not all pass here.
+// truncateForError bounds text a service or a guest wrote and removes what is formed like
+// a credential (redact.Forms), a second line against a credential echoed back. The docker,
+// E2B and Docker Cloud providers pass a service's error code, message and body through it
+// (dcRPCError in its Error method) before they enter an error or a log line. Docker Cloud
+// passes every other string of an answer it quotes through it too, and what Go's HTTP
+// client and JSON decoder quote (scrubbedError). In both hosted providers a client's error
+// and a refusal's body have the credentials the request carried removed by value first
+// (sendWithSecrets). The providers in packages of their own (OpenShell, agent-sandbox, WSL
+// containers) do not pass here.
 func truncateForError(s string) string {
 	s = redact.Forms(s)
 	if len(s) > 512 {
-		return s[:512]
+		return strings.ToValidUTF8(s[:512], "") // a character the cut split is left out
 	}
 	return s
 }

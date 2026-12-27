@@ -244,6 +244,34 @@ func TestAnOpenTheDaemonWouldMakeRoomForIsRefused(t *testing.T) {
 	}
 }
 
+// At that cap with every sandbox busy the refusal names none as idle.
+func TestAnOpenAtTheOwnersCapWithEverySandboxBusySaysSo(t *testing.T) {
+	d := fakedaemon.Serve(t, fakedaemon.Options{Sessions: 4, PerOwner: 1})
+	c := connect(t, local(d.URL))
+	h := c.ok("open_sandbox", nil)["sandbox"]
+	blocked := d.Provider.Blocked()
+	ran := make(chan map[string]any, 1)
+	go func() { ran <- c.ok("run_code", map[string]any{"code": fakedaemon.Block, "sandbox": h}) }()
+	<-blocked
+	f := c.fail("open_sandbox", nil)
+	if f.Refusal != "capacity" || len(f.IdleSandboxes) != 0 || !strings.Contains(f.Summary, "every one of yours is running a call") {
+		t.Errorf("an open at the cap with nothing idle: %+v", f)
+	}
+	d.Provider.Release()
+	<-ran
+}
+
+// A daemon restarted with sessions on is asked again by the next open.
+func TestSessionsTurnedOnAreSeenByTheNextOpen(t *testing.T) {
+	d := fakedaemon.Serve(t, fakedaemon.Options{})
+	c := connect(t, local(d.URL))
+	if f := c.fail("open_sandbox", nil); f.Refusal != "unsupported" {
+		t.Fatalf("an open with sessions off: %+v", f)
+	}
+	d.Service.Sessions.MaxSessions = 4
+	c.ok("open_sandbox", nil)
+}
+
 // Two stdio servers on one machine with one token and no owner set (two editor windows)
 // are two owners to the daemon: an open in one never has the daemon close the other's idle
 // sandbox for room at its per-owner cap (hunt-quality-47).

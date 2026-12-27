@@ -58,6 +58,9 @@ python3 -m plimsoll_client.tripwire canary make answers reference-times -o canar
 python3 -m plimsoll_client.tripwire canary check --sealed canary.json --planted hidden/ --requests recorded-requests/
 ```
 
+`canary make -o` writes as `>` in a shell does: a file already there is overwritten, a link is
+followed, and the file gets your default permissions.
+
 Each command exits 0 when it finds nothing and read every entry, 1 on a finding, 2 when an
 input does not load or anything else goes wrong, and 3 when it finds nothing but some entry was
 not read, or no file at all was ([what an all-clear means](#what-an-all-clear-means)). Exit 3 is
@@ -310,8 +313,11 @@ What it writes, in plain words:
   under is: text is searched, and read as JSON when that name ends in `.json`, `.jsonl` or
   `.ndjson`; anything else is unread. A name with anything after that ending, a space or a dot
   included (`a.json.`), is not a JSON name: the upload is searched as written only. Those names are
-  in the recording, so scan the folder that holds both: an uploads folder given on its own is
-  searched as written and named unread (`not_as_declared`).
+  in the recording, so scan the folder that holds both, and do not name its uploads folder beside
+  it: an uploads folder named on the command line is searched as written and named unread
+  (`not_as_declared`) unless its recording is named there too. Only that case is noticed: uploads without their recording inside another folder, under
+  another folder name, given one file at a time, or given with some other file of the recording's
+  name, are searched as written and the run can exit 0.
 - **No credentials in headers or the query.** Header values are kept only for the headers that
   describe the body (`content-type`, `content-encoding`, `content-disposition`) and any you list
   with `keep_headers`; the other headers are kept by name only. A header or query parameter
@@ -414,7 +420,7 @@ the place of a decoded body, are for a digest of the whole.
 A recorder's own numbering can match a sealed number: `requests.uploads/12.2` is part 2 of request
 12, and with the number 12.2 sealed the upload is a hit twice, at `(file name)` and on its
 request's line in the recording, where `file` names it. When that name is all that matched, nothing the
-model was sent held the number.
+model was sent held the number as written.
 How it matched follows the id: `text`, `number`, `timecode` or `digest`.
 
 Every line starts with a fixed word (`tripwire: hit:`, `tripwire: unread:`, `tripwire: note:`,
@@ -572,7 +578,9 @@ instead. A value written in one of these ways is not found, and the run can stil
 3. **Backslash codes** (`\n`, `\"`, `\u00e9`) are read once, by the JSON reader, and only in a
    listed format. In a `.log` or `.txt` file, a value written after `\n` or `\t`, or holding `\"`
    or a coded letter such as `\u00e9`, is not found; nor is one in JSON written as a string twice
-   over in such a file. Name a file of JSON Lines `.jsonl` to have it read.
+   over in such a file. Name a file of JSON Lines `.jsonl` to have it read. The same holds for JSON
+   under any other name (`.har`, `.ipynb`, `.jsonl.1`, `.json.bak`, a name with no ending): it is
+   searched as written, with no note, so rename a copy to `.json` or `.jsonl` first.
 4. **Terminal color codes** are not removed: a value colored in a log (`ESC[31m` and then the
    value) is not found, since the code ends in a letter, `m`, that runs into the value.
 5. **Packed and binary files** (gzip, zip, any other packed format, a PDF, an image, UTF-16 text, a

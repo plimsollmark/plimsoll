@@ -709,7 +709,7 @@ func (s spec) statesOnly(r sandbox.RunRecord) error {
 		}
 	}
 	if d := Digest(r); r.SHA256 != d {
-		return fmt.Errorf("%w: record digest %s, its fields digest to %s", ErrMismatch, r.SHA256, d)
+		return fmt.Errorf("%w: record digest %q, its fields digest to %s", ErrMismatch, r.SHA256, d)
 	}
 	return nil
 }
@@ -878,7 +878,7 @@ func CheckUnanswered(req *plimsollv1.SessionRunRequest, m *plimsollv1.RunRecord,
 	}
 	switch {
 	case r.Session != fingerprint:
-		return nil, fmt.Errorf("%w: the record names session %s, the call was sent to %s", ErrChain, r.Session, fingerprint)
+		return nil, fmt.Errorf("%w: the record names session %q, the call was sent to %s", ErrChain, r.Session, fingerprint)
 	case r.Sequence != prevSeq+1 || r.PreviousSHA256 != prev:
 		return nil, fmt.Errorf("%w: call %d after %q, the caller's last was call %d, %q", ErrChain, r.Sequence, r.PreviousSHA256, prevSeq, prev)
 	}
@@ -898,6 +898,9 @@ func CheckUnansweredExchange(req *plimsollv1.RunRequest, r sandbox.RunRecord) er
 // software rule, as check requires of an answered record. Live, the record must be the
 // current version; stored, any published version that records an unanswered call.
 func checkUnanswered(requestDigest, kind string, protocol uint32, floor string, rule sandbox.SoftwareRule, r sandbox.RunRecord, live bool) error {
+	if err := rule.Validate(); err != nil {
+		return fmt.Errorf("%w: invalid software rule: %v", ErrMismatch, err)
+	}
 	minimum, err := floorOf(floor)
 	if err != nil {
 		return err
@@ -917,7 +920,7 @@ func checkUnanswered(requestDigest, kind string, protocol uint32, floor string, 
 	}
 	switch {
 	case r.RequestSHA256 != requestDigest:
-		return fmt.Errorf("%w: request digest %s, the request sent digests to %s", ErrMismatch, r.RequestSHA256, requestDigest)
+		return fmt.Errorf("%w: request digest %q, the request sent digests to %s", ErrMismatch, r.RequestSHA256, requestDigest)
 	case r.SoftwareRuleID != rule.ID() || !rule.Allows(r.SoftwareIdentity):
 		return fmt.Errorf("%w: the record's software rule is not the request's, or its software is not in it", ErrMismatch)
 	}
@@ -969,7 +972,7 @@ func CheckSessionCall(req *plimsollv1.SessionRunRequest, resp *plimsollv1.RunRes
 	}
 	switch {
 	case r.Session != fingerprint:
-		return nil, fmt.Errorf("%w: the record names session %s, the call was sent to %s", ErrChain, r.Session, fingerprint)
+		return nil, fmt.Errorf("%w: the record names session %q, the call was sent to %s", ErrChain, r.Session, fingerprint)
 	case r.Sequence != prevSeq+1 || r.PreviousSHA256 != prev:
 		return nil, fmt.Errorf("%w: call %d after %q, the caller's last was call %d, %q", ErrChain, r.Sequence, r.PreviousSHA256, prevSeq, prev)
 	}
@@ -1027,9 +1030,9 @@ func check(requestDigest, kind string, files *plimsollv1.FilesRun, protocol uint
 	}
 	switch {
 	case r.RequestSHA256 != requestDigest:
-		return nil, fmt.Errorf("%w: request digest %s, the request sent digests to %s", ErrMismatch, r.RequestSHA256, requestDigest)
+		return nil, fmt.Errorf("%w: request digest %q, the request sent digests to %s", ErrMismatch, r.RequestSHA256, requestDigest)
 	case r.ResultSHA256 != resultDigest(resp, s.result):
-		return nil, fmt.Errorf("%w: result digest %s, the result received digests to %s under %s, the result domain of a version %d record", ErrMismatch, r.ResultSHA256, resultDigest(resp, s.result), s.result.domain(), r.Version)
+		return nil, fmt.Errorf("%w: result digest %q, the result received digests to %s under %s, the result domain of a version %d record", ErrMismatch, r.ResultSHA256, resultDigest(resp, s.result), s.result.domain(), r.Version)
 	}
 	if err := s.answerStates(r, resp); err != nil {
 		return nil, err
@@ -1066,7 +1069,7 @@ func (s spec) recordsKind(kind string, protocol uint32, version int) error {
 func (s spec) answerStates(r sandbox.RunRecord, resp *plimsollv1.RunResponse) error {
 	switch {
 	case r.Provider != resp.GetSandbox() || r.Isolation != resp.GetIsolation():
-		return fmt.Errorf("%w: the record names %s at %q, the response %s at %q", ErrMismatch, r.Provider, r.Isolation, resp.GetSandbox(), resp.GetIsolation())
+		return fmt.Errorf("%w: the record names %q at %q, the response %q at %q", ErrMismatch, r.Provider, r.Isolation, resp.GetSandbox(), resp.GetIsolation())
 	case r.Environment != resp.GetEnvironment():
 		return fmt.Errorf("%w: record environment differs from response", ErrMismatch)
 	case s.covers("instance") && r.Instance != resp.GetInstance():
@@ -1218,7 +1221,7 @@ func CheckLostAnswer(resp *plimsollv1.RunResponse, lost *plimsollv1.RunRecord) e
 		return fmt.Errorf("%w: the lost call's answer holds no result of a session call's kind", ErrMismatch)
 	}
 	if got := resultDigest(resp, s.result); r.ResultSHA256 != got {
-		return fmt.Errorf("%w: result digest %s, the lost call's answer digests to %s", ErrMismatch, r.ResultSHA256, got)
+		return fmt.Errorf("%w: result digest %q, the lost call's answer digests to %s", ErrMismatch, r.ResultSHA256, got)
 	}
 	return s.answerStates(r, resp)
 }

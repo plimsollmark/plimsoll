@@ -409,9 +409,12 @@ export class CodeSandboxes {
         );
       }
     }
-    const max = opts.maxOutputChars;
-    if (max !== undefined && max !== Infinity && (!Number.isSafeInteger(max) || max < 0)) {
-      throw new PlimsollError("invalid_argument", "plimsoll: maxOutputChars must be a whole number, 0 or more, or Infinity for no limit", { notDispatched: "request" });
+    // NaN (Number of an unset variable) would be read as an empty output, or as no cap at all.
+    for (const name of ["maxOutputChars", "maxSessionsPerOwner", "maxSessions"] as const) {
+      const max = opts[name];
+      if (max !== undefined && max !== Infinity && (!Number.isSafeInteger(max) || max < 0)) {
+        throw new PlimsollError("invalid_argument", `plimsoll: ${name} must be a whole number, 0 or more, or Infinity for no limit`, { notDispatched: "request" });
+      }
     }
     const idle = opts.idleCloseMs;
     if (idle !== undefined && (typeof idle !== "number" || !Number.isInteger(idle) || idle < 0 || idle > 2 ** 31 - 1)) {
@@ -478,11 +481,11 @@ export class CodeSandboxes {
    * and the key's first call opens the sandbox, closing the least recently used idle
    * one then. On a daemon with SANDBOX_MAX_SESSIONS_PER_OWNER a warm that opens is an
    * open like any other: the daemon counts it, and at its cap closes that user's least
-   * recently used session there.
+   * recently used session there. With a grant, whose calls keep no sandbox, it does nothing.
    */
   warm(key: SandboxKey): void {
     const id = keyId(key); // an invalid key is the caller's mistake, said at once
-    if (this.#entries.has(id) || !this.#hasRoom(ownerOf(key))) return;
+    if (this.#opts.grant !== undefined || this.#entries.has(id) || !this.#hasRoom(ownerOf(key))) return;
     void this.#session(key).catch(() => undefined);
   }
 

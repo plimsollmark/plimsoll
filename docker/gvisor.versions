@@ -1,7 +1,7 @@
 # Complete upstream release bundles. Review and update this manifest together.
-# Source: https://github.com/gvisor/gvisor/releases/tag/release-20261116.0
-# Digests: that release's SHA512SUMS (verified 2026-11-21; both archives downloaded, hashed and listed).
-release=20261116.0
-sha512_x86_64=a34261504066142b6c1cc4d1813bb2d092761675416e350edc98c4cc66469b63b6f41acdeed09681b6c717c00e80e437f5f2f9c8d37705b8a9260632867c2b7d
-sha512_aarch64=4f95f25e09e856dd868e05a1ea5ee394bbe0ad0843ece141d161ac592385ee61eb654575c3b71fc6eab974eaa51028ed1a736f4821b4d462c3470b1e6616d5f3
+# Source: https://github.com/gvisor/gvisor/releases/tag/release-20261226.0
+# Digests: that release's SHA512SUMS (verified 2026-12-27; both archives downloaded, hashed and listed).
+release=20261226.0
+sha512_x86_64=e6dac9fa577727c787cdbc8bfa720e186acd1e2a3f5c7772bacff555d5b92c1ebda102de45f68f252341e80b04f6086ae5a8ec2a8d5da84763628f833738850c
+sha512_aarch64=9c31c60346985a85ef32e12ba1cfbe10bb0f4f396590d8eb34fd4c1d44ba8d7e9ab3e093c9e9626bb0ff7c24d37ff7486070f851af476027d99a289b435abf24
 executables=runsc containerd-shim-runsc-v1 gvisor-bin/checkpointgofer gvisor-bin/gvisor-proc-umounter gvisor-bin/gvisor-sentry-prewarmer gvisor-bin/gvisor_sentry gvisor-bin/runsc-fd-parking gvisor-bin/runsc-metric-server gvisor-bin/runsc-netgofer

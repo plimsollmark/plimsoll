@@ -12,6 +12,7 @@ import random
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -970,6 +971,9 @@ class UnreadEntries(unittest.TestCase):
         deep = b"[" * 3000 + b'"the answer is ' + escaped.encode() + b'"' + b"]" * 3000
         self.write("deep.json", deep)
         code1, text1, code2, text2 = self.run_both()
+        if sys.version_info < (3, 12):  # its JSON reader stops at about 1,000 levels: unread, never a quiet 0
+            self.assertEqual((code1, code2), (3, 3), text1 + text2)
+            return
         self.assertEqual((code1, code2), (1, 1), text1 + text2)
         self.assertIn("requests/deep.json: line 1 (JSON string): sealed value truth/text (text)", text1)
 
@@ -1556,10 +1560,11 @@ class PatchReview0351(unittest.TestCase):
 
     def test_a_recorded_json_body_too_deep_to_read_is_unread(self) -> None:
         # 274: a value only the JSON reader spells (its digits written as backslash codes) inside a body nested 3,000
-        # and 100,000 deep: read at the first depth, unread at the second, never a quiet 0.
+        # and 100,000 deep: read at the first depth (unread before Python 3.12, whose JSON reader stops at about 1,000
+        # levels), unread at the second, never a quiet 0.
         self.seal({"id": "n", "place": "truth", "number": "1729"})
         field = '{"text": "17\\u0032\\u0039"}'
-        for depth, want in ((3000, 1), (100000, 3)):
+        for depth, want in ((3000, 1 if sys.version_info >= (3, 12) else 3), (100000, 3)):
             self.recording([("content-type", "application/json")], ("[" * depth + field + "]" * depth).encode())
             with self.subTest(depth=depth):
                 code1, code2, text1, text2 = self.both()

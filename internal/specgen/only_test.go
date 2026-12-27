@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
 // TestOnlyNarrowsEveryArtifact: an operator who trims allow passes the trimmed list as
@@ -46,10 +48,14 @@ func TestOnlyNarrowsEveryArtifact(t *testing.T) {
 			t.Errorf("Only %s was accepted", bad)
 		}
 	}
-	for _, bad := range []string{`"GET /lights"`, `["get /lights"]`, `["GET"]`, `["GET lights"]`} {
+	for _, bad := range []string{`"GET /lights"`, `["GET"]`, `["GET lights"]`} {
 		if _, err := ParseOnly([]byte(bad)); err == nil {
 			t.Errorf("ParseOnly(%s) was accepted", bad)
 		}
+	}
+	// The lines a profile's allow list holds are read as the daemon reads them (hunt-quality-17).
+	if keep, err := ParseOnly([]byte(`["get  /lights"]`)); err != nil || len(keep) != 1 || keep[0] != (sandbox.HostRoute{Method: "GET", Path: "/lights"}) {
+		t.Errorf("ParseOnly of a lowercase method: %v, %v; want GET /lights", keep, err)
 	}
 	// Without Only, every operation stays: the golden test's surface is unchanged.
 	all, err := Generate(spec, Options{Global: "home"})

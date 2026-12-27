@@ -39,9 +39,9 @@ type FlightSet struct {
 const gradeTimeout = 120 * time.Second
 
 // gradeChunk is the most flights one grading run flies. The course allows a controller 5 s of
-// CPU a flight (cpuBudgetSeconds), so 8 flights at that allowance are 40 s, a third of
-// gradeTimeout: a legal controller finishes its run even on a host loaded to a third of its
-// speed. Before this, the 64 fresh flights went in one run (64 x 5 s is 320 s), and one slow run
+// CPU a flight (cpuBudgetSeconds), so 8 flights at that allowance are 40 s. The simulator's
+// work and node's start come on top (about 0.5 s a flight with trivial controllers): about 45 s of
+// gradeTimeout by arithmetic, which a host at half its speed still finishes, and one at a third does not. Before this, the 64 fresh flights went in one run (64 x 5 s is 320 s), and one slow run
 // lost every fresh flight of a controller that broke no rule.
 const gradeChunk = 8
 

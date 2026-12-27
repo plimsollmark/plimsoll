@@ -247,6 +247,7 @@ class Reader(unittest.TestCase):
         for name, f in {
             "out of range": lambda: m.get_int("big", INT32),
             "bool as int": lambda: m.get_int("b", INT32),
+            "a float past 2**53": lambda: Msg(loads(b'{"n":9007199254740993.0}'), "x").get_int("n", INT64),
             "int as str": lambda: m.get_str("s"),
             "int as bool": lambda: m.get_bool("s"),
             "not base64": lambda: Msg({"x": "%%"}, "m").get_bytes("x"),

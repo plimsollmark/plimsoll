@@ -519,6 +519,21 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(c.session._calls - calls, 1, "a call past the read check (its size) was sent for a file past the limit")
         self.assertEqual(c.session.scripts[-1], pa._READ_CHECK)
 
+    def test_a_file_that_changes_while_it_is_read_is_pydantic_ais_error(self) -> None:
+        ws = Workspace(backend(FakeClient()))
+        run(ws.write_text("small", "x"))
+        with mock.patch.object(pw.Workspace, "read_whole", side_effect=pw.WorkspaceChangedError("changed")), \
+                self.assertRaisesRegex(WorkspaceError, "changed while it was read"):
+            run(ws.read_bytes("small"))
+
+    def test_a_new_session_drops_the_ended_ones_from_the_registry(self) -> None:
+        capability = cap(FakeClient())
+        ended, live, new = (types.SimpleNamespace(ref=types.SimpleNamespace(id=i), session=types.SimpleNamespace(ended=e))
+                            for i, e in (("ended", "expired"), ("live", None), ("new", None)))
+        for env in (ended, live, new):
+            capability._register(env)
+        self.assertEqual(sorted(capability._open), ["live", "new"])
+
 
 class ErrorMappingTests(unittest.TestCase):
     """One case per kind of answer the mapping turns into PydanticAI's errors."""

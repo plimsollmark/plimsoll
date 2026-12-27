@@ -897,6 +897,9 @@ func publish(c config, ev *evidence) error {
 	return os.WriteFile(filepath.Join(c.out, pageFile), page, 0o644)
 }
 
+// noLocalPaths refuses bytes holding the home directory, the repository's path or the
+// account name. The account name counts inside other words too, so a run as root, node or
+// runner is refused at the end: run it under another account.
 func noLocalPaths(b []byte, repo string) error {
 	home, _ := os.UserHomeDir()
 	for _, s := range []string{home, repo, os.Getenv("USER")} {

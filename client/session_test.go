@@ -660,7 +660,7 @@ func TestAMismatchedCloseIsNotSigned(t *testing.T) {
 func TestAnUnansweredRecordIsCheckedAgainstTheSession(t *testing.T) {
 	for name, l := range map[string]*sessionLiar{
 		"below the floor":      {provider: "fake", isolation: "process"},
-		"another provider":     {provider: "other", isolation: "vm"},
+		"another provider":     {provider: "other, as asked", isolation: "vm"},
 		"another tier":         {provider: "fake", isolation: "kernel"},
 		"software not allowed": {provider: "fake", isolation: "vm", softwar: "oci-manifest:linux/amd64@sha256:" + strings.Repeat("b", 64)},
 	} {
@@ -678,6 +678,10 @@ func TestAnUnansweredRecordIsCheckedAgainstTheSession(t *testing.T) {
 			var ue *UnansweredCallError
 			if connect.CodeOf(err) != connect.CodeDataLoss || errors.As(err, &ue) {
 				t.Fatalf("err = %v; want DataLoss, not an accepted unanswered call", err)
+			}
+			// The daemon's words are quoted, so none reads as part of the client's own sentence.
+			if name == "another provider" && !strings.Contains(err.Error(), `names "other, as asked" at`) {
+				t.Fatalf("the error does not quote the provider the record names: %v", err)
 			}
 			if n := rec.unanswered.Load(); n != 0 {
 				t.Fatalf("the record was signed %d times", n)

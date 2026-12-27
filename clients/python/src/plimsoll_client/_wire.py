@@ -323,7 +323,8 @@ def _as_int(v: Any, bounds: Tuple[int, int], bad: Any) -> int:
     if isinstance(v, int):
         n = v
     elif isinstance(v, float):
-        if not math.isfinite(v) or not v.is_integer():
+        # Past 2**53 a float may hold another integer than the one written, so none is read.
+        if not v.is_integer() or abs(v) > 2**53 - 1:
             raise bad()
         n = int(v)
     elif isinstance(v, str) and _DECIMAL_INT.fullmatch(v):

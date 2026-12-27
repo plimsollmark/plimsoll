@@ -105,6 +105,9 @@ Find your question:
   timeout before docker kills the container; plimsoll's own close removes the container without
   waiting. None of this reaches past the session itself
   ([seccomp.md](seccomp.md#the-guest-guard-a-second-filter-in-front-of-every-program)).
+- **A project's files are written through a link that an earlier call left in the work folder,**
+  also when it leads out of it, to a place the code could write anyway; a cell's or a file call's
+  are refused there. An artifact asked back through such a link is missing from the answer.
 - **A session's file calls in the work scope need Linux 5.8 or later, or gVisor.** On an
   older kernel a docker session states the sandbox scope alone, so a work-scope call is refused
   before it starts as unsupported, and a work-scope call that reaches the helper anyway answers a
@@ -135,6 +138,8 @@ What a session needs and refuses on E2B is under [`e2b`](#e2b).
   although they are missing. Dates, sorting with `localeCompare` and changing case are the
   engine's own: they ignore a language and options, so their text can differ from Node's. Use a
   provider that runs Node, such as `docker`, for those.
+- **It has no timers.** `setTimeout` and `setInterval` do not exist there, so a call to one stops
+  with a `ReferenceError`.
 - **Its clock counts whole milliseconds.** `Date` reads the machine's own time, in UTC, and
   `performance.now()` has no fraction there, where Node's does.
 - **Its `Math.random` is for chance, never for a secret.** It has 1,000 starting points in each
@@ -354,10 +359,13 @@ What a grant needs on E2B is under [Grants](#grants-a-runs-calls-to-your-api).
   longest one run may take, 5 minutes, with its start and its cleanup (`SANDBOX_MAX_RUN_TIMEOUT`
   above 5 minutes adds its difference). A run still going then is ended, and it has 1 minute to
   remove its own sandbox. Then the provider has 3 minutes of its own to remove the sandboxes
-  that are left. A start that is refused or stopped cleans up in those 3 minutes too. On `docker`,
+  that are left. A start that is refused or stopped cleans up in those 3 minutes too; a refused
+  one exits 1, with its reason in the log before the cleanup's lines, and a stopped one exits 0. On `docker`,
   a container whose removal failed three times is left as well, before the 3 minutes are up,
   unless it is an open session's. What the provider still holds when its time is up is named in
-  the log, in the line that says its cleanup did not finish.
+  the log, in the line that says its cleanup did not finish. After a refused start nothing
+  tries a failed removal again, so on `openshell` the start can take the whole 3 minutes to
+  end and still leave the sandbox it names.
 - **A second stop signal ends the runs in flight; a third leaves their sandboxes.** From the
   second one on, plimsolld has 15 seconds in all to end the runs and remove every sandbox, since
   one try at a removal takes at most 10 seconds on `docker`, `e2b` and `dockercloud`. The callers
@@ -414,7 +422,8 @@ What a grant needs on E2B is under [Grants](#grants-a-runs-calls-to-your-api).
   unless set), written when the server starts and before it has asked the daemon
   anything. A daemon whose own cap is shorter stops the code at that cap (the `wasm`
   provider stops it at 30 seconds), so set `PLIMSOLL_TIMEOUT_MS` no larger than the
-  daemon's cap.
+  daemon's cap. It takes up to an hour, but the adapter waits 7 minutes for the daemon's answer:
+  a run longer than about 5 minutes 50 seconds can end with no answer, as one that may have run.
 - **The ship scan finds exact values and files, and unpacks nothing.** A file that is an
   archive, compressed, a picture, a PDF or encoded text is named as not read, and a set with
   a `refuse` entry refuses a call carrying one. A form it does not know (a value in hex, base64 in the

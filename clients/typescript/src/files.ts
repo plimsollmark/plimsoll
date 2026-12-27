@@ -32,7 +32,7 @@ export type FilesOperation =
    * run the file may have grown, so a blind retry is unsafe).
    */
   | { op: "write"; path: FilesPath; content: Uint8Array | string; mode?: "replace" | "create_only" | "append"; makeParents?: boolean; scope?: FilesScope }
-  /** One page of a folder's entries; after is the last path of the page before; budgetBytes (8 KiB to 8 MiB, default 1 MiB) ends a page. */
+  /** One page of a folder's entries; after is the last path of the page before; budgetBytes (8 KiB to 6 MiB, default 1 MiB) ends a page. */
   | { op: "list"; path?: FilesPath; recursive?: boolean; match?: FilesPath; after?: FilesPath; budgetBytes?: number; scope?: FilesScope }
   /** At most 16,384 files in order, each up to maxBytesEach (default 1 MiB), until budgetBytes (default 8 MiB) ends the answer. */
   | { op: "read_many"; paths: FilesPath[]; maxBytesEach?: number; budgetBytes?: number; scope?: FilesScope }

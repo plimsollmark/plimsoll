@@ -2,10 +2,7 @@ package remotehttp
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,76 +10,11 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-)
 
-func TestMetadataTransportRejectsRedirectsOversizeSlowAndRebinding(t *testing.T) {
-	for _, kind := range []string{"success", "redirect", "oversize", "slow", "internal"} {
-		t.Run(kind, func(t *testing.T) {
-			var hits, dials, lookups atomic.Int32
-			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				hits.Add(1)
-				switch kind {
-				case "redirect":
-					http.Redirect(w, r, "https://127.0.0.1/never-follow", 302)
-				case "oversize":
-					_, _ = io.WriteString(w, strings.Repeat("x", 32769))
-				case "slow":
-					<-r.Context().Done()
-				default:
-					_, _ = io.WriteString(w, `{"checked":true}`)
-				}
-			}))
-			defer ts.Close()
-			u, _ := url.Parse(chatgptMetadata)
-			backend, _ := url.Parse(ts.URL)
-			lookup := func(context.Context, string) ([]net.IPAddr, error) {
-				lookups.Add(1)
-				ip := "1.1.1.1"
-				if kind == "internal" || lookups.Load() > 1 {
-					ip = "127.0.0.1"
-				}
-				return []net.IPAddr{{IP: net.ParseIP(ip)}}, nil
-			}
-			dial := func(ctx context.Context, network, address string) (net.Conn, error) {
-				dials.Add(1)
-				if address != "1.1.1.1:443" {
-					t.Error("metadata dial did not use the previously verified IP")
-				}
-				var d net.Dialer
-				return d.DialContext(ctx, network, backend.Host)
-			}
-			c := metadataHTTPClient(u, lookup, dial)
-			defer c.CloseIdleConnections()
-			// This trust override belongs solely to the local TLS fixture. The real
-			// constructor always verifies the original vendor hostname and certificate.
-			c.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			if kind == "slow" {
-				cancel()
-				ctx, cancel = context.WithTimeout(context.Background(), 30*time.Millisecond)
-				defer cancel()
-			}
-			body, err := readMetadata(ctx, chatgptMetadata, c)
-			if kind == "success" {
-				if err != nil || !json.Valid(body) || lookups.Load() != 1 || dials.Load() != 1 {
-					t.Fatal("validated metadata transport failed")
-				}
-			} else if err == nil {
-				t.Fatal("unsafe metadata transport succeeded")
-			}
-			if hits.Load() > 1 || lookups.Load() > 1 {
-				t.Fatal("redirect was followed or DNS looked up again")
-			}
-			if kind == "internal" && dials.Load() != 0 {
-				t.Fatal("internal DNS answer reached dial")
-			}
-		})
-	}
-}
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
 
 func TestHTTPProxyAndSupportedProtocolRevisions(t *testing.T) {
 	f := newFixture(t)

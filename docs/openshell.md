@@ -229,8 +229,8 @@ What plimsoll checks:
   without it, or with another (a gateway default, `default_runtime_class_name`, replaces only
   an empty one), is refused before code runs;
 - every sandbox is held to the `vm` tier from inside before any code runs in it: the
-  startup smoke test's two sandboxes, every run's, and every session's at its open and again
-  after each start (a start boots a new VM). One command reads three things, which cover each
+  startup smoke test's two sandboxes, every run's, and every session's at its open
+  (it then runs until the session ends: a suspend does not stop it). One command reads three things, which cover each
   other's gaps: the first line of the kernel log must be a Linux kernel's boot line (not
   gVisor's, and not a node's log that has run for a while); the [guest](trainers/glossary.html#guest)'s kernel must have
   been up no longer than the time since the sandbox was asked for (plus a tenth and two
@@ -487,7 +487,8 @@ How plimsoll manages those connections:
   (default 24 hours) must exceed the longest run.
 - **Cost.** A relayed call costs a few milliseconds more than a docker socket call (the
   first connection is dialed when the guest opens it). Measured end to end, a granted
-  snippet took 0.7 to 1.0 s against 0.55 s for one without a grant.
+  snippet took 0.7 to 1.0 s against 0.55 s for one without a grant. A granted run's timeout
+  covers creating the credential and starting the relay too, so its code has that much less.
 
 ## Sessions
 

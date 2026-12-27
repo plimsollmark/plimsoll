@@ -1634,6 +1634,11 @@ func TestDockerCloudJWTExpiry(t *testing.T) {
 	if got := dcJWTExpiry(dcTestAccess(now.Add(900*time.Second)), now); !got.Equal(now.Add(900 * time.Second)) {
 		t.Fatalf("exp read as %v", got)
 	}
+	// A service whose clock is two minutes ahead: its 30 s token ends 30 s from now here.
+	ahead := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"iat":%d,"exp":%d}`, now.Unix()+120, now.Unix()+150))
+	if got := dcJWTExpiry("a."+ahead+".c", now); !got.Equal(now.Add(30 * time.Second)) {
+		t.Fatalf("a token of a service ahead of this clock read as ending %v from now, want 30 s", got.Sub(now))
+	}
 	for _, bad := range []string{"", "a.b", "a.!!!.c", dcTestAccess(time.Unix(0, 0))} {
 		if got := dcJWTExpiry(bad, now); !got.Equal(now.Add(5 * time.Minute)) {
 			t.Fatalf("%q: fallback expiry %v", bad, got)

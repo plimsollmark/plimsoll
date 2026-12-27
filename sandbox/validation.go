@@ -24,6 +24,8 @@ const (
 	// MaxFileJoinPieces is the most pieces one file join takes: the native helper's own bound
 	// (sessionkit.MaxFileJoin), stated here for internal/wiretables, which writes it into every client.
 	MaxFileJoinPieces = sessionkit.MaxFileJoin
+	// MaxFileListBudget is the most bytes a list call's Budget may name; a read_many's may name 8 MiB.
+	MaxFileListBudget = sessionkit.MaxFileListBudget
 )
 
 // ValidateRequest refuses a snippet request that must not run. Its error is marked

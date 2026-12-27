@@ -89,8 +89,8 @@ type answerKey struct{}
 // dispatched every answer of status 300 or more written before a procedure's handler
 // was reached (HandlerReached): connect-go's own refusals (a malformed or oversized
 // body, an unsupported content type) and net/http's 404 carry no detail, yet nothing
-// can have run. A 404 is marked unsupported (no such procedure here), anything else
-// request. Over gRPC and gRPC-Web a body it cannot parse or one over its size cap is a
+// can have run. A 404, or AuthenticateHTTP's 501, is marked unsupported (no such procedure
+// here), anything else request. Over gRPC and gRPC-Web a body it cannot parse or one over its size cap is a
 // 200 and carries no mark. The ID is set before next runs, so the HTTP middlewares'
 // refusals carry it too. An ID that is not exactly one value of 32 lowercase hex digits is
 // not echoed, and not refused: the client that sent it learns its answers are unbound.
@@ -150,7 +150,7 @@ func (a *answerWriter) WriteHeader(status int) {
 		a.written = true
 		if status >= 300 && !a.st.reached.Load() {
 			reason := sandbox.RefusalRequest
-			if status == http.StatusNotFound {
+			if status == http.StatusNotFound || status == http.StatusNotImplemented {
 				reason = sandbox.RefusalUnsupported
 			}
 			a.Header().Set(protocol.NotDispatchedHeader, reason.String())

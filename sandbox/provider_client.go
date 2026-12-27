@@ -54,7 +54,9 @@ type failedRead struct{ err error }
 func (r failedRead) Read([]byte) (int, error) { return 0, r.err }
 
 // redactValues takes each secret out of s as it was sent: the HTTP client leaves off the
-// spaces around a header's value. The longest goes first, since one can be the start of another.
+// spaces around a header's value. The longest goes first, since one can be the start of
+// another. A secret written another way stays: Go quotes a double quote and a backslash in
+// an answer it prints, so only one of letters, digits, - and _ is always found.
 func redactValues(s string, secrets []string) string {
 	sent := make([]string, len(secrets))
 	for i, secret := range secrets {

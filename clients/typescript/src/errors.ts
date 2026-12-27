@@ -409,20 +409,8 @@ function decodeUnanswered(b: Uint8Array): WireRecord | undefined {
       if (k + n > b.length) throw new Error("bad detail");
       rec = decodeRecord(b.subarray(k, k + n));
       i = k + n;
-    } else if (wire === 0) {
-      // A field this client does not know is skipped by its wire type, as Go and Python
-      // skip it; every field used to be read as length-delimited, so a scalar a newer
-      // daemon adds dropped the record and stopped the session (review, 2026-10-26).
-      i = varint(b, j)[1];
-    } else if (wire === 2) {
-      const [n, k] = varint(b, j);
-      if (k + n > b.length) throw new Error("bad detail");
-      i = k + n;
-    } else if (wire === 1 || wire === 5) {
-      i = j + (wire === 1 ? 8 : 4);
-      if (i > b.length) throw new Error("bad detail");
     } else {
-      throw new Error("unexpected wire type");
+      i = skipField(b, j, wire);
     }
   }
   return rec;
@@ -449,12 +437,8 @@ function decodeRecord(b: Uint8Array): WireRecord {
       const name = RECORD_STRINGS[field];
       if (name) m[name] = new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(k, k + n));
       i = k + n;
-    } else if (wire === 1) {
-      i += 8;
-    } else if (wire === 5) {
-      i += 4;
     } else {
-      throw new Error("unexpected wire type");
+      i = skipField(b, i, wire);
     }
   }
   return m as WireRecord;

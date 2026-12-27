@@ -68,13 +68,12 @@ func wireReason(err error) plimsollv1.NotDispatchedReason {
 
 // The gateway loses a run's check and is well again: that run is refused with nothing
 // created, and the next caller that states a minimum isolation is let in at once, with the
-// tier as it was, though a check that passed just before still stood in both caches. While
+// tier as it was, though a check that passed just before still stood in the daemon's cache. While
 // the gateway stays gone, callers are told that the isolation is not known, not that it is
 // weak, and share one check.
 func TestTheNextCallerAsksAfterALostAnswer(t *testing.T) {
 	t.Parallel()
 	f, p := newFake(t)
-	p.pf.TTL = preflightTTL
 	f.run = echoScript
 	ctx := context.Background()
 	svc := rpc.NewSandboxService(p)
@@ -174,7 +173,6 @@ func (j *judge) ExecSandboxInteractive(ctx context.Context) *connect.BidiStreamF
 func TestManyCallersShareTheDoorAndNotTheCheck(t *testing.T) {
 	t.Parallel()
 	f, p := newFake(t)
-	p.pf.TTL = preflightTTL
 	f.run = echoScript
 	j := &judge{OpenShellClient: p.client, passed: map[int]int{}}
 	p.client = j

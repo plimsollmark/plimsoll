@@ -39,7 +39,9 @@ That live run surfaced three requirements the published contract does not state:
 
 - **Token exchange.** The sandbox API refuses a personal access token. The provider
   exchanges `DOCKER_SBX_USERNAME` plus `DOCKER_SBX_TOKEN` at Docker Hub
-  (`SANDBOX_DOCKERCLOUD_AUTH_URL`) for a short-lived bearer token.
+  (`SANDBOX_DOCKERCLOUD_AUTH_URL`) for a short-lived bearer token. Keep the machine's
+  clock right: when it runs ahead of Docker's by more than that token's life less a minute,
+  plimsoll signs in to Docker again before every request, which is slower.
 - **<dfn>*Deny-all*</dfn> account policy.** The account's cloud network policy, the
   rules for which connections a sandbox may make, must default to deny-all: every
   connection is blocked unless a rule allows it (`sbx --cloud policy init deny-all`).

@@ -34,7 +34,7 @@ uncommitted edit is not what runs and cannot change between a check and the read
 Binary files, links, submodules, oversized projects, projects with no tracked files or
 more than 199 (the subject is the 200th file, plimsoll's limit) and a tracked file under
 `.pr-receipt/` are refused rather than silently omitted or misnamed. The test command can read the subject file like any other. Deleted files are absent from the tested
-head. The unsigned context file lists changed surviving files; the signed request
+head. The unsigned context file lists the surviving files changed since the PR left its base branch; the signed request
 contains the exact files that ran. A test failure still creates and uploads its
 receipt, then leaves the workflow red. Every output also holds `states.json`, which says
 plainly what the receipt covers, and the job summary shows it one line per state
@@ -409,5 +409,7 @@ small sum program in [INTERNAL · fixture →](fixture/test.mjs), run by this sc
 gVisor on 2026-10-21. `make receipt-suite` runs the script the same way and fails if its
 output names a directory of the machine that made it; the script then moves that output aside
 and leaves the output directory empty, so a workflow that uploads it after a failure publishes
-nothing. The number 0 labels the local
+nothing. The tested project's own files are part of that output: a project with a tracked file
+that names the home directory of the machine running the script (`/home/runner` on GitHub's
+hosted runners) gets no receipt until that text is changed. The number 0 labels the local
 exercise; no actual pull request or hosted workflow is asserted here.

@@ -24,7 +24,7 @@ service SandboxService {
   // daemon serves exactly one: a request that omits it is InvalidArgument and a
   // request on any other number is Unimplemented, in both cases before the
   // payload is read. The number is bumped when such a field is added; an
-  // informational field does not bump it. Current number: 8 (the Go constant
+  // informational field does not bump it. Current number: 9 (the Go constant
   // protocol.Number, which Describe reports).
   rpc Run(RunRequest) returns (RunResponse);
   // Describe reports the protocol number, the active provider, current isolation
@@ -183,7 +183,7 @@ message RunResources {
 // AdviceFinding is one metadata-only efficiency observation about a run's brokered
 // host.* calls (Prospector). It is EVIDENCE, never authoritative: its presence
 // never changes a run's exit_code, output, or isolation. Every string field is
-// templated from trusted inputs alone — the profile's route templates, one of four
+// templated from trusted inputs alone — the profile's route templates, one of five
 // HTTP verbs, and a sentence built from those plus numbers — so a finding can
 // neither echo a guest id/body/token nor become a prompt-injection channel.
 message AdviceFinding {
@@ -351,7 +351,7 @@ message RunResponse {
 // any language can reproduce it without a protobuf or JSON canonicalization
 // library.
 message RunRecord {
-  // version is the encoding version, 5: every field below, every time. A
+  // version is the encoding version, 6: every field below, every time. A
   // session call that may have run but ended in an error sets unanswered and
   // leaves result_sha256 empty. A live answer must carry this version; a verifier
   // of stored evidence reads every published version (record.published).
@@ -693,7 +693,7 @@ message SessionHeadMismatch {
 // SessionRunRequest is a RunRequest with a session ID, for a call in a session.
 // It is a separate message so that a daemon that predates sessions refuses it
 // (Unimplemented) instead of dropping the ID and running the payload alone. A
-// module payload has no session form; a cell exists only in a session. A daemon
+// module payload has no session form. A daemon
 // that predates cells drops the cell payload and refuses the request as having
 // none, marked not dispatched, so cells did not move the protocol number.
 message SessionRunRequest {
@@ -850,7 +850,7 @@ message FilesJoin {
 }
 
 // FilesList lists a folder, one page at a time: entries sorted by their bytes, folders
-// depth first, until budget_bytes (8 KiB to 8 MiB) ends the page (FilesListAnswer.more), a
+// depth first, until budget_bytes (8 KiB to 6 MiB) ends the page (FilesListAnswer.more), a
 // page that ends with more always holding an entry.
 // A listing is not isolated from changes made while it pages.
 message FilesList {
@@ -864,7 +864,7 @@ message FilesList {
 }
 
 // FilesReadMany reads at most 16,384 files in order, each up to max_bytes_each, until
-// budget_bytes ends the answer (FilesReadManyAnswer.more). One file's error does not
+// budget_bytes (8 KiB to 8 MiB) ends the answer (FilesReadManyAnswer.more). One file's error does not
 // fail the call.
 message FilesReadMany {
   repeated bytes paths = 1;

@@ -978,3 +978,12 @@ func TestRunSlotFollowsTheProvidersHold(t *testing.T) {
 	}
 	p.gone()
 }
+
+// A bare ErrSessionEnded, which names no reason, is a session's end and not a failure of
+// the infrastructure: isInfraErr reads the code a caller is told, not a list of its own
+// (hunt-quality-6).
+func TestABareSessionEndIsNotCountedAsAFailure(t *testing.T) {
+	if isInfraErr(fmt.Errorf("the call: %w", sandbox.ErrSessionEnded)) {
+		t.Error("a bare session end counts as an infrastructure failure")
+	}
+}

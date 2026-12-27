@@ -197,13 +197,18 @@ var fileTypeOfKind = map[string]FileType{"f": FileTypeFile, "d": FileTypeDir, "l
 
 // The bounds of a file call, the helper's own (docs/session-files.md).
 const (
-	MaxFilePath     = 4096    // bytes of one path
-	MaxFileRead     = 8 << 20 // bytes of one read, and of one readmany file
-	MaxFileWrite    = 4 << 20 // bytes of one write
-	MinFileBudget   = 8192    // bytes of a list or readmany answer, at least: room for its largest entry
-	MaxFileBudget   = 8 << 20 // and at most
-	MaxFileReadMany = 16384   // paths of one readmany; its budget, not the count, bounds its answer
-	MaxFileJoin     = 512     // pieces of one join, each at most MaxFileWrite bytes
+	MaxFilePath   = 4096    // bytes of one path
+	MaxFileRead   = 8 << 20 // bytes of one read, and of one readmany file
+	MaxFileWrite  = 4 << 20 // bytes of one write
+	MinFileBudget = 8192    // bytes of a list or readmany answer, at least: room for its largest entry
+	MaxFileBudget = 8 << 20 // and at most, for a readmany
+	// MaxFileListBudget is a list answer's most, under the helper's own bound (MaxFileBudget):
+	// an entry of a short name is 3.5 to 4.7 times its frames in the JSON the Python and
+	// TypeScript clients read, and they refuse an answer over 32 MiB, whole. The largest page
+	// of the shortest names is 27 MB of JSON at 6 MiB and over 32 MiB at 8.
+	MaxFileListBudget = 6 << 20
+	MaxFileReadMany   = 16384 // paths of one readmany; its budget, not the count, bounds its answer
+	MaxFileJoin       = 512   // pieces of one join, each at most MaxFileWrite bytes
 	// fileOutCap bounds what the driver keeps of the helper's stdout: the largest answer
 	// (a whole budget, or a read of MaxFileRead with its two frames) and room for the rest.
 	fileOutCap = MaxFileBudget + 4096
@@ -248,8 +253,10 @@ func fileRequestErr(format string, args ...any) error {
 }
 
 // Check refuses what the helper would refuse as malformed (its exit 2), with plimsoll's own
-// words: a path out of its scope, a number out of its bounds, a malformed glob or cursor. The
-// error never repeats the caller's path.
+// words: a path out of its scope, a number out of its bounds, a malformed glob or cursor. It
+// also refuses a read_many of at most 0 bytes a file, as it does a read of 0, where the helper
+// takes the first, and a list whose budget is over MaxFileListBudget, where the helper goes to
+// MaxFileBudget: the daemon is the stricter there. The error never repeats the caller's path.
 func (c FileCall) Check() error {
 	if c.Scope != FileScopeWork && c.Scope != FileScopeSandbox {
 		return fileRequestErr("the scope is WORK or SANDBOX")
@@ -280,7 +287,7 @@ func (c FileCall) Check() error {
 		}
 		return path("write's path", c.Path, false)
 	case FileList:
-		if err := checkFileBudget(c.Budget); err != nil {
+		if err := checkFileBudget(c.Op, c.Budget); err != nil {
 			return err
 		}
 		if err := path("list's folder", c.Path, true); err != nil {
@@ -299,7 +306,7 @@ func (c FileCall) Check() error {
 		if c.MaxBytes < 1 || c.MaxBytes > MaxFileRead {
 			return fileRequestErr("a read_many's max_bytes_each is 1 to %d", MaxFileRead)
 		}
-		if err := checkFileBudget(c.Budget); err != nil {
+		if err := checkFileBudget(c.Op, c.Budget); err != nil {
 			return err
 		}
 		for i, p := range c.Paths {
@@ -340,9 +347,13 @@ func (c FileCall) Check() error {
 	return fileRequestErr("the operation is one of %v", FileOps)
 }
 
-func checkFileBudget(b uint32) error {
-	if b < MinFileBudget || b > MaxFileBudget {
-		return fileRequestErr("a budget is %d to %d bytes", MinFileBudget, MaxFileBudget)
+func checkFileBudget(op FileOp, b uint32) error {
+	most := uint32(MaxFileBudget)
+	if op == FileList {
+		most = MaxFileListBudget
+	}
+	if b < MinFileBudget || b > most {
+		return fileRequestErr("a %s budget is %d to %d bytes", op, MinFileBudget, most)
 	}
 	return nil
 }

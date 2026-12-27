@@ -17,6 +17,7 @@ import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from unittest.mock import patch
 
 import verifiers.v1 as vf
 from pydantic import TypeAdapter, ValidationError
@@ -456,6 +457,25 @@ class OperationTests(Reset):
                 with self.assertRaises(SandboxError, msg=bad):
                     await view.write(bad, b"x")
 
+    async def test_every_error_of_the_workspace_is_the_sandboxs(self) -> None:
+        errors = (ws.WorkspaceCallError("the runner failed", None), TimeoutError("late"), ws.WorkspaceChangedError("changed"),
+                  PermissionError("no"), IsADirectoryError("a folder"))
+        async with provision_runtime(plugin()) as view:
+            for error in errors:
+                for method, call in (("run", lambda: view.run(["true"], {})), ("read", lambda: view.read("f", max_bytes=1)),
+                                     ("write", lambda: view.write("f", b"x"))):
+                    with self.subTest(type(error).__name__, method=method), \
+                            patch.object(ws.Workspace, method, side_effect=error), self.assertRaises(SandboxError):
+                        await call()
+
+    async def test_a_file_of_exactly_the_most_it_reads_is_read_and_one_byte_more_is_refused(self) -> None:
+        async with provision_runtime(plugin()) as view:
+            sb = FakeClient.opened[0][0]
+            sb.files[ROOT + "/full"], sb.files[ROOT + "/over"] = b"x" * ws.MAX_READ_BYTES, b"x" * (ws.MAX_READ_BYTES + 1)
+            self.assertEqual(len(await view.read("full")), ws.MAX_READ_BYTES)
+            with self.assertRaisesRegex(SandboxError, "past the"):
+                await view.read("over")
+
     async def test_what_it_refuses(self) -> None:
         async with provision_runtime(plugin()) as view:
             with self.assertRaisesRegex(SandboxError, "cannot keep a process running"):
@@ -535,6 +555,30 @@ class RecordLogTests(Reset):
         self.assertEqual(summary, {"sessions": 8, "records": 48, "closed": 8, "tiers": {"kernel": 48}, "incomplete": []})
         kinds = [e["kind"] for e in self._entries()]
         self.assertEqual((kinds.count("open"), kinds.count("close")), (8, 8))
+
+    async def test_a_log_that_cannot_be_written_does_not_fail_the_call_it_tells_of(self) -> None:
+        async with provision_runtime(plugin(record_log=self.log)) as view:
+            await view.run(["true"], {})
+            os.rename(self.log, self.log + ".kept")
+            os.mkdir(self.log)
+            with self.assertLogs("plimsoll_client", "ERROR") as logged:
+                await view.write("answer.txt", b"6\n")
+                self.assertEqual((await view.run(["true"], {})).exit_code, 0)
+            self.assertEqual(len(logged.output), 2)
+            os.rmdir(self.log)
+            os.rename(self.log + ".kept", self.log)
+        with self.assertRaisesRegex(RecordLogError, "closed session .* after 3 calls, the log holds 1"):
+            check_record_log(self.log)
+
+    async def test_a_line_that_is_no_line_of_a_log_fails(self) -> None:
+        for line in ("[]", "7", "{}", '{"kind":"other"}', '{"kind":"open"}', '{"kind":"close","calls":0}', '{"kind":"close","error":"x"}',
+                     '{"kind":"close","session":"s","calls":0}', '{"kind":"record"}'):
+            with self.subTest(line):
+                os.makedirs(os.path.dirname(self.log), exist_ok=True)
+                with open(self.log, "w", encoding="utf-8") as f:
+                    f.write(line + "\n")
+                with self.assertRaisesRegex(RecordLogError, ":1: "):
+                    check_record_log(self.log)
 
     async def test_a_changed_record_fails(self) -> None:
         await self._one_rollout()

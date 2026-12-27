@@ -106,7 +106,7 @@ from ._transport import in_thread, to_thread
 from .client import Client
 from .errors import PlimsollError
 from .types import RunRecord, meets
-from .workspace import MAX_READ_BYTES, ExecOutcome, Workspace, WorkspacePathError, WorkspaceTooLargeError, step_kind
+from .workspace import MAX_READ_BYTES, ExecOutcome, Workspace, WorkspaceCallError, WorkspacePathError, WorkspaceTooLargeError, step_kind
 
 __all__ = [
     "PlimsollBackend",
@@ -144,7 +144,8 @@ class PlimsollConfig(CustomRuntimeConfig, NetworkPolicyConfig):
     environment variable holding its bearer token. ``image`` and ``workdir``, when set,
     must be the daemon's own (None: whatever it runs). ``command_timeout`` is each call's
     budget in seconds, capped by the daemon's. ``record_log`` is a JSON-lines file on the
-    evaluator that receives every call's checked record."""
+    evaluator that receives every call's checked record, less one that could not be written, which is
+    logged as an error."""
 
     url: str
     token_env: str = "PLIMSOLL_TOKEN"
@@ -343,7 +344,9 @@ class PlimsollBackend(RuntimeBackend):
     def cleanup(self) -> None:
         """Closes the session (its sandbox and files are gone) and logs the daemon's count
         of calls and last record. Idempotent; also run at interpreter exit. A cleanup made
-        while :meth:`start` is opening waits for that open and closes the session it opened."""
+        while :meth:`start` is opening waits for that open, however long the daemon takes to
+        answer it (at most the client's ``request_timeout`` for each of its two requests), and
+        closes the session it opened."""
         with self._open_lock:
             self._release()
 
@@ -384,6 +387,17 @@ class PlimsollBackend(RuntimeBackend):
         # verifiers runs many rollouts at once, each with a backend of its own, often
         # into one log: one lock for the process and one append per line, so lines of
         # different sessions never interleave.
+        try:
+            self._append(path, data)
+        except OSError as e:
+            if entry["kind"] == "open":
+                raise  # no call was made yet: the runtime does not start without its log
+            # The call it tells of ran and its answer stands. The log then fails its check, or, when
+            # the lost line was the session's last, lists that session as incomplete.
+            logger.error("plimsoll runtime %s: the record log %s lost a %s line: %s", self.name, path, entry["kind"], e)
+
+    @staticmethod
+    def _append(path: str, data: bytes) -> None:
         with _LOG_LOCK:
             parent = os.path.dirname(path)
             if parent:
@@ -410,8 +424,8 @@ class PlimsollBackend(RuntimeBackend):
             return await in_thread(getattr(workspace, method), *args, **kwargs)
         except PlimsollError as e:
             raise SandboxError(str(e)) from e
-        except (WorkspacePathError, WorkspaceTooLargeError) as e:
-            raise SandboxError(f"plimsoll runtime: {e}") from e
+        except (WorkspaceCallError, WorkspacePathError, WorkspaceTooLargeError, OSError) as e:
+            raise SandboxError(f"plimsoll runtime: {method}: {e}") from e
 
     async def _run_argv(self, argv: Sequence[str], env: Mapping[str, str], stdin: bytes) -> ExecOutcome:
         return await self._ws("run", list(argv), env=dict(env), stdin=stdin)
@@ -447,20 +461,12 @@ class PlimsollBackend(RuntimeBackend):
     async def read(self, runtime: Runtime, path: str, max_bytes: Optional[int] = None) -> bytes:
         if max_bytes is not None and max_bytes <= 0:
             return b""
-        cap = MAX_READ_BYTES if max_bytes is None else min(max_bytes, MAX_READ_BYTES)
-        try:
-            data = await self._ws("read", path, max_bytes=cap)
-        except FileNotFoundError as e:
-            raise SandboxError(f"read {path!r}: {e}") from e
-        if len(data) >= MAX_READ_BYTES and (max_bytes is None or max_bytes > MAX_READ_BYTES):
-            raise SandboxError(f"read {path!r}: at least {MAX_READ_BYTES} bytes, the most the plimsoll runtime reads at once")
-        return data
+        if max_bytes is None or max_bytes > MAX_READ_BYTES:  # a file past the most one call reads is refused, never cut
+            return await self._ws("read_whole", path, limit=MAX_READ_BYTES)
+        return await self._ws("read", path, max_bytes=max_bytes)
 
     async def write(self, runtime: Runtime, path: str, data: bytes) -> None:
-        try:
-            await self._ws("write", path, bytes(data))
-        except OSError as e:
-            raise SandboxError(f"write {path!r}: {e}") from e
+        await self._ws("write", path, bytes(data))
 
     async def expose(self, port: int) -> str:
         raise SandboxError("the plimsoll runtime publishes no ports: nothing inside its sandbox is reachable from outside")
@@ -550,7 +556,8 @@ def check_record_log(path: str, *, minimum_isolation: Optional[str] = None) -> D
     session the log cannot show whole, with why (a call cut in flight leaves the daemon
     counting a call whose record this client never received, and the close says so; a
     session with no close in the log may still be open). Every record in the log checks
-    either way. Raises :class:`RecordLogError` naming the first line that fails."""
+    either way. A line about a session after its close is not refused for that. Raises
+    :class:`RecordLogError` naming the first line that fails."""
     v.floor(minimum_isolation)
     chains: Dict[str, List[RunRecord]] = {}
     closed = 0
@@ -565,7 +572,13 @@ def check_record_log(path: str, *, minimum_isolation: Optional[str] = None) -> D
                 entry = json.loads(line)
             except ValueError as e:
                 raise RecordLogError(f"{path}:{n}: not JSON: {e}") from None
+            if not isinstance(entry, dict):
+                raise RecordLogError(f"{path}:{n}: not a line of a record log: no JSON object")
             kind = entry.get("kind")
+            if kind not in ("open", "record", "close"):
+                raise RecordLogError(f"{path}:{n}: not a line of a record log: kind {kind!r}")
+            if kind != "record" and not isinstance(entry.get("session"), str):
+                raise RecordLogError(f"{path}:{n}: the {kind} line names no session")
             if kind == "record":
                 try:
                     r = RunRecord(**entry["record"])
@@ -587,7 +600,7 @@ def check_record_log(path: str, *, minimum_isolation: Optional[str] = None) -> D
             elif kind == "close" and "calls" in entry:
                 chain = chains.get(entry["session"], [])
                 last = chain[-1].sha256 if chain else ""
-                if entry["calls"] != len(chain) or entry["last_record_sha256"] != last:
+                if entry["calls"] != len(chain) or entry.get("last_record_sha256") != last:
                     raise RecordLogError(
                         f"{path}:{n}: the daemon closed session {entry['session'][:12]} after {entry['calls']} calls, the log holds {len(chain)}"
                     )
@@ -595,7 +608,7 @@ def check_record_log(path: str, *, minimum_isolation: Optional[str] = None) -> D
                 closed_sessions.add(entry["session"])
             elif kind == "close":
                 close_errors[entry.get("session", "")] = str(entry.get("error", "the close failed"))
-            elif kind == "open":
+            else:
                 chains.setdefault(entry["session"], [])
     incomplete = [
         {"session": session[:12], "records": len(chain), "reason": close_errors.get(session, "no close in the log")}

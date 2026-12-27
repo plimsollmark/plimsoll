@@ -29,7 +29,11 @@ unless all of the following are verifiably in force:
   since only that API reports which image a sandbox booted. For docker also no `unconfined`
   <dfn>*seccomp*</dfn>: seccomp is the kernel feature that limits which requests a
   container may make to the kernel, and `unconfined` switches it off; the check covers
-  both profile settings, `SANDBOX_DOCKER_SECCOMP` and `SANDBOX_DOCKER_SECCOMP_SDK`. And for
+  both profile settings, `SANDBOX_DOCKER_SECCOMP` and `SANDBOX_DOCKER_SECCOMP_SDK`. (Under
+  <dfn>*gVisor*</dfn>, a kernel written as an ordinary program that answers the container's
+  requests itself, plimsoll starts every container with `seccomp=unconfined`, and a container
+  scanner may warn about it: gVisor, not a profile, is the wall there
+  ([seccomp.md](seccomp.md)).) And for
   docker, the <dfn>*guest guard*</dfn> proven in force: plimsoll's own seccomp filter in front
   of every program plimsoll starts in a docker container, which refuses the code a private view
   of the system of its own, mounts and tracing
@@ -85,7 +89,7 @@ than a startup loop.
 One provider is refused whatever <dfn>*isolation tier*</dfn> (how strong the walls around
 a run are) it reports: `wslc`, WSL containers on Windows, in both of its modes, the
 per-run mode's `vm` (stated only with `SANDBOX_WSLC_ACCEPT_VM_TIER=1`) included, with or
-without <dfn>*gVisor*</dfn> (Google's sandbox kernel) inside its virtual machines.
+without gVisor (Google's sandbox kernel) inside its virtual machines.
 Microsoft states that WSL is not a security sandbox for running untrusted code, and
 inside each of its virtual machines five of the docker provider's controls are missing
 ([wslc.md](wslc.md#the-tier-and-why-hardened-mode-refuses-it)).

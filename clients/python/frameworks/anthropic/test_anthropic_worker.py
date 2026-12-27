@@ -13,6 +13,7 @@ import time
 import types
 import unittest
 from typing import Any, Dict, List, Optional
+from unittest.mock import patch
 
 from anthropic.lib.tools import BetaAsyncFunctionTool, ToolError
 from anthropic.lib.tools._tool_dispatch import tool_registry  # the runner's own index: a change there fails here, which is the point
@@ -513,6 +514,7 @@ class FileToolTests(unittest.TestCase):
     def test_read_write_edit(self) -> None:
         h = Harness()
         self.assertEqual(h.call("write", file_path="src/app.py", content="one\ntwo\nthree\n"), "wrote 14 bytes to src/app.py")
+        self.assertEqual(h.call("write", file_path="accent.txt", content="\u00e9"), "wrote 2 bytes to accent.txt")
         self.assertEqual(h.call("read", file_path="src/app.py"), "one\ntwo\nthree\n")
         self.assertEqual(h.call("read", file_path="/work/src/app.py", view_range=[2, 3]), "two\nthree")
         self.assertEqual(h.call("read", file_path="src/app.py", view_range=[3, -1]), "three\n")
@@ -554,6 +556,8 @@ class FileToolTests(unittest.TestCase):
         self.assertEqual(h.call("glob", pattern="*.nothing"), "no matches")
         with self.assertRaises(ToolError):
             h.call("glob", pattern="/etc/*")
+        with patch.object(FakeWorkspace, "glob", return_value=[f"f{i:03}" for i in range(200)]):
+            self.assertIn("there may be more", h.call("glob", pattern="*").splitlines()[-1])
         self.assertEqual(h.call("grep", pattern="^import"), "src/a.py:1:import os\nsrc/lib/b.py:1:import sys")
         self.assertEqual(h.call("grep", pattern="absent"), "no matches")
 

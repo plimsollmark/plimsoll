@@ -395,6 +395,11 @@ func buildMinter(profile string, tc *tokenConfig) (sandbox.TokenMinter, string, 
 	}
 	switch tc.Type {
 	case "", "static":
+		// A key of the other type does nothing, so a token meant to be minted per run
+		// would be sent as it stands: refused, as parsePlacement refuses another place's.
+		if tc.SecretEnv != "" || tc.TTLSec != 0 || tc.Issuer != "" || tc.Audience != "" || tc.KeyID != "" {
+			return nil, "", fmt.Errorf("grants: profile %q: token.secret_env, ttl_sec, issuer, audience and key_id need token.type \"jwt\"", profile)
+		}
 		if tc.Env == "" {
 			return nil, "", fmt.Errorf("grants: profile %q: token.env is required for a static token", profile)
 		}
@@ -409,6 +414,9 @@ func buildMinter(profile string, tc *tokenConfig) (sandbox.TokenMinter, string, 
 		}
 		return sandbox.StaticToken(v), v, nil
 	case "jwt":
+		if tc.Env != "" {
+			return nil, "", fmt.Errorf("grants: profile %q: token.env belongs to token.type \"static\"", profile)
+		}
 		if tc.SecretEnv == "" {
 			return nil, "", fmt.Errorf("grants: profile %q: token.secret_env is required for a jwt token", profile)
 		}
@@ -723,15 +731,11 @@ func parseHealthCheck(line string) (*sandbox.HostRoute, error) {
 	if strings.TrimSpace(line) == "" {
 		return nil, nil
 	}
-	fields := strings.Fields(line)
-	if len(fields) != 2 {
-		return nil, fmt.Errorf("health_check %q must be %q", line, "METHOD /path")
+	route, err := ParseRoute(line)
+	if err != nil {
+		return nil, fmt.Errorf("health_check %w", err)
 	}
-	method, path := strings.ToUpper(fields[0]), fields[1]
-	if !strings.HasPrefix(path, "/") {
-		return nil, fmt.Errorf("health_check %q: path must be absolute", line)
-	}
-	return &sandbox.HostRoute{Method: method, Path: path}, nil
+	return &route, nil
 }
 
 // parseRouteKeyed turns a profile object keyed by "METHOD /path" lines (route_max_calls,
@@ -746,7 +750,7 @@ func parseRouteKeyed[T any](field string, m map[string]T) (map[sandbox.HostRoute
 	out := make(map[sandbox.HostRoute]T, len(m))
 	spelled := make(map[sandbox.HostRoute]string, len(m))
 	for _, line := range slices.Sorted(maps.Keys(m)) { // sorted: a deterministic first error
-		route, err := parseRoute(line)
+		route, err := ParseRoute(line)
 		if err != nil {
 			return nil, fmt.Errorf("%s entry %w", field, err)
 		}
@@ -763,7 +767,7 @@ func parseRouteKeyed[T any](field string, m map[string]T) (map[sandbox.HostRoute
 func parseAllow(lines []string) ([]sandbox.HostRoute, error) {
 	routes := make([]sandbox.HostRoute, 0, len(lines))
 	for _, line := range lines {
-		route, err := parseRoute(line)
+		route, err := ParseRoute(line)
 		if err != nil {
 			return nil, fmt.Errorf("allow entry %w", err)
 		}
@@ -772,8 +776,8 @@ func parseAllow(lines []string) ([]sandbox.HostRoute, error) {
 	return routes, nil
 }
 
-// parseRoute turns one "METHOD /path" line into a HostRoute, the method upper-cased.
-func parseRoute(line string) (sandbox.HostRoute, error) {
+// ParseRoute turns one "METHOD /path" line into a HostRoute, the method upper-cased.
+func ParseRoute(line string) (sandbox.HostRoute, error) {
 	fields := strings.Fields(line)
 	if len(fields) != 2 {
 		return sandbox.HostRoute{}, fmt.Errorf("%q must be %q", line, "METHOD /path")
@@ -832,7 +836,7 @@ func ParseBatchOf(raw map[string][]string) (map[sandbox.HostRoute]sandbox.HostRo
 
 // parseBatchRoute parses one side of a batch_of relation: a GET a grant could hold.
 func parseBatchRoute(line string) (sandbox.HostRoute, error) {
-	route, err := parseRoute(line)
+	route, err := ParseRoute(line)
 	if err != nil {
 		return sandbox.HostRoute{}, fmt.Errorf("batch_of %w", err)
 	}

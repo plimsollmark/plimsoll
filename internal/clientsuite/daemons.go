@@ -127,7 +127,7 @@ var Daemons = []Daemon{
 	{"tls", []string{"PLIMSOLL_TLS_URL", "PLIMSOLL_TLS_CA"},
 		"the wasm provider over TLS; its self-signed certificate (for 127.0.0.1, ::1 and example.com) is in the PEM file the second variable names, the only authority a client must trust to reach it", serveTLSDaemon},
 	{"rate", []string{"PLIMSOLL_RATE_URL"},
-		"the wasm provider whose callers may start 60 runs a minute with a burst of 1: a run sent right after another is refused, marked capacity, limit rate, with a google.rpc.RetryInfo wait of at most 1 s (a rate slow enough that two runs sent one after the other on a loaded machine are never a refill apart), which a client waits out and sends again (queue item 26)", serveOne(func() plimsollv1connect.SandboxServiceHandler {
+		"the wasm provider whose callers may start 60 runs a minute with a burst of 1: a run sent right after another is refused, marked capacity, limit rate, with a google.rpc.RetryInfo wait of at most 1 s (a rate slow enough that two runs sent one after the other on a loaded machine are never a refill apart), which a client waits out and sends again", serveOne(func() plimsollv1connect.SandboxServiceHandler {
 			svc := Quiet(rpc.NewSandboxService(sandboxtest.Wasm()))
 			svc.Limiter = rpc.NewCodeLimiter(8, 8, rpc.Rate{PerMin: 60, Burst: 1}, rpc.Rate{})
 			return svc

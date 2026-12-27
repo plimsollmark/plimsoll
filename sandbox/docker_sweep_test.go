@@ -190,7 +190,11 @@ func runtimeArgs(d *sandbox.DockerSandbox) []string {
 	if d.Runtime == "" {
 		return nil
 	}
-	return []string{"--runtime", d.Runtime}
+	args := []string{"--runtime", d.Runtime}
+	if d.Runtime == "runsc" {
+		args = append(args, "--security-opt", "seccomp=unconfined") // as every run under gVisor (lockdownFlags)
+	}
+	return args
 }
 
 // zombieWorkload, a Python program, leaves two processes for a program in $PROG (a JSON

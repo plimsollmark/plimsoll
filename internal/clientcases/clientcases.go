@@ -139,8 +139,6 @@ var Clients = map[string]Client{
 		PathPayload:           "clients/python/tests/test_agreement.py",
 		PathNetwork:           "clients/python/tests/test_network.py",
 	}},
-	// The TypeScript client's errors carry no kind of rule yet (PlimsollError has a code
-	// and flags; the rule is only in the message), so its verdicts state the outcome alone.
 	// The Rust client (clients/rust), run by its own tests/shared_cases.rs under make rust-suite
 	// (clients/rust/client_test.go reads its verdicts). It has the paths that need no daemon of
 	// the Go test suite; files-call and rejected-close, whose files and liar daemons client_test.go
@@ -169,6 +167,8 @@ var Clients = map[string]Client{
 		PathRejectedClose:     "clients/rust/tests/shared_cases.rs",
 		PathNetwork:           "clients/rust/src/client/tests.rs",
 	}},
+	// The TypeScript client's errors carry no kind of rule yet (PlimsollError has a code
+	// and flags; the rule is only in the message), so its verdicts state the outcome alone.
 	"typescript": {Name: "typescript", Checks: false, Paths: map[string]string{
 		PathDigest:            "clients/typescript/test/record.test.ts",
 		PathStatesOnly:        "clients/typescript/test/record.test.ts",
@@ -904,7 +904,7 @@ func (a *Account) checkDifferences() error {
 	seen := map[string]bool{}
 	for _, d := range a.Differences {
 		if _, ok := Clients[d.Client]; !ok {
-			return fmt.Errorf("a difference names the client %q, which is not one of the three", d.Client)
+			return fmt.Errorf("a difference names the client %q, which is not one of them", d.Client)
 		}
 		if !slices.Contains([]string{"language", "design", "open"}, d.Basis) || d.Why == "" || len(d.Says) == 0 || len(d.Cases) == 0 {
 			return fmt.Errorf("a difference of %s needs cases, what it says, a basis (language, design or open) and why", d.Client)

@@ -798,7 +798,6 @@ func testProviderWith(t *testing.T, edit func(*Config)) (*Provider, *fakeAPI, *f
 		t.Fatal(err)
 	}
 	p.dialAddr = sd.addr
-	p.pf.TTL = 0
 	sd.run = func(argv []string, stdin []byte) (string, string, int32) {
 		if strings.Contains(strings.Join(argv, " "), nativehelper.InContainer) {
 			return runnerReport(t, stdin), "", 0
@@ -1227,6 +1226,9 @@ func TestOnlyTheProvenNetworkPolicySetRuns(t *testing.T) {
 			_, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "1"})
 			if refusal(err) != sandbox.RefusalEnvironment || !strings.Contains(err.Error(), "network policy set changed") {
 				t.Fatalf("run after %s: %v", tc.name, err)
+			}
+			if err := p.Preflight(context.Background()); err == nil || !strings.Contains(err.Error(), "network policy set changed") {
+				t.Fatalf("Preflight after a run met %s: %v; every run is refused", tc.name, err)
 			}
 			drained(t, p)
 			sd.mu.Lock()

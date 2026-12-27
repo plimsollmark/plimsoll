@@ -355,3 +355,116 @@ func (k *kernelPool) RunProject(ctx context.Context, req sandbox.ProjectRequest)
 	res.Isolation = sandbox.IsolationKernel
 	return res, err
 }
+
+// A cell whose stated limit is longer than the daemon's session lifetime runs fresh: a waiting
+// member would end during it (hunt-quality-637).
+func TestPreferWarmCellLongerThanTheSessionLifetimeRunsFresh(t *testing.T) {
+	svc, p := pooledService(2, 1)
+	svc.Sessions.Lifetime = 30 * time.Second
+	req := cellRequest("6 * 7", true)
+	req.Msg.TimeoutMs = 60_000
+	if resp := runCell(t, svc, authenticatedContext("alice"), req); resp.GetWarm() {
+		t.Fatal("a 60 s cell ran in a member that ends after at most 30 s")
+	}
+	if n := len(p.Opened()); n != 0 {
+		t.Fatalf("%d members claimed for a cell none can hold", n)
+	}
+	// A limit that fits runs warm, however little of the lifetime is left past it.
+	svc.Sessions.Lifetime = 90 * time.Second
+	if resp := runCell(t, svc, authenticatedContext("alice"), req); !resp.GetWarm() {
+		t.Error("a 60 s cell under a 90 s session lifetime did not run in the waiting member")
+	}
+	// Under a long session lifetime the member lives the cell's limit and the margin only: a
+	// member whose close failed must not bill for the rest of the lifetime.
+	svc.Sessions.Lifetime, p.Warm = 30*time.Minute, 1
+	runCell(t, svc, authenticatedContext("alice"), req)
+	opened := p.Opened()
+	if got := opened[len(opened)-1].Options.Lifetime; got != time.Minute+oneCallMargin {
+		t.Errorf("a 60 s cell's member lives %v; want its limit and the margin, %v", got, time.Minute+oneCallMargin)
+	}
+}
+
+// softwarePool is a provider that states the software its fresh runs use, before and in
+// their results.
+type softwarePool struct {
+	*sandboxtest.Pooled
+	stated sandbox.Environments
+}
+
+func (s *softwarePool) Environments() sandbox.Environments        { return s.stated }
+func (s *softwarePool) SessionEnvironments() sandbox.Environments { return s.stated }
+
+func (s *softwarePool) RunProject(ctx context.Context, req sandbox.ProjectRequest) (sandbox.ProjectResult, error) {
+	res, err := s.Pooled.RunProject(ctx, req)
+	res.SoftwareIdentity = s.stated.Project.SoftwareIdentity
+	return res, err
+}
+
+// refreshedPool is a daemon whose provider states one image and whose waiting member runs
+// another, made before the provider's image was refreshed.
+func refreshedPool() (svc *SandboxService, p *sandboxtest.Pooled, stated, member string) {
+	env := func(id string) sandbox.Environments {
+		e := sandbox.PayloadEnvironment{Identity: "image:" + id, SoftwareIdentity: id,
+			Languages: []sandbox.Language{sandbox.LanguagePython, sandbox.LanguageJavaScript}}
+		return sandbox.Environments{JavaScript: e, Project: e}
+	}
+	stated, member = "oci-manifest:linux/amd64@sha256:aaaa", "oci-manifest:linux/amd64@sha256:bbbb"
+	svc, p = pooledService(2, 1)
+	svc.Sandbox = &softwarePool{p, env(stated)}
+	opened := env(member)
+	p.OpenedEnvironments = &opened
+	return svc, p, stated, member
+}
+
+// The software rule is checked again against the member that was claimed: one made from
+// another image than the rule names runs none of the cell, which runs fresh
+// (hunt-quality-1036).
+func TestPreferWarmMemberOfAnotherImageRunsFresh(t *testing.T) {
+	svc, p, stated, _ := refreshedPool()
+	req := cellRequest("1", true)
+	req.Msg.SoftwareRule = &plimsollv1.SoftwareRule{Mode: "exact", Identities: []string{stated}}
+	resp := runCell(t, svc, authenticatedContext("alice"), req)
+	if resp.GetWarm() || resp.GetSoftwareIdentity() != stated || len(p.FreshRuns()) != 1 {
+		t.Fatalf("warm %v on %q, %d fresh runs; want the fresh run on %q", resp.GetWarm(), resp.GetSoftwareIdentity(), len(p.FreshRuns()), stated)
+	}
+	waitClosed(t, p)
+	if n := p.Opened()[0].Calls(); n != 0 {
+		t.Fatalf("the member of another image ran %d calls; want none", n)
+	}
+}
+
+// An answer from a member states the software that member runs, not what the
+// provider states for its next one and not nothing (hunt-quality-1036).
+func TestPreferWarmAnswerStatesTheMembersSoftware(t *testing.T) {
+	svc, _, _, member := refreshedPool()
+	resp := runCell(t, svc, authenticatedContext("alice"), cellRequest("1", true))
+	if !resp.GetWarm() || resp.GetSoftwareIdentity() != member {
+		t.Fatalf("warm %v on %q; want the member's, %q", resp.GetWarm(), resp.GetSoftwareIdentity(), member)
+	}
+}
+
+// The run's slot stays taken until the member's sandbox is gone, not merely until its close
+// has returned: or more sandboxes run than the limit says (hunt-quality-1036).
+func TestPreferWarmHoldsItsSlotUntilTheMemberIsGone(t *testing.T) {
+	svc, p := pooledService(2, 1)
+	p.HoldDeletes = true
+	svc.Limiter = NewCodeLimiter(1, 0, Rate{}, Rate{})
+	runCell(t, svc, authenticatedContext("alice"), cellRequest("1", true))
+	member := p.Opened()[0]
+	inTime := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: not within 10 s", what)
+			}
+		}
+	}
+	inTime("the member's close", func() bool { return member.Err() != nil })
+	// fixed-wait: a look for something that must not happen, the slot given back with the sandbox still there
+	time.Sleep(50 * time.Millisecond)
+	if n := svc.Limiter.Stats().InFlight; n != 1 {
+		t.Fatalf("%d slots taken while the member's sandbox is still being deleted; want 1", n)
+	}
+	member.FinishDelete()
+	inTime("the slot given back once the sandbox is gone", func() bool { return svc.Limiter.Stats().InFlight == 0 })
+}

@@ -669,9 +669,8 @@ func (p *Pool) OpenSession(ctx context.Context, opts client.SessionOptions, req 
 		if err != nil || req.Provider == "" || s.Provider() == req.Provider {
 			return s, err
 		}
-		// The open answer states the provider, and the client holds every call's record
-		// to it, so a daemon restarted on another provider since its Describe answer
-		// would run every call there. The session is closed, detached from a caller that
+		// The open answer states the provider, so a daemon restarted on another one since
+		// its Describe answer would run every call there. The session is closed, detached from a caller that
 		// may have given up but within a budget of its own, and the mismatch is unmarked
 		// and never retried: a sandbox was made.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mismatchCloseBudget)

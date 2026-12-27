@@ -120,8 +120,9 @@ func (l *refusalLog) note(log *slog.Logger, caller, procedure string, err error,
 		l.callers = map[string]*refusalEntry{}
 	}
 	// Once a window, entries whose window has passed leave the table; a count still
-	// owed goes on a line of its own then, so a caller that stops refusing does not take
-	// its last count with it. This refusal's caller keeps its entry: its count goes on
+	// owed goes on a line of its own then. Only a refusal does this, no timer and no
+	// shutdown, so the last count of a caller that stops is never logged when no other
+	// caller is refused after it. This refusal's caller keeps its entry: its count goes on
 	// the line this refusal writes.
 	if now.Sub(l.swept) >= refusalLogEvery {
 		l.swept = now

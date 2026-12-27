@@ -109,7 +109,6 @@ func (p *Provider) checkDriver(ctx context.Context) (sandbox.IsolationClass, str
 	regained := p.tierLost && tier != sandbox.IsolationUnknown
 	if lost {
 		p.tierLost = true
-		p.pf.Forget()
 	}
 	if regained {
 		p.tierLost = false

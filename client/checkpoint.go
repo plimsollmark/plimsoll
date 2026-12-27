@@ -212,9 +212,6 @@ func ParseCheckpoint(data []byte) (Checkpoint, error) {
 	if err := d.Decode(&c); err != nil {
 		return Checkpoint{}, fmt.Errorf("%w: %w", ErrInvalidCheckpoint, err)
 	}
-	if d.More() {
-		return Checkpoint{}, fmt.Errorf("%w: text after the object", ErrInvalidCheckpoint)
-	}
 	if err := c.Validate(); err != nil {
 		return Checkpoint{}, err
 	}

@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -171,13 +172,6 @@ func run() int {
 			slog.Error("SANDBOX_MAX_SESSIONS is set but the provider keeps no sessions", "provider", sb.Name())
 			return 1
 		}
-		// A session's sandbox bills for every second it is not suspended, which the paid
-		// allowances charge (internal/rpc/spend.go); one that never suspended would bill
-		// for its whole lifetime.
-		if metered && sc.IdleTimeout == 0 {
-			slog.Error("SANDBOX_SESSION_IDLE=0 (never suspend) with a provider billed by the second: an idle session would bill until its lifetime ends; set an idle timeout", "provider", sb.Name())
-			return 1
-		}
 		// The admission wrapper always has the method; a provider without a pool
 		// answers ErrUnsupported through it.
 		if _, ok := sb.(sandbox.SessionPool); poolSize > 0 && !ok {
@@ -282,7 +276,7 @@ func run() int {
 		// over it keeps any address the operator sets. A real provider is held to a
 		// loopback bind below, which the unset address (127.0.0.1:8746) already is.
 		openMode = sb.Name() != "disabled"
-		slog.Warn("PLIMSOLL_TOKEN unset: auth DISABLED (open dev mode); every caller on this host may run code", "provider", sb.Name())
+		slog.Warn("PLIMSOLL_TOKEN unset: auth DISABLED (open dev mode); every caller that reaches this daemon may use it", "provider", sb.Name())
 	}
 
 	// TLS is resolved before the hardened policy so the policy can check the
@@ -584,26 +578,36 @@ func run() int {
 	// The loop ends with the process, which exits as soon as the drain returns: the drain
 	// may be waiting on a removal that failed and that only this loop retries.
 	if reconciles || preflights {
+		pass := func() {
+			// A provider's panic here must not take the daemon and its runs down: it is
+			// logged by its type and place, never its value, and the next pass runs.
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("the provider panicked in the background checks", "provider", sb.Name(), "panic_type", fmt.Sprintf("%T", r), "stack", string(debug.Stack()))
+				}
+			}()
+			if c := sb.IsolationClass(); preflights && (c == sandbox.IsolationUnknown || c < proven) {
+				if err := svc.Ready(context.Background()); err != nil {
+					slog.Warn("isolation evidence is below what startup proved; requests whose minimum isolation is above it are refused",
+						"provider", sb.Name(), "isolation", sb.IsolationClass().String(), "proven", proven.String(), "error", err)
+				}
+			}
+			if !reconciles {
+				return
+			}
+			rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			n, err := rec.ReconcileOrphans(rctx)
+			cancel()
+			switch {
+			case err != nil:
+				slog.Warn("orphan reconciliation failed", "provider", sb.Name(), "error", err)
+			case n > 0:
+				slog.Warn("orphan reconciliation reaped leaked sandboxes", "provider", sb.Name(), "count", n)
+			}
+		}
 		go func() {
 			for range time.Tick(maintenanceEvery) {
-				if c := sb.IsolationClass(); preflights && (c == sandbox.IsolationUnknown || c < proven) {
-					if err := svc.Ready(context.Background()); err != nil {
-						slog.Warn("isolation evidence is below what startup proved; requests whose minimum isolation is above it are refused",
-							"provider", sb.Name(), "isolation", sb.IsolationClass().String(), "proven", proven.String(), "error", err)
-					}
-				}
-				if !reconciles {
-					continue
-				}
-				rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				n, err := rec.ReconcileOrphans(rctx)
-				cancel()
-				switch {
-				case err != nil:
-					slog.Warn("orphan reconciliation failed", "provider", sb.Name(), "error", err)
-				case n > 0:
-					slog.Warn("orphan reconciliation reaped leaked sandboxes", "provider", sb.Name(), "count", n)
-				}
+				pass()
 			}
 		}()
 	}
@@ -859,7 +863,7 @@ func newHTTPServer(addr string, handler http.Handler, tlsConf *tls.Config, write
 		TLSConfig:                    tlsConf,
 		ReadHeaderTimeout:            5 * time.Second,
 		ReadTimeout:                  30 * time.Second, // includes bounded request body; stops slow uploads
-		WriteTimeout:                 6 * time.Minute,  // above the RPC hard ceiling + response write
+		WriteTimeout:                 6 * time.Minute,  // the egress guard's: the RPC and metrics listeners set their own
 		IdleTimeout:                  2 * time.Minute,
 		MaxHeaderBytes:               32 << 10,
 	}
@@ -1050,12 +1054,12 @@ func writeHostCallMetrics(w io.Writer, series []rpc.HostCallSeriesSnapshot) {
 	if len(series) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "# HELP plimsoll_host_calls_total Brokered host-API calls, by grant profile, method, and route template.\n")
+	fmt.Fprintf(w, "# HELP plimsoll_host_calls_total Brokered host-API calls, by grant profile, method, and route template; at most the first 256 of a run.\n")
 	fmt.Fprintf(w, "# TYPE plimsoll_host_calls_total counter\n")
 	for _, s := range series {
 		fmt.Fprintf(w, "plimsoll_host_calls_total{%s} %d\n", hostCallLabels(s, ""), s.Count)
 	}
-	fmt.Fprintf(w, "# HELP plimsoll_host_call_latency_seconds Upstream latency of brokered host-API calls.\n")
+	fmt.Fprintf(w, "# HELP plimsoll_host_call_latency_seconds Upstream latency of brokered host-API calls; at most the first 256 of a run.\n")
 	fmt.Fprintf(w, "# TYPE plimsoll_host_call_latency_seconds histogram\n")
 	bounds := rpc.HostCallLatencyBounds()
 	for _, s := range series {
@@ -1082,8 +1086,8 @@ func hostCallLabels(s rpc.HostCallSeriesSnapshot, extra string) string {
 }
 
 // escapeLabelValue escapes a Prometheus label value: backslash, double quote, and
-// newline. The result is placed inside %q, which adds the surrounding quotes;
-// pre-escaping keeps a template's own characters from breaking the exposition.
+// newline. The caller adds the surrounding quotes;
+// escaping keeps a template's own characters from breaking the exposition.
 func escapeLabelValue(v string) string {
 	v = strings.ReplaceAll(v, `\`, `\\`)
 	v = strings.ReplaceAll(v, `"`, `\"`)

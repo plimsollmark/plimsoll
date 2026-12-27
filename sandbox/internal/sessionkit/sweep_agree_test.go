@@ -171,19 +171,22 @@ func TestSweepIsNotCleanOnWhatItCouldNotSee(t *testing.T) {
 		name, proc string
 		exit       int
 		tries      bool // whether the program looks again for a second first
+		late       bool // whether the case can miss its moment, and is then run again
 	}{
-		{"nothing listed, no pid given out", still, QuiesceClean, false},
-		{"gone before its stat was read", still + `mkdir 50`, 1, true},
-		{"gone before its command line was read", still + `mkdir 50; echo "50 (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7" >50/stat`, 1, true},
-		{"pids given out at every listing", `mkfifo loadavg; (n=0; while :; do n=$((n+1)); echo "0.00 0.00 0.00 1/1 $n" >loadavg; sleep 0.005; done) &`, 1, true},
-		{"no newest pid to read", ``, 1, false},
+		{"nothing listed, no pid given out", still, QuiesceClean, false, false},
+		{"gone before its stat was read", still + `mkdir 50`, 1, true, false},
+		{"gone before its command line was read", still + `mkdir 50; echo "50 (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7" >50/stat`, 1, true, false},
+		{"pids given out at every listing", `mkfifo loadavg; (n=0; while :; do n=$((n+1)); echo "0.00 0.00 0.00 1/1 $n" >loadavg; sleep 0.005; done) &`, 1, true, false},
+		{"no newest pid to read", ``, 1, false, false},
 		// One process turns up while the first listing runs, and only the second has it.
 		{"there from the second listing on", `seq -f "x%g" 60000 | xargs touch; mkdir -p new/task/50; mkfifo loadavg
 echo "50 (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7" | tee new/stat >new/task/50/stat; echo x >new/cmdline
-(echo "0.00 0.00 0.00 1/1 60" >loadavg; sleep 0.003; mv new 50; while :; do echo "0.00 0.00 0.00 1/1 60" >loadavg; sleep 0.002; done) &`, 1, true},
+(echo "0.00 0.00 0.00 1/1 60" >loadavg; sleep 0.003; mv new 50; while :; do echo "0.00 0.00 0.00 1/1 60" >loadavg; sleep 0.002; done) &`, 1, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for _, p := range programs {
+				late := 0
+			again:
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 				argv := append([]string{"--user", "--map-root-user", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
 					`sleep 600 & interp=$! real=$1; shift; mount -t proc none "$real" && mount -t tmpfs none /proc && cd /proc || exit 99
@@ -205,7 +208,15 @@ read -r _ _ state _ <"$real/$interp/stat"; [ "$state" != T ] || echo "the interp
 				if exitErr != nil && (exitErr.ExitCode() == 99 || bytes.Contains(out, []byte("unshare"))) {
 					t.Skipf("this machine refuses a namespace of this user's: %s", bytes.TrimSpace(out))
 				}
-				if got := cmd.ProcessState.ExitCode(); got != c.exit {
+				got := cmd.ProcessState.ExitCode()
+				// Nothing makes the late process arrive before the second listing, and on a busy
+				// machine it can come after it, which reads as clean. A program with one listing
+				// alone reads as clean every time.
+				if c.late && got == QuiesceClean && late < 5 {
+					late++
+					goto again
+				}
+				if got != c.exit {
 					t.Errorf("%s: exit %d, want %d: %s", p.name, got, c.exit, bytes.TrimSpace(out))
 				} else if bytes.Contains(out, []byte("left stopped")) || bytes.Contains(out, []byte("cannot open")) {
 					t.Errorf("%s: %s", p.name, bytes.TrimSpace(out))

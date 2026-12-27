@@ -321,6 +321,7 @@ func (s *Server) openSession(ctx context.Context, share string) (*client.Session
 		return nil, nil, s.failed(ctx, err)
 	}
 	if !info.SupportsSessions {
+		s.forgetDescribe() // the daemon may be restarted with sessions on: the next open asks again
 		return nil, nil, refused(sandbox.RefusalUnsupported, "this plimsoll daemon (%s) keeps no sessions (its SANDBOX_MAX_SESSIONS is 0, or its provider has none), so every run_code call runs fresh; call run_code without sandbox", clipRunes(info.Sandbox, 100))
 	}
 	langs := s.offered(info.SessionEnvironment)
@@ -427,6 +428,9 @@ func (s *Server) openSandbox(ctx context.Context, in openInput) (openOutput, *fa
 		if held >= perOwner {
 			s.mu.Unlock()
 			slices.Sort(idle)
+			if len(idle) == 0 {
+				return openOutput{}, refused(sandbox.RefusalCapacity, "the plimsoll daemon keeps at most %d sandboxes for one user, and every one of yours is running a call, opening or being closed. Nothing was closed to make room; wait for a call to end, or close a sandbox with close_sandbox, then open again.", perOwner)
+			}
 			f := refused(sandbox.RefusalCapacity, "the plimsoll daemon keeps at most %d sandboxes for one user, and it would make room by deleting one of yours; this server deletes nothing for room. Close one you no longer need with close_sandbox, then open again. Idle now (no call running or waiting): %s.", perOwner, strings.Join(idle, ", "))
 			f.IdleSandboxes = idle
 			return openOutput{}, f

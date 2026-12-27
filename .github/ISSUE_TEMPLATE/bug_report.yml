@@ -25,6 +25,10 @@ body:
         - docker under runc
         - docker under runsc
         - e2b
+        - dockercloud
+        - openshell
+        - agentsandbox
+        - wslc
         - unset (disabled)
     validations:
       required: true

@@ -28,6 +28,7 @@ import fcntl
 import json
 import os
 from typing import Iterator, Optional
+from urllib.parse import quote
 
 from plimsoll_client.checkpoint import SessionCheckpoint, StoredCheckpoint
 
@@ -38,7 +39,7 @@ class LeaseRefused(RuntimeError):
 
 def _name(key: str) -> str:
     # Keys are the application's own (user/ticket), never model or user text; "/" cannot be in a file name.
-    return key.replace("/", "__")
+    return quote(key, safe="")
 
 
 @contextlib.contextmanager

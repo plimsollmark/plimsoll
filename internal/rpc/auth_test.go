@@ -170,7 +170,20 @@ func TestAuthVerifierFailureIsUnavailableAndRedacted(t *testing.T) {
 	if strings.Contains(err.Error(), "password") {
 		t.Fatalf("verifier detail leaked to caller: %v", err)
 	}
+	// It refused no credential, so none is counted as refused (hunt-quality-160).
+	noted := &refusalCounter{}
+	req := httptest.NewRequest(http.MethodPost, plimsollv1connect.SandboxServiceRunProcedure, nil)
+	req.Header.Set("Authorization", "Bearer token")
+	AuthenticateHTTP(v, http.NotFoundHandler(), noted).ServeHTTP(httptest.NewRecorder(), req)
+	if noted.credentials != 0 {
+		t.Fatalf("%d refused credentials after a verifier that could not answer; want 0", noted.credentials)
+	}
 }
+
+type refusalCounter struct{ credentials int }
+
+func (*refusalCounter) NoteRefusal(string, string, error) {}
+func (c *refusalCounter) NoteRefusedCredential()          { c.credentials++ }
 
 func TestBearerTokenRequiresBearerScheme(t *testing.T) {
 	for header, want := range map[string]string{

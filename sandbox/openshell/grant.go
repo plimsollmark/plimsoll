@@ -49,7 +49,7 @@ import (
 // socket path. It prints "ready" once both listeners are up, and "need" whenever a
 // guest connection arrives with no plimsoll connection waiting for it. Each guest
 // connection is joined to its plimsoll connection by sessionkit.PairJS.
-const relayScript = `const net=require("net"),fs=require("fs");const [port,sock]=process.argv.slice(1);
+const relayScript = `const net=require("net");const [port,sock]=process.argv.slice(1);
 const idle=[],waiting=[];const say=s=>process.stdout.write(s+"\n");
 function drop(list,c){const i=list.indexOf(c);if(i>=0)list.splice(i,1)}
 ` + sessionkit.PairJS + `
@@ -57,7 +57,6 @@ const up=net.createServer(u=>{u.on("error",()=>{});const g=waiting.shift();if(g)
 idle.push(u);u.on("close",()=>drop(idle,u))});
 const down=guestServer(g=>{g.on("error",()=>{});const u=idle.shift();if(u){pair(g,u);return}
 waiting.push(g);g.on("close",()=>drop(waiting,g));say("need")});
-try{fs.unlinkSync(sock)}catch{}
 let n=0;const ready=()=>{if(++n===2)say("ready")};
 up.listen(+port,"127.0.0.1",ready);down.listen(sock,ready)`
 

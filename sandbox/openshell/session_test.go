@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -946,5 +947,45 @@ func TestSessionFileCallsTakeTheSandboxScopeAlone(t *testing.T) {
 	settled(t, s)
 	if got := sc.seen()[execs:]; !slices.Equal(got, []string{"payload", "payload", "sweep"}) {
 		t.Fatalf("execs after an answered write: %v; want the helper, then the sweep", got)
+	}
+}
+
+// oneFailedGet fails the first GetSandbox after a stop.
+type oneFailedGet struct {
+	openshellv1connect.OpenShellClient
+	left *atomic.Int32
+}
+
+func (c oneFailedGet) GetSandbox(ctx context.Context, req *connect.Request[openshellv1.GetSandboxRequest]) (*connect.Response[openshellv1.SandboxResponse], error) {
+	if c.left.Add(-1) >= 0 {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("gateway restarting"))
+	}
+	return c.OpenShellClient.GetSandbox(ctx, req)
+}
+
+// A gateway that does not know a sandbox's phase, or misses one read during a suspend, costs
+// the session at most one refused call, never its files.
+func TestSessionOutlivesAGatewayThatDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	f, p, s, _ := openFake(t, sandbox.SessionOptions{})
+	phase := func(ph openshellv1.SandboxPhase) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.boxes[s.b.name].phase = ph
+	}
+	phase(openshellv1.SandboxPhase_SANDBOX_PHASE_UNKNOWN)
+	_, err := s.RunJavaScript(context.Background(), sandbox.Request{Code: "1"})
+	if _, marked := sandbox.NotDispatchedReason(err); !marked || s.Err() != nil {
+		t.Fatalf("a call on a sandbox in phase UNKNOWN: %v, the session %v; want it refused, not dispatched, and the session kept", err, s.Err())
+	}
+	phase(openshellv1.SandboxPhase_SANDBOX_PHASE_UNSPECIFIED)
+	var left atomic.Int32
+	left.Store(1)
+	p.client = oneFailedGet{p.client, &left}
+	if _, err := s.Suspend(context.Background()); err != nil || left.Load() >= 1 {
+		t.Fatalf("a suspend with one failed read: %v", err)
+	}
+	if _, err := s.RunJavaScript(context.Background(), sandbox.Request{Code: "1"}); err != nil {
+		t.Fatal(err)
 	}
 }

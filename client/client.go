@@ -97,8 +97,8 @@ const MaxResponseBytes = 32 << 20
 
 // maxAnswerItems is the most list items and nested messages an answer may hold: an empty one is two bytes on
 // the wire and up to 200 in memory, so the cap on bytes alone lets an answer take
-// gigabytes. The longest real list is a file listing, whose one page is at most 8 MiB: at the
-// 27 bytes an entry of a folder of 199,000 small files took, 310,000 entries.
+// gigabytes. The longest real list is a file listing, whose one page is at most 6 MiB: at the
+// 14 bytes the helper's frames take for a name of 3 bytes, 449,000 entries.
 const maxAnswerItems = 1 << 19
 
 // defaultHTTPTimeout is the timeout of the HTTP client New builds. Seven minutes: the
@@ -501,8 +501,8 @@ type CellOptions struct {
 // What PreferWarm costs: a pool member runs the cell in the session image (on docker
 // the project image, which a fresh cell uses too), in a sandbox that waited up to the
 // pool's idle bound with plimsoll's interpreters running in it. The record is a single
-// run's on either path; which path ran is the answer's Warm, which the record does not
-// cover. A deterministic cell answers the same on both, except that a traceback names
+// run's on either path; which path ran is the answer's Warm, which the record covers. A
+// deterministic cell answers the same on both, except that a traceback names
 // its file differently and a fresh cell passes on an exit code its code chose (a pool
 // member's interpreter reports 1).
 func (r *Remote) RunCell(ctx context.Context, in sandbox.CellRequest, opts CellOptions) (sandbox.CellResult, error) {

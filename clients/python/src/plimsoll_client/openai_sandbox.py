@@ -548,7 +548,9 @@ class PlimsollSandboxSession(BaseSandboxSession):
         event sink's output), as the SDK's own tar providers leave it out (``tar
         --exclude=./<path>`` per path, ``agents/sandbox/session/tar_workspace.py`` at
         0.25.0). The skip set's paths are relative to the manifest's root; one outside the
-        work directory is not in the archive anyway."""
+        work directory is not in the archive anyway. A failure here and in
+        :meth:`hydrate_workspace` is the :class:`Workspace`'s own error (``AtCapacityError``,
+        ``WorkspaceTooLargeError``), not one of the SDK's."""
         skip = self._persist_workspace_skip_relpaths()
         exclude = await to_thread(self._skip_under_work, skip) if skip else []
         return io.BytesIO(await in_thread(self._workspace.persist, exclude=exclude))

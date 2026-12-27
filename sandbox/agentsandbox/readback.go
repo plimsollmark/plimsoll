@@ -70,12 +70,14 @@ func (p *Provider) readPolicies(ctx context.Context) ([]networkPolicy, string, e
 	return policies, hex.EncodeToString(sum[:]), nil
 }
 
+var errPolicyChanged = errors.New("agentsandbox: network policy set changed from the UIDs and specs bound to the startup smoke test; restart plimsolld to prove the new set")
+
 func (p *Provider) checkPolicySet(sum string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.policyChanged || p.policySum != "" && sum != p.policySum {
 		p.policyChanged = true
-		return errors.New("agentsandbox: network policy set changed from the UIDs and specs bound to the startup smoke test; restart plimsolld to prove the new set")
+		return errPolicyChanged
 	}
 	return nil
 }
@@ -788,8 +790,9 @@ func milliCPU(q string) (int64, error) {
 		return n, nil
 	}
 	f, err := strconv.ParseFloat(q, 64)
-	if err != nil || f <= 0 || f > 1e6 || math.Round(f*1000) != f*1000 {
-		return 0, fmt.Errorf("CPU quantity %q", q)
+	m := math.Round(f * 1000)
+	if err != nil || f <= 0 || f > 1e6 || math.Abs(f*1000-m) > 1e-6 {
+		return 0, fmt.Errorf("CPU quantity %q", q) // past thousandths
 	}
-	return int64(f * 1000), nil
+	return int64(m), nil
 }

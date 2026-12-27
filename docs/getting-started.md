@@ -164,14 +164,15 @@ Three more things about the client:
 - The token goes with every request. A real caller would read it from its secret store,
   not from an environment variable.
 - A snippet that fails is not an error. Its exit code is non-zero and `err` is nil,
-  because code that ran and failed is a normal result; `err` means the run could not
-  happen.
+  because code that ran and failed is a normal result. `err` means there is no result to
+  read, not that nothing ran: the code may have run unless the error says it did not
+  ([which errors may be retried](run-results.md)).
 
 In the daemon's terminal, each run writes one log line that names the caller, and never
 the code or the token:
 
 ```
-level=INFO msg="code run" op=javascript caller=tutorial code_bytes=18 grant_profile="" sandbox=wasm isolation=process exit_code=0 timed_out=false duration_ms=292
+level=INFO msg="code run" op=javascript caller=tutorial code_bytes=18 grant_profile="" sandbox=wasm isolation=process exit_code=0 timed_out=false stdout_truncated=false stderr_truncated=false duration_ms=292
 ```
 
 ## 5. Change the tier, not the program
@@ -258,7 +259,8 @@ result, err := provider.Sandbox.RunJavaScript(ctx, sandbox.Request{
     Code:    userCode,
     Timeout: 10 * time.Second,
 })
-// err means the run never happened. Code that merely failed returns
+// err means there is no result: the code may have run, unless the error is a
+// *sandbox.NotDispatchedError. Code that merely failed returns
 // result.ExitCode != 0, which is a normal result, not an error.
 ```
 
@@ -279,6 +281,10 @@ Both commands build with Go 1.26.12 or later, whatever Go you have installed: th
 `GOTOOLCHAIN=auto`). Earlier 1.26 releases carry security advisories in HTTP code the daemon
 calls. With `GOTOOLCHAIN=local` set, an older Go refuses to build instead; install 1.26.12 or
 later then. Check what built the daemon with `go version -m $(go env GOPATH)/bin/plimsolld`.
+
+The docker provider also needs its project image, which is not published to pull. Build it in a clone
+of the same release with `make docker-images` ([step 5](#5-change-the-tier-not-the-program)). Without it
+plimsolld refuses to start with that provider. The `wasm` provider needs no image.
 
 There are no prebuilt binaries and no daemon container image yet. `go install` builds
 from the tagged module source, checked against Go's checksum database

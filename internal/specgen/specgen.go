@@ -77,10 +77,9 @@ func ParseOnly(data []byte) ([]sandbox.HostRoute, error) {
 	}
 	out := make([]sandbox.HostRoute, 0, len(lines))
 	for _, line := range lines {
-		method, path, ok := strings.Cut(strings.TrimSpace(line), " ")
-		r := sandbox.HostRoute{Method: method, Path: strings.TrimSpace(path)}
-		if !ok || method != strings.ToUpper(method) {
-			return nil, fmt.Errorf("specgen: -only entry %q is not \"METHOD /path\" with the method in capitals", line)
+		r, err := grants.ParseRoute(line) // as a profile's allow list is read
+		if err != nil {
+			return nil, fmt.Errorf("specgen: -only entry %w", err)
 		}
 		if err := sandbox.ValidateHostRoute(r); err != nil {
 			return nil, fmt.Errorf("specgen: -only entry %q: %w", line, err)
@@ -452,9 +451,11 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 			return nil, err
 		}
 		// Fail closed here, not at grants.Load: a route the broker would refuse is never
-		// emitted. The method is a placeholder; only the path is in question.
+		// emitted, and its operations are skipped with the reason. The method is a
+		// placeholder; only the path is in question.
+		noRoute := ""
 		if err := sandbox.ValidateHostRoute(sandbox.HostRoute{Method: "GET", Path: route}); err != nil {
-			return nil, fmt.Errorf("specgen: path %q: %w", path, err)
+			noRoute = "has a path a grant cannot hold: " + err.Error()
 		}
 		for _, m := range methodOrder {
 			op := m.get(item)
@@ -472,6 +473,9 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 				if err != nil {
 					return nil, fmt.Errorf("specgen: %s %s: servers: %w", m.name, specPath, err)
 				}
+			}
+			if noRoute != "" {
+				skipReason = noRoute
 			}
 			ref := opRef{route: m.name + " " + route, skip: skipReason}
 			if !m.supported {
@@ -540,6 +544,9 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 				warnings = append(warnings, fmt.Sprintf("%s %s: summary: removed %s, which the description would show a model and no reader", m.name, path, gone))
 			}
 			hasBody := len(op.RequestBody) > 0 && bodyAllowed(m.name)
+			if len(op.RequestBody) > 0 && !hasBody {
+				warnings = append(warnings, fmt.Sprintf("%s %s: its requestBody is left out: the generated method sends a body on PUT, POST and PATCH only", m.name, path))
+			}
 			ops = append(ops, Operation{
 				ID:      name,
 				Method:  m.name,
@@ -557,7 +564,11 @@ func Generate(spec []byte, opts Options) (*Result, error) {
 		}
 	}
 	if len(ops) == 0 {
-		return nil, fmt.Errorf("specgen: spec declares paths but no supported operations (GET/PUT/POST/DELETE/PATCH)")
+		why := ""
+		if len(skipped) > 0 {
+			why = fmt.Sprintf("; %d skipped, the first %s %s: %s", len(skipped), skipped[0].Method, skipped[0].Path, skipped[0].Reason)
+		}
+		return nil, fmt.Errorf("specgen: spec declares paths but no supported operations (GET/PUT/POST/DELETE/PATCH)%s", why)
 	}
 	if opts.Only != nil {
 		var stillOpen []string

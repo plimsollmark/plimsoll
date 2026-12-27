@@ -1024,39 +1024,6 @@ func TestReconcileOrphans(t *testing.T) {
 	}
 }
 
-// TestPreflightIsCached: the daemon serves /readyz without authentication, so a call
-// during an in-flight check answers at once (not ready, before any check has
-// finished), and a burst of calls afterwards costs one gateway call.
-func TestPreflightIsCached(t *testing.T) {
-	t.Parallel()
-	f, p := newFake(t)
-	p.pf.TTL = preflightTTL
-	entered, release := make(chan struct{}), make(chan struct{})
-	f.info = func() (*openshellv1.GetGatewayInfoResponse, error) {
-		close(entered)
-		<-release
-		return dockerInfo()
-	}
-	first := make(chan error, 1)
-	go func() { first <- p.Preflight(context.Background()) }()
-	<-entered
-	if err := p.Preflight(context.Background()); err == nil || !strings.Contains(err.Error(), "no gateway check has completed") {
-		t.Fatalf("Preflight during the first check = %v, want not ready", err)
-	}
-	close(release)
-	if err := <-first; err != nil {
-		t.Fatal(err)
-	}
-	for range 50 {
-		if err := p.Preflight(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := f.called("GetGatewayInfo"); n != 1 {
-		t.Fatalf("GetGatewayInfo called %d times for 52 Preflight calls, want 1", n)
-	}
-}
-
 // TestTierLossIsLogged: a driver check that fails after one passed logs once, further
 // failures stay quiet, and the next pass logs the recovery. It stays serial: it replaces the
 // process-wide slog default and counts lines, and any provider running beside it logs into the

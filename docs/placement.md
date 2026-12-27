@@ -143,8 +143,9 @@ snippet one: on docker every call of a session runs in the project image.
 
 For a session, the `Provider` requirement is checked once more at the open: the open answer
 states the provider, so a daemon restarted on another provider since its last `Describe`
-answer has its session closed and the pool returns `ErrProviderMismatch`. The client holds
-every call's record to the provider the open stated. The `Environment` requirement only
+answer has its session closed and the pool returns `ErrProviderMismatch`. The client does not
+compare an answered call's record with that provider: read `Provider` in the call's own
+record. The `Environment` requirement only
 decides which daemon opens it. Nothing checks it afterwards: the pool hands back the session
 as the daemon opened it, its calls go straight to that daemon, and their run records are not
 compared with that requirement.
@@ -152,8 +153,8 @@ So a daemon whose session image changed after its last `Describe` answer opens t
 in the new image, and every call runs there with no error. When a session must run in an
 approved image, use `Software` instead. The open sends the rule to the daemon, which does
 not hand over a sandbox whose image the rule does not allow; the client refuses an open
-whose answer states such an image, and checks that every call's run record states the
-image the open stated.
+whose answer states such an image, and refuses a call's run record that names an image the
+rule does not allow.
 
 ## What this does not do
 
@@ -161,6 +162,13 @@ image the open stated.
   daemon states, but the daemon checks the software rule and isolation floor before
   dispatch. The official client checks the returned evidence. A provider with
   unknown software identity cannot satisfy a required software rule.
+- **No comparison of time limits.** A daemon cuts a run off at its own longest time
+  (`MaxTimeout` in `client.Info`), and the pool does not read it, so a request that asks for
+  longer can go to a daemon that stops it early. Use `Prefer` or `Backend` where daemons
+  differ.
+- **One reason for its own refusal.** When no daemon can take a request, the pool's error is
+  marked `unsupported`, also when every daemon was down or below the floor. Its text gives
+  each daemon's own reason, and a daemon that was down may take the request later.
 - **No central quota.** Each daemon still applies its own limits. A pool that needs one
   shared quota, or one endpoint for many callers, is the point at which this library
   becomes a service of its own.

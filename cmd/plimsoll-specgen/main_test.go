@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/plimsollmark/plimsoll/internal/specgen"
@@ -111,5 +113,29 @@ func TestBundleJSONIncludesBasePath(t *testing.T) {
 	}
 	if err := json.Unmarshal(got.Bytes(), &bundle); err != nil || bundle.BasePath != "/client/v4" {
 		t.Fatalf("bundle base_path = %q (%v)", bundle.BasePath, err)
+	}
+}
+
+// runWith is the command run with args.
+func runWith(t *testing.T, args ...string) error {
+	t.Helper()
+	was, flags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = was, flags })
+	os.Args = append([]string{"test"}, args...)
+	flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
+	return run()
+}
+
+// An option after the file name was ignored without a word (hunt-quality-653).
+func TestAnOptionAfterTheFileNameIsRefused(t *testing.T) {
+	if err := runWith(t, "api.json", "-only", "allow.json"); err == nil || !strings.Contains(err.Error(), "left over") {
+		t.Fatalf("an option after the file name: %v; want it refused", err)
+	}
+}
+
+// The catalog is every route, so a trimmed one is refused (hunt-quality-16).
+func TestATrimmedCatalogIsRefused(t *testing.T) {
+	if err := runWith(t, "-emit", "catalog", "-only", "allow.json", "api.json"); err == nil || !strings.Contains(err.Error(), "leave -only out") {
+		t.Fatalf("-emit catalog with -only: %v; want it refused", err)
 	}
 }

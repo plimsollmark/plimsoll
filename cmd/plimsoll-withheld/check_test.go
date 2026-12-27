@@ -76,7 +76,7 @@ func TestCheckListsHandEntriesThatNeverMatch(t *testing.T) {
 	write(t, builtPath, built.String())
 	out.Reset()
 	if code, err := run([]string{"check", "-set", builtPath, filepath.Join(dir, "harness"), filepath.Join(dir, "seeds.txt")}, &out, io.Discard); err != nil || code != 0 ||
-		!strings.HasPrefix(out.String(), "every entry found: 4 entries in 2 files") {
+		!strings.HasPrefix(out.String(), "every label found: 4 in 2 files") {
 		t.Fatalf("check of the builder's set: %d, %v, %q", code, err, out.String())
 	}
 	if code, err := run([]string{"check", "-set", builtPath}, io.Discard, io.Discard); err == nil || code != 2 {

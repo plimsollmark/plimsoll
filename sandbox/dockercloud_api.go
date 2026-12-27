@@ -158,8 +158,10 @@ func (d *DockerCloud) bearer(ctx context.Context) (string, error) {
 	return d.access, nil
 }
 
-// dcJWTExpiry reads the exp claim of an unverified JWT for refresh scheduling. An
-// unreadable token is treated as expiring in five minutes.
+// dcJWTExpiry reads when an unverified JWT ends, for refresh scheduling: its exp claim, or
+// its life (exp less iat) from now when that is sooner, which holds on a host whose clock
+// is behind the service's when the token is fetched. An unreadable token is treated as
+// expiring in five minutes.
 func dcJWTExpiry(token string, now time.Time) time.Time {
 	fallback := now.Add(5 * time.Minute)
 	parts := strings.Split(token, ".")
@@ -172,11 +174,18 @@ func dcJWTExpiry(token string, now time.Time) time.Time {
 	}
 	var claims struct {
 		Exp int64 `json:"exp"`
+		Iat int64 `json:"iat"`
 	}
 	if json.Unmarshal(payload, &claims) != nil || claims.Exp <= 0 {
 		return fallback
 	}
-	return time.Unix(claims.Exp, 0)
+	exp := time.Unix(claims.Exp, 0)
+	if claims.Iat > 0 && claims.Iat < claims.Exp {
+		if end := now.Add(exp.Sub(time.Unix(claims.Iat, 0))); end.Before(exp) {
+			return end
+		}
+	}
+	return exp
 }
 
 // ---- protojson helpers ----

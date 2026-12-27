@@ -44,7 +44,9 @@ func knownUnreadable(args []string, stdout, stderr io.Writer) (int, error) {
 		return 2, fmt.Errorf("cannot lock %s (another update or a stale .lock directory): %w", withheld.CleanWhere(path), err)
 	}
 	defer os.Remove(lock)
+	mode := os.FileMode(0o600)
 	if st, err := os.Lstat(path); err == nil {
+		mode = st.Mode().Perm()
 		if !st.Mode().IsRegular() {
 			return 2, fmt.Errorf("%s is not a regular list file", withheld.CleanWhere(path))
 		}
@@ -62,7 +64,9 @@ func knownUnreadable(args []string, stdout, stderr io.Writer) (int, error) {
 	// Resolve the reference once, then save by content ID so a tag moved meanwhile
 	// cannot bless different bytes. A user-supplied archive cannot claim an identity.
 	ref := fl.Arg(0)
-	out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", "--", ref).Output()
+	inspect := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", "--", ref)
+	inspect.Stderr = stderr
+	out, err := inspect.Output()
 	if err != nil {
 		return 2, fmt.Errorf("docker image inspect %s: %w", withheld.CleanWhere(ref), err)
 	}
@@ -100,17 +104,25 @@ func knownUnreadable(args []string, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	if err := writeKnown(path, raw); err != nil {
+	if err := writeKnown(path, raw, mode); err != nil {
 		return 2, err
 	}
 	for _, u := range res.Unreadable {
 		fmt.Fprintf(stdout, "known unreadable: %s: %s (%d bytes)\n", withheld.CleanWhere(u.Where), printable.Text(u.Reason.Text()), u.Size)
 	}
 	fmt.Fprintf(stdout, "updated %s for image %s (%s): %d unreadable file/reason entries; %d images retained. This acknowledges unread bytes, not that they are free of withheld material.\n", withheld.CleanWhere(path), withheld.CleanWhere(ref), printable.Text(id), len(res.Unreadable), known.Images())
+	if len(res.Found) > 0 { // in what was read, which the list says nothing of
+		for _, f := range res.Found {
+			fmt.Fprintln(stdout, printable.Text(fmt.Sprintf("%s (%s): %s", f.Label, f.Mode, strings.Join(f.Where, ", "))))
+		}
+		fmt.Fprintf(stdout, "found: %d entries of the withheld set are in this image\n", len(res.Found))
+		return 1, nil
+	}
 	return 0, nil
 }
 
-func writeKnown(path string, raw []byte) error {
+// writeKnown replaces the list, keeping its mode; its owner and group become the writer's.
+func writeKnown(path string, raw []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".known-unreadable-*")
 	if err != nil {
 		return err
@@ -120,7 +132,7 @@ func writeKnown(path string, raw []byte) error {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	if err := errors.Join(f.Chmod(mode), f.Sync()); err != nil {
 		_ = f.Close()
 		return err
 	}

@@ -690,6 +690,15 @@ test("a session nobody claimed by its first idle timeout is an end", { skip }, a
 
 // A daemon one enum value newer than this client can end a session for a reason the
 // client has no name for: that still says the session ended.
+test("an unanswered call's record cut short inside a field it does not know is not believed", () => {
+  // UnansweredCall.record (field 1) of a warm record (field 19, a varint) and then field 21, a fixed64 of which 4 bytes came.
+  const record = [0x98, 0x01, 0x01, 0xa9, 0x01, 1, 2, 3, 4];
+  const cut = (bytes: number[]) =>
+    errorFromWire(500, { code: "internal", details: [{ type: "plimsoll.v1.UnansweredCall", value: Buffer.from([0x0a, bytes.length, ...bytes]).toString("base64") }] }, { bound: true });
+  assert.deepEqual(cut([...record, 5, 6, 7, 8]).unanswered, { warm: true });
+  assert.equal(cut(record).unanswered, undefined);
+});
+
 test("a session end this client has no name for is an end, never open", { skip }, async () => {
   assert.equal(sessionEndFromWire(undefined), "open");
   assert.equal(sessionEndFromWire(0), "open");
@@ -1027,6 +1036,21 @@ test("text that is not well-formed is refused before anything is sent", async ()
   await assert.rejects(c.runProject({ files: [{ path: "a.js", content: lone }], steps: ["node a.js"] }), refusedAsText);
   await assert.rejects(c.runProject({ files: [], steps: [lone] }), refusedAsText);
   await assert.rejects(c.runJavaScript("1", { traceId: lone }), refusedAsText);
+  assert.equal(sent, 0);
+});
+
+// A setting with nothing after its equals sign gives an empty text. Read as no floor, the run
+// would go out with none and nothing would say so (hunt-quality-1035).
+test("an empty isolation setting is refused before anything is sent", async () => {
+  let sent = 0;
+  const c = new PlimsollClient({
+    baseUrl: "http://127.0.0.1:9",
+    fetch: async () => {
+      sent++;
+      return new Response("{}", { status: 500 });
+    },
+  });
+  await assert.rejects(c.runJavaScript("1", { minimumIsolation: "" as never }), refusedAsText);
   assert.equal(sent, 0);
 });
 

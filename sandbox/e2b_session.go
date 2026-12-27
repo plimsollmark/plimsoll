@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/plimsollmark/plimsoll/sandbox/internal/deadline"
@@ -95,8 +94,6 @@ const (
 	// about 4 s per GiB of memory, a resume about 1 s, by E2B's documentation).
 	e2bPauseBudget  = 60 * time.Second
 	e2bResumeBudget = 60 * time.Second
-	// e2bAttachBudget bounds a relay's start, until envd names its PID.
-	e2bAttachBudget = 30 * time.Second
 	// e2bInputChunk bounds one SendInput.
 	e2bInputChunk = 1 << 20
 	// e2bRootUser is who envd starts plimsoll's own programs as.
@@ -111,6 +108,13 @@ const (
 	// e2bGuestStart, run by the pinned sh as the guest, changes into its first argument
 	// and execs the rest, so the process keeps its PID.
 	e2bGuestStart = `cd "$1" || exit 125; shift; exec "$@"`
+)
+
+var (
+	// e2bAttachBudget bounds a relay's start, until envd names its PID. A var for tests, as
+	// is e2bPauseWait, the wait before a pause's second try (twice it before the third).
+	e2bAttachBudget = 30 * time.Second
+	e2bPauseWait    = 2 * time.Second
 )
 
 // A pause's budget is held under SuspendBound, which a session layer's suspend budget is
@@ -179,9 +183,10 @@ type e2bSession struct {
 	// closeUsrLocal): the entries it checked, how many it changed, and how long it took.
 	usrLocal e2bUsrLocal
 	// billEnd is the latest end of E2B's own lifetime for the sandbox (its timeout, set
-	// at create and at each resume; Unix nanoseconds): past it the sandbox bills no
-	// compute. billsUntil is billEnd once a delete has given up, else 0.
-	billEnd, billsUntil atomic.Int64
+	// at create and at each resume): past it the sandbox bills no compute. billsUntil is
+	// billEnd once a delete has given up, else zero. Both keep their monotonic reading, so
+	// a step of this machine's clock changes no charge.
+	billEnd, billsUntil time.Time // under mu
 
 	mu sync.Mutex
 	vm e2bVM // its tokens are replaced if a resume answers with others
@@ -250,7 +255,7 @@ func (e *E2B) OpenSession(ctx context.Context, opts SessionOptions) (Session, er
 	// What the create asked E2B for, not a shorter sum of its own: the create's
 	// timeout carries ten seconds more than the lifetime and the margin, and a leaked
 	// sandbox bills until it (round-4 review, 2026-10-08).
-	s.billEnd.Store(vm.billEnd.UnixNano())
+	s.billEnd = vm.billEnd
 	s.life = sessionkit.NewLife(vm.id, s.hooks())
 	if err := s.setUp(ctx, md); err != nil {
 		err = refuseE2BOpen(ctx, err)
@@ -290,17 +295,18 @@ func (s *e2bSession) abandon(ctx context.Context) {
 	wctx, gaveUp := WatchTeardown(ctx)
 	s.e.kill(wctx, s.machine())
 	if gaveUp() {
-		TeardownGaveUpUntil(ctx, time.Unix(0, s.billEnd.Load()))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		TeardownGaveUpUntil(ctx, s.billEnd)
 	}
 }
 
 // BillsUntil is when E2B's own lifetime for the sandbox ends if its delete gave up, and
 // zero when it was deleted (BillsUntiler). Read it after Done.
 func (s *e2bSession) BillsUntil() time.Time {
-	if n := s.billsUntil.Load(); n != 0 {
-		return time.Unix(0, n)
-	}
-	return time.Time{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.billsUntil
 }
 
 // setUp is the open's work between the create and handing the session over.
@@ -612,7 +618,9 @@ func (s *e2bSession) hooks() sessionkit.Hooks {
 			ctx, gaveUp := WatchTeardown(context.Background())
 			s.e.kill(ctx, s.machine())
 			if gaveUp() {
-				s.billsUntil.Store(s.billEnd.Load())
+				s.mu.Lock()
+				s.billsUntil = s.billEnd
+				s.mu.Unlock()
 			}
 		},
 	}
@@ -638,8 +646,9 @@ func (s *e2bSession) Suspend(ctx context.Context) (bool, error) { return s.life.
 
 // pause pauses the sandbox, keeping its memory. A pause cuts every connection into the
 // machine, the relays' streams with them, so the interpreters are forgotten first;
-// the resume sweeps them away. A 503 means the node could not take the pause and the
-// sandbox runs on, so it is tried again within the budget.
+// the resume sweeps them away. A pause the service was too busy for (429), failed (5xx) or
+// never answered is tried again within the budget: a session whose pause fails ends, files
+// too, and one that had paused after all answers 409 and is read back as paused.
 func (s *e2bSession) pause(ctx context.Context) error {
 	s.life.Interps.Clear()
 	ctx, cancel := context.WithTimeout(ctx, e2bPauseBudget)
@@ -647,7 +656,12 @@ func (s *e2bSession) pause(ctx context.Context) error {
 	id := s.machine().id
 	for attempt := 0; ; attempt++ {
 		code, body, err := s.e.control(ctx, http.MethodPost, "/sandboxes/"+id+"/pause", map[string]any{"memory": true})
+		again := err != nil || code == http.StatusTooManyRequests || code >= 500
 		switch {
+		case again && attempt < 2 && ctx.Err() == nil:
+			if err := sleepCtx(ctx, time.Duration(attempt+1)*e2bPauseWait); err != nil {
+				return fmt.Errorf("e2b pause: %w", err)
+			}
 		case err != nil:
 			return fmt.Errorf("e2b pause: %w", err)
 		case code == http.StatusNoContent || code == http.StatusOK:
@@ -658,10 +672,6 @@ func (s *e2bSession) pause(ctx context.Context) error {
 				return nil
 			}
 			return e2bAnswerError("e2b pause", code, body)
-		case code == http.StatusServiceUnavailable && attempt < 2:
-			if err := sleepCtx(ctx, time.Duration(attempt+1)*2*time.Second); err != nil {
-				return fmt.Errorf("e2b pause: %w", err)
-			}
 		default:
 			return e2bAnswerError("e2b pause", code, body)
 		}
@@ -680,10 +690,10 @@ func (s *e2bSession) resume(ctx context.Context) error {
 	// starts no later than this request's own end, so the charge is taken from there
 	// and never cuts into the time the request itself took.
 	raise := func() {
-		for end := time.Now().Add(time.Duration(timeout) * time.Second).UnixNano(); ; {
-			if old := s.billEnd.Load(); end <= old || s.billEnd.CompareAndSwap(old, end) {
-				return
-			}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if end := time.Now().Add(time.Duration(timeout) * time.Second); end.After(s.billEnd) {
+			s.billEnd = end
 		}
 	}
 	raise()
@@ -1213,6 +1223,10 @@ func (s *e2bSession) attach(argv []string, env map[string]string) (sessionkit.At
 	}
 	vm := s.machine()
 	ctx, cancel := context.WithCancel(s.life.Context())
+	// The budget covers the request too: an envd that takes it and never answers would
+	// otherwise hold the cell until the session's own end.
+	timer := time.AfterFunc(e2bAttachBudget, cancel)
+	defer timer.Stop()
 	resp, err := s.e.envdStart(ctx, vm, envdProcess{user: e2bRootUser, cmd: argv[0], args: argv[1:], cwd: e2bControlDir, stdin: true})
 	if err != nil {
 		cancel()
@@ -1221,9 +1235,7 @@ func (s *e2bSession) attach(argv []string, env map[string]string) (sessionkit.At
 	pr, pw := io.Pipe()
 	a := &e2bAttached{e: s.e, vm: vm, ctx: ctx, cancel: cancel, out: pr}
 	started := make(chan uint32, 1)
-	ended := make(chan struct{})
 	go func() {
-		defer close(ended)
 		defer resp.Body.Close()
 		defer cancel()
 		err := readEnvdFrames(resp.Body, 0, func(msg []byte) error {
@@ -1251,21 +1263,16 @@ func (s *e2bSession) attach(argv []string, env map[string]string) (sessionkit.At
 		}
 		_ = pw.CloseWithError(err)
 	}()
-	timer := time.NewTimer(e2bAttachBudget)
-	defer timer.Stop()
 	select {
 	case a.pid = <-started:
-		if a.pid == 0 {
+		if a.pid == 0 || !timer.Stop() {
 			a.Close()
-			return nil, errors.New("e2b attach: envd named no PID")
+			return nil, errors.New("e2b attach: envd named no PID in time")
 		}
 		return a, nil
-	case <-ended:
+	case <-ctx.Done(): // the stream ended, or the budget did
 		a.Close()
-		return nil, errors.New("e2b attach: the stream ended before envd named the relay's PID")
-	case <-timer.C:
-		a.Close()
-		return nil, errors.New("e2b attach: envd did not name the relay's PID in time")
+		return nil, fmt.Errorf("e2b attach: the stream ended, or %v passed, before envd named the relay's PID", e2bAttachBudget)
 	}
 }
 

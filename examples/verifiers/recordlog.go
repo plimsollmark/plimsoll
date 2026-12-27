@@ -94,7 +94,8 @@ type chainCall struct {
 // own digest recomputed (record.CheckStored), every session's chain unbroken (calls 1, 2,
 // 3, each naming the one before), each close's call count and last record equal to the
 // chain's, every tier at or above floor. A session with no successful close is listed as
-// incomplete, not refused, as the Python checker does. It returns the counts and every
+// incomplete, not refused, as the Python checker does. Lines about a session after its close
+// are not refused: neither checker looks at whether a session was already closed. It returns the counts and every
 // record in log order.
 func checkRecordLog(raw []byte, floor string) (logCheck, []chainCall, error) {
 	min := sandbox.ParseIsolationClass(floor)
