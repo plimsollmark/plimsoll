@@ -441,7 +441,7 @@ func eqHeldOutputTimesOut(t *testing.T, d *DockerSandbox, p eqProjects, inSessio
 }
 
 func eqHeldOutputWaited(t *testing.T, d *DockerSandbox, p eqProjects, inSession bool) {
-	res := eqRun(t, p, ProjectRequest{Steps: []string{"sleep 1 & echo bg", "echo second"}, Timeout: 8 * time.Second})
+	res := eqRun(t, p, ProjectRequest{Steps: []string{"sleep 1 & echo bg", "echo second"}, Timeout: 30 * time.Second})
 	if res.Outcome != ProjectOutcomeCompleted || len(res.Steps) != 2 {
 		t.Fatalf("%s %q, steps %+v", res.Outcome, res.Detail, res.Steps)
 	}

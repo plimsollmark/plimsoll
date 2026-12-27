@@ -114,6 +114,10 @@ func closeAndAwaitRemoval(t testing.TB, s Session) {
 //	SANDBOX_DOCKER_RUNTIME=runsc go test ./sandbox -run 'Docker|RunProject'
 func testDocker() *DockerSandbox {
 	d := DefaultDocker("")
+	// As testWasm: the 5 s default is a product choice, not a budget for a test machine. On
+	// 2026-12-27 it ran out on GitHub's hosted runners in two tests that had printed the right
+	// answer, one during 7 s in which no docker test finished. A test of the timeout sets its own.
+	d.DefaultTimeout = dockerMaxTimeout
 	d.Runtime = os.Getenv("SANDBOX_DOCKER_RUNTIME")
 	d.Seccomp = os.Getenv("SANDBOX_DOCKER_SECCOMP") // exercise the whole suite under a profile
 	// SANDBOX_TEST_PROJECT_IMAGE, unset by default, names another project image, so a branch that
@@ -879,6 +883,10 @@ func TestDockerRejectsImageOptionInjection(t *testing.T) {
 
 func TestDockerZeroValueTimeoutFallbacks(t *testing.T) {
 	t.Parallel()
+	// The tests' own providers run on a longer default (testDocker), so the product's is held here.
+	if got := DefaultDocker("").snippetTimeout(0); got != 5*time.Second {
+		t.Errorf("DefaultDocker's snippet default = %v, want 5s", got)
+	}
 	d := &DockerSandbox{}
 	if got := d.snippetTimeout(0); got != dockerDefaultTimeout {
 		t.Errorf("snippet default = %v, want %v", got, dockerDefaultTimeout)
@@ -1064,8 +1072,7 @@ func TestDockerGuestCannotFakeAnInfrastructureExit(t *testing.T) {
 	d := testDocker()
 	requireSnippetImage(t, d)
 	for _, code := range []int{125, 126, 127} {
-		// Not a time test: the default 5 s ran out once on a loaded hosted runner (2026-12-27).
-		res, err := d.RunJavaScript(context.Background(), Request{Timeout: 30 * time.Second, Code: fmt.Sprintf(`process.stderr.write("docker: Error response from daemon: OCI runtime create failed\n"); process.exit(%d)`, code)})
+		res, err := d.RunJavaScript(context.Background(), Request{Code: fmt.Sprintf(`process.stderr.write("docker: Error response from daemon: OCI runtime create failed\n"); process.exit(%d)`, code)})
 		if err != nil {
 			t.Fatalf("exit %d: an infrastructure error from guest code: %v", code, err)
 		}

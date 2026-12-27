@@ -33,6 +33,7 @@ func Sandbox(t testing.TB) *sandbox.DockerSandbox {
 		skip("docker not available")
 	}
 	d := sandbox.DefaultDocker("")
+	d.DefaultTimeout = d.MaxTimeout // as sandbox's own testDocker: the 5 s default is no budget for a test machine
 	d.Runtime = settings.DockerRuntime.Get(os.Getenv)
 	d.Seccomp = settings.DockerSeccomp.Get(os.Getenv)
 	// SANDBOX_TEST_PROJECT_IMAGE, as sandbox's own testDocker reads it: a branch that changes

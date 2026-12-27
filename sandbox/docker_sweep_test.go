@@ -73,7 +73,10 @@ func TestDockerSweepWithNoBudgetMeasuresNothing(t *testing.T) {
 	sandbox.HeavyDockerTest(t)
 	got := sweepIn(t, `node -e 'const fs = require("fs"); fs.mkdirSync("/tmp/d"); for (let i = 0; i <= 200000; i++) fs.writeFileSync("/tmp/d/" + i, "")'
 node -e "$SWEEP" 0 200000 walk /tmp >/dev/null; echo "none=$?"
-node -e "$SWEEP" 1073741824 200000 walk /tmp >/dev/null; echo "budget=$?"`)
+node -e "$SWEEP" 1073741824 200000 walk /tmp >/dev/null; echo "budget=$?"`,
+		// In memory, not the image's layer: 200,001 files made and deleted on a hosted runner's disk
+		// went with 7 s in which no other docker test finished (2026-12-27).
+		"--tmpfs", "/tmp:size=16m,nr_inodes=250000")
 	if got != "none=0\nbudget=10" {
 		t.Fatalf("got %q; want no verdict on files without a budget (none=0), and the entry bound with one (budget=10)", got)
 	}
