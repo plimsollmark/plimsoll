@@ -75,7 +75,7 @@ concurrency:
 
 # go test's limit for each test binary, under every job's limit here, so a hang ends with
 # go test's dump of every goroutine instead of the runner being killed (the Makefile's
-# GO_TEST_TIMEOUT says why this number). docker-suite.yml sets the same.
+# GO_TEST_TIMEOUT says why this number). docker-suite.yml sets its own.
 env:
   GO_TEST_TIMEOUT: 15m
 

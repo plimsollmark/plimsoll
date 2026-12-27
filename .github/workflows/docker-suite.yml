@@ -27,10 +27,11 @@ on:
 permissions:
   contents: read
 
-# go test's limit for each test binary, under the suite jobs' 30 minutes (the Makefile's
-# GO_TEST_TIMEOUT says why this number); a called workflow does not see its caller's env.
+# go test's limit for each test binary, under the suite jobs' 40 minutes; a called workflow does
+# not see its caller's env. It was 15 minutes, as in audit.yml, until the Go part's ./sandbox grew
+# to that: on 2026-12-27 it was cut off, tests still finishing, in four jobs of four.
 env:
-  GO_TEST_TIMEOUT: 15m
+  GO_TEST_TIMEOUT: 25m
 
 jobs:
   parts:
@@ -53,7 +54,7 @@ jobs:
     needs: parts
     name: ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       # Every part reports: one part's failure does not cancel the other's run.
       fail-fast: false

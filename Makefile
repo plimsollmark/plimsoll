@@ -156,7 +156,8 @@ NO_PAID_KEYS := env -u E2B_API_KEY -u DOCKER_SBX_TOKEN
 # took 13 s. CI sets 15 minutes, under its jobs' 30-minute limits: there a test that hangs hits
 # go test's limit first, which prints every goroutine's stack, instead of the job's, which kills
 # the runner with no trace, and a package three times slower than its slowest CI run (./sandbox
-# under runsc, 330 s on 2026-11-17) fails instead of passing.
+# under runsc, 330 s on 2026-11-17) fails instead of passing. The docker suite's jobs have 25
+# minutes of their own since 2026-12-27, when ./sandbox took over 15 (docker-suite.yml).
 GO_TEST_TIMEOUT ?= 30m
 
 # GO_TEST_COUNT is -count=1 in test and race, so every test runs and no pass is taken from Go's

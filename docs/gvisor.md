@@ -147,6 +147,17 @@ SANDBOX_DOCKER_RUNTIME=runsc go test ./sandbox -run 'Docker|RunProject' -count=1
   output. Size `SANDBOX_PIDS` with that overhead in mind. Inside the guest, `pids.max`
   is a file gVisor emulates and reads `max`, so the startup smoke test proves the limit
   on the host cgroup.
+- **Since release-20261226.0 gVisor counts the files of each writable folder.** It allows one
+  file, folder or link for every 8 KiB of the sandbox's memory: 32,768 in the docker provider's
+  `/work` at the default 256 MiB, 65,536 at 512 MiB. The next one fails with "No space left on
+  device" though bytes are free. The release before took the number from the host's memory. For
+  files that hold something the default changes almost nothing: each takes at least 4 KiB of
+  `/work`, whose 128 MiB were full after 32,803 entries under the older gVisor and under runc, and
+  the new one stops at 32,768 (one-line files, measured 2026-12-27). What the count does stop is a
+  tree of many empty files, folders or links, and a `/work` made larger by `SANDBOX_DISK_MB` while
+  the memory stays small. The mount option that would set the number, `nr_inodes`, does nothing
+  there, so plimsoll cannot raise it: raise `SANDBOX_MEMORY_MB`, and `SANDBOX_DISK_MB` too when the
+  files hold something (512 and 288 for 65,536; [limitations.md](limitations.md) says why 288).
 - **A filter of plimsoll's own stands in for the host profile against folders of the code's own.**
   No host <dfn>*seccomp*</dfn> profile (a filter on which requests a process may make)
   applies under runsc ([seccomp.md](seccomp.md)), and gVisor's kernel lets an ordinary

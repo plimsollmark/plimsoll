@@ -1064,7 +1064,8 @@ func TestDockerGuestCannotFakeAnInfrastructureExit(t *testing.T) {
 	d := testDocker()
 	requireSnippetImage(t, d)
 	for _, code := range []int{125, 126, 127} {
-		res, err := d.RunJavaScript(context.Background(), Request{Code: fmt.Sprintf(`process.stderr.write("docker: Error response from daemon: OCI runtime create failed\n"); process.exit(%d)`, code)})
+		// Not a time test: the default 5 s ran out once on a loaded hosted runner (2026-12-27).
+		res, err := d.RunJavaScript(context.Background(), Request{Timeout: 30 * time.Second, Code: fmt.Sprintf(`process.stderr.write("docker: Error response from daemon: OCI runtime create failed\n"); process.exit(%d)`, code)})
 		if err != nil {
 			t.Fatalf("exit %d: an infrastructure error from guest code: %v", code, err)
 		}

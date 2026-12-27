@@ -184,7 +184,8 @@ What the file store does and refuses:
   with the framework's own compiler, never in the sandbox. 5,000 small files take about 1.0 s under runc and 1.1 s
   under gVisor (measured 2026-11-27 on docker). 60,000 are 4 read calls of up to 16,384 files beside the listing's
   calls; most of a search's time is the work inside the sandbox, so it follows the sandbox's speed: at the docker
-  provider's one CPU, 2.3 s under runc and 7.8 s under gVisor on a laptop (measured 2026-12-10), while on CI's hosted
+  provider's one CPU, 2.3 s under runc and 7.8 s under gVisor on a laptop (measured 2026-12-10; that many empty files now need
+  `SANDBOX_MEMORY_MB=512` under gVisor), while on CI's hosted
   runners the listing alone took 6.7 to 16.9 s under gVisor. The framework bounds one search at 10 seconds; past it,
   the file tool tells the model the search did not complete and to narrow the pattern or search a smaller directory
   (the framework's own answer), the store's call in flight finishes, and the session goes on. Each operation costs one call per part of its path beside its own (a file at

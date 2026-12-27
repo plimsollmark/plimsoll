@@ -108,6 +108,13 @@ Find your question:
 - **A project's files are written through a link that an earlier call left in the work folder,**
   also when it leads out of it, to a place the code could write anyway; a cell's or a file call's
   are refused there. An artifact asked back through such a link is missing from the answer.
+- **A docker sandbox's work folder holds about 32,768 files as it is set up by default.** It has
+  128 MiB, and a file that holds anything takes at least 4 KiB. Under the gVisor release plimsoll
+  installs, empty files, folders and links count toward the same number. The next one fails with
+  "No space left on device". For twice as many, set `SANDBOX_DISK_MB=288` and
+  `SANDBOX_MEMORY_MB=512`. The disk setting also covers `/tmp` and `/dev/shm`, 16 MiB each, so 160
+  is what the default comes to and less makes the work folder smaller.
+  This holds for single runs too ([gvisor.md](gvisor.md#notes)).
 - **A session's file calls in the work scope need Linux 5.8 or later, or gVisor.** On an
   older kernel a docker session states the sandbox scope alone, so a work-scope call is refused
   before it starts as unsupported, and a work-scope call that reaches the helper anyway answers a

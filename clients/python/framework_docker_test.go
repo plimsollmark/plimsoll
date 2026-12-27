@@ -70,6 +70,11 @@ func frameworkDockerAs(t *testing.T, name, projectImage, token string) (python, 
 	}
 	d := sandbox.DefaultDocker("")
 	d.ProjectImage = projectImage
+	if name == "agent_framework" {
+		// Its check makes 60,000 files. gVisor since release-20261226.0 allows a folder one file for
+		// every 8 KiB of the sandbox's memory: 32,768 at the default 256 MiB (docs/gvisor.md).
+		d.Memory = "512m"
+	}
 	d.Runtime = os.Getenv("SANDBOX_DOCKER_RUNTIME")
 	d.Seccomp = os.Getenv("SANDBOX_DOCKER_SECCOMP")
 	for _, img := range []string{d.Image, d.ProjectImage} {
