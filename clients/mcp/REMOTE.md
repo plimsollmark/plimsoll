@@ -16,14 +16,12 @@ least as much room. Receipts already on disk when the server starts cannot be to
 apart by app, so they count against the limit and against no app's share; a restart
 forgets each app's count, so an app may write half of the room left again after each
 restart. Moving receipts away gives every share more room once the directory is measured
-again. With
-three apps, two at their shares can still fill the directory between them.
-The grants of one approved app (its OAuth client, however many times it was approved)
+again.
+The grants of one approved app (however many times it was approved)
 hold at most one sandbox fewer than `PLIMSOLL_MAX_SANDBOXES` between them (two of the
 default three), so one app alone never fills the server against another, which can
 neither see nor close its sandboxes; nothing is ever closed for room. A cap of one is
-refused, since it would keep nothing back. With three apps, two can still fill a cap
-of three between them; the promise is about one app alone.
+refused, since it would keep nothing back.
 
 This is single-owner hosting, not an account system for multiple customers. A
 passkey verifies the owner, followed by an explicit approval of each connection.
@@ -81,8 +79,8 @@ receipt variables, then run `plimsoll-mcp enable`. This enables authorization; c
 requires the startup execution opt-in. Initial authorization state is disabled and
 stays disabled across restarts until this local action. Add the HTTPS origin plus
 `/mcp` to the hosted application's connector settings. Sign in with a passkey,
-review the client identity, callback and permissions, then click **Approve this
-connection**. Until the execution setting is enabled, authenticated MCP requests
+review the app's name, its id, the return address and the permissions, then click
+**Approve this connection**. Until the execution setting is enabled, authenticated MCP requests
 receive HTTP 503; unauthenticated requests still receive the OAuth challenge. The code is bound to that browser transaction, client, exact callback,
 resource, scope and S256 PKCE verifier (the client's proof of starting the request).
 
@@ -96,7 +94,7 @@ offline. Their JSON output is local operator data, not an application log.
 | `enroll` | Authorizes one enrollment attempt for five minutes, limiting abandoned setup windows. The raw local code is returned once. |
 | `disable` | Persists disable and revokes all current grants before canceling work and closing sandboxes. A run in a sandbox is not cut off by a daemon that [lets calls finish](../../docs/sessions-takeover.md#letting-a-call-finish-when-its-caller-leaves): it goes on to its own time limit, and its sandbox is then deleted. `cleanup_complete: false` means authority is revoked but deletion was not confirmed within the wait; background cleanup continues. |
 | `enable` | Requires a running normal server and an enrolled owner. Permits new authorizations; old grants stay revoked. It cannot override the startup execution setting. |
-| `reset-owner` | Disables, revokes, clears public passkeys and registrations, and changes the owner identifier. Requires new enrollment; it never bypasses device verification for a connector. |
+| `reset-owner` | Disables, revokes, clears public passkeys, and changes the owner identifier. Requires new enrollment; it never bypasses device verification for a connector. |
 
 Network removal is a separate action against the reverse proxy's actual mapping.
 A process crash or forced kill can prevent cleanup, so the daemon's independent
@@ -105,35 +103,173 @@ cleanup, reporting uncertainty rather than claiming a sandbox was deleted.
 
 ## Hosted clients and discovery
 
-Only these exact hosted callback URLs are accepted:
+Two apps can connect, and no other. Each is known by its own id, which is the web
+address of a page the app publishes about itself (a client metadata document), and by
+one return address:
 
-- `https://claude.ai/api/mcp/auth_callback`
-- `https://chatgpt.com/connector_platform_oauth_redirect`
+| App | Id | Return address |
+| --- | --- | --- |
+| The hosted Claude apps | `https://claude.ai/oauth/mcp-oauth-client-metadata` | `https://claude.ai/api/mcp/auth_callback` |
+| ChatGPT | `https://chatgpt.com/oauth/client.json` | `https://chatgpt.com/connector_platform_oauth_redirect` |
 
-Discovery advertises issuer identification and authorization responses include
-`iss`, supporting ChatGPT's stable callback. Client registration accepts public
-clients only, with those exact callbacks. Extension metadata is ignored and is
-never fetched or trusted. Registrations are reused for an identical approved callback set; changing the
-untrusted display name cannot allocate another row. There are only three possible
-callback sets under the current allowlist. The durable registry also has a ceiling
-of 32 entries for future policy changes; it never evicts an existing entry. Client
-IDs are public identities shared by those callback sets, while every approved
+The two rows are a table in this server's code. An id that is not one of the two,
+letter for letter, is refused as an unknown app and nothing is fetched for it; an app's
+id with any return address but its own is refused too. No app signs itself up: there is
+no registration route, and discovery names none (it says
+`client_id_metadata_document_supported`, the flag by which an app learns to send its
+page's address as its id).
+
+**Not supported:** any other app, and any app that returns to an address on the user's
+own machine (Claude Code and other desktop and command-line clients). Those use the
+[INTERNAL · stdio server →](README.md) on the machine itself.
+
+At a sign-in the server reads the app's page from the app's own site, and refuses the
+sign-in unless the page says all of:
+
+- `client_id` equal to the id it was read at;
+- a `client_name`;
+- the app's return address in `redirect_uris`;
+- `none` as a way it asks for a token: the app holds no secret, and the code is bound to
+  the proof key the app made when it started (PKCE). Where the page has
+  `token_endpoint_auth_methods_supported`, that must be a list holding `none`, and a
+  `token_endpoint_auth_method` beside it must be one of the list; where it has no list,
+  `token_endpoint_auth_method` must be `none`;
+- no shared secret: no `client_secret`, no `client_secret_expires_at`, and no
+  `client_secret_...` method, since anyone can read the page.
+
+Nothing else on the page is looked at. Its `grant_types` and `response_types` are not
+checked: a page that left out the ones this server uses would still be accepted.
+
+These rules follow version 00 of the client metadata document draft, the version the MCP
+specification of 2026-07-28 names
+([EXTERNAL · the draft, version 00 ↗](https://www.ietf.org/archive/id/draft-ietf-oauth-client-id-metadata-document-00.txt)).
+What later versions add is not claimed. That the two method fields must agree is this
+server's own rule on top of that version.
+
+The read is narrow. It goes to those two addresses only, over HTTPS, and only to a
+public address (a name that resolves to a loopback, private or link-local address is
+refused when the connection is made). It follows no redirect, uses no proxy from the
+environment, and sends no cookie and no credential. It takes at most 5 seconds in all
+(a person is waiting at a browser, and the page is a small file) and at most 64 KiB
+(the two pages are under 1 KiB), and the answer must be a 200 served as
+`application/json`. When the 5 seconds are up while a connection is still being made, the
+sign-in is answered and the attempt ends at limits of its own, 5 seconds to connect and 5
+for the handshake. One read of an app's page is in flight at a time, and it is the
+server's: a visitor who leaves does not end it.
+
+A sign-in is answered 503 with `Retry-After` and may come back when it arrives during a
+read, when the page could not be read, when the app's site answers that it cannot
+serve now (429, or 500 to 599), or within 5 seconds of a read that failed or was refused.
+It is answered 429 with `Retry-After` when the server had no free place to go on with it
+once its page had arrived. Any other answer of the site, or a page that does not say what
+it must, refuses it (400).
+
+An accepted page is not read again for 5 minutes. That time is fixed: the page's own cache
+headers are not read. So a page that changes for the worse is noticed by the first sign-in
+more than five minutes after the last read, and one good read serves every sign-in in
+between. A page that was refused, or could not be read, is read again 5 seconds later at the
+earliest (the time the 503 names in `Retry-After`); the refusal is not remembered, and a
+sign-in that arrives sooner is told to come back. A `disable` forgets both times. It does
+not end a read under way, which may keep sign-ins waiting for up to 5 seconds, also after
+the next `enable`.
+
+When an app's site is down, new sign-ins of that app are refused once the five minutes of
+its last good read are over. Connections already approved go on.
+
+Nothing of a page is kept or shown. The name on the approval page and the return
+address are this server's own table's, and an approval and its code record the id and
+the return address only. Exchanging a code, renewing and revoking read no page: a
+connected app keeps working while its page cannot be read, and a page that has turned
+wrong refuses sign-ins once its five minutes are up, not the connections already
+approved. That holds even for a page that names another app as its own: if you doubt that
+an app's site is still the app's, run `disable`, which ends every connection. Every approved
 connection receives its own grant and workspace.
 
-Discovery offers dynamic client registration, and that is the one way a client can say who
-it is. The MCP authorization rules of 2026-07-28 prefer a newer way, a client metadata
-document (the client's identity is the web address of a page about it), and keep registration
-for at least a year from then. This server does not read such documents.
-Actual hosted connections still require a live verification at deployment; local
-tests do not prove vendor interoperability.
+So the host needs an outbound HTTPS path to `claude.ai` and `chatgpt.com`, for sign-ins
+only.
 
-One live verification has been made: the hosted Claude web app on 2026-11-19, on port 443
-with dynamic client registration. It registered, signed in with the owner's passkey, was
+**Why a sign-in was refused.** `audit.jsonl` says so in one fixed word, and holds nothing
+of the page or of what the caller sent. Refusals share one budget of lines (see Limits):
+under a flood of refused requests the line may be counted in a later line's `suppressed=`
+instead.
+
+| Word | What happened |
+| --- | --- |
+| `authorize_refused_unknown_client` | The id is not one of the two apps'. |
+| `authorize_refused_redirect_not_the_apps` | A known id, with a return address that is not that app's. |
+| `authorize_refused_repeated_parameter`, `authorize_refused_long_parameter` | A known parameter came twice, or one was longer than a sign-in needs. |
+| `authorize_refused_page_busy` | Another sign-in's read of the same page was under way; try again. |
+| `authorize_refused_page_held` | The page was refused, or could not be read, less than 5 seconds ago, and is not read again yet. The word of that read says why. |
+| `authorize_refused_page_stopped` | The server was disabled, reset or stopped while the page was being read. |
+| `authorize_refused_page_address` | The app's site resolved, on this machine, to an address that is not public; look at its DNS. |
+| `authorize_refused_page_unreachable` | No answer: the name, the connection or the certificate failed. |
+| `authorize_refused_page_slow` | No whole answer within 5 seconds. |
+| `authorize_refused_page_site_busy` | The app's site answered that it cannot serve now (429, or 500 to 599). |
+| `authorize_refused_page_status` | The site answered something else than 200, for example 403 or 404. |
+| `authorize_refused_page_redirected` | The site sent the reader to another address; it is not followed. |
+| `authorize_refused_page_type` | The answer was not served as JSON. |
+| `authorize_refused_page_size` | The page is over 64 KiB. |
+| `authorize_refused_page_json` | The page is not one JSON object. |
+| `authorize_refused_page_client_id` | The page names another id than its own address. |
+| `authorize_refused_page_name` | The page has no `client_name`. |
+| `authorize_refused_page_return_address` | The page does not list the app's return address. |
+| `authorize_refused_page_method` | The page does not offer `none` as a way to ask for a token, its two fields for it disagree, or it names a shared secret. |
+| `authorize_refused_page_secret` | The page carries a `client_secret` or a `client_secret_expires_at`. |
+| `token_refused_form` | After the approval: the app's token request was not a form, or held a known field twice. |
+| `token_refused_unknown_client` | The token request came with an id that is not one of the two apps', for example one from an old sign-up. |
+| `token_refused_code` | The code is unknown, used or over a minute old, or came with another proof key, return address or resource than the approval's. |
+| `token_refused_refresh` | The refresh credential is unknown, expired, revoked or the other app's. One used a second time is also recorded as `refresh_reuse`, which ends its connection. |
+| `token_refused_scope` | A renewal asked for more than was approved. |
+| `token_refused_grant_type` | The request asked for a token in a way this server does not offer. |
+
+An app's token and revocation requests may carry fields this server does not know; they
+are ignored, as OAuth 2.0 requires (RFC 6749, section 3.2). A signed `client_assertion` is
+one of them: it is not checked, gives no authority and is never taken as proof of who is
+asking. What proves
+a token request is the code with its proof key, or the refresh credential. A token
+request answered 429 or 503 is one to send again, and writes no such word: it did not use
+up the code or the refresh credential, and a code stays good until its minute is over. A
+renewal still counts toward its connection's limit: four at once, then one every 10
+seconds. One case differs: after a fault in
+writing the state file the server refuses everything until it is restarted, and a code or
+refresh credential sent at that moment may have been spent; if it is then refused, start
+the sign-in again. When all 16 places were taken, the connection that a new one was
+replacing may have ended too.
+
+Discovery advertises issuer identification and authorization responses include
+`iss`, supporting ChatGPT's stable callback.
+
+**Upgrading from a release where an app signed itself up.** The state
+file is version 2, and this release does not read version 1: nothing issued under an
+old sign-up may stay usable, so both apps are signed out. Start refuses a version 1
+file with one line that says what to do: stop the server, move `state.json` out of the
+state directory, enroll the owner's passkey again (`enroll-http` and `enroll`, as under
+Enrollment and operation above), start `serve-http`, run `enable`, and connect each app
+anew. If an app does not ask to sign in again by itself, or its sign-in page shows
+`{"error":"invalid_client"}` (it still sends the id its old sign-up gave it), remove the
+connector in the app and add it again. Once both apps have connected again, delete the old
+`state.json`: started on it, the older release would honor every connection in it until
+that connection's own end.
+
+Both apps have signed in to a live server this way, once each, on 1 January 2027, over
+Tailscale Funnel with plimsolld on Docker under gVisor. Each sent exactly the id on its
+page and got its token from this server, which asks for no secret (a secret or a signed
+statement would have been ignored, and the log does not say whether one came). Each then
+opened a Python sandbox, ran two calls that shared state and closed it, and the two
+signed receipts check. Not tried with the real apps: a
+renewal (it was rehearsed with a program playing each app), another tunnel or proxy, and
+more than a few minutes of use. This server's reader read both live pages the same day
+and accepted them (each answered in about 0.2 seconds, as JSON). Local tests use
+the two pages as saved that day and a local stand-in for the two sites; they do not
+prove that the apps still behave so, and a deployment needs one live sign-in with each app.
+
+One live verification was made under the earlier sign-up: the hosted Claude web app on
+2026-11-19, on port 443. It signed in with the owner's passkey, was
 approved, and ran a session of two Python calls that shared interpreter state at the
 kernel tier; the session's signed receipt verifies with its chain closed. Its
 authorization request carries a parameter outside the eight this server reads; such a
 parameter is ignored, as OAuth 2.0 requires (RFC 6749, section 3.1), and before that
-fix the request was refused whole. ChatGPT has not been verified in a live connection.
+fix the request was refused whole.
 
 The hosted Claude apps reach a connector on port 443 only. Anthropic's connector backend
 opens no connection to another port, so a public origin that names one (`:8443`,
@@ -148,6 +284,8 @@ Sources checked 15 October 2026:
 [EXTERNAL · Claude authentication documentation ↗](https://claude.com/docs/connectors/building/authentication),
 [EXTERNAL · OpenAI authentication documentation ↗](https://developers.openai.com/plugins/build/auth),
 [EXTERNAL · MCP authorization specification ↗](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
+Read 1 January 2027, for an app known by its own page:
+[EXTERNAL · MCP client registration specification ↗](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration).
 
 ## Limits, revocation and evidence
 
@@ -189,10 +327,15 @@ codes last five minutes, limiting the time a copied or abandoned request is usab
 
 State allows 16 grants, 64 authorization codes, 4,096 access credentials and eight
 passkeys. These are ceilings for a personal server, not per-token quotas. A grant
-without a refresh credential is pruned once its access credential expires. When all
+without a refresh credential can do nothing once its access credential expires; it is
+pruned at the next change to the state, and until then it is still listed and its
+sandboxes stay open until their own lifetime ends. When all
 16 grants are taken, a new owner approval retires the least recently refreshed grant
-holding no live access credential and closes its sandboxes, once that change is
-written. This is retirement for capacity, not proof the client left: a client used
+holding no live access credential and closes its sandboxes, once the new grant's
+workspace is ready and the change is written. A new connection that the tool server
+cannot take (it is stopping or full) is answered 503 and retires nothing. So is a new
+connection when all 16 hold a live access credential: if none of those has run out before
+the new one's code does, a minute after the approval, sign in again. This is retirement for capacity, not proof the client left: a client used
 now and then holds no live access credential yet keeps a valid refresh credential.
 The server retains at most 256 workspace contexts, including revocation tombstones;
 a tombstone revoked at least a minute ago whose cleanup has finished is forgotten
@@ -212,15 +355,15 @@ arrives and holds until its request is answered (a run that goes on behind a tic
 outside this budget), of which one approved app holds at most half, so its
 requests cannot refuse another app's. A tool body is at most 32 MiB, allowing the existing
 5 MiB decoded input limit even with worst-case JSON escaping. Owner JSON and approval
-forms are at most 64 KiB (an approval form carries its sealed approval); token,
-revocation and registration forms are at most 8 KiB.
+forms are at most 64 KiB (an approval form carries its sealed approval); token and
+revocation forms are at most 8 KiB.
 
 No unauthenticated route draws on a shared rate budget that an anonymous client
 could empty, because any such budget would let one client cut off the owner's
 token refresh. Metadata, CORS preflights and 401 challenges are static. A token
 request is metered against the grant its credential names (a burst of four, then one
 per 10 seconds, against one rotation per 15 minutes) only after a read-only lookup
-finds that grant, and a request naming no grant writes nothing. An approval stores
+finds that grant, and a request naming no grant changes no state. An approval stores
 nothing until a passkey verifies. Failed anonymous attempts are audited up to a
 burst of 30 and one per two seconds; the rest are counted onto the next audited
 refusal, so a flood cannot rotate earlier audit history away. Authenticated traffic
@@ -231,7 +374,7 @@ Requests to the OAuth and owner routes, the only ones whose bodies are read befo
 a credential is checked, each hold an anonymous place from the moment their headers
 arrive until they are answered, so through a slow body too, in one of three lanes:
 token requests, a connected app renewing its access (8 places); the owner's approval
-page and passkey steps (16); registration and revocation (8). A flood of one kind
+page and passkey steps (16); revocation (8). A flood of one kind
 therefore cannot take the places another needs. Past its lane's places a request is
 refused at once (429, `Retry-After: 1`). With `PLIMSOLL_MCP_VISITOR_HEADER` set, one
 visitor holds at most two places of the token lane, four of the owner lane and two of
@@ -241,6 +384,13 @@ takes no place: an anonymous request there gets its 401 at once, and signed-in c
 are bounded by the tool-call slots and grant meters above. A response sent before
 its request body was read closes the connection, so a held-back body cannot keep
 it. The listener holds 128 connections, four times the anonymous places.
+
+A sign-in whose app's page is being read keeps its place in the owner lane and holds
+no processing slot until the page has arrived, so slow pages delay no renewal and no
+revocation. One read for each app is in flight at most, so page reads hold at most two
+of that lane's 16 places, and whoever sends sign-in requests can make this server ask
+each app's site for its page no more often than once in 5 seconds, and once in five
+minutes while the page is good.
 
 What this leaves: without the visitor header, this process sees only the proxy's
 address, so one visitor can fill a lane and delay token refreshes or sign-ins (never

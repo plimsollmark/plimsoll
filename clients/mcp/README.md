@@ -301,6 +301,8 @@ Desktop's own install and launch of a bundle, and both macOS builds, are not exe
   ([capability-grants.md](https://github.com/plimsollmark/plimsoll/blob/main/docs/capability-grants.md#from-an-agent-kits-code-tool)).
   The run record does not list the calls.
 - No file comes back out of the sandbox except as stdout and stderr.
-- Stdio is the default. Hosted clients can use the optional
-  [INTERNAL · remote HTTP mode →](REMOTE.md), with passkey sign-in and explicit consent.
-  Direct native-client OAuth callbacks are not supported.
+- Stdio is the default. Two hosted apps, Claude and ChatGPT, can use the optional
+  [INTERNAL · remote HTTP mode →](REMOTE.md), with passkey sign-in and explicit consent;
+  each is known there by its own id and return address, and no app signs itself up.
+  Not supported there: any other app, and apps that return to an address on the user's
+  own machine (desktop and command-line clients), which use stdio.

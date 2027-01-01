@@ -4543,6 +4543,22 @@
       "real_test": "none: the facts are gVisor's history; TestThePinnedGVisorHasNoKnownHole holds the pinned release to the list",
       "boundary": "none",
       "number": "none"
+    },
+    {
+      "id": "mcp-remote-two-apps-own-pages",
+      "file": "clients/mcp/remotehttp/oauth.go",
+      "symbol": "apps",
+      "kind": "format",
+      "fact": "The hosted Claude apps and ChatGPT each send, as client_id, the address of the page each publishes about itself, and each page says that id, a client_name, the app's one return address in redirect_uris, and \"none\" as a way to ask for a token. The two ids and the two return addresses are copied into the table.",
+      "owner": "Anthropic (claude.ai) and OpenAI (chatgpt.com)",
+      "version": "the two pages as served on 2027-01-01",
+      "read": "measured 2027-01-01: each page was fetched and saved word for word as a test input, and this server's own reader then read both live pages and accepted them (each 200, application/json, Cache-Control: public, max-age=300, in about 0.2 s). Measured the same day in one live sign-in with each app: each sent exactly the id on its page and was given a token by a server that asks for no secret. Not measured: whether ChatGPT also sent its signed statement, which the server ignores.",
+      "fails": "closed",
+      "refusal": "An id that is not one of the two is refused as an unknown app (invalid_client). A page that no longer says what the table says, or cannot be read as required, refuses the sign-in, and the audit line names which part in one fixed word (authorize_refused_page_...); connections already approved go on.",
+      "real_test": "clients/mcp/remotehttp/pages_test.go::TestTheTwoAppsSavedPagesAreAccepted",
+      "boundary": "allow-list",
+      "number": "copied",
+      "hosted": true
     }
   ]
 }

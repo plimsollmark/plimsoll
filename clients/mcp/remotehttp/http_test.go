@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,29 +119,6 @@ func TestDedicatedHTTPRouteHostOriginAndDiscoveryPolicy(t *testing.T) {
 			t.Fatal("missing OAuth discovery challenge")
 		}
 	}
-}
-
-func TestRegistrationRejectsCallbackNearMissesAndBoundsStorage(t *testing.T) {
-	f := newFixture(t)
-	for _, redirect := range []string{chatgptRedirect + "/", chatgptRedirect + "?x=1", strings.Replace(chatgptRedirect, "chatgpt.com", "chatgpt.com.evil.test", 1), strings.Replace(chatgptRedirect, "https://", "https://attacker@", 1), "http://localhost:1234/callback", "https://claude.ai/api/mcp/auth_callback#fragment"} {
-		r := request(f.e, "POST", "/oauth/register", map[string]any{"redirect_uris": []string{redirect}}, browser{})
-		requireStatus(t, r, 400)
-	}
-	r := request(f.e, "POST", "/oauth/register", map[string]any{"redirect_uris": []string{claudeRedirect}, "logo_uri": "http://169.254.169.254/no-fetch", "unrecognized_extension": "ignored"}, browser{})
-	requireStatus(t, r, 201)
-	// Fill the durable boundary directly, then exercise the real public refusal.
-	err := f.e.state.update(func(d *stateData) error {
-		for len(d.Clients) < maxClients {
-			id := randomID("client_")
-			d.Clients[id] = clientRecord{ID: id, Redirects: []string{claudeRedirect}}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r = request(f.e, "POST", "/oauth/register", map[string]any{"redirect_uris": []string{chatgptRedirect}}, browser{})
-	requireStatus(t, r, 503)
 }
 
 func TestHTTPAdmissionLimitsAndFailClosedAudit(t *testing.T) {
@@ -354,9 +332,9 @@ func TestAnonymousFloodCannotStarveRefreshOrChallenge(t *testing.T) {
 
 func TestChunkedPublicBodiesAreBounded(t *testing.T) {
 	f := newFixture(t)
-	r := httptest.NewRequest("POST", "/oauth/register", strings.NewReader(strings.Repeat(" ", 8193)))
+	r := httptest.NewRequest("POST", "/oauth/revoke", strings.NewReader(strings.Repeat(" ", 8193)))
 	r.Host = "mcp.example.test"
-	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.ContentLength = -1
 	w := httptest.NewRecorder()
 	f.e.ServeHTTP(w, r)
@@ -375,22 +353,6 @@ func TestDisableGenerationInvalidatesDelayedApproval(t *testing.T) {
 	}
 	// The approval was sealed before the disable; its generation is now stale.
 	requireStatus(t, request(f.e, "POST", "/owner/login/options", input(b), b), 403)
-}
-
-func TestRepeatedRegistrationCannotExhaustPermanentClientRows(t *testing.T) {
-	f := newFixture(t)
-	id := clientID(t, f.e)
-	for i := 0; i < 50; i++ {
-		if got := clientID(t, f.e); got != id {
-			t.Fatal("same public callback set allocated another client identity")
-		}
-	}
-	f.e.state.mu.Lock()
-	n := len(f.e.state.data.Clients)
-	f.e.state.mu.Unlock()
-	if n != 1 {
-		t.Fatal("anonymous registration grew the registry")
-	}
 }
 
 func TestHTTPRefreshRotationAndLateReuseRevokeTheFamily(t *testing.T) {
@@ -591,6 +553,7 @@ func restart(t *testing.T, f *fixture) *Engine {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.pages.install(e)
 	if err = e.Enable(); err != nil {
 		t.Fatal(err)
 	}
@@ -823,12 +786,12 @@ func TestSlowAnonymousBodiesCannotCrowdOutOthers(t *testing.T) {
 	}
 	waitFor("recovery", lanes["recovery"].perVisitor)
 	answeredAtOnce(send("/oauth/token", "203.0.113.9"), 429)
-	// Fill the owner and registration lanes, one slow body per visitor.
+	// Fill the owner and revocation lanes, one slow body per visitor.
 	for i := range lanes["owner"].places {
 		held = append(held, send("/owner/login/options", fmt.Sprintf("192.0.2.%d", i+1)))
 	}
 	for i := range lanes["other"].places {
-		held = append(held, send("/oauth/register", fmt.Sprintf("198.51.100.%d", i+1)))
+		held = append(held, send("/oauth/revoke", fmt.Sprintf("198.51.100.%d", i+1)))
 	}
 	waitFor("owner", lanes["owner"].places)
 	waitFor("other", lanes["other"].places)
@@ -1025,62 +988,145 @@ func TestARefusedCallLeavesTheSharedAllowance(t *testing.T) {
 	}
 }
 
-// One approved app holds at most half the body budget, one body at the limit, so two of
-// its padded requests cannot refuse another app's (a security scan of 2026-10-16).
-func TestOneAppHoldsAtMostHalfTheBodyBudget(t *testing.T) {
+// A new connection that works, with all 16 places taken and nobody holding a live access
+// credential, retires one older connection and closes that one's workspace, and only that.
+func TestANewConnectionAtCapacityClosesTheRetiredWorkspace(t *testing.T) {
 	f := newFixture(t)
-	// An app is its callback set: the second adds testRedirect to chatgptRedirect.
-	token := func(redirects []string, verifierByte string) (string, string) {
-		r := request(f.e, "POST", "/oauth/register", map[string]any{"redirect_uris": redirects, "token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"}}, browser{})
-		requireStatus(t, r, 201)
-		var c struct {
-			ID string `json:"client_id"`
-		}
-		if err := json.Unmarshal(r.Body.Bytes(), &c); err != nil {
+	a, verifier := testChatGPT, strings.Repeat("p", 43)
+	clock := time.Now()
+	connect := func() {
+		code := randomID("c_")
+		f.e.state.mu.Lock()
+		now := clock
+		f.e.state.now = func() time.Time { return now }
+		f.e.state.mu.Unlock()
+		if err := f.e.state.update(func(d *stateData) error {
+			d.Codes[digest(code)] = codeRecord{Client: a.id, Redirect: a.redirect, Resource: f.e.resource(), Scope: "code:run offline_access", Challenge: challenge(verifier), Expires: now.Add(codeLifetime)}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
-		id := c.ID
-		v := strings.Repeat(verifierByte, 43)
-		b := authorizeBrowser(t, f.e, id, v)
-		login(t, f, b)
-		return id, exchangeCode(t, f.e, id, approveCode(t, f.e, b), v).AccessToken
+		exchangeCode(t, f.e, a.id, code, verifier)
+		clock = clock.Add(time.Second)
 	}
-	idA, tokenA := token([]string{chatgptRedirect}, "p")
-	idB, tokenB := token([]string{chatgptRedirect, testRedirect}, "q")
-	if idA == idB {
-		t.Fatal("the two registrations are one app")
+	connect()
+	oldest := f.e.tools.Grants()
+	for range maxGrants - 1 {
+		connect()
 	}
-	ping := func(access string) int {
-		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-		r.Host = "mcp.example.test"
-		r.Header.Set("Authorization", "Bearer "+access)
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Accept", "application/json, text/event-stream")
-		w := httptest.NewRecorder()
-		f.e.ServeHTTP(w, r)
-		return w.Code
+	clock = clock.Add(accessLifetime)
+	before := f.e.tools.Grants()
+	connect()
+	after := f.e.tools.Grants()
+	if len(oldest) != 1 || len(before) != maxGrants || len(after) != maxGrants {
+		t.Fatalf("workspaces after the first connection, at capacity and after one more: %d, %d and %d, want 1, %d and %d", len(oldest), len(before), len(after), maxGrants, maxGrants)
 	}
-	if code := ping(tokenB); code == 429 || code == 413 {
-		t.Fatalf("app B alone: %d", code)
+	for _, id := range before {
+		if kept := slices.Contains(after, id); kept == (id == oldest[0]) {
+			t.Errorf("workspace %s is open after the new connection: %v (the oldest is %s)", id, kept, oldest[0])
+		}
 	}
-	// App A's first padded request holds its half, as a body at mcpBodyLimit would.
-	if !f.e.takeBody(digest(idA), mcpBodyLimit) {
-		t.Fatal("an app could not hold one body at the limit")
+	if n := auditCount(t, f, "grant_retired"); n != 1 {
+		t.Errorf("%d connections were retired, want 1", n)
 	}
-	if f.e.takeBody(digest(idA), 1<<20) {
-		t.Fatal("an app held more than half the body budget")
-	}
-	if code := ping(tokenA); code != 429 {
-		t.Fatalf("app A past its half: %d, want 429", code)
-	}
-	if code := ping(tokenB); code == 429 || code == 413 {
-		t.Fatalf("app B was refused with %d while app A held its half", code)
-	}
-	// The refused and the finished requests gave back what they held.
-	f.e.mu.Lock()
-	held, apps := f.e.appBody[digest(idA)], len(f.e.appBody)
-	f.e.mu.Unlock()
-	if held != mcpBodyLimit || apps != 1 {
-		t.Fatalf("app A holds %d (want %d) and %d apps hold body memory (want 1)", held, mcpBodyLimit, apps)
+}
+
+// A new connection that fails costs no older one. All 16 places are taken and two of their
+// holders are between calls (no live access credential), so the next connection retires the
+// one renewed longest ago. When that connection cannot be made (the tool server is stopping,
+// its workspace table is full, or the state cannot be written) the answer is 503, nothing is
+// retired, no workspace is left behind, and the code is not spent: after a restart the
+// oldest connection renews and the same token request succeeds.
+func TestANewConnectionThatFailsCostsNoOlderOne(t *testing.T) {
+	for name, fail := range map[string]func(*testing.T, *Engine){
+		"the tool server is stopping": func(_ *testing.T, e *Engine) { e.tools.Shutdown() },
+		"the workspace table is full": func(t *testing.T, e *Engine) {
+			for i := 0; e.tools.RegisterGrant(fmt.Sprintf("fill_%d", i), testClaude.key) == nil; i++ {
+				if i > 1000 {
+					t.Fatal("the workspace table has no limit")
+				}
+			}
+		},
+		"the state cannot be written": func(_ *testing.T, e *Engine) {
+			e.state.mu.Lock()
+			e.state.write = func([]byte) error { return errors.New("disk full") }
+			e.state.mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			a, verifier := testClaude, strings.Repeat("o", 43)
+			clock := time.Now()
+			at := func(e *Engine, now time.Time) {
+				e.state.mu.Lock()
+				e.state.now = func() time.Time { return now }
+				e.state.mu.Unlock()
+			}
+			connect := func() tokenPair {
+				code := randomID("c_")
+				if err := f.e.state.update(func(d *stateData) error {
+					d.Codes[digest(code)] = codeRecord{Client: a.id, Redirect: a.redirect, Resource: f.e.resource(), Scope: "code:run offline_access", Challenge: challenge(verifier), Expires: f.e.state.now().Add(codeLifetime)}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				r := request(f.e, "POST", "/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {a.id}, "code": {code}, "redirect_uri": {a.redirect}, "resource": {f.e.resource()}, "code_verifier": {verifier}}, browser{})
+				requireStatus(t, r, 200)
+				var pair tokenPair
+				if err := json.Unmarshal(r.Body.Bytes(), &pair); err != nil {
+					t.Fatal(err)
+				}
+				return pair
+			}
+			at(f.e, clock)
+			oldest := connect()
+			clock = clock.Add(time.Second)
+			at(f.e, clock)
+			connect()
+			clock = clock.Add(accessLifetime + time.Second)
+			at(f.e, clock)
+			for range maxGrants - 2 {
+				connect()
+			}
+			b := browserOf(t, request(f.e, "GET", "/oauth/authorize?"+authorizeQuery(a.id, a.redirect, verifier).Encode(), nil, browser{}))
+			login(t, f, b)
+			r := request(f.e, "POST", "/oauth/authorize", url.Values{"tx": {b.tx}, "csrf": {b.csrf}, "decision": {"approve"}}, b)
+			requireStatus(t, r, 303)
+			back, _ := url.Parse(r.Header().Get("Location"))
+			exchange := url.Values{"grant_type": {"authorization_code"}, "client_id": {a.id}, "code": {back.Query().Get("code")}, "redirect_uri": {a.redirect}, "resource": {f.e.resource()}, "code_verifier": {verifier}}
+			renew := url.Values{"grant_type": {"refresh_token"}, "client_id": {a.id}, "refresh_token": {oldest.RefreshToken}}
+
+			fail(t, f.e)
+			workspaces := f.e.tools.Grants()
+			slices.Sort(workspaces)
+			for range 2 { // the exchange, then the same one again
+				r = request(f.e, "POST", "/oauth/token", exchange, browser{})
+				if r.Code != 503 || r.Header().Get("Retry-After") != "5" {
+					t.Errorf("the new connection was answered %d %s (come back after %q), want 503 and 5", r.Code, strings.TrimSpace(r.Body.String()), r.Header().Get("Retry-After"))
+				}
+			}
+			left := f.e.tools.Grants()
+			slices.Sort(left)
+			if !slices.Equal(left, workspaces) {
+				t.Errorf("%d workspaces before the connection that failed and %d after it, want the same ones", len(workspaces), len(left))
+			}
+			if n := auditCount(t, f, "grant_retired"); n != 0 {
+				t.Errorf("%d older connections were retired for one that was never made", n)
+			}
+
+			restarted := restart(t, f)
+			at(restarted, clock)
+			if r = request(restarted, "POST", "/oauth/token", renew, browser{}); r.Code != 200 {
+				t.Errorf("the oldest connection's renewal after the restart got %d %s, want 200", r.Code, strings.TrimSpace(r.Body.String()))
+			}
+			var renewed tokenPair
+			_ = json.Unmarshal(r.Body.Bytes(), &renewed)
+			if code := ping(restarted, renewed.AccessToken); code != 200 {
+				t.Errorf("the oldest connection's call after the restart got %d, want 200", code)
+			}
+			if r = request(restarted, "POST", "/oauth/token", exchange, browser{}); r.Code != 200 {
+				t.Errorf("the same token request after the restart got %d %s, want 200", r.Code, strings.TrimSpace(r.Body.String()))
+			}
+		})
 	}
 }

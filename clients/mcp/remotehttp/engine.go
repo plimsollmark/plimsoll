@@ -66,6 +66,11 @@ type grantRate struct{ calls, refresh bucket }
 // grant their credential names once a read-only lookup finds it, and approvals
 // allocate nothing until a passkey verifies. Anonymous work is bounded by its own
 // concurrency slots, separate from tool calls, and by body and read limits.
+//
+// One thing reaches another host: at a sign-in, the read of the app's own page (pages.go).
+// It goes only to the two addresses in the table of apps, one read for each app at a time,
+// and the sign-in that waits for it holds none of the slots token renewal and revocation
+// need.
 type Engine struct {
 	cfg           Config
 	state         *store
@@ -80,7 +85,7 @@ type Engine struct {
 	refusals      bucket
 	suppressed    int
 	grantLimits   map[string]*grantRate
-	appCalls      map[string]int   // tool calls in flight per approved app (client digest)
+	appCalls      map[string]int   // tool calls in flight per approved app (the app's key)
 	appBody       map[string]int64 // body memory held per approved app, at most half of mcpBodyBudget
 	visitors      map[string]int   // anonymous requests in flight per lane and visitor
 	lanesInUse    map[string]int   // and per lane
@@ -88,6 +93,9 @@ type Engine struct {
 	bodyBudget    *semaphore.Weighted
 	requests      chan struct{} // tool calls in progress, at most toolSlots
 	public        chan struct{} // unauthenticated OAuth and owner routes
+	pages         *pages        // the apps' own pages, read at sign-in
+	stopping      context.Context
+	stop          context.CancelFunc // ends what waits on another host, at Close
 	control       net.Listener
 	closeOnce     sync.Once
 	closeDone     chan struct{}
@@ -129,7 +137,13 @@ func New(cfg Config) (*Engine, error) {
 			_ = audit.close()
 			return fail(err)
 		}
-		s.register = func(id, client string) error { return e.tools.RegisterGrant(id, digest(client)) }
+		s.register = func(id, client string) error {
+			a, known := appByID(client)
+			if !known {
+				return errInvalidGrant
+			}
+			return e.tools.RegisterGrant(id, a.key)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err = e.checkDaemon(ctx); err != nil {
@@ -143,7 +157,8 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func newEngine(cfg Config, s *store) *Engine {
-	return &Engine{cfg: cfg, state: s, seals: newSealer(), marks: marks{entries: map[string]time.Time{}}, grantLimits: map[string]*grantRate{}, appCalls: map[string]int{}, appBody: map[string]int64{}, visitors: map[string]int{}, lanesInUse: map[string]int{}, bodyBudget: semaphore.NewWeighted(mcpBodyBudget), requests: make(chan struct{}, toolSlots), public: make(chan struct{}, 8), closeDone: make(chan struct{})}
+	stopping, stop := context.WithCancel(context.Background())
+	return &Engine{pages: newPages(door{}), stopping: stopping, stop: stop, cfg: cfg, state: s, seals: newSealer(), marks: marks{entries: map[string]time.Time{}}, grantLimits: map[string]*grantRate{}, appCalls: map[string]int{}, appBody: map[string]int64{}, visitors: map[string]int{}, lanesInUse: map[string]int{}, bodyBudget: semaphore.NewWeighted(mcpBodyBudget), requests: make(chan struct{}, toolSlots), public: make(chan struct{}, 8), closeDone: make(chan struct{})}
 }
 
 func (e *Engine) checkDaemon(ctx context.Context) error {
@@ -414,7 +429,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		allowed = !e.cfg.Enrollment && (r.Method == "POST" || r.Method == "GET" || r.Method == "DELETE" || r.Method == "OPTIONS")
 	case "/oauth/authorize":
 		allowed = !e.cfg.Enrollment && (r.Method == "GET" || r.Method == "POST")
-	case "/oauth/token", "/oauth/revoke", "/oauth/register":
+	case "/oauth/token", "/oauth/revoke":
 		allowed = !e.cfg.Enrollment && r.Method == "POST"
 	case "/owner/enroll":
 		allowed = r.Method == "GET"
@@ -468,18 +483,17 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	select {
-	case e.public <- struct{}{}:
-		defer func() { <-e.public }()
-	default:
+	held := slot{places: e.public}
+	if !held.take() {
 		w.Header().Set("Retry-After", "1")
 		reject(w, 429)
 		return
 	}
+	defer held.release()
 	switch path {
 	case "/oauth/authorize":
 		if r.Method == "GET" {
-			e.authorize(w, r)
+			e.authorize(w, r, &held)
 		} else {
 			e.consent(w, r)
 		}
@@ -487,8 +501,6 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.token(w, r)
 	case "/oauth/revoke":
 		e.revoke(w, r)
-	case "/oauth/register":
-		e.register(w, r)
 	case "/owner/enroll":
 		e.enrollmentPage(w, r)
 	case "/owner/enroll/options":
@@ -502,12 +514,36 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// slot is one request's place among the public request slots. A handler that must wait on
+// another host gives its place back first and takes one again after, so that nothing
+// outside this process can hold the places token renewal and revocation need.
+type slot struct {
+	places chan struct{}
+	held   bool
+}
+
+func (s *slot) take() bool {
+	select {
+	case s.places <- struct{}{}:
+		s.held = true
+	default:
+	}
+	return s.held
+}
+
+func (s *slot) release() {
+	if s.held {
+		<-s.places
+		s.held = false
+	}
+}
+
 func (e *Engine) metadata(w http.ResponseWriter, path string) {
 	if strings.HasPrefix(path, "/.well-known/oauth-protected-resource") {
 		jsonReply(w, 200, map[string]any{"resource": e.resource(), "authorization_servers": []string{e.cfg.PublicURL}, "scopes_supported": []string{"code:run"}, "bearer_methods_supported": []string{"header"}})
 		return
 	}
-	jsonReply(w, 200, map[string]any{"issuer": e.cfg.PublicURL, "authorization_endpoint": e.cfg.PublicURL + "/oauth/authorize", "token_endpoint": e.cfg.PublicURL + "/oauth/token", "revocation_endpoint": e.cfg.PublicURL + "/oauth/revoke", "registration_endpoint": e.cfg.PublicURL + "/oauth/register", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"code:run", "offline_access"}, "client_id_metadata_document_supported": false, "authorization_response_iss_parameter_supported": true})
+	jsonReply(w, 200, map[string]any{"issuer": e.cfg.PublicURL, "authorization_endpoint": e.cfg.PublicURL + "/oauth/authorize", "token_endpoint": e.cfg.PublicURL + "/oauth/token", "revocation_endpoint": e.cfg.PublicURL + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"code:run", "offline_access"}, "client_id_metadata_document_supported": true, "authorization_response_iss_parameter_supported": true})
 }
 
 func (e *Engine) serveMCP(w http.ResponseWriter, r *http.Request, origin string) {
@@ -534,6 +570,13 @@ func (e *Engine) serveMCP(w http.ResponseWriter, r *http.Request, origin string)
 	}
 	g, err := e.state.access(parts[1], e.resource())
 	if err != nil {
+		e.challenge(w)
+		return
+	}
+	// A grant is some app's. Its allowances (tool-call slots, body memory, sandboxes,
+	// receipts) are counted under the app's key, whatever the id is spelled like.
+	a, known := appByID(g.Client)
+	if !known {
 		e.challenge(w)
 		return
 	}
@@ -571,7 +614,7 @@ func (e *Engine) serveMCP(w http.ResponseWriter, r *http.Request, origin string)
 			refund()
 		}
 	}()
-	release, ok := e.takeAppSlot(digest(g.Client))
+	release, ok := e.takeAppSlot(a.key)
 	if !ok {
 		w.Header().Set("Retry-After", "1")
 		reject(w, 429)
@@ -585,7 +628,7 @@ func (e *Engine) serveMCP(w http.ResponseWriter, r *http.Request, origin string)
 		reject(w, 429)
 		return
 	}
-	if err = e.tools.RegisterGrant(g.ID, digest(g.Client)); err != nil {
+	if err = e.tools.RegisterGrant(g.ID, a.key); err != nil {
 		reject(w, 403)
 		return
 	}
@@ -607,7 +650,7 @@ func (e *Engine) serveMCP(w http.ResponseWriter, r *http.Request, origin string)
 		reject(w, 413)
 		return
 	}
-	body, releaseBody, err := e.readBudgeted(w, r, digest(g.Client))
+	body, releaseBody, err := e.readBudgeted(w, r, a.key)
 	defer releaseBody()
 	if err != nil {
 		if errors.Is(err, errBodyBudget) {
@@ -717,7 +760,7 @@ func (e *Engine) enter() bool {
 // so through the time a slow body takes too. They wait in three lanes, so a flood of
 // one kind cannot take the places another needs: token requests, a connected app
 // renewing its access ("recovery"); the owner's approval page and passkey steps
-// ("owner"); and registration and revocation ("other"). /mcp is in none: it reads no
+// ("owner"); and revocation ("other"). /mcp is in none: it reads no
 // body before its access token checks out, so an anonymous request there gets its
 // static 401 at once and its connection closes (unreadbody), while signed-in calls are
 // bounded by the tool-call slots and per-grant meters. The listener holds four times
@@ -815,6 +858,7 @@ func (e *Engine) HTTPServer() *http.Server {
 
 func (e *Engine) Close(ctx context.Context) error {
 	e.closeOnce.Do(func() {
+		e.stop()
 		e.mu.Lock()
 		e.closed = true
 		if e.runtimeCancel != nil {

@@ -3,8 +3,11 @@ package sessionkit
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -34,8 +37,74 @@ func realNode(t *testing.T, args ...string) (exit int, stdout, stderr string) {
 	case errors.As(err, &exitErr) && exitErr.Exited():
 		return exitErr.ExitCode(), outb.String(), errb.String()
 	}
-	t.Fatalf("node %q could not be run: %v", args, err)
+	t.Fatalf("node %q could not be run: %v (stdout %q, stderr %q)", args, err, outb.String(), errb.String())
 	return 0, "", ""
+}
+
+// realNodeAnswer runs the machine's node with args and decodes the one JSON value it prints
+// into into. The printed value is the result: node 24 and 26 sometimes hang inside
+// process.exit() after the program is done (nodejs/node issue 67596), so a node still there
+// nodeExitGrace after its answer is killed and the answer kept. A node that does exit must
+// exit 0, and nothing may follow the value.
+func realNodeAnswer(t *testing.T, into any, args ...string) {
+	t.Helper()
+	path, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node on this machine's PATH: node's own answer cannot be read here")
+	}
+	nodeAnswer(t, into, path, args...)
+}
+
+const nodeExitGrace = 2 * time.Second
+
+func nodeAnswer(t *testing.T, into any, path string, args ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	var seen, errb bytes.Buffer
+	cmd.Stderr = &errb
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("%s %q could not be started: %v", path, args, err)
+	}
+	out := io.TeeReader(pipe, &seen)
+	dec := json.NewDecoder(out)
+	decodeErr := dec.Decode(into)
+	var hung atomic.Bool
+	if decodeErr == nil {
+		grace := time.AfterFunc(nodeExitGrace, func() {
+			hung.Store(true)
+			_ = cmd.Process.Kill()
+		})
+		defer grace.Stop()
+	}
+	rest, _ := io.ReadAll(io.MultiReader(dec.Buffered(), out))
+	waitErr := cmd.Wait()
+	switch {
+	case decodeErr != nil:
+		t.Fatalf("%s %q printed no whole answer: %v, %v (stdout %q, stderr %q)", path, args, decodeErr, waitErr, seen.String(), errb.String())
+	case len(bytes.TrimSpace(rest)) != 0:
+		t.Fatalf("%s %q printed %q after its answer", path, args, rest)
+	case hung.Load():
+		t.Logf("%s was killed %v after its whole answer: it had not exited", path, nodeExitGrace)
+	case waitErr != nil:
+		t.Fatalf("%s %q answered, then: %v (stdout %q, stderr %q)", path, args, waitErr, seen.String(), errb.String())
+	}
+}
+
+// A node that prints its whole answer and never exits still gives its answer. The stand-in
+// is a shell, so the case does not wait for the rare hang.
+func TestAnAnswerCountsWhenTheProgramNeverExits(t *testing.T) {
+	t.Parallel()
+	var got struct{ Sent int }
+	nodeAnswer(t, &got, "/bin/sh", "-c", `echo '{"Sent":7}'; exec sleep 60`)
+	if got.Sent != 7 {
+		t.Errorf("the answer was read as %d, want 7", got.Sent)
+	}
 }
 
 // A real node refuses an option it does not know with exit 9 and the words nodeRefusedOption

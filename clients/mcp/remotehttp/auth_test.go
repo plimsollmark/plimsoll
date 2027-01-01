@@ -47,6 +47,8 @@ type fixture struct {
 	cfg    Config
 	key    *virtualKey
 	daemon *fakedaemon.Daemon
+	pages  *pageHost // stands in for the two apps' own sites
+	start  time.Time // where the page checker's clock stands until later moves it
 }
 
 func requireStatus(t *testing.T, r *httptest.ResponseRecorder, status int) {
@@ -197,6 +199,13 @@ func newFixture(t *testing.T) *fixture {
 	if err = e.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	return serveFixture(t, cfg, key)
+}
+
+// serveFixture starts the normal server, enabled, on a state directory whose owner is
+// enrolled, in front of a stand-in daemon.
+func serveFixture(t *testing.T, cfg Config, key *virtualKey) *fixture {
+	t.Helper()
 	d := fakedaemon.Serve(t, fakedaemon.Options{Sessions: 8, Tier: sandbox.IsolationKernel})
 	upstream, _ := url.Parse(d.URL)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -234,10 +243,12 @@ func newFixture(t *testing.T) *fixture {
 	cfg.Enrollment = false
 	cfg.ExecutionEnabled = true
 	cfg.Daemon = server.Config{URL: proxy.URL, Token: testDaemonToken, MinimumIsolation: sandbox.IsolationKernel, SigningKeyFile: keyFile, ReceiptsDir: filepath.Join(t.TempDir(), "receipts"), TaskAfter: 500 * time.Millisecond}
-	e, err = New(cfg)
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pages := newPageHost(t)
+	pages.install(e)
 	if err = e.Enable(); err != nil {
 		t.Fatal(err)
 	}
@@ -248,28 +259,22 @@ func newFixture(t *testing.T) *fixture {
 			t.Error(err)
 		}
 	})
-	return &fixture{e, cfg, key, d}
+	f := &fixture{e: e, cfg: cfg, key: key, daemon: d, pages: pages}
+	f.start = time.Now()
+	later(f, 0)
+	return f
 }
+
+// clientID is the app most tests sign in as: ChatGPT, by its id.
 func clientID(t *testing.T, e *Engine) string {
 	t.Helper()
-	r := request(e, "POST", "/oauth/register", map[string]any{"client_name": "Test <script> account", "redirect_uris": []string{chatgptRedirect}, "token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"}}, browser{})
-	requireStatus(t, r, 201)
-	var c struct {
-		ID string `json:"client_id"`
-	}
-	if err := json.Unmarshal(r.Body.Bytes(), &c); err != nil {
-		t.Fatal(err)
-	}
-	return c.ID
+	return testChatGPT.id
 }
 func authorizeBrowser(t *testing.T, e *Engine, id, verifier string) browser {
 	t.Helper()
 	q := url.Values{"client_id": {id}, "redirect_uri": {chatgptRedirect}, "response_type": {"code"}, "resource": {testOrigin + "/mcp"}, "scope": {"code:run offline_access"}, "state": {"opaque-owner-state"}, "code_challenge": {challenge(verifier)}, "code_challenge_method": {"S256"}}
 	r := request(e, "GET", "/oauth/authorize?"+q.Encode(), nil, browser{})
 	b := browserOf(t, r)
-	if strings.Contains(r.Body.String(), "Test <script>") {
-		t.Fatal("unescaped client identity")
-	}
 	if !strings.Contains(r.Header().Get("Content-Security-Policy"), "script-src 'nonce-") {
 		t.Fatal("no script nonce")
 	}
@@ -578,9 +583,9 @@ func TestEnrollmentCodeFieldIsPlainTextAndCounted(t *testing.T) {
 
 // TestRefusedAuthorizeSaysWhichCheckRefused holds the audit trail to naming, as a fixed
 // word, which check refused a hosted client's sign-in request: the browser shows one
-// answer for an unknown client, a callback that is not a hosted client's and a callback
-// the client did not register, and the owner has nothing else to tell them apart. The
-// caller's own strings never reach the trail.
+// answer for an id that is no app's and a return address that is not the app's own, and
+// the owner has nothing else to tell them apart. The caller's own strings never reach the
+// trail.
 func TestRefusedAuthorizeSaysWhichCheckRefused(t *testing.T) {
 	f := newFixture(t)
 	id := clientID(t, f.e)
@@ -589,9 +594,8 @@ func TestRefusedAuthorizeSaysWhichCheckRefused(t *testing.T) {
 		status int
 		q      url.Values
 	}{
-		{"authorize_refused_unknown_client", 400, url.Values{"client_id": {"client_never-registered-SECRETMARK"}, "redirect_uri": {chatgptRedirect}}},
-		{"authorize_refused_redirect_not_approved", 400, url.Values{"client_id": {id}, "redirect_uri": {"https://claude.com/api/mcp/SECRETMARK"}}},
-		{"authorize_refused_redirect_not_registered", 400, url.Values{"client_id": {id}, "redirect_uri": {claudeRedirect}}},
+		{"authorize_refused_unknown_client", 400, url.Values{"client_id": {"client_never-an-app-SECRETMARK"}, "redirect_uri": {chatgptRedirect}}},
+		{"authorize_refused_redirect_not_the_apps", 400, url.Values{"client_id": {id}, "redirect_uri": {"https://claude.com/api/mcp/SECRETMARK"}}},
 		{"authorize_refused_repeated_parameter", 400, url.Values{"client_id": {id}, "redirect_uri": {chatgptRedirect}, "state": {"a", "SECRETMARK"}}},
 		{"authorize_refused_long_parameter", 400, url.Values{"client_id": {id}, "redirect_uri": {chatgptRedirect}, "state": {strings.Repeat("SECRETMARK", 205)}}},
 	} {
@@ -634,4 +638,34 @@ func TestAuthorizeIgnoresAParameterItDoesNotKnow(t *testing.T) {
 	}
 	huge := url.Values{"client_id": {id}, "redirect_uri": {chatgptRedirect}, "padding": {strings.Repeat("x", 17<<10)}}
 	requireStatus(t, request(f.e, "GET", "/oauth/authorize?"+huge.Encode(), nil, browser{}), 400)
+}
+
+// The approval page says what was asked for: a connection that renews itself is described as
+// one, and a request without offline_access as 15 minutes and no more, which is what its
+// token answer then gives.
+func TestTheApprovalPageSaysWhetherTheConnectionRenews(t *testing.T) {
+	f := newFixture(t)
+	a, verifier := testChatGPT, strings.Repeat("k", 43)
+	const short = "This connection can start new calls for up to 15 minutes; a call already running may finish later. It cannot renew without another approval."
+	long := []string{"continuing permission", "30 days", "Refresh authority"}
+	for scope, renews := range map[string]bool{"code:run": false, "code:run offline_access": true, "offline_access code:run": true} {
+		q := authorizeQuery(a.id, a.redirect, verifier)
+		q.Set("scope", scope)
+		r := request(f.e, "GET", "/oauth/authorize?"+q.Encode(), nil, browser{})
+		requireStatus(t, r, 200)
+		body := r.Body.String()
+		if strings.Contains(body, short) == renews {
+			t.Errorf("%q: the page says 15 minutes and no renewal: %v, want %v", scope, renews, !renews)
+		}
+		for _, words := range long {
+			if strings.Contains(body, words) != renews {
+				t.Errorf("%q: the page says %q: %v, want %v", scope, words, !renews, renews)
+			}
+		}
+		b := browserOf(t, r)
+		login(t, f, b)
+		if pair := exchangeCode(t, f.e, a.id, approveCode(t, f.e, b), verifier); (pair.RefreshToken != "") != renews || pair.ExpiresIn != 900 {
+			t.Errorf("%q: %d seconds and a refresh credential: %v, want 900 and %v", scope, pair.ExpiresIn, pair.RefreshToken != "", renews)
+		}
+	}
 }

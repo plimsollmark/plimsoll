@@ -41,12 +41,14 @@ if(mode==="refuse"){const c=net.connect(port,"127.0.0.1");let answer="",sent=fal
 
 func runPairDriver(t *testing.T, mode string, into any) {
 	t.Helper()
-	exit, stdout, stderr := realNode(t, "-e", pairDriver, mode)
-	if exit != 0 {
-		t.Fatalf("pair driver %s: exit %d, stdout %q, stderr %q", mode, exit, stdout, stderr)
+	var answer json.RawMessage
+	realNodeAnswer(t, &answer, "-e", pairDriver, mode)
+	var failed struct{ Error string }
+	if err := json.Unmarshal(answer, &failed); err != nil || failed.Error != "" {
+		t.Fatalf("pair driver %s: %s (%v)", mode, answer, err)
 	}
-	if err := json.Unmarshal([]byte(stdout), into); err != nil {
-		t.Fatalf("pair driver %s: unparseable %q: %v", mode, stdout, err)
+	if err := json.Unmarshal(answer, into); err != nil {
+		t.Fatalf("pair driver %s: unparseable %q: %v", mode, answer, err)
 	}
 }
 

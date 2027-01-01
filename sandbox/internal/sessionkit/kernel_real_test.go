@@ -125,11 +125,8 @@ func TestKernelJSAnswersAsTheNotebookModeDoes(t *testing.T) {
 		{"let process, Buffer, JSON, Error, Object, Promise, String; 1", "2", "let globalThis, global; 3", "4", "throw 1", "5"},
 	} {
 		got := kernelAnswers(t, cells)
-		exit, stdout, stderr := realNode(t, "-e", notebookDriver, string(mustJSON(t, cells)))
 		var want []string
-		if err := json.Unmarshal([]byte(stdout), &want); exit != 0 || err != nil {
-			t.Fatalf("the notebook mode on %q: exit %d, %v, stderr %q", cells, exit, err, stderr)
-		}
+		realNodeAnswer(t, &want, "-e", notebookDriver, string(mustJSON(t, cells)))
 		if !slices.Equal(got, want) {
 			t.Errorf("the cells %q: kernel.js answered %q, the notebook mode %q", cells, got, want)
 		}

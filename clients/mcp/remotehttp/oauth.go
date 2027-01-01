@@ -1,6 +1,7 @@
 package remotehttp
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -10,16 +11,33 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
 
-// The hosted apps' callback addresses, the only ones a client may register.
+// An app is one hosted application this server lets sign in, and the table below is all of
+// them. Nothing else identifies an app. Its id is the address of the app's own client
+// metadata page, as the app sends it in client_id: compared byte for byte, never parsed,
+// never normalized. Its answers return to its one address. name is what the approval page
+// calls it. key names it where its allowances are counted and in the audit trail.
+type app struct{ key, name, id, redirect string }
+
 const claudeRedirect = "https://claude.ai/api/mcp/auth_callback"
 const chatgptRedirect = "https://chatgpt.com/connector_platform_oauth_redirect"
 
-func approvedRedirect(s string) bool { return s == claudeRedirect || s == chatgptRedirect }
+var apps = [...]app{
+	{"claude", "Claude", "https://claude.ai/oauth/mcp-oauth-client-metadata", claudeRedirect},
+	{"chatgpt", "ChatGPT", "https://chatgpt.com/oauth/client.json", chatgptRedirect},
+}
+
+func appByID(id string) (app, bool) {
+	for _, a := range apps {
+		if a.id == id {
+			return a, true
+		}
+	}
+	return app{}, false
+}
 
 func parseJSON(r *http.Request, out any) error { return decodeJSON(r, out, true) }
 
@@ -40,7 +58,29 @@ func decodeJSON(r *http.Request, out any, strict bool) error {
 	}
 	return nil
 }
+
+// parseForm reads a form this server's own page posts: the fields named, each at most once,
+// and nothing else.
 func parseForm(r *http.Request, keys ...string) (url.Values, error) {
+	f, err := parseAppForm(r, keys...)
+	if err != nil {
+		return nil, err
+	}
+	for k := range f {
+		if !slices.Contains(keys, k) {
+			return nil, errors.New("unexpected form field")
+		}
+	}
+	return f, nil
+}
+
+// parseAppForm reads a form an app posts. A field this server does not know is ignored, as
+// OAuth 2.0 requires of a token endpoint (RFC 6749, section 3.2), and a known one sent twice
+// is refused. An ignored field is never read, so it proves nothing: a client_assertion, an
+// app's signed statement of who it is, is not checked and counts for nothing. This server
+// offers "none" as the way to ask for a token; what binds a request to the app that was
+// approved is the code with its proof key, or the refresh token.
+func parseAppForm(r *http.Request, keys ...string) (url.Values, error) {
 	t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || t != "application/x-www-form-urlencoded" {
 		return nil, errors.New("expected form")
@@ -48,108 +88,29 @@ func parseForm(r *http.Request, keys ...string) (url.Values, error) {
 	if err = r.ParseForm(); err != nil {
 		return nil, err
 	}
-	for k, v := range r.PostForm {
-		if len(v) != 1 || !slices.Contains(keys, k) {
-			return nil, errors.New("unexpected or duplicate form field")
+	for _, k := range keys {
+		if len(r.PostForm[k]) > 1 {
+			return nil, errors.New("duplicate form field")
 		}
 	}
 	return r.PostForm, nil
 }
 func constantEqual(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
-func (e *Engine) register(w http.ResponseWriter, r *http.Request) {
-	if !e.active() {
-		oauthError(w, 503, "temporarily_unavailable")
-		return
-	}
-	var in struct {
-		Name      string   `json:"client_name"`
-		Redirects []string `json:"redirect_uris"`
-		Method    string   `json:"token_endpoint_auth_method"`
-		Grants    []string `json:"grant_types"`
-		Responses []string `json:"response_types"`
-	}
-	// RFC 7591 permits extension metadata. Unknown fields are ignored, never
-	// stored, fetched or used as authority.
-	if decodeJSON(r, &in, false) != nil || len(in.Name) > 80 || len(in.Redirects) == 0 || len(in.Redirects) > 2 || in.Method != "" && in.Method != "none" {
-		oauthError(w, 400, "invalid_client_metadata")
-		return
-	}
-	for _, s := range in.Redirects {
-		if !approvedRedirect(s) {
-			oauthError(w, 400, "invalid_redirect_uri")
-			return
-		}
-	}
-	for _, s := range in.Grants {
-		if s != "authorization_code" && s != "refresh_token" {
-			oauthError(w, 400, "invalid_client_metadata")
-			return
-		}
-	}
-	for _, s := range in.Responses {
-		if s != "code" {
-			oauthError(w, 400, "invalid_client_metadata")
-			return
-		}
-	}
-	// The public registration identity is the approved callback set. Do not
-	// allocate a permanent row for every anonymous name or connection attempt.
-	sort.Strings(in.Redirects)
-	in.Redirects = slices.Compact(in.Redirects)
-	var names []string
-	for _, redirect := range in.Redirects {
-		u, _ := url.Parse(redirect)
-		names = append(names, u.Hostname())
-	}
-	c := clientRecord{ID: randomID("client_"), Name: strings.Join(names, ", "), Redirects: in.Redirects}
-	// A repeat registration is answered from memory: only a new callback set,
-	// of which the approved list allows few, writes the state.
-	e.state.mu.Lock()
-	for _, existing := range e.state.data.Clients {
-		if slices.Equal(existing.Redirects, c.Redirects) {
-			e.state.mu.Unlock()
-			e.registered(w, existing)
-			return
-		}
-	}
-	e.state.mu.Unlock()
-	err := e.state.update(func(d *stateData) error {
-		if d.Disabled {
-			return errInactive
-		}
-		for _, existing := range d.Clients {
-			if slices.Equal(existing.Redirects, c.Redirects) {
-				c = existing
-				return nil
-			}
-		}
-		if len(d.Clients) >= maxClients {
-			return errors.New("registration cap")
-		}
-		d.Clients[c.ID] = c
-		return nil
-	})
-	if err != nil {
-		oauthError(w, 503, "temporarily_unavailable")
-		return
-	}
-	e.audit.event("client_registered", "", digest(c.ID))
-	e.registered(w, c)
-}
+// pageMayRecover holds the refusals that say the page was not read now, answered 503;
+// the others say an answer was read that is not the page an app must have, answered 400.
+var pageMayRecover = map[string]bool{pageBusy: true, pageHeld: true, pageSiteBusy: true, pageStopped: true, pageSlow: true, pageUnreachable: true, pageAddress: true}
 
-func (e *Engine) registered(w http.ResponseWriter, c clientRecord) {
-	jsonReply(w, 201, map[string]any{"client_id": c.ID, "client_name": c.Name, "redirect_uris": c.Redirects, "token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"}})
-}
-
-func (e *Engine) resolveClient(id string) (clientRecord, error) {
-	e.state.mu.Lock()
-	c, ok := e.state.data.Clients[id]
-	e.state.mu.Unlock()
-	if !ok {
-		return clientRecord{}, errors.New("unknown client")
-	}
-	return c, nil
+// readPage reads and checks an app's page. The read is the server's and not the caller's: a
+// caller who leaves does not end it, since whoever asks next needs the same answer. It ends
+// at its time limit or when the server closes, and its verdict is dropped when the owner
+// disabled or reset the server meanwhile.
+func (e *Engine) readPage(ctx context.Context, a app, generation uint64) string {
+	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(e.stopping, cancel)()
+	return e.pages.check(ctx, a, generation, func() bool { return e.active() && e.generation() == generation })
 }
 
 func validScope(s string) bool {
@@ -162,7 +123,7 @@ func canonicalScope(s string) string {
 	return "code:run"
 }
 
-func (e *Engine) authorize(w http.ResponseWriter, r *http.Request) {
+func (e *Engine) authorize(w http.ResponseWriter, r *http.Request, held *slot) {
 	if !e.active() {
 		oauthError(w, 503, "temporarily_unavailable")
 		return
@@ -196,24 +157,43 @@ func (e *Engine) authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c, err := e.resolveClient(q.Get("client_id"))
-	redirect := q.Get("redirect_uri")
-	if err != nil || !approvedRedirect(redirect) || !slices.Contains(c.Redirects, redirect) {
-		// The audit line says which of the three it was, as a fixed word: the
-		// caller's own strings are never written. Without it a hosted client's
-		// refused sign-in shows the owner one answer for three causes.
-		switch {
-		case err != nil:
+	a, known := appByID(q.Get("client_id"))
+	if redirect := q.Get("redirect_uri"); !known || redirect != a.redirect {
+		// The audit line says which of the two it was, as a fixed word: the caller's own
+		// strings are never written. Without it a hosted app's refused sign-in shows the
+		// owner one answer for two causes. Nothing is sent to the address asked for.
+		if !known {
 			e.refused("authorize_refused_unknown_client")
-		case !approvedRedirect(redirect):
-			e.refused("authorize_refused_redirect_not_approved")
-		default:
-			e.refused("authorize_refused_redirect_not_registered")
+		} else {
+			e.refused("authorize_refused_redirect_not_the_apps")
 		}
 		oauthError(w, 400, "invalid_client")
 		return
 	}
-	tx := &approval{Generation: e.generation(), Client: c, Redirect: redirect, State: q.Get("state"), Resource: q.Get("resource"), Scope: q.Get("scope"), Challenge: q.Get("code_challenge"), Expires: time.Now().Add(transactionLifetime)}
+	// The generation is read before the app's page is, and the approval is sealed under it:
+	// a disable or an owner reset while the page is being read wins.
+	generation := e.generation()
+	if !e.pages.fresh(a, generation) {
+		// The page is read with no public request slot held, and no lock.
+		held.release()
+		reason := e.readPage(r.Context(), a, generation)
+		if reason != "" {
+			// A fixed word says why, and nothing of the page or of the request is written.
+			e.refused("authorize_refused_page_" + reason)
+			if pageMayRecover[reason] {
+				unavailable(w)
+			} else {
+				oauthError(w, 400, "invalid_client")
+			}
+			return
+		}
+		if !held.take() {
+			w.Header().Set("Retry-After", "1")
+			reject(w, 429)
+			return
+		}
+	}
+	tx := &approval{Generation: generation, Client: a.id, Redirect: a.redirect, State: q.Get("state"), Resource: q.Get("resource"), Scope: q.Get("scope"), Challenge: q.Get("code_challenge"), Expires: time.Now().Add(transactionLifetime)}
 	if !validScope(tx.Scope) {
 		e.redirect(w, r, tx, "", "invalid_scope")
 		return
@@ -318,7 +298,8 @@ func (e *Engine) consent(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 503, "temporarily_unavailable")
 		return
 	}
-	e.audit.event("consent_approved", "", digest(tx.Client.ID))
+	approved, _ := appByID(tx.Client)
+	e.audit.event("consent_approved", "", approved.key)
 	e.endApproval(w, tx)
 	e.redirect(w, r, tx, code, "")
 }
@@ -334,10 +315,25 @@ func unavailable(w http.ResponseWriter) {
 	oauthError(w, 503, "temporarily_unavailable")
 }
 
+// refuseToken answers a token request 400 and audits which check refused it, as a fixed word:
+// nothing the caller sent is written. Without it an app whose sign-in ends here leaves the
+// owner an audit trail that stops at his approval.
+func (e *Engine) refuseToken(w http.ResponseWriter, word, kind string) {
+	e.refused("token_refused_" + word)
+	oauthError(w, 400, kind)
+}
+
 func (e *Engine) token(w http.ResponseWriter, r *http.Request) {
-	f, err := parseForm(r, "grant_type", "client_id", "code", "redirect_uri", "resource", "code_verifier", "refresh_token", "scope")
+	f, err := parseAppForm(r, "grant_type", "client_id", "code", "redirect_uri", "resource", "code_verifier", "refresh_token", "scope")
 	if err != nil {
-		oauthError(w, 400, "invalid_request")
+		e.refuseToken(w, "form", "invalid_request")
+		return
+	}
+	// An id that is no app's holds nothing here. invalid_client, not invalid_grant: it is the
+	// id the app must drop, whatever credential came with it.
+	a, known := appByID(f.Get("client_id"))
+	if !known {
+		e.refuseToken(w, "unknown_client", "invalid_client")
 		return
 	}
 	if !e.healthy() {
@@ -349,6 +345,7 @@ func (e *Engine) token(w http.ResponseWriter, r *http.Request) {
 	var pair tokenPair
 	var id, revoked string
 	var evicted []string
+	credential := "code" // what was presented, for the word of a refusal
 	switch f.Get("grant_type") {
 	case "authorization_code":
 		found, lookupErr := e.state.lookupCode(f.Get("code"))
@@ -357,18 +354,22 @@ func (e *Engine) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !found {
-			oauthError(w, 400, "invalid_grant")
+			e.refuseToken(w, credential, "invalid_grant")
 			return
 		}
 		pair, id, evicted, err = e.state.exchange(f.Get("code"), f.Get("client_id"), f.Get("redirect_uri"), f.Get("resource"), f.Get("code_verifier"))
+		if err != nil {
+			e.cancelGrant(r.Context(), id) // the workspace of a grant that was not written, if any
+		}
 	case "refresh_token":
+		credential = "refresh"
 		grant, lookupErr := e.state.lookupRefresh(f.Get("refresh_token"))
 		if lookupErr != nil {
 			unavailable(w)
 			return
 		}
 		if grant == "" {
-			oauthError(w, 400, "invalid_grant")
+			e.refuseToken(w, credential, "invalid_grant")
 			return
 		}
 		if !e.takeRefresh(grant) {
@@ -378,7 +379,7 @@ func (e *Engine) token(w http.ResponseWriter, r *http.Request) {
 		}
 		pair, id, revoked, err = e.state.refresh(f.Get("refresh_token"), f.Get("client_id"), f.Get("resource"), f.Get("scope"))
 	default:
-		oauthError(w, 400, "unsupported_grant_type")
+		e.refuseToken(w, "grant_type", "unsupported_grant_type")
 		return
 	}
 	for _, old := range evicted {
@@ -391,31 +392,21 @@ func (e *Engine) token(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, errInvalidGrant):
-		oauthError(w, 400, "invalid_grant")
+		e.refuseToken(w, credential, "invalid_grant")
 		return
 	case errors.Is(err, errInvalidScope):
-		oauthError(w, 400, "invalid_scope")
+		e.refuseToken(w, "scope", "invalid_scope")
 		return
 	case err != nil:
 		unavailable(w)
 		return
 	}
-	// A refresh readied its grant's workspace before it rotated anything (store.register).
-	// An exchanged code's grant is new: when the tool server refuses its workspace (it is
-	// stopping, or full) the grant is revoked, since nothing else holds it.
-	if f.Get("grant_type") == "authorization_code" {
-		if err = e.tools.RegisterGrant(id, digest(f.Get("client_id"))); err != nil {
-			_, _ = e.state.revokeToken(pair.AccessToken, f.Get("client_id"))
-			unavailable(w)
-			return
-		}
-	}
-	e.audit.event("token_issued", id, digest(f.Get("client_id")))
+	e.audit.event("token_issued", id, a.key)
 	jsonReply(w, 200, pair)
 }
 
 func (e *Engine) revoke(w http.ResponseWriter, r *http.Request) {
-	f, err := parseForm(r, "token", "client_id", "token_type_hint")
+	f, err := parseAppForm(r, "token", "client_id", "token_type_hint")
 	if err != nil || f.Get("client_id") == "" {
 		oauthError(w, 400, "invalid_request")
 		return

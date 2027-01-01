@@ -28,7 +28,6 @@ const (
 	transactionLifetime = 5 * time.Minute
 	maxStateBytes       = 16 << 20
 	maxGrants           = 16
-	maxClients          = 32
 	maxCodes            = 64
 	// A family rotates once per access lifetime: 30 days of 15-minute tokens is
 	// 2,880 rotations, so 4,096 leaves room for retries. Sixteen full histories
@@ -45,12 +44,6 @@ var errInvalidGrant = errors.New("invalid grant")
 var errInvalidScope = errors.New("invalid scope")
 var errStateFull = errors.New("authorization state byte limit reached")
 var errUnavailable = errors.New("authorization storage failed; restart required")
-
-type clientRecord struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Redirects []string `json:"redirects"`
-}
 
 type grantRecord struct {
 	ID          string          `json:"id"`
@@ -75,12 +68,12 @@ type accessRecord struct {
 }
 
 type codeRecord struct {
-	Client    clientRecord `json:"client"`
-	Redirect  string       `json:"redirect"`
-	Resource  string       `json:"resource"`
-	Scope     string       `json:"scope"`
-	Challenge string       `json:"challenge"`
-	Expires   time.Time    `json:"expires"`
+	Client    string    `json:"client"` // the app's id
+	Redirect  string    `json:"redirect"`
+	Resource  string    `json:"resource"`
+	Scope     string    `json:"scope"`
+	Challenge string    `json:"challenge"`
+	Expires   time.Time `json:"expires"`
 }
 
 type stateData struct {
@@ -95,8 +88,14 @@ type stateData struct {
 	Grants           map[string]*grantRecord `json:"grants"`
 	Access           map[string]accessRecord `json:"access"`
 	Codes            map[string]codeRecord   `json:"codes"`
-	Clients          map[string]clientRecord `json:"clients"`
 }
+
+// stateVersion is the one form of the state file this release reads and writes. Version 1
+// also held the apps that had signed themselves up, and grants issued under those sign-ups.
+const stateVersion = 2
+
+// errVersion1 is the whole answer to a version 1 state file: nothing reads that form.
+var errVersion1 = errors.New("authorization state is version 1, which this release does not read (an app is now known by its own id, and nothing issued under an old sign-up may stay usable): stop the server, move state.json out of the state directory, enroll the owner's passkey again with enroll-http, then start serve-http and run enable; each app then connects anew. Once both apps have connected again, delete the old state.json: the older release would still honor what it holds")
 
 // store serializes each durable transaction. write is replaceable by tests to
 // inject failures at the persistence boundary. A write failure poisons this open
@@ -109,9 +108,10 @@ type store struct {
 	failed bool
 	now    func() time.Time
 	write  func([]byte) error
-	// register readies the tool server for a grant before a refresh rotates its token
-	// (New sets it): one that refuses, because it is stopping or full, leaves the token
-	// current, so the client's retry is no reuse however long the restart takes.
+	// register readies the tool server for a grant before a refresh rotates its token or an
+	// exchange spends its code (New sets it): one that refuses, because it is stopping or
+	// full, leaves the credential as it was and every other grant in force, so the client's
+	// retry is no reuse however long the restart takes.
 	register func(id, client string) error
 	// recent holds each grant's last rotation answer in memory only, never on
 	// disk, so a retry inside refreshGrace gets the same answer back.
@@ -160,7 +160,7 @@ func openStore(dir, origin string) (*store, error) {
 			_ = lock.Close()
 			return nil, errors.New("authorization state is not initialized")
 		}
-		s.data = stateData{Version: 1, Origin: origin, Disabled: true, OwnerID: []byte(randomID("owner_")), Grants: map[string]*grantRecord{}, Access: map[string]accessRecord{}, Codes: map[string]codeRecord{}, Clients: map[string]clientRecord{}}
+		s.data = stateData{Version: stateVersion, Origin: origin, Disabled: true, OwnerID: []byte(randomID("owner_")), Grants: map[string]*grantRecord{}, Access: map[string]accessRecord{}, Codes: map[string]codeRecord{}}
 		b, _ := json.Marshal(s.data)
 		if err = s.write(b); err != nil {
 			_ = lock.Close()
@@ -176,13 +176,20 @@ func openStore(dir, origin string) (*store, error) {
 			_ = lock.Close()
 			return nil, errors.New("authorization state unreadable or oversized")
 		}
+		var form struct {
+			Version int `json:"version"`
+		}
+		if json.Unmarshal(b, &form) == nil && form.Version == 1 {
+			_ = lock.Close()
+			return nil, errVersion1
+		}
 		dec := json.NewDecoder(strings.NewReader(string(b)))
 		dec.DisallowUnknownFields()
 		if e = dec.Decode(&s.data); e != nil || dec.Decode(new(any)) != io.EOF {
 			_ = lock.Close()
 			return nil, errors.New("authorization state is corrupt")
 		}
-		if s.data.Version != 1 || s.data.Origin == "" || len(s.data.OwnerID) == 0 || s.data.Grants == nil || s.data.Access == nil || s.data.Codes == nil || s.data.Clients == nil {
+		if s.data.Version != stateVersion || s.data.Origin == "" || len(s.data.OwnerID) == 0 || s.data.Grants == nil || s.data.Access == nil || s.data.Codes == nil {
 			_ = lock.Close()
 			return nil, errors.New("authorization state has an invalid schema")
 		}
@@ -190,7 +197,7 @@ func openStore(dir, origin string) (*store, error) {
 			_ = lock.Close()
 			return nil, errors.New("public origin differs from persisted authorization state")
 		}
-		if len(s.data.Grants) > maxGrants || len(s.data.Clients) > maxClients || len(s.data.Codes) > maxCodes || len(s.data.Credentials) > 8 {
+		if len(s.data.Grants) > maxGrants || len(s.data.Codes) > maxCodes || len(s.data.Credentials) > 8 {
 			_ = lock.Close()
 			return nil, errors.New("authorization state exceeds its limits")
 		}
@@ -417,14 +424,15 @@ func (s *store) lookupToken(token, client string) string {
 	return ""
 }
 
-// exchange returns the new grant and any grant it retired to make room.
+// exchange returns the new grant and any grant it retired to make room. A grant returned
+// with an error had its workspace readied and was then not written: the caller cancels it.
 func (s *store) exchange(code, client, redirect, resource, verifier string) (tokenPair, string, []string, error) {
 	var pair tokenPair
 	var id string
 	var evicted []string
 	err := s.update(func(d *stateData) error {
 		c, ok := d.Codes[digest(code)]
-		if !ok || !strings.HasPrefix(code, "c_") || d.Disabled || c.Client.ID != client || c.Redirect != redirect || c.Resource != resource || !s.now().Before(c.Expires) || !validVerifier(verifier) || challenge(verifier) != c.Challenge {
+		if !ok || !strings.HasPrefix(code, "c_") || d.Disabled || c.Client != client || c.Redirect != redirect || c.Resource != resource || !s.now().Before(c.Expires) || !validVerifier(verifier) || challenge(verifier) != c.Challenge {
 			return errInvalidGrant
 		}
 		if len(d.Grants) >= maxGrants {
@@ -450,9 +458,13 @@ func (s *store) exchange(code, client, redirect, resource, verifier string) (tok
 		if len(d.Access) >= 4096 {
 			return errors.New("access token limit reached; wait for expiry")
 		}
+		grant := randomID("g_")
+		if err := s.register(grant, client); err != nil {
+			return err
+		}
+		id = grant
 		delete(d.Codes, digest(code))
 		now := s.now()
-		id = randomID("g_")
 		g := &grantRecord{ID: id, Client: client, Resource: resource, Scope: c.Scope, Created: now, Expires: now.Add(familyLifetime), LastUsed: now, UsedRefresh: map[string]bool{}}
 		d.Grants[id] = g
 		pair = issue(d, g, now, strings.Contains(c.Scope, "offline_access"))

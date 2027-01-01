@@ -77,8 +77,8 @@ func recordKey(ctx context.Context, digest string) string {
 // RegisterGrant installs a connector workspace after the authorization layer has
 // accepted its persisted grant. It is a local API, never an MCP tool or HTTP route.
 // IDs are random internal identifiers, never OAuth credentials or user input; group
-// names the approved app the grant belongs to (the authorization layer passes a
-// digest of its OAuth client), fixed by the first registration of an ID.
+// names the approved app the grant belongs to (the authorization layer passes the
+// key it knows the app by), fixed by the first registration of an ID.
 func (s *Server) RegisterGrant(id, group string) error {
 	label := func(v string) bool {
 		return v != "" && len(v) <= 64 && strings.IndexFunc(v, func(r rune) bool {

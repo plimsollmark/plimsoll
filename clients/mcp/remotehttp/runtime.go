@@ -172,7 +172,6 @@ func resetOwner(d *stateData) error {
 	d.Disabled = true
 	d.OwnerID = []byte(randomID("owner_"))
 	d.Credentials = nil
-	d.Clients = map[string]clientRecord{}
 	d.Codes = map[string]codeRecord{}
 	d.BootstrapHash = ""
 	d.BootstrapExpires = time.Time{}

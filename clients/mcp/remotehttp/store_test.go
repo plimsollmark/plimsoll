@@ -33,7 +33,7 @@ func seedCode(t *testing.T, s *store) string {
 	t.Helper()
 	code := randomID("c_")
 	err := s.update(func(d *stateData) error {
-		d.Codes[digest(code)] = codeRecord{Client: clientRecord{ID: "test-client"}, Redirect: testRedirect, Resource: d.Origin + "/mcp", Scope: "code:run offline_access", Challenge: challenge(testVerifier), Expires: s.now().Add(codeLifetime)}
+		d.Codes[digest(code)] = codeRecord{Client: "test-client", Redirect: testRedirect, Resource: d.Origin + "/mcp", Scope: "code:run offline_access", Challenge: challenge(testVerifier), Expires: s.now().Add(codeLifetime)}
 		return nil
 	})
 	if err != nil {
@@ -192,7 +192,7 @@ func TestSpentAndAbandonedGrantsReleaseTheirSlots(t *testing.T) {
 	short := func() (string, error) {
 		code := randomID("c_")
 		err := s.update(func(d *stateData) error {
-			d.Codes[digest(code)] = codeRecord{Client: clientRecord{ID: "test-client"}, Redirect: testRedirect, Resource: d.Origin + "/mcp", Scope: "code:run", Challenge: challenge(testVerifier), Expires: s.now().Add(codeLifetime)}
+			d.Codes[digest(code)] = codeRecord{Client: "test-client", Redirect: testRedirect, Resource: d.Origin + "/mcp", Scope: "code:run", Challenge: challenge(testVerifier), Expires: s.now().Add(codeLifetime)}
 			return nil
 		})
 		if err != nil {
@@ -226,7 +226,7 @@ func TestSpentAndAbandonedGrantsReleaseTheirSlots(t *testing.T) {
 func TestOversizedStateIsRefusedWithoutPoisoning(t *testing.T) {
 	s := testStore(t)
 	err := s.update(func(d *stateData) error {
-		d.Clients["big"] = clientRecord{ID: "big", Name: strings.Repeat("x", maxStateBytes)}
+		d.Codes["big"] = codeRecord{Client: strings.Repeat("x", maxStateBytes), Expires: s.now().Add(codeLifetime)}
 		return nil
 	})
 	if !errors.Is(err, errStateFull) || s.failed {
@@ -316,12 +316,14 @@ func TestStateLockPermissionsOriginAndCorruption(t *testing.T) {
 	if err := os.Chmod(p, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if other, err := openStore(s.dir, s.data.Origin); err == nil {
-		_ = other.close()
-		t.Fatal("corrupt schema accepted")
+	for _, corrupt := range []string{`{"version":2}`, `{"version":3}`, `{"version":0}`, `{}`, `[]`, `{"version":2,"origin":"https://mcp.example.test","owner_id":"b3duZXI=","grants":{},"access":{},"codes":{},"clients":{}}`} {
+		if err := os.WriteFile(p, []byte(corrupt), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if other, err := openStore(s.dir, s.data.Origin); err == nil {
+			_ = other.close()
+			t.Fatalf("corrupt schema accepted: %s", corrupt)
+		}
 	}
 }
 

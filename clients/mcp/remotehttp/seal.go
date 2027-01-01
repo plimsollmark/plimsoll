@@ -23,7 +23,7 @@ import (
 type approval struct {
 	Generation                                  uint64
 	Nonce, CookieHash, CSRF                     string
-	Client                                      clientRecord
+	Client                                      string // the app's id
 	Redirect, Resource, Scope, Challenge, State string
 	Expires                                     time.Time
 	Enrollment                                  bool
