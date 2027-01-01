@@ -171,7 +171,8 @@ make docker-images as plimsoll/sandbox-sim:latest);
 unset = module runs unsupported`})
 	DockerRuntime = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_RUNTIME", Doc: `runsc (gVisor) for the docker provider; "" = runc`})
 	DockerSeccomp = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_SECCOMP", File: true, NotFile: []string{"default", "unconfined"}, Doc: `seccomp profile path (or "unconfined") for docker; ""
-keeps docker's built-in default. Set it to the shipped
+keeps docker's built-in default (under gVisor no docker
+profile applies). Set it to the shipped
 audited profile (docker/seccomp.json) to also deny
 ptrace, io_uring, keyctl and similar; see docs/seccomp.md`})
 	DockerSeccompSDK = sectionProviders.text(Meta{Name: "SANDBOX_DOCKER_SECCOMP_SDK", File: true, NotFile: []string{"derived", "unconfined"}, Doc: `the profile a run gets instead of SANDBOX_DOCKER_SECCOMP
@@ -582,6 +583,17 @@ one, and a dropped
 answer gives its bytes back. Without it the daemon
 could hold SANDBOX_MAX_SESSIONS times
 SANDBOX_SESSION_KEPT_ANSWER_BYTES of guest output`})
+	SessionKeepRunning = sectionLimits.bool(Meta{Name: "SANDBOX_SESSION_KEEP_RUNNING", Doc: `=1 lets a session call that has started run on when its
+caller disconnects or stops waiting, to its end or its
+time limit, so that a takeover naming the call gets its
+record, and its answer while the daemon keeps it. For
+every session of this daemon; callers are not told. Off
+unless set: a caller that leaves stops its call. A call
+that selects a grant profile always stops, and so does
+one still waiting for its turn. Nothing a caller does
+stops a kept call early; its session's end and the
+daemon's own stop do. A close waiting behind one is done
+even if its caller leaves, unless the daemon stops first`})
 	SessionRepeatHint = sectionLimits.bool(Meta{Name: "SANDBOX_SESSION_REPEAT_HINT", Doc: `=1 lets a caller ask, when it opens a session
 (repeat_hint), for a hint on the answers of that session: the
 call that makes the session's streak of the same request

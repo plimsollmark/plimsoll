@@ -459,6 +459,8 @@ func run() int {
 		slog.Warn("docker provider is running under runc (shared host kernel) — this is NOT a hostile-code boundary; set SANDBOX_DOCKER_RUNTIME=runsc (gVisor) for a real boundary")
 	}
 
+	logWallCheck(sb)
+
 	svc := rpc.NewSandboxService(sb)
 	svc.Resources = res
 	// A cloud provider configured for runs longer than the daemon's own edge ceiling
@@ -509,7 +511,7 @@ func run() int {
 			return refused("sessions are not ready; refusing to serve", err)
 		}
 		slog.Info("sessions enabled", "max_sessions", sc.MaxSessions, "max_sessions_per_caller", sc.MaxPerCaller, "max_sessions_per_owner", sc.MaxPerOwner, "pool", poolSize,
-			"lifetime", sc.Lifetime.String(), "idle", sc.IdleTimeout.String(), "disk_mb", sc.DiskBytes>>20)
+			"lifetime", sc.Lifetime.String(), "idle", sc.IdleTimeout.String(), "disk_mb", sc.DiskBytes>>20, "keep_running", sc.KeepRunning)
 		if sb.Name() == "docker" && sc.MaxSessions >= maxConcurrent {
 			slog.Warn("SANDBOX_MAX_SESSIONS is at least SANDBOX_MAX_CONCURRENT: a paused docker session keeps its slot, so open sessions can leave no slot for single runs",
 				"max_sessions", sc.MaxSessions, "max_concurrent", maxConcurrent)
@@ -552,6 +554,7 @@ func run() int {
 	calls, endCalls := context.WithCancel(context.Background())
 	defer endCalls()
 	srv.BaseContext = func(net.Listener) context.Context { return calls }
+	svc.Calls = calls
 	var guardSrv *http.Server
 	if guardLn != nil {
 		guardSrv = newGuardServer(guardAddr, guardHandler(guard, guardPath, maxConcurrent), tlsConf)
@@ -753,6 +756,27 @@ func belowFloor(sb sandbox.Sandbox, want sandbox.IsolationClass, required bool) 
 			"provider", sb.Name(), "provider_isolation", sb.IsolationClass().String(), "required", want.String(), "error", err)
 	}
 	return err != nil
+}
+
+// logWallCheck says whether the wall's version has a hole on plimsoll's dated list: a
+// warning for each one it has, and for a version that could not be read. Never a refusal.
+func logWallCheck(sb sandbox.Sandbox) {
+	var c sandbox.WallCheck
+	if w, ok := sb.(interface{ WallCheck() sandbox.WallCheck }); ok {
+		c = w.WallCheck()
+	}
+	switch {
+	case c.Statement == "":
+		slog.Info("known holes in the wall: not checked for this provider and runtime", "provider", sb.Name())
+	case c.Unread != "":
+		slog.Warn(c.Statement, "provider", sb.Name(), "reason", c.Unread)
+	case len(c.Holes) == 0:
+		slog.Info(c.Statement, "provider", sb.Name())
+	default:
+		for _, h := range c.Holes {
+			slog.Warn(c.Statement, "provider", sb.Name(), "hole", h.What, "published", h.Published, "repaired_in", h.RepairedIn, "source", h.Source)
+		}
+	}
 }
 
 // readyzHandler re-runs the provider's bounded Preflight through the service's
@@ -1059,7 +1083,7 @@ func writeHostCallMetrics(w io.Writer, series []rpc.HostCallSeriesSnapshot) {
 	for _, s := range series {
 		fmt.Fprintf(w, "plimsoll_host_calls_total{%s} %d\n", hostCallLabels(s, ""), s.Count)
 	}
-	fmt.Fprintf(w, "# HELP plimsoll_host_call_latency_seconds Upstream latency of brokered host-API calls; at most the first 256 of a run.\n")
+	fmt.Fprintf(w, "# HELP plimsoll_host_call_latency_seconds Upstream latency of brokered host-API calls, failed and unanswered ones included; at most the first 256 of a run.\n")
 	fmt.Fprintf(w, "# TYPE plimsoll_host_call_latency_seconds histogram\n")
 	bounds := rpc.HostCallLatencyBounds()
 	for _, s := range series {

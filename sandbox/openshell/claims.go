@@ -11,7 +11,7 @@ var claims = b.Declare(b.Declaration{
 	Startup:  "It creates one throwaway sandbox as a run does and checks from inside it the writes, the network and the limits; then it round-trips a project at the size ceiling through the runner and kills a hung command.",
 	Entries: map[b.Claim]b.Entry{
 		b.WritablePlaces: {Steps: []string{"smokeProbe"},
-			How: "a write is tried at every path the code can reach (each mount point, the standard top-level directories and every directory beneath them that can be listed, at least 100 paths): only `/tmp` and what lies beneath it may accept one, which shows Landlock (the kernel's path rules for a process) enforcing the policy."},
+			How: "a write is tried at every path the code can reach (each mount point, the standard top-level directories and every directory beneath them that can be listed, at least 100 paths and at most 50,000; what an image holds past those is not tried): only `/tmp` and what lies beneath it may accept one, which shows Landlock (the kernel's path rules for a process) enforcing the policy."},
 		b.WritableBounds: {Steps: []string{"smokeProbe"}, When: "when `SANDBOX_DISK_MB` is set",
 			How: "`/tmp` must be a tmpfs (a filesystem held in memory) of exactly the configured size, marked `noexec`, `nosuid` and `nodev`."},
 		b.LoopbackOnly: {Steps: []string{"smokeProbe"}, When: "on the docker driver (no `SANDBOX_OPENSHELL_RUNTIME_CLASS`); a sandbox of the kubernetes driver is a pod with a network interface of its own, held shut by the driver's network policy, which the connection attempts below test",

@@ -206,9 +206,13 @@ class FilesPersist(unittest.TestCase):
             self.assertEqual(r.record.sha256, r.record_sha256)
             self.assertEqual((r.isolation, r.record.isolation, r.outcome), (shell.isolation, shell.isolation, "completed"))
             (item,) = content.items or []
+            # What plimsolld said beside the tier is a label too, and only then: under gVisor it says whether its
+            # list knows a hole in the release it read, or that it could not read it; under runc it says nothing.
+            self.assertEqual(r.isolation_qualification, r.record.isolation_qualification)
+            said = {"plimsoll_isolation_qualification": r.isolation_qualification} if r.isolation_qualification else {}
             self.assertEqual({k: v for k, v in item.additional_properties.items() if k.startswith("plimsoll_")},
                              {"plimsoll_dispatched": "yes", "plimsoll_outcome": "completed", "plimsoll_isolation": shell.isolation,
-                              "plimsoll_record_sha256": r.record_sha256})
+                              "plimsoll_record_sha256": r.record_sha256, **said})
             records.append(r.record)
             print(f"  {command!r}: record {r.record_sha256}, tier {r.isolation}, outcome {r.outcome}, sequence {r.record.sequence}")
         self.assertEqual(records[1].previous_sha256, records[0].sha256)

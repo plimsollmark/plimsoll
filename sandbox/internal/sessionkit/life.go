@@ -133,7 +133,7 @@ type Hooks struct {
 	// before plimsoll starts a process in the sandbox: its exit status says that
 	// nothing of the session's is left running. A provider needs it when a process of the
 	// session could read a starting process of plimsoll's own (docker: the same uid,
-	// until the runner guard has made it non-dumpable). One that keeps each exec's
+	// until it is non-dumpable). One that keeps each exec's
 	// processes away from the others' (openshell, whose gateway does, proven by
 	// sandbox.SessionSmokeTest) leaves it nil.
 	Quiesce func(ctx context.Context, argv []string) (ExecResult, error)

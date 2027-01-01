@@ -589,7 +589,9 @@ func (e *Engine) serveMCP(w http.ResponseWriter, r *http.Request, origin string)
 		reject(w, 403)
 		return
 	}
-	ctx, err := e.tools.GrantContext(r.Context(), g.ID)
+	// This endpoint serves without sessions, so a granted run follows its own request, at
+	// every MCP revision.
+	ctx, err := e.tools.GrantContext(server.FollowRequest(r.Context()), g.ID)
 	if err != nil {
 		e.challenge(w)
 		return
@@ -642,8 +644,9 @@ const mcpBodyBudget int64 = 64 << 20
 
 // readBudgeted reads a tool request's body, taking budget as bytes arrive, so a
 // request without a declared length holds only what it sends. The budget stays
-// held for the call (the decoded input lives as long as the call does) and is given
-// back by the returned function, which the caller runs once whatever the error.
+// held for the request and is given back by the returned function, which the caller runs
+// once whatever the error. A run that goes on after its request answered with a ticket
+// keeps its decoded input uncounted: at most half of the tool-call slots an app.
 func (e *Engine) readBudgeted(w http.ResponseWriter, r *http.Request, app string) ([]byte, func(), error) {
 	const step = 1 << 20
 	var held int64

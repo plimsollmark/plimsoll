@@ -516,8 +516,11 @@ func (p *Provider) claimFor(ctx context.Context, lifetime time.Duration, floor s
 	if err == nil {
 		err = p.proveTier(ctx, b)
 	}
+	if err != nil && deadline.Expired(ctx) != nil {
+		return b, err // whose clock ended is start's to say
+	}
 	if err != nil {
-		return b, sandbox.NotDispatched(sandbox.RefusalEnvironment, providerkit.DeadlineAware(ctx, err))
+		return b, sandbox.NotDispatched(sandbox.RefusalEnvironment, err)
 	}
 	if err := sandbox.CheckMinimumIsolation(b.tier, floor); err != nil {
 		return b, err
@@ -547,7 +550,7 @@ func (p *Provider) start(ctx context.Context, grant *sandbox.HostAPIGrant, floor
 		return box{}, tier, err
 	}
 	b, err := p.claimFor(startCtx, providerkit.StartAllowance+budget, floor)
-	return b, tier, err
+	return b, tier, sandbox.RefuseStart(ctx, startCtx, Name, providerkit.StartAllowance, err)
 }
 
 // RunJavaScript runs req.Code with `node -`, the code on stdin, in a freshly claimed

@@ -108,6 +108,16 @@ marked either. An unmarked `deadline_exceeded` with your own deadline still ahea
 limit of the provider's (a cluster or a gateway that did not answer in time); the daemon does
 not count that run in `plimsoll_runs_failed_total`.
 
+**When the answer matters, use a session.** A one-time run whose answer was lost cannot be
+looked up afterwards. A call in a [session](sessions.md) can: another worker takes the session
+over, names the lost call, and gets its record, and its output while the daemon still keeps it
+([a call whose answer was lost](sessions-takeover.md#a-call-whose-answer-was-lost)). It has to be
+set up first: sessions are off until the operator turns them on, and the caller saves the
+session's checkpoint before the call. It does not survive a restart of the daemon. A call
+whose caller hung up is stopped, and its record says `canceled`, unless the operator
+[lets such calls finish](sessions-takeover.md#letting-a-call-finish-when-its-caller-leaves).
+For a one-time run, an operator can look for the caller's `trace_id` in the daemon's log.
+
 **On the docker provider, a run's own output never marks it.** A mark there is never
 decided from what the run's command wrote or the code it exited with, since the run's code
 could have written both. When the <dfn>*guest guard*</dfn>
@@ -167,6 +177,12 @@ match with a regular expression:
 | `timed_out` | the run exceeded its deadline | with care; side effects may exist |
 | `protocol_error` | the runner (the program inside the sandbox that runs the steps) and the host disagreed | no, this is a bug to report |
 | `runner_failed` | the runner (or, on the `e2b` and `dockercloud` providers, which run each step through the platform's own command API, the provider) failed after a step began, reading an artifact or fitting the result into its size budget; `Steps` holds the steps it could still report | with care; your code ran |
+
+A snippet has no outcome; its `TimedOut` field says the deadline passed. On `docker` the deadline
+covers starting and removing the container, so a snippet that finished just before it can be
+marked `TimedOut` and still carry its whole output. On `e2b` a snippet ended by SIGKILL is a
+timeout when its end is read after the deadline, whoever killed it, and exit 137 when it is
+read before.
 
 For a grader (code that scores a run), treat `protocol_error` as a failed attempt.
 No authenticated step result is available, and the <dfn>*guest*</dfn> (the code in

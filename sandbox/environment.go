@@ -67,7 +67,8 @@ type GuestGuarded interface {
 }
 
 // Qualifier is the optional interface through which a provider states the sentence that
-// goes with its tier wherever the tier is stated. Describe reports it as
+// goes with its tier wherever the tier is stated: what the wall's vendor says of it, or
+// whether its version has a known hole (DockerSandbox under gVisor). Describe reports it as
 // isolation_qualification, and every run's answer and its record (version 5) state it
 // beside that run's tier; a provider that does not implement it, or returns "", has none.
 // Informational, like the tier. It must pass record.ValidQualification (at most 1024

@@ -18,8 +18,7 @@ import (
 const maxEgressGuardEnvelopeBytes = 2 << 20
 
 // defaultEgressGuardInFlight bounds concurrent envelope decoding when an embedder
-// does not size it. A guest makes its host calls one at a time (each host.* call is
-// awaited), so in-flight guard requests track live granted runs, not call volume.
+// does not size it. What one run may hold of it is defaultEgressGuardPerRun.
 const defaultEgressGuardInFlight = 64
 
 // defaultEgressGuardPerRun is how many of the shared slots one run's credential may
@@ -30,7 +29,7 @@ const defaultEgressGuardInFlight = 64
 const defaultEgressGuardPerRun = 2
 
 // egressGuardTurnWait bounds how long a run's request waits for one of its own turns.
-// Its calls are serialized behind its own slow ones, never behind another run's.
+// Its calls wait behind its own slow ones, never behind another run's.
 const egressGuardTurnWait = 10 * time.Second
 
 // egressGuardBodyDeadline is how long an admitted request has to deliver its envelope

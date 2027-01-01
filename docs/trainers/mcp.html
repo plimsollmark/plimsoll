@@ -371,8 +371,8 @@
       (three seconds in this recording, set low on purpose; the server's default is fifty) and
       reported as <code>timedOut</code> with exit 124. The sandbox answers the next call, but in a
       new interpreter: stopping the loop ended the one that held the variable, so <code>answer</code>
-      is gone and the result says <code>freshInterpreter: true</code>. The recording also shows the
-      stopped call answered after the budget, at 3,133 ms of wall time.</p>
+      is gone and the result says <code>freshInterpreter: true</code>. The stopped call
+      is answered after the budget; the replay below shows its wall time.</p>
       <div class="replay"></div>
     </article>
 
@@ -807,7 +807,7 @@
     }
     // run_code
     var kept = !!step.arguments.sandbox;
-    hop(2, 3, 'The server sends the daemon ' + (kept ? 'a SessionRun request for the sandbox\'s session: the code as a cell' : 'a Run request: the code as a one-file project') +
+    hop(2, 3, 'The server sends the daemon ' + (kept ? 'a SessionRun request for the sandbox\'s session: the code as a cell' : 'a Run request: the code as one cell') +
       (step.arguments.files ? ', with the files' : '') + ', the floor, and the run budget (' + T.settings[1] + ' here).',
       notHeld + 'The run record names the request by digest: ' + (rec || 'none recorded') + '. get_record returns the record while the server runs; example 8 shows one.');
     hop(3, 4, (kept ? 'The daemon writes the files into the sandbox\'s working directory and hands the code to its kept interpreter.' : 'The daemon starts a locked-down container and runs the code.') +

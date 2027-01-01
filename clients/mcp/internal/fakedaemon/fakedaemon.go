@@ -60,6 +60,43 @@ type Provider struct {
 	mu      sync.Mutex
 	release chan struct{}
 	blocked chan struct{}
+	budget  time.Duration
+	waiting int
+	ends    chan string
+}
+
+// How a Block call ended (Ends).
+const (
+	// Canceled: the context the daemon ran it under ended, as when its caller left.
+	Canceled = "canceled"
+	// Released: the test called Release.
+	Released = "released"
+)
+
+// Waiting is how many Block calls are waiting now.
+func (p *Provider) Waiting() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.waiting
+}
+
+// Ends carries how each Block call ended, Canceled or Released, one value a call in the
+// order they stopped waiting. It holds 256 that nobody has read; a test that lets more
+// end unread loses the later ones.
+func (p *Provider) Ends() <-chan string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ends == nil {
+		p.ends = make(chan string, 256)
+	}
+	return p.ends
+}
+
+// Budget is the time the last fresh run was asked to have.
+func (p *Provider) Budget() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.budget
 }
 
 // Qualification is the sentence the provider states beside its tier, "" for none.
@@ -106,6 +143,36 @@ func (p *Provider) SessionEnvironments() sandbox.Environments {
 	return sandbox.Environments{JavaScript: env, Project: env}
 }
 
+// Ended waits up to within for the next Block call to end and says how, Canceled or
+// Released; "" when none ended in that time.
+func (p *Provider) Ended(within time.Duration) string {
+	select {
+	case how := <-p.Ends():
+		return how
+	case <-time.After(within):
+		return ""
+	}
+}
+
+// Stopped fails t unless the oldest Block end that nobody has read, or else the next one
+// within the given time, is a cancellation: the work itself stopped, which a caller giving
+// up its wait does not show. A test that lets an earlier run end unread reads that one here.
+// when says what had just happened, for the failure. A call still waiting is released, so
+// that the test's stops need not wait for it.
+func (p *Provider) Stopped(t testing.TB, within time.Duration, when string) {
+	t.Helper()
+	switch how := p.Ended(within); how {
+	case Canceled:
+	case "":
+		if p.Waiting() > 0 {
+			p.Release()
+		}
+		t.Fatalf("%s: %s later the run was still going at the provider", when, within)
+	default:
+		t.Fatalf("%s: the run ended at the provider as %s, want canceled", when, how)
+	}
+}
+
 // Blocked returns a channel closed when a Block call is waiting; Release lets it go.
 func (p *Provider) Blocked() <-chan struct{} {
 	p.mu.Lock()
@@ -122,23 +189,45 @@ func (p *Provider) Release() {
 	close(p.release)
 }
 
+// Rearm makes Block calls wait again after a Release, until the next one.
+func (p *Provider) Rearm() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.blocked, p.release = nil, nil
+}
+
 func (p *Provider) wait(ctx context.Context) {
 	p.Blocked()
+	p.Ends()
 	p.mu.Lock()
-	blocked, release := p.blocked, p.release
-	p.mu.Unlock()
+	release, ends := p.release, p.ends
+	// Under the lock: two calls that block at once must not both close it.
 	select {
-	case <-blocked:
+	case <-p.blocked:
 	default:
-		close(blocked)
+		close(p.blocked)
 	}
+	p.waiting++
+	p.mu.Unlock()
+	how := Released
 	select {
 	case <-release:
 	case <-ctx.Done():
+		how = Canceled
+	}
+	p.mu.Lock()
+	p.waiting--
+	p.mu.Unlock()
+	select {
+	case ends <- how:
+	default:
 	}
 }
 
 func (p *Provider) RunProject(ctx context.Context, req sandbox.ProjectRequest) (sandbox.ProjectResult, error) {
+	p.mu.Lock()
+	p.budget = req.Timeout
+	p.mu.Unlock()
 	var lang, code string
 	var others []string
 	for _, f := range req.Files {
@@ -319,8 +408,10 @@ func serveWith(t testing.TB, svc *rpc.SandboxService, strip bool, calls *callCou
 		mux.ServeHTTP(w, r)
 	})
 	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	return srv.URL, func() { srv.CloseClientConnections(); srv.Close() }
+	// A run nobody released holds its request, which Close alone would wait for without a limit.
+	stop := func() { srv.CloseClientConnections(); srv.Close() }
+	t.Cleanup(stop)
+	return srv.URL, stop
 }
 
 type stripping struct{ http.ResponseWriter }

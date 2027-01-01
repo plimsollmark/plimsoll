@@ -140,8 +140,11 @@ func (p *Provider) takeTurn(ctx context.Context, budget time.Duration) (release 
 	case p.turn <- struct{}{}:
 		return func() { <-p.turn }, nil
 	case <-wctx.Done():
-		return nil, sandbox.RefuseDeadline(wctx,
-			fmt.Errorf("wslc: another run holds the shared session (one run at a time, because --ulimit nproc counts across the session VM) and this one's wait ended: %w", wctx.Err()))
+		err := errors.New("wslc: another run holds the shared session (one run at a time, because --ulimit nproc counts across the session VM) and this one's wait ended")
+		if ctx.Err() == nil { // its own budget, not its caller's deadline
+			return nil, sandbox.AtCapacity(sandbox.CapacityQueue, err)
+		}
+		return nil, sandbox.RefuseDeadline(ctx, err)
 	}
 }
 

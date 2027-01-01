@@ -92,6 +92,11 @@ class TestRecordingIsFoundAndClean(Base):
         check_exact(self, report, self.path)
         self.assertTrue(any("2 requests" in n for n in report.notes), report.notes)
 
+    def test_a_recording_that_cannot_be_made_leaves_no_uploads_folder(self) -> None:
+        with mock.patch.object(R.os, "open", side_effect=PermissionError("no")), self.assertRaises(PermissionError):
+            R.Recorder(self.path)
+        self.assertEqual(os.listdir(self.dir), [])
+
     def test_the_file_is_utf8_json_lines_with_its_header_first(self) -> None:
         with R.Recorder(self.path) as rec:
             rec.record("POST", URL, JSON, json.dumps({"content": "café 北京 \U0001f600"}, ensure_ascii=False).encode())

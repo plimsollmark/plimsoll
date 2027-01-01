@@ -64,6 +64,7 @@ the gVisor bundle separately from updates to the GitHub Actions the CI uses.
    [EXTERNAL · source repo releases ↗](https://github.com/gvisor/gvisor/releases).
 2. Update the release, both architecture hashes, and executable list in
    `docker/gvisor.versions`. Inspect both archives; do not merely copy a version.
+   Bring the list of [known holes](#known-holes) and its date up to date with it.
 3. Run `--verify-only` on a native host for each supported architecture. Review
    the pinned release's install flags: this release uses
    `--download-sidecars=NEVER --require-sidecars=ALWAYS`, which upstream describes
@@ -129,6 +130,31 @@ Run the docker suite under gVisor:
 ```sh
 SANDBOX_DOCKER_RUNTIME=runsc go test ./sandbox -run 'Docker|RunProject' -count=1
 ```
+
+## Known holes
+
+At start, plimsolld asks the `runsc` docker is registered with for its version and compares it
+with a short dated list of published holes in gVisor, `sandbox/knownholes.json`. It says one of
+three things, in its start log, in `Describe` and beside the [isolation tier](trainers/glossary.html#isolation-tier) in every
+run's answer and [run record](trainers/glossary.html#run-record):
+
+- "no known hole in plimsoll's list of 2026-12-27", with what the list leaves out: not a promise
+  that there is none;
+- "known hole, repaired in" and the release to update to; the log names each hole and its source;
+- "version not read": docker names no full path, the program failed, or it is not a plain release.
+
+It never refuses a run, and nothing is downloaded: the list is as old as your plimsoll release.
+A hole whose repair gVisor has not named is left out too, since there is no release to compare
+with. On the list's date there was one: the finder of the four bugs repaired in release-20261116.0
+and release-20261130.0 wrote on December 8, 2026 that the first of those repairs can be gone
+around, and that gVisor was reviewing the report
+([EXTERNAL · article ↗](https://xint.io/blog/4-vulnerabilities-that-enabled-a-gvisor-escape)).
+
+The program asked is the one at docker's path as plimsolld sees it. Where docker runs elsewhere (in
+Docker Desktop's virtual machine, or outside the container plimsolld runs in), that can be another
+`runsc`, and the answer is about the wrong one: compare it with `runsc --version` where docker runs.
+After updating gVisor, restart plimsolld, which reads the version once. No other wall is
+checked: not runc, not the host's kernel, not a virtual machine or a hosted service.
 
 ## Notes
 

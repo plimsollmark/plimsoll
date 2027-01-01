@@ -43,9 +43,10 @@ type browser struct {
 	extra    []*http.Cookie // other approvals' cookies the same browser holds
 }
 type fixture struct {
-	e   *Engine
-	cfg Config
-	key *virtualKey
+	e      *Engine
+	cfg    Config
+	key    *virtualKey
+	daemon *fakedaemon.Daemon
 }
 
 func requireStatus(t *testing.T, r *httptest.ResponseRecorder, status int) {
@@ -232,7 +233,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	cfg.Enrollment = false
 	cfg.ExecutionEnabled = true
-	cfg.Daemon = server.Config{URL: proxy.URL, Token: testDaemonToken, MinimumIsolation: sandbox.IsolationKernel, SigningKeyFile: keyFile, ReceiptsDir: filepath.Join(t.TempDir(), "receipts")}
+	cfg.Daemon = server.Config{URL: proxy.URL, Token: testDaemonToken, MinimumIsolation: sandbox.IsolationKernel, SigningKeyFile: keyFile, ReceiptsDir: filepath.Join(t.TempDir(), "receipts"), TaskAfter: 500 * time.Millisecond}
 	e, err = New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +248,7 @@ func newFixture(t *testing.T) *fixture {
 			t.Error(err)
 		}
 	})
-	return &fixture{e, cfg, key}
+	return &fixture{e, cfg, key, d}
 }
 func clientID(t *testing.T, e *Engine) string {
 	t.Helper()

@@ -115,6 +115,9 @@ Find your question:
   `SANDBOX_MEMORY_MB=512`. The disk setting also covers `/tmp` and `/dev/shm`, 16 MiB each, so 160
   is what the default comes to and less makes the work folder smaller.
   This holds for single runs too ([gvisor.md](gvisor.md#notes)).
+- **Reading one page of a folder listing can cost the daemon about 175 MB of memory for a moment**
+  (a full 6 MiB page of 3-byte names), times the listings
+  being read at once.
 - **A session's file calls in the work scope need Linux 5.8 or later, or gVisor.** On an
   older kernel a docker session states the sandbox scope alone, so a work-scope call is refused
   before it starts as unsupported, and a work-scope call that reaches the helper anyway answers a
@@ -193,6 +196,10 @@ What a session needs and refuses on E2B is under [`e2b`](#e2b).
   another the docker provider does not start, and it refuses a docker daemon,
   `DOCKER_DEFAULT_PLATFORM` or image for another machine than plimsolld's own, emulated ones
   included.
+- **It does not start on a server where the Linux `ipip` add-on is on**, which Calico, a network
+  program for Kubernetes, turns on: each new container then gets a switched-off network device
+  (`tunl0`) beside loopback, and the startup check allows loopback alone. Run plimsoll on a server
+  without it, or with another provider.
 - **Most other providers run without the guest guard.** `wslc` and `openshell` do not start
   their commands behind it yet, and `e2b` and `dockercloud`, whose wall is a virtual machine, do
   not apply it. `agentsandbox` does

@@ -34,6 +34,10 @@ is a copy on the worker host synced through the session's secret; the sandbox ne
 it); images and PDFs from ``read`` (text only); a background job surviving a call (the
 session's sweep ends a call's processes); a ``bash`` whose state is a process (``cd`` and
 ``export`` persist through files in the work directory, see :mod:`plimsoll_client.workspace`).
+
+A call is not canceled when the runner stops waiting for it (after 150 s in 1.13.0): it goes on in the sandbox, the
+session's next calls wait for it, and its write may land after the model was told of the time-out. Where a daemon
+allows commands longer than that, keep ``timeout_ms`` and ``timeout`` below it.
 """
 
 from __future__ import annotations
@@ -310,8 +314,9 @@ class PlimsollTools:
             return await asyncio.wrap_future(got)
         return got
 
-    def _ended(self, key: str, e: SessionEndedError) -> ToolError:
-        self._open.pop(key, None)  # one dict operation, atomic: the loop takes no lock
+    def _ended(self, key: str, ws: Workspace, e: SessionEndedError) -> ToolError:
+        if self._open.get(key) is ws:  # not the session a call beside this one opened since; the loop takes no lock
+            self._open.pop(key, None)
         return ToolError(f"the sandbox session ended ({e.reason or 'unknown'}); the next call opens a new one")
 
     async def _failed(self, key: str, ws: Workspace, tool: str, e: Exception) -> ToolError:
@@ -371,12 +376,12 @@ class PlimsollTools:
                 try:
                     out = await to_thread(ws.exec, command, timeout=timeout)
                 except SessionEndedError as e:
-                    raise tools._ended(key, e) from e
+                    raise tools._ended(key, ws, e) from e
                 except (PlimsollError, ValueError, RuntimeError) as e:
                     raise await tools._failed(key, ws, "bash", e) from e
                 text = _bash_text(out)
                 if out.timed_out:
-                    raise ToolError(f"bash: command timed out after {timeout:g}s" + ("\n" + text if text else ""))
+                    raise ToolError(f"bash: command timed out (its limit: {timeout:g}s, or the daemon's if shorter)" + ("\n" + text if text else ""))
                 if out.exit_code != 0:
                     raise ToolError(text or f"bash: exit {out.exit_code}")
                 return text
@@ -401,8 +406,8 @@ class PlimsollTools:
             try:
                 raw = await to_thread(ws.read, file_path, max_bytes=cap)
             except SessionEndedError as e:
-                raise tools._ended(key, e) from e
-            except (FileNotFoundError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
+                raise tools._ended(key, ws, e) from e
+            except (OSError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
                 raise await tools._failed(key, ws, "read", e) from e
             if not view_range and len(raw) > tools._max_file_bytes:
                 raise ToolError(
@@ -433,7 +438,7 @@ class PlimsollTools:
             try:
                 await to_thread(ws.write, file_path, content)
             except SessionEndedError as e:
-                raise tools._ended(key, e) from e
+                raise tools._ended(key, ws, e) from e
             except (WorkspacePathError, WorkspaceTooLargeError, OSError, PlimsollError, ValueError, RuntimeError) as e:
                 raise await tools._failed(key, ws, "write", e) from e
             return f"wrote {len(content.encode('utf-8'))} bytes to {file_path}"
@@ -450,8 +455,8 @@ class PlimsollTools:
             try:
                 count = await to_thread(ws.edit, file_path, old_string, new_string, replace_all=bool(replace_all))
             except SessionEndedError as e:
-                raise tools._ended(key, e) from e
-            except (FileNotFoundError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
+                raise tools._ended(key, ws, e) from e
+            except (OSError, WorkspacePathError, WorkspaceTooLargeError, PlimsollError, ValueError, RuntimeError) as e:
                 raise await tools._failed(key, ws, "edit", e) from e
             return f"edited {file_path} ({count} replacement(s))"
 
@@ -475,8 +480,8 @@ class PlimsollTools:
             try:
                 matches = await to_thread(run)
             except SessionEndedError as e:
-                raise tools._ended(key, e) from e
-            except (FileNotFoundError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
+                raise tools._ended(key, ws, e) from e
+            except (OSError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
                 raise await tools._failed(key, ws, "glob", e) from e
             if len(matches) == GLOB_LIMIT:
                 matches.append(f"[the first {GLOB_LIMIT} paths; there may be more, so narrow the pattern]")
@@ -494,8 +499,8 @@ class PlimsollTools:
             try:
                 text = await to_thread(ws.grep, pattern, path)
             except SessionEndedError as e:
-                raise tools._ended(key, e) from e
-            except (FileNotFoundError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
+                raise tools._ended(key, ws, e) from e
+            except (OSError, WorkspacePathError, PlimsollError, ValueError, RuntimeError) as e:
                 raise await tools._failed(key, ws, "grep", e) from e
             return text or "no matches"
 

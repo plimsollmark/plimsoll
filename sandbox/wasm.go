@@ -193,7 +193,7 @@ var wasmBuiltins = []string{
 // due. So the wrapper takes the global object without a name a snippet can declare, and
 // from it every built-in the code names, into names of its own, before any of it runs. A
 // built-in used here and missing from wasmBuiltins fails
-// TestWasmSnippetNamesDoNotReachPlimsollsJavaScript.
+// TestWasmSnippetNamesDoNotReachPlimsollsJavaScript when a call of that test runs the code.
 func wasmOwnJS(body string) string {
 	var b strings.Builder
 	b.WriteString(`(function(){var globalThis=(function(){}).constructor("return this")(),undefined`)

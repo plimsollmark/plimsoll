@@ -600,6 +600,13 @@ func TestUnsupportedAndDisabledNotCountedAsFailed(t *testing.T) {
 		t.Errorf("runsFailed = %d after ErrAtCapacity, want 0", failed)
 	}
 
+	// A provider's refusal built from a plain error is told as busy too, in its own words, never as an internal error.
+	turn := NewSandboxService(&fakeSandbox{jsErr: sandbox.AtCapacity(sandbox.CapacityQueue, errors.New("another run holds the shared session"))})
+	_, err = turn.Run(context.Background(), jsReq("1"))
+	if connect.CodeOf(err) != connect.CodeResourceExhausted || !strings.Contains(err.Error(), "another run holds the shared session") {
+		t.Errorf("a wait for a turn that ran out is told as %v", err)
+	}
+
 	// A real infrastructure error DOES count.
 	infra := NewSandboxService(&fakeSandbox{jsErr: errors.New("docker daemon unreachable")})
 	_, _ = infra.Run(context.Background(), jsReq("1"))

@@ -85,6 +85,9 @@ func TestDockerSmokeBannerFollowsRuntime(t *testing.T) {
 		return
 	}
 	t.Logf("runsc banner read=%v line=%q", read, line)
+	if c := d.WallCheck(); c.Unread != "" { // the installed runsc's own answer
+		t.Errorf("the installed gVisor's version was not read: %s", c.Unread)
+	}
 	if read && (len(line) > 120 || line != bannerFirstLine(line)) {
 		t.Fatalf("banner line is not bounded printable ASCII: %q", line)
 	}

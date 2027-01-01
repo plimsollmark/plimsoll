@@ -136,7 +136,7 @@ func Decode(line []byte) (Run, bool) {
 const maxLineBytes = 16 << 20
 
 // Parse reads a newline-delimited audit stream and returns every run's line in stream
-// order. It fails only when the reader does.
+// order. It fails when the reader does, and on a line over maxLineBytes, whoever wrote it.
 func Parse(r io.Reader) ([]Run, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)

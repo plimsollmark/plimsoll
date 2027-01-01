@@ -1269,7 +1269,8 @@ type Expected struct {
 // itself, so no caller can hold the counts of lines no signature checked against its
 // list (hunt-quality-24). A call it lacks, a call it holds without being expected, and a
 // call whose request is not the one the caller sent all fail. Two calls with one digest
-// sent the same request (record.RunRequestDigest leaves out only the trace_id), so
+// sent the same request (record.RunRequestDigest leaves out the trace_id and
+// prefer_warm, neither of which changes what runs), so
 // counting them is exact and nothing has to be unique. It proves the harness was handed
 // every such call, as well as the caller's log does; the links prove only that the file
 // is what the harness wrote. It binds what was sent, not what came back.

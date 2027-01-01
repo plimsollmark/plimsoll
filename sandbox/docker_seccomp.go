@@ -29,7 +29,7 @@ import (
 // Preflight pins both profiles: it reads each file, digests it, and writes a copy named
 // by its digest into plimsoll's private directory; runs apply the copy, so the bytes
 // docker reads are the bytes whose digest the run's record names, whatever happens to
-// the operator's file afterwards (dockerSeccomp.pin).
+// the operator's file afterwards (pinSeccompProfile).
 
 // dockerSeccomp is what Preflight verified about the profiles: for each, the path
 // docker applies (a pinned copy, docker's "unconfined" keyword, or "" for docker's
@@ -442,8 +442,8 @@ func seccompIsUnixOnly(v any) bool {
 	return a["op"] == "SCMP_CMP_EQ" && index == 0 && value == seccompAFUnix
 }
 
-// pinSeccompBytes pins profile bytes plimsoll made itself (the derived variant), as
-// pinSeccompProfile pins a file's.
+// pinSeccompBytes pins profile bytes already read (an operator's file, or the derived
+// variant) as pinSeccompProfile pins a file's.
 func pinSeccompBytes(raw []byte, dir string) (pinned, id string, err error) {
 	tmp, err := os.CreateTemp(dir, "seccomp-*.src")
 	if err != nil {

@@ -127,7 +127,9 @@ export type ClientOptions = {
    * fail the read of a chunked body that ends before its last chunk, as Node's own fetch
    * does from Node 22.23.0, 24.17.0 and 26.2.0 (undici 6.26.0, 7.26.0 and 8.3.0): an answer
    * cut short is believed in nothing, and fetch shows this client no chunked framing. A
-   * stated Content-Length the client checks itself, on an answer with no content coding.
+   * stated Content-Length the client checks itself, on an answer with no content coding: a
+   * refusal, since a daemon's success answers arrive compressed. An answer that states
+   * neither a length nor chunks is read as whole.
    * On an earlier Node, whose own fetch reads such a body as whole, the client refuses to
    * be built without this option; the undici package's fetch, 6.26.0, 7.26.0, 8.3.0 or
    * later, does.
@@ -258,8 +260,8 @@ export type Evidence = {
   isolation: string;
   /**
    * The sentence the provider's vendor or design requires beside `isolation`, as the daemon
-   * states it (only the WSL containers provider states one so far: Microsoft's statement that
-   * WSL is not a security sandbox for running untrusted code), or "" when it states none. Show
+   * states it (WSL containers: Microsoft's statement that WSL is not a security sandbox for
+   * running untrusted code; docker under gVisor: whether that release has a known hole), or "" when it states none. Show
    * it wherever you show the tier. The record repeats it, signed.
    */
   isolationQualification: string;

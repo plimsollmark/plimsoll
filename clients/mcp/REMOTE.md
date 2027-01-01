@@ -94,7 +94,7 @@ offline. Their JSON output is local operator data, not an application log.
 | --- | --- |
 | `status` | Reports disabled state, enrolled passkey count and active grant count. |
 | `enroll` | Authorizes one enrollment attempt for five minutes, limiting abandoned setup windows. The raw local code is returned once. |
-| `disable` | Persists disable and revokes all current grants before canceling work and closing sandboxes. `cleanup_complete: false` means authority is revoked but deletion was not confirmed within the wait; background cleanup continues. |
+| `disable` | Persists disable and revokes all current grants before canceling work and closing sandboxes. A run in a sandbox is not cut off by a daemon that [lets calls finish](../../docs/sessions-takeover.md#letting-a-call-finish-when-its-caller-leaves): it goes on to its own time limit, and its sandbox is then deleted. `cleanup_complete: false` means authority is revoked but deletion was not confirmed within the wait; background cleanup continues. |
 | `enable` | Requires a running normal server and an enrolled owner. Permits new authorizations; old grants stay revoked. It cannot override the startup execution setting. |
 | `reset-owner` | Disables, revokes, clears public passkeys and registrations, and changes the owner identifier. Requires new enrollment; it never bypasses device verification for a connector. |
 
@@ -204,10 +204,12 @@ idle resource retention without continuous filesystem work. Inactive grant rows
 are pruned on the next durable transition.
 
 There are 128 network connections; 16 admitted tool calls, of which one approved app
-holds at most eight however many grants it has; for the unauthenticated routes 32
+holds at most eight however many grants it has (the same half applies to runs still going
+after their call answered with a [ticket](README.md#long-runs-a-ticket-instead-of-a-wait)); for the unauthenticated routes 32
 anonymous places (below) and eight processing slots, taken once a request's bounded
 body has arrived; and a shared 64 MiB body budget, which a tool body takes as it
-arrives and holds for its call, of which one approved app holds at most half, so its
+arrives and holds until its request is answered (a run that goes on behind a ticket keeps its input in memory
+outside this budget), of which one approved app holds at most half, so its
 requests cannot refuse another app's. A tool body is at most 32 MiB, allowing the existing
 5 MiB decoded input limit even with worst-case JSON escaping. Owner JSON and approval
 forms are at most 64 KiB (an approval form carries its sealed approval); token,
@@ -270,7 +272,7 @@ events (sign-in, consent, tokens, grants, enable and disable, refusals), 4 MiB a
 about 46 hours of a sustained anonymous flood at the refusal budget, about 4.8 days of a
 refresh credential used at its grant's refresh limit, and about four weeks of 16 grants
 refreshing once an access lifetime. `tools.jsonl` holds the tool traffic (each admitted
-tool call, each checked record, background warnings), 1 MiB a file: about 54 minutes at
+request, an app's looks at its tickets included, each checked record, background warnings), 1 MiB a file: about 54 minutes at
 the shared limit of two calls a second. The files contain event categories, internal grant
 identifiers and checked record digests, never request URLs, credentials, source or
 output. An audit write failure blocks new execution. There is no HTTP access log

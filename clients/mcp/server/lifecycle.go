@@ -221,7 +221,7 @@ func (s *Server) deleteSession(sess *client.Session) error {
 
 // logClose reports a deletion the daemon did not confirm.
 func (s *Server) logClose(err error) {
-	s.cfg.Logger.Warn("closing a sandbox failed; the daemon ends it at its lifetime", "error", err)
+	s.cfg.Logger.Warn("closing a sandbox is not confirmed yet; the daemon may be waiting for a call in it to end, and ends the sandbox at its lifetime at the latest", "error", err)
 }
 
 // settle ends the receipts of sess, whose close is done, and logs them when they ended
@@ -608,9 +608,10 @@ func spaced(d time.Duration) string {
 // used the call's time (the wait for its turn, a reopen), for the refusal to say; a call
 // that spent none has its whole deadline, which Config holds at least runTimeoutGap over
 // the run budget, so it is not refused here.
-func (s *Server) timeLeft(deadline time.Time, spent []string) *failure {
+func (s *Server) timeLeft(ctx context.Context, deadline time.Time, spent []string) *failure {
 	left := time.Until(deadline)
-	if len(spent) == 0 || left >= s.cfg.RunTimeout+runAnswerMargin {
+	run, call := s.budgets(ctx)
+	if len(spent) == 0 || left >= run+runAnswerMargin {
 		return nil
 	}
 	after := ""
@@ -618,7 +619,7 @@ func (s *Server) timeLeft(deadline time.Time, spent []string) *failure {
 		after = " after " + strings.Join(spent, " and ")
 	}
 	return refused(sandbox.RefusalCapacity, "%s remain of this server's %s call deadline%s, under the %s run budget plus %s for the answer, so the code was not sent, rather than be cut off mid-run; call again",
-		left.Round(time.Second), s.cfg.CallTimeout, after, s.cfg.RunTimeout, runAnswerMargin)
+		left.Round(time.Second), call, after, run, runAnswerMargin)
 }
 
 func (s *Server) runIn(ctx context.Context, handle string, lang sandbox.Language, code string, files []sandbox.File) (runOutput, *failure) {
@@ -676,6 +677,7 @@ func (s *Server) runIn(ctx context.Context, handle string, lang sandbox.Language
 	if waited {
 		spent = append(spent, fmt.Sprintf("waiting %s for sandbox %s's turn", time.Since(waitStart).Round(time.Second), handle))
 	}
+	run, _ := s.budgets(ctx)
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(s.cfg.CallTimeout)
@@ -727,11 +729,11 @@ func (s *Server) runIn(ctx context.Context, handle string, lang sandbox.Language
 				return runOutput{}, f
 			}
 		}
-		req := sandbox.CellRequest{Language: use, Code: code, Files: callFiles, Timeout: s.cfg.RunTimeout, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software}
+		req := sandbox.CellRequest{Language: use, Code: code, Files: callFiles, Timeout: run, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software}
 		if f := s.full(b.group); f != nil { // the quota again, at dispatch, for a call that waited
 			return runOutput{}, f
 		}
-		if f := s.timeLeft(deadline, spent); f != nil {
+		if f := s.timeLeft(ctx, deadline, spent); f != nil {
 			if reopened {
 				// The sandbox the handle had is gone; the one opened for this call stays the
 				// handle's, and its next call runs there, told it is new.

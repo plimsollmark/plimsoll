@@ -415,7 +415,7 @@ class PlimsollSandbox(BaseSandbox):
         text = _combine(out.stdout_text, out.stderr_text)
         truncated = out.stdout_truncated or out.stderr_truncated
         if out.timed_out:
-            note = f"Command timed out after {budget:g} seconds"
+            note = f"Command timed out (its limit: {budget:g} seconds, or the daemon's if shorter)"
             return ExecuteResponse(output=note + ("\n" + text if text else ""), exit_code=TIMEOUT_EXIT, truncated=truncated)
         return ExecuteResponse(output=text, exit_code=out.exit_code, truncated=truncated)
 

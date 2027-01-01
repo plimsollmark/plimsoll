@@ -134,10 +134,14 @@ func (l CapacityLimit) String() string {
 	return capacityLimitNames[l]
 }
 
-// AtCapacity marks err as a capacity refusal that ran nothing, shed by limit.
+// AtCapacity marks err as a capacity refusal that ran nothing, shed by limit. The answer is always ErrAtCapacity, which
+// is what the daemon tells a caller as "busy, try again"; only a call its own deadline ended (CapacityDeadline) is not.
 func AtCapacity(limit CapacityLimit, err error) error {
 	if err == nil {
 		return nil
+	}
+	if limit != CapacityDeadline && !errors.Is(err, ErrAtCapacity) {
+		err = fmt.Errorf("%w: %w", ErrAtCapacity, err)
 	}
 	return &NotDispatchedError{Reason: RefusalCapacity, Limit: limit, Err: err}
 }
@@ -277,8 +281,8 @@ func startAllowanceOr(allowance time.Duration) time.Duration {
 // ctx. A refusal already marked keeps its mark. A start cut by the caller's own deadline or
 // cancellation is the caller's (RefuseDeadline). A start that outlasted the allowance ran
 // nothing, so it is a not-dispatched capacity refusal of the provider's (startOverdue): a
-// caller may retry it. Any other failure is returned as it was, unmarked, as before the
-// allowance existed.
+// caller may retry it. Any other failure is returned as it was: a create whose outcome is open
+// (a 500, a lost connection) stays unmarked, though none of the caller's code was sent.
 func RefuseStart(ctx, startCtx context.Context, provider string, allowance time.Duration, err error) error {
 	if err == nil {
 		return nil

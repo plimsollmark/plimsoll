@@ -1344,6 +1344,22 @@
       "hosted": true
     },
     {
+      "id": "e2b-envd-kills-at-the-deadline",
+      "file": "sandbox/e2b.go",
+      "symbol": "E2B.envdRun",
+      "kind": "behavior",
+      "fact": "envd ends a process with SIGKILL (\"signal: killed\") once Connect-Timeout-Ms has passed, counted from when it reads the request; a client that goes away leaves the process running.",
+      "owner": "E2B's envd",
+      "version": "e2b-dev/infra at 70b7188b61e5d25df7e27eeeee8b17af9a90200b (process/start.go, process/handler/spawn_unix.go)",
+      "read": "read 2026-12-30 in envd's source",
+      "fails": "wrong-error",
+      "refusal": "Another signal at the deadline would be reported as the program's own end, 128 plus the signal, instead of timed out, when its answer is read before this side's timer fires; a clock in the sandbox that runs fast by more than the round trip would have its kill read before the deadline, as exit 137.",
+      "real_test": "none: the docker-backed stand-in kills as envd's source does; only a paid run meets real envd",
+      "boundary": "none",
+      "number": "none",
+      "hosted": true
+    },
+    {
       "id": "e2b-pinned-programs",
       "file": "sandbox/e2b_session.go",
       "symbol": "checkE2BBins",
@@ -4495,6 +4511,36 @@
       "fails": "wrong-error",
       "refusal": "On a system that drops them the caller gets the write's failure, which says the call may have run, where a refusal had been given: never a call that ran told as one that did not.",
       "real_test": "clients/rust/client_test.go::TestRustSharedCases",
+      "boundary": "none",
+      "number": "none"
+    },
+    {
+      "id": "runsc-version-line",
+      "file": "sandbox/knownholes.go",
+      "symbol": "checkGVisor",
+      "kind": "version",
+      "fact": "runsc --version prints \"runsc version release-YYYYMMDD.N\" on its first line for a release build, needs no special rights, and names no release otherwise.",
+      "owner": "gVisor (runsc)",
+      "version": "runsc release-20261116.0",
+      "read": "run 2026-12-27 as an ordinary user: exit 0 in 9 ms",
+      "fails": "closed",
+      "refusal": "Nothing is refused: another form is stated as \"version not read\", with what was printed in the start log.",
+      "real_test": "sandbox/docker_banner_test.go::TestDockerSmokeBannerFollowsRuntime",
+      "boundary": "none",
+      "number": "none"
+    },
+    {
+      "id": "gvisor-repairs-by-release",
+      "file": "sandbox/knownholes.go",
+      "symbol": "knownHoles",
+      "kind": "version",
+      "fact": "gVisor's changes 18072, 18073 and 18074 are first in release-20261130.0, 15597 (commit ef6f56994) in release-20261116.0, CVE-2026-95702's repair (commits 90bc4fc36 and e4efb89c7) in release-20260831.0, and CVE-2026-96812's (commit 573a9e73c) in release-20260824.0; release names order by date, then number.",
+      "owner": "gVisor (its release notes, its CVE track record, Google's CVE record)",
+      "version": "releases to release-20261228.0",
+      "read": "read 2026-12-27: each release's list of changes; 573a9e73c by the releases GitHub lists as holding the commit, and its flag absent from release-20260817.0's source",
+      "fails": "not-applicable",
+      "refusal": "Nothing is stopped by this list, so nothing gets past it: a wrong row makes the statement wrong. A hole published after the list's date is not in it, and every statement says so.",
+      "real_test": "none: the facts are gVisor's history; TestThePinnedGVisorHasNoKnownHole holds the pinned release to the list",
       "boundary": "none",
       "number": "none"
     }

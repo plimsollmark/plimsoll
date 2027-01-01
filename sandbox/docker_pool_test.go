@@ -190,3 +190,16 @@ func TestDrainNamesTheContainersItLeaves(t *testing.T) {
 		t.Errorf("Drain with a removal that gave up = %v; want its name", err)
 	}
 }
+
+// TestPoolKeyNamesThePolicies (hunt-security-121): a waiting sandbox made under other seccomp
+// profile bytes, or behind another guest guard, is not claimed.
+func TestPoolKeyNamesThePolicies(t *testing.T) {
+	t.Parallel()
+	keys := map[string]bool{}
+	for _, st := range []dockerExecutionState{{}, {seccomp: dockerSeccomp{defaultID: "a"}}, {seccomp: dockerSeccomp{sdkID: "a"}}, {guardPolicy: "a"}} {
+		keys[dockerPoolKey(st)] = true
+	}
+	if len(keys) != 4 {
+		t.Errorf("%d different keys for four states: %v", len(keys), keys)
+	}
+}

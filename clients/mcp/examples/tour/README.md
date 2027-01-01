@@ -36,6 +36,8 @@ result and marks the claim as not held; the program then exits 3.
   `SANDBOX_DOCKER_RUNTIME=runsc` (gVisor), `SANDBOX_DOCKER_PROJECT_IMAGE=plimsoll/sandbox-python:latest`
   and `SANDBOX_MAX_SESSIONS=4`, from a plimsolld built with `go build -buildvcs=false`, so its run records state
   the daemon version `(devel)` rather than the pseudo-version of whatever commit the build tree was at.
+  A daemon with no token refuses to start unless `PLIMSOLL_INSECURE=1` is set, which allows a
+  loopback address only.
 - `-token-file`: a file holding the caller token, unless the daemon is open. The token goes into
   the server's environment only; the program never prints it, and refuses to write an output
   that contains it.
@@ -61,10 +63,13 @@ From the repository root, with the daemon running:
 (cd clients/mcp && go build -o ../../tmp/plimsoll-mcp ./cmd/plimsoll-mcp)
 go build -o tmp/plimsoll-attest ./cmd/plimsoll-attest
 (cd clients/mcp && go run ./examples/tour \
-  -server ../../tmp/plimsoll-mcp -attest ../../tmp/plimsoll-attest \
+  -server ../../tmp/plimsoll-mcp -attest "$PWD/../../tmp/plimsoll-attest" \
   -daemon http://127.0.0.1:8746 -token-file ../../tmp/token \
   -out ../../docs/trainers/mcp-tour.js)
 ```
+
+`-attest` takes a full path, because the program starts that binary from its temporary directory.
+Leave `-token-file` out when the daemon has no token.
 
 It takes about 15 seconds and starts no paid service. Exit 0 means every claim held; 3, that the
 file was written but some claims did not hold (they are listed on stderr); 1, that it stopped on

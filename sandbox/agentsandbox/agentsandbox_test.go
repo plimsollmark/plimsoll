@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/plimsollmark/plimsoll/sandbox"
@@ -421,15 +424,42 @@ func TestClockSkewIsRefused(t *testing.T) {
 	}
 }
 
-// A claim that never becomes ready ends with the run's deadline, and is deleted.
+// A claim that never becomes ready ends with the caller's own deadline, said as such, and is deleted.
 func TestAClaimNeverReady(t *testing.T) {
 	p, api, _ := testProvider(t)
 	api.neverReady = true
-	_, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "1", Timeout: 300 * time.Millisecond})
-	if !errors.Is(err, context.DeadlineExceeded) || refusal(err) != sandbox.RefusalEnvironment {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := p.RunJavaScript(ctx, sandbox.Request{Code: "1"})
+	if !errors.Is(err, context.DeadlineExceeded) || sandbox.CapacityLimitOf(err) != sandbox.CapacityDeadline {
 		t.Fatalf("got %v", err)
 	}
 	drained(t, p)
+	if len(api.claims) != 0 {
+		t.Fatal("the claim was left")
+	}
+}
+
+// One that is never ready within plimsoll's own start allowance is the provider's capacity refusal, not a deadline.
+func TestAClaimNeverReadyWithinTheStartAllowance(t *testing.T) {
+	p, api, _ := testProvider(t)
+	api.neverReady = true
+	p.kube.hc.Transport = roundTrip(func(r *http.Request) (*http.Response, error) { // in memory, so the 30 s pass at once
+		w := httptest.NewRecorder()
+		api.serve(w, r)
+		return w.Result(), nil
+	})
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := p.RunJavaScript(context.Background(), sandbox.Request{Code: "1", Timeout: time.Minute})
+		if !errors.Is(err, sandbox.ErrAtCapacity) || sandbox.CapacityLimitOf(err) != sandbox.CapacityProvider || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("got %v", err)
+		}
+		if took := time.Since(start); took != sandbox.StartAllowance {
+			t.Errorf("refused after %v, want %v", took, sandbox.StartAllowance)
+		}
+		drained(t, p)
+	})
 	if len(api.claims) != 0 {
 		t.Fatal("the claim was left")
 	}

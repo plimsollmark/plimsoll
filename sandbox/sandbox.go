@@ -361,7 +361,7 @@ type Result struct {
 	StdoutTruncated     bool
 	StderrTruncated     bool
 	ExitCode            int
-	TimedOut            bool
+	TimedOut            bool // docker's limit covers making and removing the container: the output can be whole
 	Duration            time.Duration
 	Sandbox             string
 	Isolation           IsolationClass // boundary tier this run executed behind
@@ -393,7 +393,7 @@ type Result struct {
 // length-prefixed encoding in docs/run-records.md. In a session the last three
 // fields chain the calls; for a single run they are empty or zero.
 type RunRecord struct {
-	Version          int    // encoding version, 5
+	Version          int    // encoding version (record.Version)
 	RequestSHA256    string // protocol number, floor, timeout, software rule and payload; never the trace id
 	ResultSHA256     string // the result as sent, without durations or advice
 	Provider         string // the provider that ran it, as the daemon reported

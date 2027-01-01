@@ -188,7 +188,10 @@ environment = PlimsollEnvironment(client, minimum_isolation="kernel", scope="ses
   the store under a key derived from the ADK session's app, user and ID, and attaches the
   sandbox again in place of the refusal, so a conversation carries on after a restart or on
   another replica (one process at a time: an attach takes the session over from the one
-  before). A state whose fingerprint is not the sandbox's is refused as `replaced`, and a
+  before). That holds for a process that stopped between calls. One that died while a call ran
+  leaves its conversation refused on every later call (`RecoveringError`; in its first call,
+  `CheckpointConflictError`, since the key is taken): start a new ADK session for that user.
+  A state whose fingerprint is not the sandbox's is refused as `replaced`, and a
   state that names a sandbox with no fingerprint is refused before anything is sent (marked
   not dispatched, reason `permission`): the fingerprint is what ties the mark to one sandbox,
   so without it the mark could reach another conversation's.

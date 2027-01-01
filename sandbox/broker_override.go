@@ -49,7 +49,7 @@ var overrideHeaders = map[string]string{
 // Rack environment) turns X_HTTP_METHOD_OVERRIDE and X-HTTP-Method-Override alike into
 // HTTP_X_HTTP_METHOD_OVERRIDE, the variable Symfony and Rack read.
 func overrideHeaderKind(name string) (string, bool) {
-	kind, ok := overrideHeaders[strings.ReplaceAll(strings.ToLower(name), "_", "-")]
+	kind, ok := overrideHeaders[headerKey(name)]
 	return kind, ok
 }
 

@@ -100,7 +100,7 @@ state the project image.
 
 - **A project call in a session starts with nothing of the session's running.** Every
   program of plimsoll's starts in the container as the user the session's code runs as,
-  and until it has loaded the small library that makes it unreadable, a process of that
+  and until it is unreadable to them, a process of that
   same user can open its input and its output (its memory too, on a host whose Yama
   `ptrace_scope` is 0, where a session does not open); a descriptor opened in that
   moment keeps working afterwards. A project call's input carries the plan, with the key

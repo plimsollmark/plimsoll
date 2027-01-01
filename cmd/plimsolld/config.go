@@ -583,6 +583,10 @@ func loadSessionConfig(getenv func(string) string) (rpc.SessionConfig, error) {
 	if err != nil {
 		return rpc.SessionConfig{}, err
 	}
+	keepRunning, err := settings.SessionKeepRunning.Get(getenv)
+	if err != nil {
+		return rpc.SessionConfig{}, err
+	}
 	repeatHint, err := settings.SessionRepeatHint.Get(getenv)
 	if err != nil {
 		return rpc.SessionConfig{}, err
@@ -615,7 +619,7 @@ func loadSessionConfig(getenv func(string) string) (rpc.SessionConfig, error) {
 	}
 	return rpc.SessionConfig{MaxSessions: max, MaxPerCaller: perCaller, MaxPerOwner: perOwner, Lifetime: lifetime, IdleTimeout: idle,
 		DiskBytes: int64(diskMB) << 20, KeptAnswerBytes: kept, KeptAnswersTotalBytes: int64(keptTotal),
-		RepeatHint: repeatHint, RepeatHintN: repeatN}, nil
+		KeepRunning: keepRunning, RepeatHint: repeatHint, RepeatHintN: repeatN}, nil
 }
 
 // loadSessionPool reads SANDBOX_SESSION_POOL, the sandboxes kept ready for sessions:

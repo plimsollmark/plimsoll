@@ -26,7 +26,8 @@ type dockerPool = poolkit.Pool[*dockerSession]
 // dockerPoolKey is the execution state a member was made under; a member is claimed
 // only under the same one.
 func dockerPoolKey(st dockerExecutionState) string {
-	return strings.Join([]string{st.host, st.runtime, st.isolation.String(), st.platform, st.projectImageID, st.projectManifest}, "\x00")
+	return strings.Join([]string{st.host, st.runtime, st.isolation.String(), st.platform, st.projectImageID, st.projectManifest,
+		st.seccomp.defaultID, st.seccomp.sdkID, st.guardPolicy}, "\x00")
 }
 
 // languageNames are langs as the pool names them.

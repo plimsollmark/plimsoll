@@ -162,9 +162,9 @@ class RunEvidence:
     """The tier the run executed behind, as the daemon states it."""
     isolation_qualification: str = ""
     """The sentence the provider's vendor or design requires beside ``isolation``, as the
-    daemon states it (only the WSL containers provider states one so far: Microsoft's
-    statement that WSL is not a security sandbox for running untrusted code), or "" when it
-    states none. Show it wherever you show the tier. The record repeats it, signed."""
+    daemon states it (WSL containers: Microsoft's statement that WSL is not a security
+    sandbox for running untrusted code; docker under gVisor: whether that gVisor release has a
+    hole on plimsoll's dated list), or "" when it states none. Show it wherever you show the tier. The record repeats it, signed."""
     environment: str
     """The exact outer image or interpreter selected, when stated."""
     software_identity: str

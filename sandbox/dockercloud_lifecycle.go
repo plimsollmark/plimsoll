@@ -456,7 +456,11 @@ func (d *DockerCloud) SmokeTest(ctx context.Context) error {
 	// The languages a project step or a session's cell can use: JavaScript, proved above,
 	// and each other language whose check answers (LanguageSpecs).
 	langs := []Language{LanguageJavaScript}
-	if probed, err := d.execLimited(ctx, vm, []string{"sh", "-c", LanguageProbe()}, "", 30, 4096); err == nil && probed.exitCode == 0 {
+	probed, err := d.execLimited(ctx, vm, []string{"sh", "-c", LanguageProbe()}, "", 30, 4096)
+	if err != nil {
+		return fmt.Errorf("dockercloud smoke: language probe: %w", err)
+	}
+	if probed.exitCode == 0 {
 		for _, l := range ProbedLanguages(probed.stdout) {
 			if !slices.Contains(langs, l) {
 				langs = append(langs, l)

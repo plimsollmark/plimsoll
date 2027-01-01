@@ -81,6 +81,11 @@ func TestBrokerSocketFramingCannotSmuggleARequest(t *testing.T) {
 	defer mu.Unlock()
 	for _, s := range seen {
 		t.Logf("the API received: %s", s)
+		// Every path the guest's bytes name is under /v1/. Another is a late call of a parallel test to a port this server was
+		// given after that test's own closed.
+		if _, path, _ := strings.Cut(s, " "); !strings.HasPrefix(path, "/v1/") {
+			continue
+		}
 		if strings.Contains(s, "/v1/forbidden") {
 			t.Errorf("a smuggled request for a route the grant does not allow reached the API: %s", s)
 		}

@@ -969,7 +969,8 @@ var e2bLinuxSignals = map[string]int{
 	"aborted": 6, "bus error": 7, "floating point exception": 8, "killed": 9,
 	"user defined signal 1": 10, "segmentation fault": 11, "user defined signal 2": 12,
 	"broken pipe": 13, "alarm clock": 14, "terminated": 15, "CPU time limit exceeded": 24,
-	"file size limit exceeded": 25,
+	"file size limit exceeded": 25, "stack fault": 16, "virtual timer expired": 26, "profiling timer expired": 27,
+	"I/O possible": 29, "power failure": 30, "bad system call": 31,
 }
 
 // exitStatus is a guest process's exit code as a shell reports it: its own when it
@@ -978,7 +979,7 @@ func exitStatus(out procOutput) int {
 	if out.exited {
 		return out.exitCode
 	}
-	if n, ok := e2bLinuxSignals[strings.TrimPrefix(out.status, "signal: ")]; ok {
+	if n, ok := e2bLinuxSignals[strings.TrimSuffix(strings.TrimPrefix(out.status, "signal: "), " (core dumped)")]; ok {
 		return 128 + n
 	}
 	return out.exitCode

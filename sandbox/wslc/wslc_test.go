@@ -703,6 +703,9 @@ func TestSharedModeWaitingRunIsRefusedWithTheMark(t *testing.T) {
 	// Its own budget bounds the wait too, when the caller's context has none.
 	_, err = p.RunProject(context.Background(), sandbox.ProjectRequest{Files: []sandbox.File{{Path: "a.js", Content: "1"}}, Steps: []string{"node a.js"}, Timeout: 100 * time.Millisecond})
 	refusal(t, err, sandbox.RefusalCapacity)
+	if sandbox.CapacityLimitOf(err) != sandbox.CapacityQueue || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a wait its own budget ended reads as the caller's deadline: %v", err)
+	}
 	if err := <-first; err != nil {
 		t.Fatal(err)
 	}

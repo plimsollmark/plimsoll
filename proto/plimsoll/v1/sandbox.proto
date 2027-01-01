@@ -122,7 +122,8 @@ message DescribeResponse {
   // isolation_qualification is the sentence the provider's vendor or design requires to
   // stand beside the tier wherever it is stated, empty for a provider with none. The
   // WSL containers provider's per-run mode says there that Microsoft states WSL is not a
-  // security sandbox for untrusted code, and names gVisor's position when it is on.
+  // security sandbox for untrusted code, and names gVisor's position when it is on; docker
+  // under gVisor says whether the release read at start has a hole on plimsoll's dated list.
   // Informational, like the tier: configuration and provider evidence, never runtime
   // attestation. Every run's answer and record state the sentence that went with that
   // run's tier (RunResponse.isolation_qualification, record version 5, protocol 6).
@@ -318,7 +319,7 @@ message RunResponse {
   bool warm = 8;
   // isolation_qualification is the sentence the provider's vendor or design requires to
   // stand beside the tier, as DescribeResponse.isolation_qualification states it, empty
-  // for a provider with none (every provider but WSL containers so far). At most 1024
+  // for a provider with none. At most 1024
   // bytes of UTF-8 with no control character, no bidirectional control (U+061C, U+200E,
   // U+200F, U+202A to U+202E, U+2066 to U+2069) and no line or paragraph separator
   // (record.ValidQualification). Like the tier it is configuration and

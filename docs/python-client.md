@@ -165,7 +165,8 @@ calls, and call `handle.cancel()` from any thread. One handle can cover several
 requests; once cancelled it refuses every later one, with nothing sent. Name
 resolution is not interrupted. Whether the daemon stops code it already started
 depends on its provider: the daemon's handler passes the provider a context that ends
-when the connection closes, and a provider that honors it stops the run.
+when the connection closes, and a provider that honors it stops the run
+(a session's call runs on where the operator [lets it finish](sessions-takeover.md#letting-a-call-finish-when-its-caller-leaves)).
 
 ## Terms and results
 
@@ -737,7 +738,12 @@ model's tools), and commands go through `plimsoll_shell`, whose description tell
 process left in the background stops when its command returns. A later run of the same
 conversation reaches the same session by the `WorkspaceRef` in its message history: in the process
 that opened it, or, when the capability has a `checkpoint_store` and a `checkpoint_key`, in another
-process, which takes the session over from the store. Anywhere else the ref raises
+process, which takes the session over from the store. A worker that dies before your
+application has saved a history holding the ref (with a plain `agent.run`, any time before the first
+run returns) leaves the key taken and no ref to reach it by, so later runs under that key are refused
+(`PlimsollWorkspaceGoneError`): give the conversation a new key. A key does not separate users: in the
+process that holds a session, a run that has its ref reaches it whatever the run's key; `owner=`
+separates them. Anywhere else the ref raises
 `PlimsollWorkspaceGoneError`, and a fresh sandbox is never opened in its place. The ref is `<daemon>/<fingerprint>`, never the session ID. Durable
 execution (Temporal, DBOS, Prefect) is refused with a `UserError` that says why. A run never closes
 the session: its lifetime ends it, or `workspace.destroy(ref)`.

@@ -29,12 +29,6 @@ func (d *DockerSandbox) preflightTime() time.Time {
 	return time.Now()
 }
 
-// Preflight resolves the effective Docker context, contacts the daemon, and verifies
-// a configured OCI runtime is registered there. This makes readiness and the
-// reported isolation tier conservative instead of trusting only a client-side PATH
-// or runtime label while the daemon is unavailable/misconfigured. This verifies
-// daemon registration and executable basename; it is configuration evidence, not
-// cryptographic runtime attestation.
 // cachedReady reports whether a recent successful probe still vouches for the
 // provider, so a caller need not run one itself.
 func (d *DockerSandbox) cachedReady() bool {
@@ -257,9 +251,15 @@ func (d *DockerSandbox) preflight(ctx context.Context) (retErr error) {
 			return fmt.Errorf("effective Docker context points to remote daemon %q; plimsoll requires a local Unix socket", pinnedHost)
 		}
 	}
-	runtimeVerified, err := verifyDockerDaemon(ctx, pinnedHost, d.Runtime)
+	runscPath, err := verifyDockerDaemon(ctx, pinnedHost, d.Runtime)
 	if err != nil {
 		return err
+	}
+	d.stateMu.RLock()
+	wall := d.wall
+	d.stateMu.RUnlock()
+	if runscPath != "" && wall.Statement == "" { // once: see WallCheck
+		wall = readGVisor(ctx, runscPath)
 	}
 	// An image-declared VOLUME would make `docker run` silently auto-create an
 	// anonymous WRITABLE host volume — bypassing --read-only and every tmpfs size
@@ -331,7 +331,8 @@ func (d *DockerSandbox) preflight(ctx context.Context) (retErr error) {
 	d.stateMu.Lock()
 	d.daemonHost = pinnedHost
 	d.ready = true
-	d.runtimeVerified = runtimeVerified
+	d.runtimeVerified = runscPath != ""
+	d.wall = wall
 	d.verifiedRuntime = d.Runtime
 	d.verifiedGuestUID = d.guestUID()
 	d.verifiedImageIDs = verifiedIDs
@@ -418,27 +419,32 @@ func effectiveDockerHost(ctx context.Context) (string, error) {
 	return host, nil
 }
 
-func verifyDockerDaemon(ctx context.Context, host, runtime string) (bool, error) {
+// verifyDockerDaemon proves the pinned daemon answers and registers runtime, and returns
+// the path it starts runsc by, "" when runtime is another.
+func verifyDockerDaemon(ctx context.Context, host, runtime string) (runscPath string, err error) {
 	out, err := dockerOutput(ctx, "--host", host, "info", "--format", `{{json .Runtimes}}`)
 	if err != nil {
-		return false, fmt.Errorf("docker daemon is not ready: %w", err)
+		return "", fmt.Errorf("docker daemon is not ready: %w", err)
 	}
 	var runtimes map[string]struct {
 		Path string `json:"path"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(out), &runtimes); err != nil {
-		return false, fmt.Errorf("docker daemon returned unparseable runtime metadata: %w", err)
+		return "", fmt.Errorf("docker daemon returned unparseable runtime metadata: %w", err)
 	}
 	if runtime != "" {
 		cfg, ok := runtimes[runtime]
 		if !ok {
-			return false, fmt.Errorf("configured OCI runtime %q is not registered with the Docker daemon", runtime)
+			return "", fmt.Errorf("configured OCI runtime %q is not registered with the Docker daemon", runtime)
 		}
-		if runtime == "runsc" && filepath.Base(cfg.Path) != "runsc" {
-			return false, fmt.Errorf("OCI runtime %q is registered with path %q, not a runsc executable", runtime, cfg.Path)
+		if runtime == "runsc" {
+			if filepath.Base(cfg.Path) != "runsc" {
+				return "", fmt.Errorf("OCI runtime %q is registered with path %q, not a runsc executable", runtime, cfg.Path)
+			}
+			return cfg.Path, nil
 		}
 	}
-	return runtime == "runsc", nil
+	return "", nil
 }
 
 // verifyImageForRun inspects an image on the pinned daemon and returns the

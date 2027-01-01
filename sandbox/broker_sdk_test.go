@@ -149,8 +149,10 @@ func TestHostAPIGrantValidateSetHeaders(t *testing.T) {
 	}
 	for _, name := range []string{"Authorization", "Cookie", "Host", "Content-Type", "Content-Length", "Transfer-Encoding", "X-Forwarded-For",
 		EgressGuardHeader, "x-plimsoll-anything", "X-Api-Key", "x-goog-api-key", "Api-Key", "Ocp-Apim-Subscription-Key", "", "bad name", "name:"} {
-		if err := base(map[string]string{name: "v"}).Validate(); err == nil {
-			t.Errorf("Validate accepted SetHeaders name %q", name)
+		for _, name := range []string{name, strings.ReplaceAll(name, "-", "_")} {
+			if err := base(map[string]string{name: "v"}).Validate(); err == nil {
+				t.Errorf("Validate accepted SetHeaders name %q", name)
+			}
 		}
 	}
 	for _, value := range []string{"", "a\nb", "a\rb", "caf\u00e9", " padded", "padded\t", strings.Repeat("x", maxPassHeaderValueBytes+1)} {
@@ -158,7 +160,7 @@ func TestHostAPIGrantValidateSetHeaders(t *testing.T) {
 			t.Errorf("Validate accepted SetHeaders value %q", value)
 		}
 	}
-	if err := base(map[string]string{"openai-project": "proj_1"}, "OpenAI-Project").Validate(); err == nil || !strings.Contains(err.Error(), "one owner") {
+	if err := base(map[string]string{"openai_project": "proj_1"}, "OpenAI-Project").Validate(); err == nil || !strings.Contains(err.Error(), "one owner") {
 		t.Errorf("a header both passed and set: %v", err)
 	}
 	if err := base(map[string]string{"OpenAI-Project": "proj_1", "openai-project": "proj_2"}).Validate(); err == nil || !strings.Contains(err.Error(), "twice") {
@@ -225,12 +227,14 @@ func TestHostAPIGrantValidatePassHeaders(t *testing.T) {
 		EgressGuardHeader, "x-plimsoll-anything", "Proxy-Connection", "", "bad name", "anthropic version", "name:", "étiquette",
 		// An API key header: the guest's own key would ride beside the broker's credential.
 		"X-Api-Key", "x-goog-api-key", "Api-Key", "Ocp-Apim-Subscription-Key"} {
-		if err := base(name).Validate(); err == nil {
-			t.Errorf("Validate accepted PassHeaders entry %q", name)
+		for _, name := range []string{name, strings.ReplaceAll(name, "-", "_")} { // one name to a CGI-style server
+			if err := base(name).Validate(); err == nil {
+				t.Errorf("Validate accepted PassHeaders entry %q", name)
+			}
 		}
 	}
-	if err := base("Anthropic-Version", "anthropic-version").Validate(); err == nil || !strings.Contains(err.Error(), "twice") {
-		t.Errorf("duplicate by case: %v", err)
+	if err := base("Anthropic-Version", "anthropic_version").Validate(); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("duplicate by case and underscore: %v", err)
 	}
 	if err := base("anthropic-version", "anthropic-beta", "OpenAI-Beta", "OpenAI-Organization", "Accept", "Idempotency-Key").Validate(); err != nil {
 		t.Errorf("Validate refused ordinary API headers: %v", err)

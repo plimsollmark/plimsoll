@@ -50,6 +50,78 @@ schema refuses are refused before the tool starts, and are `"no"`.
 A `"maybe"` is never retried: running the code again could repeat what it did. A session call
 that may have run still has a checked record, whose `recordSha256` the failure carries.
 
+## Long runs: a ticket instead of a wait
+
+Some code takes a while: a simulation, a big test suite. AI apps give up on a tool call that
+takes too long, and the answer is lost although the code ran. So when a `run_code` call has
+not finished after 45 seconds, this server answers with a ticket, like a coat check: the app
+keeps the ticket, is asked to look every 10 seconds whether the answer is ready, and then gets
+the exact result the call would have given, run record included. Why 45: an app that gets a
+ticket may go on without the output until you ask for it, so shorter runs answer as they always
+did, and apps commonly give up at 60 seconds.
+
+This happens only for an app that says, on the request itself, that it understands tickets:
+the `io.modelcontextprotocol/tasks` extension of MCP's 2026-07-28 revision. There is nothing
+to turn on. Any other app, and any call that finishes sooner, gets the answer it always got.
+
+**To let such runs take longer**, set `PLIMSOLL_TASK_TIMEOUT_MS`, for example `120000` for two
+minutes. It is off by default, so a ticketed run has the same 50 s as any other. The daemon's
+own ceiling still applies: on docker a run is stopped at 120 s whatever is set here. Set it no
+higher than that ceiling, or a call that waits for its sandbox can be refused for lack of time
+it would never have used.
+
+What to expect:
+
+- **Who can read a ticket.** Only the connection that made the call. A ticket is a random
+  name, and to another app's connection it reads like one that never existed. Revoking a
+  connection throws its tickets and their answers away.
+- **How long an answer is kept.** 15 minutes past the call's own time limit when nobody
+  reads it (`ttlMs` says the total), and 1 minute after it is first read or its canceled run
+  ends. After that the ticket is unknown, and the app may report the outcome as unknown: its
+  code may have run, so running it again could repeat what it did.
+- **How many.** 16 tickets at once, of which one signed-in app holds at most 8. An answer nobody
+  has read keeps its place until its time. A call past that waits for its answer, as before
+  tickets, with the ordinary time limit. An answer over 8 MiB is not kept: the ticket
+  gives an error that says so and names the run record.
+- **Closing the app's connection** after the ticket does not stop the run. Canceling the
+  ticket (`tasks/cancel`) stops a run without a sandbox, which then reads `cancelled`. A run
+  in a sandbox goes on to its end, since cutting it off would cost the sandbox its state.
+- **A run that can call your grant's API gets no ticket.** On a server installed with a grant
+  (`PLIMSOLL_GRANT_PROFILE`, your permission for code to call one web API), a `run_code` call
+  without a sandbox can call that API. It waits for its answer with the ordinary time limit, as
+  before tickets. The server cancels it when it learns that its app's request has ended,
+  whatever revision of MCP the app speaks, whether the app started this server itself (stdio)
+  or reaches it over the remote endpoint. The server looks once more just before it sends
+  the code, and sends none of it when it sees that the request is over. A request that ends
+  in the instant after that can still have its code start, and the run is then canceled.
+  Code nobody waits for must not go on calling your API. The
+  server acts on what it sees: a proxy or a tunnel may keep the server's request open after
+  the app has left (this was not tested through one), and on HTTP/1 an app that sends more
+  bytes before its answer and then closes the connection hides the close. In both cases the
+  run can go on to its time limit. A run that is cut off stops partway through its calls:
+  those already sent may still take effect, so check what happened before running it again.
+  For an app on a revision before 2026-07-28 this departs from the 2025-11-25 specification,
+  which says a disconnection "SHOULD NOT be interpreted as the client cancelling its
+  request": the remote endpoint keeps no MCP session between requests, so once the request
+  is gone the answer cannot be delivered, and such a run gets no ticket to collect it with. Over the
+  remote endpoint a cancel message alone (`notifications/cancelled`) does not stop the run,
+  at any revision: each request is served by itself, so the message reaches no run, and the
+  app has to end the request. Over stdio a cancel stops it. Left alone the run ends at its
+  time limit (50 s unless you changed it). On the remote endpoint `plimsoll-mcp disable`
+  ends it too: it revokes every app's connection and cancels their granted runs. In a
+  program that embeds this server behind an HTTP handler of its own, a granted run is
+  canceled with its request, at every revision, only when the handler marks the request
+  with `FollowRequest`. Mark requests only in a handler without sessions: with sessions
+  every granted run would be refused. A run in a sandbox cannot call the API, so the ticket
+  rules above still hold for it.
+
+What it does not do: a ticket does not survive a restart of this server, and a stopping server
+ends its runs, ticketed or not, except that a daemon that
+[lets calls finish](../../docs/sessions-takeover.md#letting-a-call-finish-when-its-caller-leaves) runs a call in a
+sandbox on to its time limit. Over stdio the app starts the server, so closing the app
+usually ends both. The server sends no message when an answer is ready, a ticket never asks a
+question back, and no other tool gives tickets.
+
 ## Receipts
 
 With `PLIMSOLL_SIGNING_KEY_FILE` and `PLIMSOLL_RECEIPTS_DIR` set, every checked exchange is
@@ -103,6 +175,7 @@ All from the environment. A value left as an unfilled placeholder such as
 | `PLIMSOLL_SOFTWARE_IDENTITY` | none | Image identities allowed to run code, comma-separated, such as `oci-manifest:linux/amd64@sha256:...`. One is an exact pin, several an approved set. Checked by the daemon before each run and by the client on each answer. |
 | `PLIMSOLL_TIMEOUT_MS` | `50000` | Each run's budget in the sandbox. |
 | `PLIMSOLL_CALL_TIMEOUT_MS` | `80000` | A whole tool call: the daemon's Describe, opening a sandbox, waiting for its turn and the run. At least 10 s over the run budget, and under the host's own tool timeout. A sandbox call that waited for its turn, or reopened a sandbox the daemon had ended, is refused (`ran: "no"`, call again) when less than the run budget plus 5 s remains, rather than cut off mid-run. The 5 s are for stopping code that ran out of time and for the answer: where that takes longer, such a call is cut off as one that may have run, and its sandbox is given up. |
+| `PLIMSOLL_TASK_TIMEOUT_MS` | off | A longer run budget, given only to a call that can answer with a ticket ([Long runs](#long-runs-a-ticket-instead-of-a-wait)): over `PLIMSOLL_TIMEOUT_MS`, at most `300000`. The daemon still cuts every run to its own ceiling, 120 s on docker. |
 | `PLIMSOLL_SANDBOX_LIFETIME_MS` | `1800000` | Asked of the daemon for each sandbox. A host may kill the server before it closes its sandboxes (Claude Code allows half a second), so this bounds how long an orphaned sandbox holds the daemon. Each server is its own owner on the daemon (a random name per process, so two editor windows never close each other's sandboxes), which means the daemon's per-owner limit never closes a killed server's sandboxes to make room either: they stay until the daemon ends them, at the latest after this lifetime (one never used is closed at the daemon's idle timeout; a used one is suspended then, which stops an E2B sandbox's billing, while a docker one stays paused and keeps its memory), and where the daemon sets `SANDBOX_MAX_SESSIONS_PER_CALLER` (hardened mode requires it with sessions on) they count against this token's cap, so a restarted server's `open_sandbox` can be refused (`capacity`) for up to this lifetime. A shorter lifetime shortens that wait. A program that embeds the server and sets `Config.Owner` to one name per user gets the per-owner eviction back. |
 | `PLIMSOLL_LANGUAGES` | `python,javascript` | The languages `run_code` offers, the first the default; a sandbox offers those its image states. |
 | `PLIMSOLL_MAX_SANDBOXES` | `3` | Handles open at once, 1 to 16. Over the remote transport one approved app holds at most one fewer, and at least 2 is required. The daemon's own caps apply too. |

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/plimsollmark/plimsoll/clients/mcp/internal/fakedaemon"
 	"github.com/plimsollmark/plimsoll/clients/mcp/server"
@@ -36,6 +37,28 @@ func runCodeTool(t *testing.T, c *conn) (string, map[string]any) {
 	}
 	t.Fatal("no run_code")
 	return "", nil
+}
+
+// The longer limit (Config.TaskTimeout) goes to a call that can answer with a ticket. On a
+// server installed with a grant that is a call in a sandbox alone, since a call that carries
+// the grant gets no ticket (tickets): the description the model reads promises the longer
+// time to no other call there, and to every call on a server without a grant.
+func TestRunCodeSaysWhichCallsGetTheLongerLimit(t *testing.T) {
+	d := fakedaemon.ServeGranted(t, "docker")
+	cfg := grantedConfig(d.URL, fakedaemon.GrantProfile)
+	cfg.TaskTimeout = 2 * time.Minute
+	granted, _ := runCodeTool(t, connect(t, cfg))
+	if want := "In an app that supports MCP tasks the limit for a call in a sandbox is up to 120 seconds"; !strings.Contains(granted, want) {
+		i := max(strings.Index(granted, "Each call may run"), 0)
+		t.Errorf("on a server with a grant, run_code's description lacks %q: %.400s", want, granted[i:])
+	}
+	plain := local(fakedaemon.Serve(t, fakedaemon.Options{}).URL)
+	plain.TaskTimeout = 2 * time.Minute
+	text, _ := runCodeTool(t, connect(t, plain))
+	if want := "In an app that supports MCP tasks the limit is up to 120 seconds"; !strings.Contains(text, want) {
+		i := max(strings.Index(text, "Each call may run"), 0)
+		t.Errorf("on a server without a grant, run_code's description lacks %q: %.400s", want, text[i:])
+	}
 }
 
 // A server installed with a grant: run_code without a sandbox carries the installer's

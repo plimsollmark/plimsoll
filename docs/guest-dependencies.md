@@ -170,13 +170,13 @@ Only an x86-64 build of the helper exists, so plimsoll's project images are buil
 alone. The library is for plimsoll's own node programs beside guest code, and a project image
 must keep it at exactly that path too. The provider loads it, through the `LD_PRELOAD` setting
 (which makes the system's loader load a library into a program before the program starts),
-into four of its own programs: the forwarder in front of a granted run's runner, and in a
-[session](trainers/glossary.html#session) the sweep between calls, the quiesce before a
-project call and the relay of each [cell](trainers/glossary.html#cell). Each then becomes
+into two of its own programs: the forwarder in front of a granted project run's runner when its
+grant sets `sdk_env`, and in a [session](trainers/glossary.html#session) the relay of each
+[cell](trainers/glossary.html#cell). Each then becomes
 non-dumpable too, so none of the guest code beside it may open its descriptors or read its
 memory. A loader that cannot find the
 library starts the program without it and without a word, so the startup smoke test starts
-a program the way a session starts those, checks from a process of the guest user that the
+a program the way a session starts its relays, checks from a process of the guest user that the
 library is there and that the program is non-dumpable, and refuses to serve, naming the
 image, when either fails. The provider starts the runner itself, with
 none of the image's environment, and ignores the image's `ENTRYPOINT`; the image's `ENV`

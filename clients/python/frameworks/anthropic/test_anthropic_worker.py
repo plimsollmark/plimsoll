@@ -242,7 +242,7 @@ class BashTests(unittest.TestCase):
         self.assertEqual(str(cm.exception), "it failed\n")
         with self.assertRaises(ToolError) as cm:
             h.call("bash", command="sleep 99", timeout_ms=500)
-        self.assertIn("timed out after 0.5s", str(cm.exception))
+        self.assertIn("timed out (its limit: 0.5s, or the daemon's if shorter)", str(cm.exception))
         with self.assertRaises(ToolError):
             h.call("bash")
         self.assertEqual(h.call("bash", restart=True), "bash session restarted")
@@ -277,6 +277,17 @@ class BashTests(unittest.TestCase):
             h.call("read", file_path="missing.txt")
         self.assertFalse(h.ws.closed)
         self.assertEqual(len(h.made), 2)
+
+    def test_a_late_ended_answer_forgets_only_its_own_session(self) -> None:
+        # Two calls on an ended session: the second one's error arrives after a new session is open.
+        h = Harness()
+        h.call("bash", command="echo hi")
+        old = h.ws
+        h.tools._drop("sess_1", old)
+        h.call("bash", command="echo new")
+        new = h.ws
+        h.tools._ended("sess_1", old, SessionEndedError("ended", reason="expired"))
+        self.assertIs(h.tools._open.get("sess_1"), new)
 
     def test_the_runner_cleanup_closes_the_session(self) -> None:
         h = Harness()
@@ -560,6 +571,13 @@ class FileToolTests(unittest.TestCase):
             self.assertIn("there may be more", h.call("glob", pattern="*").splitlines()[-1])
         self.assertEqual(h.call("grep", pattern="^import"), "src/a.py:1:import os\nsrc/lib/b.py:1:import sys")
         self.assertEqual(h.call("grep", pattern="absent"), "no matches")
+
+    def test_a_sandbox_file_error_is_a_tool_error(self) -> None:
+        h = Harness()
+        for name, method, args in (("read", "read", {"file_path": "x"}), ("glob", "glob", {"pattern": "*"}),
+                                   ("grep", "grep", {"pattern": "x"}), ("edit", "edit", {"file_path": "x", "old_string": "a", "new_string": "b"})):
+            with patch.object(FakeWorkspace, method, side_effect=PermissionError("not readable")), self.assertRaises(ToolError):
+                h.call(name, **args)
 
     def test_the_sdk_validates_the_input(self) -> None:
         h = Harness()

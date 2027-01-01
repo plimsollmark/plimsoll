@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/plimsollmark/plimsoll/sandbox/internal/deadline"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/nativehelper"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/providerkit"
 	"github.com/plimsollmark/plimsoll/sandbox/internal/sessionkit"
@@ -168,8 +167,8 @@ func (s *e2bSession) RunFiles(ctx context.Context, req FilesRequest) (FilesResul
 // standard input, removes it and execs setpriv's drop to the guest, then the pinned sh as the
 // guest changes into the work folder and execs the helper at e2bHelperPath under
 // sessionkit.ControlArgvClosed. A failed upload is marked not dispatched (nothing started).
-// A process envd ended at the call's deadline is the deadline's error, so the call is
-// timed_out; any other end without an exit status is no answer.
+// A process envd killed at the call's deadline is the deadline's error (envdRun), so the
+// call is timed_out; any other end without an exit status is no answer.
 func (s *e2bSession) fileExec(ctx context.Context, argv []string, stdin []byte, outCap, errCap int) (sessionkit.ExecResult, error) {
 	if len(argv) < 2 || argv[0] != nativehelper.InContainer {
 		return sessionkit.ExecResult{}, fmt.Errorf("e2b session: %q is not the native helper's command line", truncateForError(strings.Join(argv, " ")))
@@ -195,13 +194,9 @@ func (s *e2bSession) fileExec(ctx context.Context, argv []string, stdin []byte, 
 		return sessionkit.ExecResult{}, s.unsent(ctx, fmt.Errorf("e2b session: stage the file call's input: %w", err))
 	}
 	out, err := s.e.envdRun(ctx, s.machine(), envdProcess{user: e2bRootUser, cmd: full[0], args: full[1:], cwd: e2bControlDir}, outCap, errCap)
-	res := sessionkit.ExecResult{
+	return sessionkit.ExecResult{
 		Stdout: out.stdout, Stderr: out.stderr,
 		StdoutTruncated: out.stdoutTruncated, StderrTruncated: out.stderrTruncated,
 		ExitCode: out.exitCode, Exited: err == nil && out.exited,
-	}
-	if err == nil && !out.exited && deadline.Expired(ctx) == context.DeadlineExceeded {
-		return res, context.DeadlineExceeded
-	}
-	return res, err
+	}, err
 }

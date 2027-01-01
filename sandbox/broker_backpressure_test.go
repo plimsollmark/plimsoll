@@ -392,3 +392,24 @@ func TestBrokerShedsWhateverBecomesOfTheBody(t *testing.T) {
 		}
 	}
 }
+
+// TestBrokerSaysWhyASmallBodyWasNotRead (hunt-quality-591): a body that breaks off is not
+// answered as one over the route's limit.
+func TestBrokerSaysWhyASmallBodyWasNotRead(t *testing.T) {
+	t.Parallel()
+	core, err := newBrokerSession(&HostAPIGrant{BaseURL: "https://api.internal", Allow: []HostRoute{{Method: "POST", Path: "/work"}}}, "",
+		brokerRoundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	for want, body := range map[int]io.Reader{
+		http.StatusBadRequest:            iotest.ErrReader(io.ErrUnexpectedEOF),
+		http.StatusRequestEntityTooLarge: strings.NewReader(strings.Repeat(" ", maxHostRequestBytes+1)),
+	} {
+		got := core.Call(context.Background(), brokerCall{Method: "POST", RawTarget: "/work", Headers: http.Header{"Content-Type": {"application/json"}}, Body: body, ContentLength: -1})
+		if got.Status != want {
+			t.Errorf("answered %d %q, want %d", got.Status, got.Body, want)
+		}
+	}
+}

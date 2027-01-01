@@ -422,7 +422,11 @@ func (e *E2B) SmokeTest(ctx context.Context) error {
 	// The languages a project step or a session's cell can use: JavaScript, proved
 	// above, and each other language whose probe answers (LanguageSpecs).
 	langs := []Language{LanguageJavaScript}
-	if probed, err := e.runProcess(ctx, vm, "sh", []string{"-c", LanguageProbe()}, ""); err == nil && probed.exitCode == 0 {
+	probed, err := e.runProcess(ctx, vm, "sh", []string{"-c", LanguageProbe()}, "")
+	if err != nil {
+		return fmt.Errorf("e2b template smoke: language probe: %w", err)
+	}
+	if probed.exitCode == 0 {
 		for _, l := range ProbedLanguages(probed.stdout) {
 			if !slices.Contains(langs, l) {
 				langs = append(langs, l)
@@ -1568,9 +1572,8 @@ func (e *E2B) envdStart(ctx context.Context, vm e2bVM, p envdProcess) (*http.Res
 	}
 	req.Header.Set("Content-Type", "application/connect+json")
 	req.Header.Set("Connect-Protocol-Version", "1")
-	// envd intentionally detaches a process from the HTTP request context unless
-	// this header is present. Propagate the remaining deadline so closing/timing
-	// out the stream also has a server-side process kill backstop.
+	// envd detaches a process from the HTTP request: closing the stream kills nothing, and
+	// this header's time is what ends the process (envdRun reads the kill's answer).
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		ms := (remaining + time.Millisecond - 1) / time.Millisecond // round up
@@ -1597,6 +1600,15 @@ func (e *E2B) envdStart(ctx context.Context, vm e2bVM, p envdProcess) (*http.Res
 
 // envdRun runs p to its end and aggregates its output, keeping at most outCap and
 // errCap bytes.
+//
+// A SIGKILL whose answer is read once ctx's deadline has passed is the deadline's error,
+// with the output: envd counts the same time (envdStart) and its answer can be read before
+// ctx's own timer has fired. The rule needs no margin: envd starts counting after this side
+// set the deadline and is given its milliseconds rounded up, so its own kill is never
+// answered before the deadline while the two clocks run at one rate. An answer read before
+// the deadline therefore keeps its own exit: the guest killed itself, or the kernel did for
+// memory. Read after it, those two cannot be told from envd's kill, and are a timeout.
+// Another signal, and a process that exited, keep their status at any time.
 func (e *E2B) envdRun(ctx context.Context, vm e2bVM, p envdProcess, outCap, errCap int) (procOutput, error) {
 	resp, err := e.envdStart(ctx, vm, p)
 	if err != nil {
@@ -1650,8 +1662,15 @@ func (e *E2B) envdRun(ctx context.Context, vm e2bVM, p envdProcess, outCap, errC
 	if !sawEnd {
 		return out, errors.New("envd stream ended before process completion")
 	}
+	if !out.exited && out.status == envdKilled && deadline.Expired(ctx) == context.DeadlineExceeded {
+		return out, context.DeadlineExceeded
+	}
 	return out, nil
 }
+
+// envdKilled is envd's account of a process that SIGKILL ended, which is how envd ends one
+// at the deadline it was given.
+const envdKilled = "signal: killed"
 
 type procEvent struct {
 	Event struct {

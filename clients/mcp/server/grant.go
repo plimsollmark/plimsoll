@@ -126,6 +126,7 @@ func (p *grantPlan) apiText(offered []sandbox.Language) string {
 // (sandbox.RunCellFresh).
 func (s *Server) runGranted(ctx context.Context, lang sandbox.Language, code string, files []sandbox.File) (runOutput, *failure) {
 	p := s.plan
+	run, _ := s.budgets(ctx)
 	// An omitted language is the server's first, as run_code's schema says, never another
 	// one the code may not be written in; on a daemon that runs snippets only it is
 	// JavaScript, as for a call without a grant (runFresh).
@@ -142,7 +143,7 @@ func (s *Server) runGranted(ctx context.Context, lang sandbox.Language, code str
 		if len(files) > 0 {
 			return runOutput{}, refused(sandbox.RefusalUnsupported, "the daemon (%s) runs JavaScript snippets only, without files", clipRunes(p.provider, 100))
 		}
-		r, err := s.clientsFor(s.shareOfCall(ctx)).granted.RunJavaScript(ctx, sandbox.Request{Code: sandbox.SnippetCell(code), Timeout: s.cfg.RunTimeout, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software})
+		r, err := s.clientsFor(s.shareOfCall(ctx)).granted.RunJavaScript(ctx, sandbox.Request{Code: sandbox.SnippetCell(code), Timeout: run, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software})
 		if !answered(err, r.Record) {
 			return runOutput{}, s.grantFailed(ctx, err)
 		}
@@ -157,7 +158,7 @@ func (s *Server) runGranted(ctx context.Context, lang sandbox.Language, code str
 		return out, nil
 	}
 	all, step := sandbox.GrantedCellProject(sandbox.CellRequest{Language: lang, Code: code, Files: files})
-	r, err := s.clientsFor(s.shareOfCall(ctx)).granted.RunProject(ctx, sandbox.ProjectRequest{Files: all, Steps: []string{step}, Timeout: s.cfg.RunTimeout, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software})
+	r, err := s.clientsFor(s.shareOfCall(ctx)).granted.RunProject(ctx, sandbox.ProjectRequest{Files: all, Steps: []string{step}, Timeout: run, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software})
 	if !answered(err, r.Record) {
 		return runOutput{}, s.grantFailed(ctx, err)
 	}

@@ -342,7 +342,10 @@ def _as_float(v: Any, bad: Any) -> float:
     if isinstance(v, bool):
         raise bad()
     if isinstance(v, (int, float)):
-        return float(v)
+        try:
+            return float(v)
+        except OverflowError:  # a whole number of more than 308 digits
+            raise bad() from None
     if isinstance(v, str):
         if v == "NaN":
             return math.nan

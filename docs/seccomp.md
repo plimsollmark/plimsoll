@@ -220,7 +220,8 @@ and a later call could not change the profile of processes already running.
 
 Preflight reads each configured profile, computes the SHA-256 of its bytes and writes a copy
 named by that hash into plimsoll's private directory; runs apply the copy, so what docker
-enforced is exactly what the hash names, whatever happens to the operator's file afterwards.
+enforced is exactly what the hash names, even if the operator's file changes later
+(runs started after the change get a new copy, with its own hash).
 `Describe` states the <dfn>*provider*</dfn>'s (the backend that runs the code) `policy` as
 `seccomp:sha256:<hash of the default>`,
 followed by ` sdk_env:seccomp:sha256:<hash of the variant>` when one is configured;
@@ -295,7 +296,9 @@ way a run starts the code, and requires a request answered in a way only the gue
 answers it, then a request for a user namespace, `clone3`, a tracing request and a mount
 refused as above, then an ordinary request that works. In the project image, which sessions
 run, it does so a second time in a session's shape, with the guest guard as process 1 in its
-process-1 mode and the check as its child. Under gVisor it also requires the line of
+process-1 mode and the check as its child. Where runs whose grant sets `sdk_env` get the second
+profile ([above](#the-second-profile-runs-whose-grant-sets-sdk_env)), in each configured image it runs
+once more under that one. Under gVisor it also requires the line of
 `/proc/1/status` and of the check's own status that says whether a seccomp filter is on the
 process (`Seccomp: 2`) in both shapes: no host profile applies there, so a 2 can only be
 the guest guard's filter, and process 1's says the container's first process is behind it (with
@@ -332,17 +335,15 @@ not implemented" where it answered "Invalid argument"; and tracing, as above.
 
 **What it does not cover.**
 
-- Runs whose grant sets `sdk_env`, at startup. The startup check runs under the default profile
-  only, never under the variant ([the second profile](#the-second-profile-runs-whose-grant-sets-sdk_env)).
-  Under gVisor no host profile applies, and under `runc` the variant plimsoll derives changes only
-  sockets; but an operator's own variant that ended a process for a request the guest guard makes,
-  instead of refusing it, would be found at the first such run, which fails, not at startup.
 - A machine type with no tested build of the guest guard. Only x86-64 has one; on another, the
   provider refuses to start rather than run code without the guest guard. The guest guard is
   built for plimsolld's own machine, so the provider's startup check of its configuration also
   refuses to serve when the docker daemon, `DOCKER_DEFAULT_PLATFORM` when it is set, or any
   configured image is for another platform than Linux on that machine (an arm64 image run under
   emulation on an x86-64 host, for one), and its error names both platforms.
+- Under `runc`, a seccomp profile file changed after startup. The provider reads its profile files again while
+  it serves, so later runs get the changed file, and the startup check did not run under it.
+  Stop plimsolld before changing one.
 - Code that puts a program in memory (`memfd_create`, an in-memory file) and starts it from
   there. No filter of this kind stops that, under either runtime ([limitations](limitations.md)).
 - The other providers. <dfn>*E2B*</dfn> (a hosted service that runs each sandbox in a small virtual machine) and Docker Cloud (and any provider whose wall is a virtual machine)

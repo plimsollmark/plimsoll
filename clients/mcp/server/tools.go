@@ -56,7 +56,7 @@ type runOutput struct {
 	Isolation        string `json:"isolation"`
 	// IsolationQualification is the sentence the daemon's provider states beside the tier,
 	// from the checked record, so a result never names the tier without it.
-	IsolationQualification string   `json:"isolationQualification,omitempty" jsonschema:"The sentence the daemon's provider requires beside the isolation tier (only WSL runs so far: Microsoft states that WSL is not a security sandbox for running untrusted code). Repeat it to the user wherever you repeat the tier."`
+	IsolationQualification string   `json:"isolationQualification,omitempty" jsonschema:"The sentence the daemon's provider requires beside the isolation tier, when it states one. Repeat it to the user wherever you repeat the tier."`
 	SoftwareIdentity       string   `json:"softwareIdentity" jsonschema:"The image the daemon says ran the code, or empty when it states none."`
 	RecordSHA256           string   `json:"recordSha256" jsonschema:"SHA-256 of the run record the client checked; get_record returns it."`
 	Receipt                *Receipt `json:"receipt,omitempty" jsonschema:"What became of the run's record: absent when no receipts are configured."`
@@ -79,7 +79,7 @@ type openOutput struct {
 	Sandbox                string   `json:"sandbox"`
 	Languages              []string `json:"languages"`
 	Isolation              string   `json:"isolation"`
-	IsolationQualification string   `json:"isolationQualification,omitempty" jsonschema:"The sentence the daemon's provider requires beside the isolation tier, when it states one. Repeat it wherever you repeat the tier."`
+	IsolationQualification string   `json:"isolationQualification,omitempty" jsonschema:"The sentence the daemon's provider requires beside the isolation tier, when it states one. Repeat it to the user wherever you repeat the tier."`
 	ExpiresAt              string   `json:"expiresAt" jsonschema:"When the daemon ends the sandbox, RFC 3339 UTC; a call after it runs in a new one, with freshSandbox set."`
 	Kit                    string   `json:"kit,omitempty" jsonschema:"The kit written into the sandbox with its first run_code call, and again into any sandbox that replaces it."`
 }
@@ -237,7 +237,7 @@ func (s *Server) register() {
 			"Calls to one sandbox run one at a time, so send a call that needs an earlier call's effect only after that call has answered. " +
 			"To give the code data, such as another tool's output, pass it in files rather than pasting it into the code. " +
 			"A program that fails is a result with its exit code. A tool error says in ran whether anything ran: \"no\" is safe to retry after fixing the cause, \"maybe\" is not. " +
-			"Every result names the isolation tier the code ran behind and the run record's sha256." + runLimit(s.cfg.RunTimeout) + api,
+			"Every result names the isolation tier the code ran behind and the run record's sha256." + runLimit(s.cfg.RunTimeout, s.cfg.TaskTimeout, s.plan != nil) + api,
 		InputSchema:  runSchema,
 		OutputSchema: runOutSchema,
 		Annotations:  &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
@@ -321,10 +321,20 @@ func (s *Server) admitRun(ctx context.Context) (release func(), f *failure) {
 	case s.outstanding >= MaxOutstanding:
 		return nil, refused(sandbox.RefusalCapacity, "this server already holds %d calls that run code; wait for their answers", MaxOutstanding)
 	}
+	app := ""
+	if g := s.grantLocked(ctx); g != nil {
+		// A call that answered with a ticket no longer holds one of the remote transport's
+		// slots, which keep one app from taking every place, so the share is kept here too.
+		if app = g.group; s.runningBy[app] >= MaxOutstanding/2 {
+			return nil, refused(sandbox.RefusalCapacity, "this approved app already has %d calls running code here, its share; wait for their answers", s.runningBy[app])
+		}
+	}
 	s.outstanding++
+	s.runningBy[app]++
 	return func() {
 		s.mu.Lock()
 		s.outstanding--
+		s.runningBy[app]-- // one entry per approved app, of which there are a handful
 		s.mu.Unlock()
 	}, nil
 }
@@ -458,12 +468,39 @@ func (s *Server) runCode(ctx context.Context, in runInput) (runOutput, *failure)
 	defer release()
 	ctx = client.NewTraceContext(ctx, in.Trace)
 	// A call without a sandbox runs under the host's cancellation, as its tool call does: a
-	// user who stops it (Escape, notifications/cancelled, a dropped connection) stops the run,
-	// which is answered as one that may have run, and nothing kept is lost, since a fresh
-	// sandbox keeps nothing. A sandbox call is detached from it (runIn): cutting a session's
-	// call off gives up the session, and with it every file and state of earlier calls, so
-	// only the deadline, shutdown and a revoked grant end it (hunt-quality-49, 2026-11-20).
+	// user who stops it stops the run, which is answered as one that may have run, and
+	// nothing kept is lost, since a fresh sandbox keeps nothing. Over stdio that is
+	// notifications/cancelled (what an app sends for its user's Escape, when it sends one)
+	// or a closed stdin. Over an HTTP endpoint without sessions, as plimsoll-mcp's is, the
+	// SDK ends ctx when it sees the request end, from revision 2026-07-28 on
+	// (PropagateRequestCancellation); at an older one it does not, and a cancel message, a
+	// request of its own there, reaches no call at any revision. A sandbox call is detached
+	// from it (runIn): cutting a session's call off gives up the session, and with it every
+	// file and state of earlier calls, so only the deadline, shutdown and a revoked grant
+	// end it (hunt-quality-49, 2026-11-20).
 	if in.Sandbox == "" && s.plan != nil {
+		if ctx.Value(ticketKey{}) != nil {
+			// tickets read these arguments as naming a sandbox, and no longer follows the request.
+			return runOutput{}, refused(sandbox.RefusalRequest, "the sandbox argument reads two ways, as a handle and as none; send it once as a string, or leave it out")
+		}
+		// A call that carries the grant is also canceled when this server learns that the
+		// HTTP request it arrived on has ended (FollowRequest), at every revision: once that
+		// is gone an endpoint without sessions cannot deliver the answer, the call has no
+		// ticket to keep it for, and code nobody waits for must not go on calling the
+		// installer's API. For an older revision this departs from the 2025-11-25 transport
+		// specification's recommendation against treating a disconnection as a cancellation.
+		if request, ok := ctx.Value(requestKey{}).(context.Context); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(request, cancel)()
+			// A request already over is refused here, nothing sent: AfterFunc cancels from a
+			// goroutine of its own, which need not run before the code is sent below, and
+			// what the code does to the API before the cancel arrives stays done.
+			if request.Err() != nil {
+				return runOutput{}, refused(sandbox.RefusalCapacity, "the HTTP request this call arrived on had ended before its code was sent")
+			}
+		}
 		return s.runGranted(ctx, lang, in.Code, files)
 	}
 	if in.Sandbox == "" {
@@ -574,8 +611,9 @@ func (s *Server) runFresh(ctx context.Context, lang sandbox.Language, code strin
 	} else if langs := s.offered(info.Environments.Project); !slices.Contains(langs, lang) {
 		return runOutput{}, refused(sandbox.RefusalUnsupported, "the daemon's image has no %s interpreter (it runs %s)", lang, clipRunes(fmt.Sprint(info.Environments.Project.Languages), 200))
 	}
+	run, _ := s.budgets(ctx)
 	r, err := s.clientsFor(s.shareOfCall(ctx)).remote.RunCell(ctx, sandbox.CellRequest{Language: lang, Code: code, Files: files,
-		Timeout: s.cfg.RunTimeout, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software}, client.CellOptions{PreferWarm: true})
+		Timeout: run, MinimumIsolation: s.cfg.MinimumIsolation, Software: s.cfg.Software}, client.CellOptions{PreferWarm: true})
 	if !answered(err, r.Record) {
 		s.forgetDescribeOn(err)
 		return runOutput{}, s.failed(ctx, err)
@@ -689,10 +727,20 @@ func shareSentence(cfg Config) string {
 	return fmt.Sprintf("Connections of the same approved app may hold at most %d of them together, so one app alone never fills the server. ", cfg.MaxSandboxes-1)
 }
 
-// runLimit states a call's time limit where a reader of run_code looks for it.
-func runLimit(d time.Duration) string {
+// runLimit states a call's time limit where a reader of run_code looks for it. On a server
+// installed with a grant the longer time is a sandbox call's alone: a call without a sandbox
+// carries the grant there and gets no ticket (tickets), so it keeps the ordinary limit.
+func runLimit(d, tasks time.Duration, granted bool) string {
 	if d <= 0 {
 		return ""
 	}
-	return fmt.Sprintf(" Each call may run for %d seconds; one that runs longer stops with timedOut set, and in a sandbox its interpreter state is lost while its files stay.", int(d.Round(time.Second).Seconds()))
+	limit := fmt.Sprintf(" Each call may run for %d seconds; one that runs longer stops with timedOut set, and in a sandbox its interpreter state is lost while its files stay.", int(d.Round(time.Second).Seconds()))
+	if tasks > 0 {
+		which := "the limit"
+		if granted {
+			which = "the limit for a call in a sandbox"
+		}
+		limit += fmt.Sprintf(" In an app that supports MCP tasks %s is up to %d seconds, as far as the daemon allows.", which, int(tasks.Seconds()))
+	}
+	return limit
 }

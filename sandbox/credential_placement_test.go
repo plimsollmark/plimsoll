@@ -43,7 +43,7 @@ func callWith(t *testing.T, g *HostAPIGrant, tr http.RoundTripper, headers map[s
 // copy of that name (in any case) is dropped, and Authorization is not sent at all.
 func TestCredentialPlacementHeader(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"x-goog-api-key", "api-key", "X-Custom-Token"} {
+	for _, name := range []string{"x-goog-api-key", "api-key", "api_key", "X-Custom-Token"} {
 		var seen http.Header
 		resp := callWith(t, placementGrant(CredentialPlacement{Kind: CredentialHeader, Header: name}), okTransport(&seen), map[string][]string{
 			"Authorization": {"Bearer guest"}, strings.ToUpper(name): {"guest-key"}, name: {"guest-key-2"}, "X-Api-Key": {"guest-key-3"},
@@ -135,7 +135,16 @@ func TestCredentialPlacementValidate(t *testing.T) {
 	if err := placementGrant(CredentialPlacement{Kind: CredentialHeader, Header: "X-Custom-Token"}, "x-custom-token").Validate(); err == nil {
 		t.Error("custom credential header also in PassHeaders was accepted")
 	}
-	g := placementGrant(CredentialPlacement{Kind: CredentialHeader, Header: "X-Custom-Token"})
+	// "_" and "-" are one name to a CGI-style server, so they are one owner's here too (hunt-security-112).
+	if err := placementGrant(CredentialPlacement{Kind: CredentialHeader, Header: "X-Vault-Token"}, "X_Vault_Token").Validate(); err == nil || !strings.Contains(err.Error(), "one owner") {
+		t.Errorf("a credential header passed under its underscore spelling: %v", err)
+	}
+	g := placementGrant(CredentialPlacement{Kind: CredentialHeader, Header: "X_Vault_Token"})
+	g.SetHeaders = map[string]string{"x-vault-token": "v"}
+	if err := g.Validate(); err == nil || !strings.Contains(err.Error(), "one owner") {
+		t.Errorf("a credential header set under its hyphen spelling: %v", err)
+	}
+	g = placementGrant(CredentialPlacement{Kind: CredentialHeader, Header: "X-Custom-Token"})
 	g.SetHeaders = map[string]string{"x-custom-token": "v"}
 	if err := g.Validate(); err == nil {
 		t.Error("credential header also in SetHeaders was accepted")
@@ -153,7 +162,7 @@ func TestCredentialPlacementValidate(t *testing.T) {
 		}
 	}
 	for _, ok := range []CredentialPlacement{{}, {Kind: CredentialBearer}, {Kind: CredentialHeader, Header: "x-goog-api-key"}, {Kind: CredentialHeader, Header: "api-key"},
-		{Kind: CredentialHeader, Header: "ocp-apim-subscription-key"}, {Kind: CredentialBasic}, {Kind: CredentialBasic, Username: "svc"}} {
+		{Kind: CredentialHeader, Header: "ocp-apim-subscription-key"}, {Kind: CredentialHeader, Header: "api_key"}, {Kind: CredentialHeader, Header: "X_Api_Key"}, {Kind: CredentialBasic}, {Kind: CredentialBasic, Username: "svc"}} {
 		if err := placementGrant(ok).Validate(); err != nil {
 			t.Errorf("Validate refused %+v: %v", ok, err)
 		}

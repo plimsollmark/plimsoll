@@ -168,6 +168,34 @@ func TestASessionStatesTheQualificationOnEveryRecord(t *testing.T) {
 	}
 }
 
+// A session keeps the sentence of its open when the provider's own changes: every client
+// refuses a takeover or a record that states another.
+func TestASessionKeepsTheQualificationOfItsOpen(t *testing.T) {
+	provider := &qualifyingSessions{failingSessions: &failingSessions{Sessions: &sandboxtest.Sessions{}}, sentence: wslSentence}
+	svc := NewSandboxService(provider)
+	svc.Sessions = SessionConfig{MaxSessions: 4, Lifetime: time.Minute, IdleTimeout: time.Minute, DiskBytes: 1 << 20}
+	ctx := authenticatedContext("alice")
+	open, err := svc.OpenSession(ctx, openReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.sentence = "Another sentence."
+	fp := open.Msg.GetSession()
+	attached, err := svc.AttachSession(ctx, attachReq(fp, 1, 0, ""))
+	if err != nil || attached.Msg.GetSessionInfo().GetIsolationQualification() != wslSentence {
+		t.Fatalf("a takeover states %v, %v", attached, err)
+	}
+	call := callReq(open.Msg.GetSessionId(), "1")
+	atGeneration(svc, call.Msg, 2)
+	out, err := headRun(svc, ctx, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := record.CheckSessionCall(call.Msg, out.Msg.GetRun(), fp, 0, ""); err != nil || r.IsolationQualification != wslSentence {
+		t.Fatalf("a later call's record: %+v, %v", r, err)
+	}
+}
+
 // The two policies of a docker daemon with the sdk_env variant configured: Describe
 // names the default profile and the variant, and a session's container, which never
 // gets the variant, applies the default alone.

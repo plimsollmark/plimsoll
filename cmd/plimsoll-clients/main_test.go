@@ -12,11 +12,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/plimsollmark/plimsoll/internal/clientconfig"
 	"github.com/plimsollmark/plimsoll/internal/rpc"
+	"github.com/plimsollmark/plimsoll/sandbox"
 )
 
 func invoke(t *testing.T, input string, args ...string) (string, string) {
@@ -278,6 +281,15 @@ func TestPaidSecondsPerDay(t *testing.T) {
 	}
 	if _, err := do("limit", "-id", "alice", "-paid-seconds-per-day", "60"); err != nil || allowance() != 60 {
 		t.Fatalf("limit 60: %v, %d", err, allowance())
+	}
+	for _, seconds := range []int{1, meteredTeardown, meteredTeardown + 1} {
+		_, diagnostic := invoke(t, "", "limit", "-file", path, "-id", "alice", "-paid-seconds-per-day", strconv.Itoa(seconds))
+		if warned := strings.Contains(diagnostic, "does not start"); warned != (seconds <= meteredTeardown) {
+			t.Errorf("limit %d: warned %v", seconds, warned)
+		}
+	}
+	if real := (*sandbox.E2B)(nil).BillingTeardown(); real != meteredTeardown*time.Second {
+		t.Errorf("E2B's teardown is %v; this command warns at %d s", real, meteredTeardown)
 	}
 	if _, err := do("limit", "-id", "alice", "-paid-seconds-per-day", "0"); err != nil || allowance() != 0 {
 		t.Fatalf("limit 0: %v, %d", err, allowance())

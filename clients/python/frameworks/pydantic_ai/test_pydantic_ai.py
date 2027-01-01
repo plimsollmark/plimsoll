@@ -2074,12 +2074,14 @@ class CodeToolTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["language"]["enum"], ["python", "javascript"])
         self.assertEqual(schema["required"], ["code"])
 
-    def test_a_language_outside_the_schema_is_refused_before_the_call(self) -> None:
+    def test_arguments_outside_the_schema_are_refused_before_the_call(self) -> None:
         executor = CodeExecutor(Client("http://127.0.0.1:9"), minimum_isolation="kernel")
-        script = Scripted((pa.ct.TOOL_NAME, {"code": "x", "language": "ruby"}))
-        run(Agent(script.model, tools=[plimsoll_code_tool(executor)]).run("go"))
-        answer = script.returned(pa.ct.TOOL_NAME)[0]
-        self.assertEqual(answer["refused"], "request")
+        for wrong in ({"language": "ruby"}, {"files": []}, {"input_files": 5}):
+            with self.subTest(wrong):
+                script = Scripted((pa.ct.TOOL_NAME, {"code": "x", **wrong}))
+                run(Agent(script.model, tools=[plimsoll_code_tool(executor)]).run("go"))
+                answer = script.returned(pa.ct.TOOL_NAME)[0]
+                self.assertEqual(answer["refused"], "request")
 
     def test_a_granted_tool_tells_the_model_the_api_and_carries_the_applications_profile(self) -> None:
         import json

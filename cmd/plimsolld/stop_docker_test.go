@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -151,6 +152,74 @@ func TestDockerStopWithCallsInFlightLeavesNoContainer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The real main() with SANDBOX_SESSION_KEEP_RUNNING=1 on real docker: a cell whose caller
+// left runs to its end and a second client takes its output; one still running at a second
+// stop signal is ended like any other call, and its container goes.
+func TestDockerKeptCellOutlivesItsCallerAndEndsWithTheDaemon(t *testing.T) {
+	needStopTestImage(t)
+	t.Parallel()
+	env, nanoCPUs := dockerStopEnv(t)
+	p, log, wait := startChild(t, append(env, "SANDBOX_SESSION_KEEP_RUNNING=1"), 3*time.Minute)
+	until := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(90 * time.Second); !done(); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("never: %s; log:\n%s", what, log())
+			}
+		}
+	}
+	addr := ""
+	until("the daemon listens", func() bool {
+		_, after, ok := strings.Cut(log(), `"msg":"plimsolld listening","addr":"`)
+		addr, _, _ = strings.Cut(after, `"`)
+		return ok
+	})
+	worker := func() *client.Remote {
+		r, err := client.New("http://"+addr, client.WithToken(stopTestToken), client.WithDaemonName("kept"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	s, err := worker().OpenSession(t.Context(), client.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaveAfter := func(s *client.Session, runs string) {
+		t.Helper()
+		ctx, leave := context.WithTimeout(t.Context(), 2*time.Second)
+		defer leave()
+		if _, err := s.RunCell(ctx, sandbox.CellRequest{Language: sandbox.LanguageJavaScript, Code: "await new Promise(r => setTimeout(r, " + runs + ")); console.log('finished')", Timeout: 2 * time.Minute}); err == nil {
+			t.Fatal("the caller had its answer before it left")
+		}
+	}
+	cp, err := s.Checkpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaveAfter(s, "5000")
+	second, err := worker().AttachSession(t.Context(), cp, client.AttachOptions{LostRequestSHA256: s.LostRequestSHA256()})
+	if err != nil {
+		t.Fatalf("the takeover: %v; log:\n%s", err, log())
+	}
+	lost := second.LostCall()
+	if lost == nil || lost.Answer == nil || strings.TrimSpace(string(lost.Answer.GetCell().GetStdout())) != "finished" {
+		t.Fatalf("the takeover got %+v; log:\n%s", lost, log())
+	}
+	second.ResolveLostCall()
+	leaveAfter(second, "100000")
+	if err := syscall.Kill(-p.Pid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	until("the first signal is seen", func() bool { return strings.Contains(log(), "shutdown signal received") })
+	start := time.Now()
+	_ = syscall.Kill(-p.Pid, syscall.SIGINT) // it may have ended already: nothing says it waits for a caller that left
+	if state := wait(); state.ExitCode() != 0 || time.Since(start) > hurryBound+5*time.Second {
+		t.Errorf("%v after %v, want exit 0, and within %v of a second signal; log:\n%s", state, time.Since(start), hurryBound, log())
+	}
+	leftNone(t, nanoCPUs)
 }
 
 const stopTestImage = "plimsoll/sandbox:latest"

@@ -70,6 +70,12 @@ type Config struct {
 	RunTimeout      time.Duration
 	CallTimeout     time.Duration
 	SessionLifetime time.Duration
+	// TaskTimeout, when set, is the budget of a run whose host takes MCP tasks (tasks.go),
+	// in RunTimeout's place, which the daemon still cuts to its provider's ceiling. 0: the same RunTimeout.
+	TaskTimeout time.Duration
+	// TaskAfter is how long such a host waits before it gets a ticket. Default 45 s: past most
+	// runs, whose answer then comes in the call itself, and under the 60 s an app commonly allows.
+	TaskAfter time.Duration
 	// Languages are those run_code offers, the first the default.
 	Languages []sandbox.Language
 	// MaxSandboxes and MaxOutputBytes: see the defaults.
@@ -282,6 +288,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	c.ReceiptsMaxBytes = int64(number("PLIMSOLL_RECEIPTS_MAX_MB", 1, 1_000_000)) << 20
 	c.RunTimeout = duration("PLIMSOLL_TIMEOUT_MS", time.Second, time.Hour)
 	c.CallTimeout = duration("PLIMSOLL_CALL_TIMEOUT_MS", time.Second, 2*time.Hour)
+	c.TaskTimeout = duration("PLIMSOLL_TASK_TIMEOUT_MS", time.Second, MaxTaskTimeout)
 	c.SessionLifetime = duration("PLIMSOLL_SANDBOX_LIFETIME_MS", time.Minute, 12*time.Hour)
 	c.MaxSandboxes = number("PLIMSOLL_MAX_SANDBOXES", 1, 16)
 	c.MaxOutputBytes = number("PLIMSOLL_MAX_OUTPUT_BYTES", 1_000, 1_000_000)
@@ -301,6 +308,9 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if c.CallTimeout == 0 {
 		c.CallTimeout = DefaultCallTimeout
+	}
+	if c.TaskAfter == 0 {
+		c.TaskAfter = taskAfter
 	}
 	if c.SessionLifetime == 0 {
 		c.SessionLifetime = DefaultSessionLifetime
@@ -365,6 +375,9 @@ func (c Config) withDefaults() (Config, error) {
 	// (hunt-quality-58).
 	if c.RunTimeout+runTimeoutGap > c.CallTimeout {
 		return c, fmt.Errorf("the run timeout (%s) must be at least %s under the call timeout (%s), which also covers opening a sandbox; a sandbox call that waited for its turn or reopened its sandbox is refused, not cut off, when less than the run timeout plus %s remains", c.RunTimeout, spaced(runTimeoutGap), c.CallTimeout, spaced(runAnswerMargin))
+	}
+	if c.TaskTimeout != 0 && (c.TaskTimeout <= c.RunTimeout || c.TaskTimeout > MaxTaskTimeout) {
+		return c, fmt.Errorf("the run timeout for apps that take MCP tasks (%s, PLIMSOLL_TASK_TIMEOUT_MS) must be over the ordinary run timeout (%s) and at most %s", c.TaskTimeout, c.RunTimeout, MaxTaskTimeout)
 	}
 	return c, nil
 }

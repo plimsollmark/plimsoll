@@ -336,6 +336,10 @@ const maxSDKEnvValueBytes = 1024
 // origin inside the sandbox.
 const sdkEnvOriginToken = "{origin}"
 
+// headerKey is the one form header names are compared in: a CGI-style server reads "X_Vault_Token" and "X-Vault-Token"
+// as one name, whatever the case.
+func headerKey(name string) string { return strings.ReplaceAll(strings.ToLower(name), "_", "-") }
+
 // passHeaderRefused reports whether name may not be a PassHeaders entry: the broker
 // sets it itself (the credential, the body's type and length), the transport owns it
 // (connection and framing headers, which a forwarded value could use to desynchronize
@@ -350,17 +354,17 @@ func passHeaderRefused(name string) bool {
 	if _, override := overrideHeaderKind(name); override {
 		return true
 	}
-	lower := strings.ToLower(name)
-	switch lower {
+	key := headerKey(name)
+	switch key {
 	case "authorization", "proxy-authorization", "cookie", "host", "content-length", "content-type",
 		"transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive", "expect",
 		"forwarded", "via", "accept-encoding":
 		return true
 	}
-	if slices.Contains(providerKeyHeaders, lower) {
+	if slices.Contains(providerKeyHeaders, key) {
 		return true
 	}
-	return strings.HasPrefix(lower, "x-forwarded-") || strings.HasPrefix(lower, "x-plimsoll-") || strings.HasPrefix(lower, "proxy-")
+	return strings.HasPrefix(key, "x-forwarded-") || strings.HasPrefix(key, "x-plimsoll-") || strings.HasPrefix(key, "proxy-")
 }
 
 // providerKeyHeaders are the headers model APIs read an API key from besides
@@ -426,17 +430,17 @@ func (p CredentialPlacement) validate(g *HostAPIGrant) error {
 		if !utf8.ValidString(p.Header) || !validFieldName(p.Header) {
 			return errors.New("host-api grant: CredentialPlacement header is not a field name")
 		}
-		lower := strings.ToLower(p.Header)
-		if lower == "authorization" || (passHeaderRefused(p.Header) && !slices.Contains(providerKeyHeaders, lower)) {
+		key := headerKey(p.Header)
+		if passHeaderRefused(p.Header) && !slices.Contains(providerKeyHeaders, key) {
 			return fmt.Errorf("host-api grant: CredentialPlacement header %q is one the broker or the transport owns (use bearer or basic for Authorization)", p.Header)
 		}
 		for _, name := range g.PassHeaders {
-			if strings.EqualFold(name, p.Header) {
+			if headerKey(name) == key {
 				return fmt.Errorf("host-api grant: %q is both the credential header and passed from the guest; a header has one owner", p.Header)
 			}
 		}
 		for name := range g.SetHeaders {
-			if strings.EqualFold(name, p.Header) {
+			if headerKey(name) == key {
 				return fmt.Errorf("host-api grant: %q is both the credential header and set by the grant; a header has one owner", p.Header)
 			}
 		}
@@ -879,11 +883,11 @@ func (g *HostAPIGrant) Validate() error {
 		if !utf8.ValidString(name) || passHeaderRefused(name) {
 			return fmt.Errorf("host-api grant: PassHeaders entry %q is not a header the broker forwards (not a field name, one the broker or the transport owns, or one an API reads an API key from)", name)
 		}
-		lower := strings.ToLower(name)
-		if _, dup := seenHeaders[lower]; dup {
+		key := headerKey(name)
+		if _, dup := seenHeaders[key]; dup {
 			return fmt.Errorf("host-api grant: PassHeaders names %q twice", name)
 		}
-		seenHeaders[lower] = struct{}{}
+		seenHeaders[key] = struct{}{}
 	}
 	seenSet := make(map[string]struct{}, len(g.SetHeaders))
 	for name, value := range g.SetHeaders {
@@ -896,14 +900,14 @@ func (g *HostAPIGrant) Validate() error {
 		if value == "" || !validFieldValue(value) || strings.Trim(value, " \t") != value {
 			return fmt.Errorf("host-api grant: SetHeaders value for %q must be a header value of 1 to %d bytes of visible ASCII, space and tab, with no space or tab at either end", name, maxPassHeaderValueBytes)
 		}
-		lower := strings.ToLower(name)
-		if _, passed := seenHeaders[lower]; passed {
+		key := headerKey(name)
+		if _, passed := seenHeaders[key]; passed {
 			return fmt.Errorf("host-api grant: %q is both passed from the guest and set by the grant; a header has one owner", name)
 		}
-		if _, dup := seenSet[lower]; dup {
+		if _, dup := seenSet[key]; dup {
 			return fmt.Errorf("host-api grant: SetHeaders names %q twice", name)
 		}
-		seenSet[lower] = struct{}{}
+		seenSet[key] = struct{}{}
 	}
 	for name, value := range g.SDKEnv {
 		if !utf8.ValidString(name) || sdkEnvNameRefused(name) {

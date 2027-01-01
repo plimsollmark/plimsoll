@@ -37,6 +37,8 @@ startup check proves its runs; this one proves what only a session does, on this
 
 `SANDBOX_SESSION_KEPT_ANSWER_BYTES` and `SANDBOX_SESSION_KEPT_ANSWERS_TOTAL_BYTES` are in
 [what the daemon keeps of an answer](sessions-takeover.md#what-the-daemon-keeps-of-an-answer);
+`SANDBOX_SESSION_KEEP_RUNNING` is in
+[letting a call finish when its caller leaves](sessions-takeover.md#letting-a-call-finish-when-its-caller-leaves);
 `SANDBOX_SESSION_REPEAT_HINT` and `SANDBOX_SESSION_REPEAT_HINT_N` are in
 [the repeat hint](sessions-api.md#the-repeat-hint).
 

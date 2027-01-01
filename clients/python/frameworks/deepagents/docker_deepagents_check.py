@@ -155,7 +155,7 @@ def test_files_outside_the_work_directory_and_a_timeout() -> None:
         (down,) = backend.download_files(["/tmp/plimsoll-check/a.bin"])
         assert down.content == bytes(range(256)), down.error
         r = backend.execute("echo started; sleep 30", timeout=2)
-        assert r.exit_code == 124 and "timed out after 2 seconds" in r.output and "started" in r.output, r
+        assert r.exit_code == 124 and "timed out (its limit: 2 seconds" in r.output and "started" in r.output, r
 
 
 def test_a_thread_resumed_on_another_worker_gets_the_same_sandbox() -> None:

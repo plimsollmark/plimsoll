@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,22 @@ func TestADeadlineRefusalStatesTheDeadlineLimit(t *testing.T) {
 				t.Fatalf("%v does not carry %v, so the daemon would not answer it as the call's own timeout", c.err, c.cause)
 			}
 		})
+	}
+}
+
+// A capacity refusal is ErrAtCapacity whatever its provider built it from, so the daemon answers "busy, try again" and
+// not an internal error; a call its own deadline ended is not.
+func TestEveryCapacityRefusalIsErrAtCapacity(t *testing.T) {
+	t.Parallel()
+	err := AtCapacity(CapacityProvider, errors.New("in progress"))
+	if !errors.Is(err, ErrAtCapacity) || CapacityLimitOf(err) != CapacityProvider || !strings.Contains(err.Error(), "in progress") {
+		t.Fatalf("got %v", err)
+	}
+	if again := AtCapacity(CapacityQueue, ErrNoWarmSandbox); again.Error() != ErrNoWarmSandbox.Error() {
+		t.Fatalf("an error that is one already is told twice: %v", again)
+	}
+	if err := RefuseDeadline(context.Background(), errors.New("cut")); errors.Is(err, ErrAtCapacity) {
+		t.Fatalf("the caller's own deadline reads as a full provider: %v", err)
 	}
 }
 

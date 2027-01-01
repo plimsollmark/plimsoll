@@ -241,7 +241,7 @@ class BackendTests(unittest.TestCase):
         b = Backend()
         b.ws.answers.append(outcome(stdout=b"partial\n", exit_code=124, timed_out=True))
         r = b.backend.execute("sleep 99", timeout=7)
-        self.assertEqual((r.exit_code, r.output), (124, "Command timed out after 7 seconds\npartial\n"))
+        self.assertEqual((r.exit_code, r.output), (124, "Command timed out (its limit: 7 seconds, or the daemon's if shorter)\npartial\n"))
         self.assertEqual(b.ws.budgets, [7.0])
 
     def test_budgets(self) -> None:

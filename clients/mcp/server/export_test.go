@@ -248,3 +248,66 @@ func HoldRuns(s *Server, n int) {
 	s.outstanding += n
 	s.mu.Unlock()
 }
+
+// RunWithoutSandboxBehindATicket is how s answers a run_code call that names no sandbox and
+// reached the tool on the context of a call that may answer with a ticket.
+func RunWithoutSandboxBehindATicket(s *Server, code string) (ran bool, summary string) {
+	_, f := s.runCode(context.WithValue(context.Background(), ticketKey{}, true), runInput{Code: code})
+	if f == nil {
+		return true, ""
+	}
+	return f.Ran != "no", f.Summary
+}
+
+// RunCode is how s answers a run_code call without a sandbox that reached the tool on ctx:
+// "yes" when it ran and was answered, or the failure's ran ("no", "maybe") and summary.
+func RunCode(s *Server, ctx context.Context, language, code string) (ran, summary string) {
+	_, f := s.runCode(ctx, runInput{Code: code, Language: language})
+	if f == nil {
+		return "yes", ""
+	}
+	return f.Ran, f.Summary
+}
+
+// RunsHeld is how many calls that run code s has in progress.
+func RunsHeld(s *Server) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.outstanding
+}
+
+// TaskTimes sets how long a call is waited for before its ticket and how long an unread and
+// a read answer are kept, returning a reset. Call it before the server, whose cleanup then
+// runs first.
+func TaskTimes(after, keep, readKeep time.Duration) func() {
+	a, k, r := taskAfter, taskKeep, taskReadKeep
+	taskAfter, taskKeep, taskReadKeep = after, keep, readKeep
+	return func() { taskAfter, taskKeep, taskReadKeep = a, k, r }
+}
+
+// MaxTaskBytes bounds a kept answer, returning a reset.
+func MaxTaskBytes(n int) func() {
+	old := maxTaskBytes
+	maxTaskBytes = n
+	return func() { maxTaskBytes = old }
+}
+
+// TasksHeld is how many places for tickets s holds.
+func TasksHeld(s *Server) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.tasks)
+}
+
+// FailedTicket is what a ticket whose call ended with err tells its host.
+func FailedTicket(err error) (status, message string) {
+	s, t := &Server{}, &task{}
+	s.settleTask(t, nil, err)
+	return t.status, t.err.Message
+}
+
+// TicketAfter is how long a server made with cfg waits before a ticket.
+func TicketAfter(cfg Config) (time.Duration, error) {
+	c, err := cfg.withDefaults()
+	return c.TaskAfter, err
+}

@@ -329,6 +329,13 @@ func TestRunChecksTheBundleBeforeItRuns(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "nothing was run") {
 		t.Fatalf("a run onto another key's bundle: %v (output %q); want refused before it ran", err, out.String())
 	}
+	// A number protojson alone reads as 5 is refused, as every client refuses it.
+	if err := os.WriteFile(reqPath, []byte(`{"protocol": 1, "timeoutMs": "5 6", "javascript": {"code": "1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = run([]string{"-daemon", "http://127.0.0.1:1", "-key", mine + ".key", "-bundle", path, reqPath}, &out); err == nil || !strings.Contains(err.Error(), "timeoutMs") {
+		t.Fatalf("a request file with timeoutMs \"5 6\": %v; want it refused", err)
+	}
 }
 
 // A failed run says whether anything ran: a refusal marked not dispatched names its reason

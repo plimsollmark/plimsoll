@@ -1472,6 +1472,31 @@ func TestDockerCloudSmokeTest(t *testing.T) {
 	})
 }
 
+// A language question Docker Cloud does not answer fails the startup test, as on E2B (hunt-quality-433).
+func TestDockerCloudSmokeTestFailsOnAnUnansweredLanguageQuestion(t *testing.T) {
+	t.Parallel()
+	eachDCAPI(t, func(t *testing.T, api string) {
+		f := newDCFakeAPI(t, api)
+		g := &dcSmokeGuest{t: t, probe: func() (int, string, string) {
+			return 0, testSmokeReport("v22.0.0", "/tmp/plimsoll-project", ""), ""
+		}}
+		f.exec = g.exec
+		inner := f.srv.Config.Handler
+		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte("python3")) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			inner.ServeHTTP(w, r)
+		})
+		if err := f.provider().SmokeTest(context.Background()); err == nil || !strings.Contains(err.Error(), "language probe") {
+			t.Fatalf("SmokeTest: %v, want the language probe's failure", err)
+		}
+	})
+}
+
 func TestDockerCloudUnauthenticatedIsAnError(t *testing.T) {
 	t.Parallel()
 	eachDCAPI(t, func(t *testing.T, api string) {

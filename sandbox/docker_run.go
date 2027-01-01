@@ -256,8 +256,7 @@ func unstartedRun(what string, runErr error, stderr string) error {
 	return fmt.Errorf("docker did not run the %s (%v): %s", what, runErr, truncateForError(strings.TrimSpace(stderr)))
 }
 
-// runnerSteps and runnerArtifacts copy the runner's decoded report into this
-// package's result types (the runner package cannot import this one).
+// RunProject runs the request's steps through the runner in a container of its own.
 func (d *DockerSandbox) RunProject(ctx context.Context, req ProjectRequest) (ProjectResult, error) {
 	if err := ValidateProjectRequest(req); err != nil {
 		return ProjectResult{Sandbox: d.Name(), Isolation: d.IsolationClass()}, err

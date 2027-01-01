@@ -98,6 +98,11 @@ type SandboxService struct {
 	Resources sandbox.Resources
 	// Sessions is the operator's session settings; the zero value keeps sessions off.
 	Sessions SessionConfig
+	// Calls ends the session calls that outlive their callers (SessionConfig.KeepRunning):
+	// the context the server gives every call as its base, whose end a call that no longer
+	// follows its caller would otherwise miss. nil = only their time limits and their sessions' ends stop them. Set it
+	// before serving; it is read without a lock.
+	Calls    context.Context
 	sessions sessionRegistry
 	// Floor is the daemon's own isolation floor: every request's minimum is raised to
 	// it (the stronger of the two wins) where the envelope is parsed, so the floor the

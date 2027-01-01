@@ -37,8 +37,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
 	"github.com/plimsollmark/plimsoll/attest"
 	"github.com/plimsollmark/plimsoll/client"
 	plimsollv1 "github.com/plimsollmark/plimsoll/gen/go/plimsoll/v1"
@@ -259,7 +257,7 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	req := &plimsollv1.RunRequest{}
-	if err := protojson.Unmarshal(raw, req); err != nil {
+	if err := record.UnmarshalJSON(raw, req); err != nil {
 		return fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
 	// Before anything runs: a bundle this harness cannot continue (another key's, one

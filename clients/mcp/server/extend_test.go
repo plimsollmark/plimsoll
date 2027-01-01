@@ -381,7 +381,7 @@ func TestKeptIsWhatGetRecordFinds(t *testing.T) {
 func TestPanelsAreServedOnlyWhenConfigured(t *testing.T) {
 	d := fakedaemon.Serve(t, fakedaemon.Options{})
 	plain := connect(t, local(d.URL))
-	if caps := plain.cs.InitializeResult().Capabilities; caps.Resources != nil || caps.Extensions != nil {
+	if caps := plain.cs.InitializeResult().Capabilities; caps.Resources != nil || caps.Extensions["io.modelcontextprotocol/ui"] != nil || caps.Logging == nil {
 		t.Errorf("a server without panels declares %+v", caps)
 	}
 	cfg := local(d.URL)

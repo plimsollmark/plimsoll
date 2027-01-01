@@ -189,9 +189,9 @@ def run(
         return _refusal("request", f"this tool runs {' or '.join(languages)}, not {lang!r}")
     if not isinstance(code, str) or not code.strip():
         return _refusal("request", "code is empty")
-    if input_files is not None and len(input_files) > MAX_INPUT_FILES:
-        return _refusal("request", f"at most {MAX_INPUT_FILES} input files")
     try:
+        if input_files is not None and len(input_files) > MAX_INPUT_FILES:
+            return _refusal("request", f"at most {MAX_INPUT_FILES} input files")
         files = _files(input_files)
     except TypeError as e:
         return _refusal("request", str(e))
@@ -334,7 +334,7 @@ def unknown_note(grant: Optional[Grant]) -> str:
 
 def _qualification(r: ProjectResult) -> Dict[str, Any]:
     """The sentence the provider states beside the tier, under the tier, when it states
-    one (only WSL runs so far), so no result names the tier without it."""
+    one (WSL runs, and docker under gVisor), so no result names the tier without it."""
     return {"isolation_qualification": r.isolation_qualification} if r.isolation_qualification else {}
 
 

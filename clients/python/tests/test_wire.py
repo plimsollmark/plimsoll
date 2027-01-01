@@ -302,6 +302,8 @@ class FileScopesTest(unittest.TestCase):
         self.assertEqual(read(["FILES_SCOPE_SANDBOX"]), ("sandbox",))
         self.assertEqual(read(["FILES_SCOPE_SANDBOX", "FILES_SCOPE_WORK", 2]), ("work", "sandbox"))
         self.assertEqual(read(["FILES_SCOPE_UNSPECIFIED", "FILES_SCOPE_LATER", 7, 0]), ())
+        with self.assertRaises(MalformedResponseError):
+            Msg({"cpus": 10**400}, "m").get_float("cpus")
         for bad in (["FILES_SCOPE_WORK", True], [1.5], "FILES_SCOPE_WORK"):
             with self.assertRaises(MalformedResponseError, msg=bad):
                 read(bad)

@@ -122,6 +122,9 @@ interpreter per language, a Python or Node.js process that stays alive between c
   do nothing the interpreter could not. Output the interpreter writes between calls is
   dropped, so a line a thread is still writing when its cell ends can be split there: the
   rest is dropped, or is in the next cell's result when it is written during that cell.
+  When the program that carries its output is gone (its connection was cut, or a cell killed
+  it), a JavaScript interpreter that prints between calls waits at 64 KiB, its timers too, and
+  goes on at the next cell.
 - **The interpreter is stopped while the sweep looks.** A thread that keeps starting programs
   (a loop around `subprocess.run`) loses the one that runs when a call ends, and goes on. To
   find a moment when no program runs or is being started, the sweep stops the interpreter
@@ -197,7 +200,7 @@ against 73 to 107 ms with a process per cell and the sweep before answering (mea
 ## What the relay is trusted with
 
 What the relay says is not trusted with anything that matters, because code of the session
-can reach it on docker. The relay loads the same small library as the sweep, which makes it
+can reach it on docker. The relay loads a small library that makes it
 unreadable to other processes of the session once it has started, but in the moment it
 starts, an interpreter the session keeps could open its input and output: a timer polling
 every millisecond did in 3 of 3 tries (2026-10-01), and could then read later cells' code
@@ -249,8 +252,8 @@ this call alone and deleted after it, so the call answers without a sandbox bein
 it. Otherwise, and whenever none fits (no pool, none waiting, a session image that does not
 run the language or meet the request's software rule, a cell whose limit
 (its `timeout_ms`, at most the daemon's own) is longer than `SANDBOX_SESSION_LIFETIME`), the daemon runs the cell in a
-sandbox made for it: as a project of one step, the cell's files, its code and a runner that
-starts with the same program text as a session's interpreter, or on a daemon that runs no
+sandbox made for it: as a project of one step, the cell's files (at most 198 of them, since
+plimsoll adds two), its code and a runner that starts with the same program text as a session's interpreter, or on a daemon that runs no
 projects (`wasm`) as a JavaScript snippet. A miss is never a refusal. A cell that states no `timeout_ms` is not held to that comparison: in
 a pool sandbox it ends in an error at `SANDBOX_SESSION_LIFETIME`, when that is shorter than the
 provider's own limit for such a cell (30 seconds on docker), where a sandbox made for it would

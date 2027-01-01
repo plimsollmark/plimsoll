@@ -165,8 +165,10 @@ class Recorder:
             raise FileExistsError(f"{self._uploads} already exists: a recording holds one run; choose a new path") from None
         try:
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0), 0o600)
-        except FileExistsError:
+        except OSError as e:
             os.rmdir(self._uploads)
+            if not isinstance(e, FileExistsError):
+                raise
             raise FileExistsError(f"{self.path} already exists: a recording holds one run; choose a new path") from None
         self._file = os.fdopen(fd, "wb", buffering=0)
         st = os.lstat(self._uploads)

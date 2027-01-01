@@ -257,7 +257,8 @@ the control channel was encrypted, so its pods ran sandboxd directly on cleartex
     `/dev` and every volume, so a warm pod made from an older template is refused too.
   - a network policy (the template's own `networkPolicy` will do) that denies egress, and
     none in the namespace that allows any; ingress only to the TLS terminator's port, 9090,
-    from where plimsolld runs.
+    from where plimsolld runs. plimsoll checks that each source is named (an address block other
+    than `/0`, or a selector with a term), not how wide it is: `0.0.0.0/1` passes.
 
   [An example template, pool and service account](agentsandbox-example.yaml) passes the
   read-back.

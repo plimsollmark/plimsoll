@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -567,6 +568,27 @@ func TestE2BSmokeTestRecordsTheCapsItReadsBack(t *testing.T) {
 	}
 }
 
+// A language question E2B does not answer fails the startup test: it used to be dropped, and the daemon said it served
+// JavaScript alone until its next restart (hunt-quality-433).
+func TestE2BSmokeTestFailsOnAnUnansweredLanguageQuestion(t *testing.T) {
+	t.Parallel()
+	srv, _ := e2bSmokeFake(t, testSmokeReport("v22.23.4", "/home/user/project", ""), 0)
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("python3")) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		inner.ServeHTTP(w, r)
+	})
+	e := &E2B{APIKey: "k", APIBase: srv.URL, EnvdHost: func(string) string { return srv.URL }}
+	if err := e.SmokeTest(context.Background()); err == nil || !strings.Contains(err.Error(), "language probe") {
+		t.Fatalf("SmokeTest: %v, want the language probe's failure", err)
+	}
+}
+
 // TestE2BSmokeTestVerifiesTemplateEndToEnd proves the startup smoke drives the
 // exact project-run mechanics: multi-file staging into the project dir, a probe
 // launched via `sh <script>` with the project cwd, and teardown afterwards.
@@ -1117,6 +1139,8 @@ func TestExitStatusReportsASignalAsAShellDoes(t *testing.T) {
 		{procOutput{exitCode: 3, exited: true}, 3},
 		{procOutput{exitCode: -1, exited: false, status: "signal: killed"}, 137},
 		{procOutput{exitCode: -1, exited: false, status: "signal: terminated"}, 143},
+		{procOutput{exitCode: -1, exited: false, status: "signal: aborted (core dumped)"}, 134},
+		{procOutput{exitCode: -1, exited: false, status: "signal: bad system call (core dumped)"}, 159},
 		{procOutput{exitCode: 9, exited: false, status: "something else"}, 9},
 	} {
 		if got := exitStatus(tc.out); got != tc.want {
@@ -1139,5 +1163,116 @@ func TestE2BSnippetEndedBySignalReportsShellStatus(t *testing.T) {
 	}
 	if res.ExitCode != 137 || res.TimedOut {
 		t.Fatalf("exit %d, timed out %v; want 137 and not timed out", res.ExitCode, res.TimedOut)
+	}
+}
+
+// lateDeadline is a context whose deadline passes and whose timer never fires: a context
+// made from it stays alive past the deadline, as one does for a moment on a loaded machine.
+type lateDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (c lateDeadline) Deadline() (time.Time, bool) { return c.at, true }
+
+// e2bEndAt serves handler with the end of the call's own process scripted: the start of a
+// snippet, a project's first step or a file call's helper answers end once at has come.
+func e2bEndAt(t *testing.T, handler http.Handler, at time.Time, end string) (url string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/process.Process/Start" {
+			body, _ := io.ReadAll(r.Body)
+			for _, own := range []string{"snippet.cjs", "step-0.sh", "rm -f -- "} {
+				if !bytes.Contains(body, []byte(own)) {
+					continue
+				}
+				// fixed-wait: the answer is due just past the deadline, the moment under test.
+				time.Sleep(time.Until(at))
+				w.Header().Set("Content-Type", "application/connect+json")
+				_, _ = w.Write(frame(0, []byte(`{"event":{"data":{"stdout":"`+base64.StdEncoding.EncodeToString([]byte("partial"))+`"}}}`)))
+				_, _ = w.Write(frame(0, []byte(`{"event":{"end":`+end+`}}`)))
+				_, _ = w.Write(frame(0x2, []byte(`{}`)))
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestE2BKillAnsweredAfterTheDeadlineIsATimeout: envd kills a process at the end of the
+// time it was given and answers "signal: killed", and that answer can be read before the
+// call's own context has ended. The call then timed out, on every path; it was reported as
+// a program that exited 137 (gate of 2026-12-30). What keeps its own exit: a kill answered
+// before the deadline, another signal, and a process that exited.
+func TestE2BKillAnsweredAfterTheDeadlineIsATimeout(t *testing.T) {
+	t.Parallel()
+	const killed = `{"exitCode":-1,"exited":false,"status":"signal: killed"}`
+	for _, tc := range []struct {
+		name     string
+		end      string
+		late     bool // the answer comes after the deadline
+		exit     int
+		timedOut bool
+	}{
+		{"killed after the deadline", killed, true, 124, true},
+		{"killed before the deadline", killed, false, 137, false},
+		{"another signal after the deadline", `{"exitCode":-1,"exited":false,"status":"signal: segmentation fault"}`, true, 139, false},
+		{"exited 137 after the deadline", `{"exitCode":137,"exited":true,"status":"exit status 137"}`, true, 137, false},
+		{"exited 0 after the deadline", `{"exitCode":0,"exited":true,"status":"exit status 0"}`, true, 0, false},
+	} {
+		for _, call := range []string{"snippet", "project", "session snippet", "session project", "session file"} {
+			t.Run(tc.name+"/"+call, func(t *testing.T) {
+				t.Parallel()
+				e, rec := newE2BRecorder(t)
+				kind, inSession := strings.CutPrefix(call, "session ")
+				var on interface {
+					RunJavaScript(context.Context, Request) (Result, error)
+					RunProject(context.Context, ProjectRequest) (ProjectResult, error)
+				} = e
+				if inSession {
+					s, err := e.OpenSession(context.Background(), SessionOptions{Lifetime: time.Minute})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = s.Close(context.Background()) })
+					on = s
+				}
+				ctx, answer := context.Background(), time.Now()
+				if tc.late {
+					// Room for the staging before it; the answer is then a hair late.
+					at := time.Now().Add(2 * time.Second)
+					ctx, answer = lateDeadline{ctx, at}, at.Add(time.Millisecond)
+				}
+				url := e2bEndAt(t, http.HandlerFunc(rec.serve), answer, tc.end)
+				e.EnvdHost = func(string) string { return url }
+				switch kind {
+				case "snippet":
+					res, err := on.RunJavaScript(ctx, Request{Code: "for(;;){}"})
+					if err != nil || res.ExitCode != tc.exit || res.TimedOut != tc.timedOut || res.Stdout != "partial" {
+						t.Fatalf("%+v, %v; want exit %d, timed out %v, its output kept", res, err, tc.exit, tc.timedOut)
+					}
+				case "project":
+					want := ProjectOutcomeCompleted
+					if tc.timedOut {
+						want = ProjectOutcomeTimedOut
+					}
+					res, err := on.RunProject(ctx, ProjectRequest{Files: []File{{Path: "a.txt", Content: "a"}}, Steps: []string{"for(;;){}"}})
+					if err != nil || res.Outcome != want || len(res.Steps) != 1 {
+						t.Fatalf("%+v, %v; want %s and its one step", res, err, want)
+					}
+					if st := res.Steps[0]; st.ExitCode != tc.exit || st.TimedOut != tc.timedOut || st.Stdout != "partial" {
+						t.Fatalf("step %+v; want exit %d, timed out %v, its output kept", st, tc.exit, tc.timedOut)
+					}
+				case "file":
+					res, err := on.(FileRunner).RunFiles(ctx, FilesRequest{FilesCall: FilesCall{Scope: FilesScopeWork, Op: FilesStat, Path: []byte("a.txt")}})
+					if err != nil || (res.Outcome == ProjectOutcomeTimedOut) != tc.timedOut {
+						t.Fatalf("%+v, %v; want timed out %v", res, err, tc.timedOut)
+					}
+				}
+			})
+		}
 	}
 }

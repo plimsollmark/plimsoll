@@ -61,6 +61,10 @@ func (s *scopesFlag) Set(value string) error {
 	return nil
 }
 
+// meteredTeardown is the seconds a run on E2B or Docker Cloud reserves beyond its timeout (BillingTeardown there; the
+// test compares them, so this command need not hold the providers).
+const meteredTeardown = 68
+
 func main() {
 	// Report a failed secret-output pipe with recovery instructions instead of
 	// exiting on SIGPIPE after the fingerprint has already been registered.
@@ -141,8 +145,8 @@ func run(args []string, input io.Reader, output, diagnostic io.Writer) error {
 	if command == "limit" && !flagSet(flags, "paid-seconds-per-day") {
 		return errors.New("limit requires -paid-seconds-per-day (0 removes the caller's allowance)")
 	}
-	if paid > 0 && paid < 60 {
-		fmt.Fprintf(diagnostic, "warning: an allowance of %d seconds admits few runs or none: each run reserves its timeout plus the provider's teardown bound (33 seconds on E2B and Docker Cloud).\n", paid)
+	if paid > 0 && paid <= meteredTeardown {
+		fmt.Fprintf(diagnostic, "warning: a daemon on E2B or Docker Cloud does not start with an allowance of %d seconds: each run reserves its timeout plus %d seconds of teardown.\n", paid, meteredTeardown)
 	}
 	if command == "limit" {
 		fmt.Fprintln(diagnostic, "A daemon counts allowances in memory: the restart that applies this change gives every caller, and the daemon, a fresh day.")

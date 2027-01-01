@@ -242,6 +242,9 @@ call the API there, so the model learns it from the tool's description, not by f
 | wasm | the TypeScript tools and the MCP server only, as a snippet without files or top-level `await` | no |
 | agentsandbox, wslc, dockercloud | no grants | no grants |
 
+On `wasm` the preamble runs in the snippet's own scope, so a snippet whose top level declares a name
+the preamble reads (`globalThis`, in one plimsoll-specgen wrote) breaks it.
+
 The Python column is part of each client release: the daemon's answer does not state it. So an
 older client with a newer daemon can leave out Python on a provider that has since gained it.
 
@@ -362,6 +365,11 @@ allow an unlimited number of requests to your API. The call trace (the broker's
 metadata-only log of the run's calls) stays capped at 256 rows whichever budget applies:
 it is limited evidence, not a complete ledger, and the calls past the cap are counted as
 `Dropped`, so a finding says "at least" rather than reporting a number it cannot support.
+
+**On E2B a run has two calls at a time.** A third waits for one of them, and a call that has waited
+10 seconds gets a 503: a run that makes many slow calls at once loses some of them, so make them a
+few at a time. On docker and openshell a run has 16 at a time, and one more gets a 429 at once. On
+wasm a run makes one call at a time.
 
 **The scope is one run.** This does not protect your API from overload across all runs,
 and runs happening at the same time do not coordinate; it stops a single agent loop from
@@ -824,7 +832,9 @@ a framework reads as the request's method or path (`X-HTTP-Method-Override` and 
 a model API reads an API key from: `x-api-key` (the Claude API still accepts a key there),
 `x-goog-api-key`, `api-key` and `ocp-apim-subscription-key`. Passed through, the guest's own
 key would arrive beside the run's credential, and the guest, not the profile, could choose
-the account the API acts for. HTTP standardizes no credential header besides
+the account the API acts for. In every name check of a profile `_` counts as `-`, so `X_Api_Key`
+and `X-Api-Key` are one name: many web servers hand both to the API's code as the same variable.
+HTTP standardizes no credential header besides
 `Authorization`, so this list is what the APIs document, the same headers an AI gateway such
 as LiteLLM strips from its clients by default.
 

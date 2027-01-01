@@ -628,7 +628,7 @@ func (b *brokerSession) exchange(ctx context.Context, call brokerCall) brokerRes
 		var err error
 		if body, err = readBrokerBody(ctx, call.Body, limit, time.Time{}); err != nil {
 			b.trace.recordDenied()
-			return brokerError(http.StatusRequestEntityTooLarge, tooLarge)
+			return b.bodyRefusal(ctx, err, tooLarge)
 		}
 		// A JSON body whose top level names _method, or that is not JSON, is refused
 		// here, before anything is sent (broker_override.go). A body of another type
@@ -1187,18 +1187,8 @@ func (b *brokerSession) readLargeJSON(ctx context.Context, call brokerCall, limi
 	kept := int64(0)
 	defer func() { b.sent.Add(kept - held) }() // gives back what was held and is not kept
 	body, err := readBrokerBody(ctx, call.Body, held, time.Now().Add(b.bodyReadTimeout))
-	switch {
-	case err == nil:
-	case b.life.Err() != nil:
-		return refuse(brokerError(http.StatusServiceUnavailable, b.endedAnswer()))
-	case errors.Is(err, errBodyOverLimit):
-		return refuse(brokerError(http.StatusRequestEntityTooLarge, tooLarge))
-	case errors.Is(err, errBodyReadDeadline):
-		return refuse(brokerError(http.StatusRequestTimeout, err.Error()))
-	case ctx.Err() != nil:
-		return refuse(brokerError(http.StatusServiceUnavailable, "host api request was canceled"))
-	default:
-		return refuse(brokerError(http.StatusBadRequest, "host api request body could not be read"))
+	if err != nil {
+		return refuse(b.bodyRefusal(ctx, err, tooLarge))
 	}
 	if err := b.checkLargeBody(ctx, contentType, body); err != nil {
 		switch {
@@ -1212,6 +1202,21 @@ func (b *brokerSession) readLargeJSON(ctx context.Context, call brokerCall, limi
 	}
 	kept = int64(len(body))
 	return body, nil
+}
+
+// bodyRefusal answers a call whose body readBrokerBody could not read.
+func (b *brokerSession) bodyRefusal(ctx context.Context, err error, tooLarge string) brokerResponse {
+	switch {
+	case b.life.Err() != nil:
+		return brokerError(http.StatusServiceUnavailable, b.endedAnswer())
+	case errors.Is(err, errBodyOverLimit):
+		return brokerError(http.StatusRequestEntityTooLarge, tooLarge)
+	case errors.Is(err, errBodyReadDeadline):
+		return brokerError(http.StatusRequestTimeout, err.Error())
+	case ctx.Err() != nil:
+		return brokerError(http.StatusServiceUnavailable, "host api request was canceled")
+	}
+	return brokerError(http.StatusBadRequest, "host api request body could not be read")
 }
 
 // checkLargeBody is checkBufferedBody for a body over maxHostRequestBytes, holding the

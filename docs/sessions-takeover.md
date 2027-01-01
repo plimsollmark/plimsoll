@@ -21,6 +21,7 @@ Words this page uses, each linked to its plain definition (INTERNAL · trainer s
 
 - [Checkpoints](#checkpoints): what the second worker needs, and what is checked
 - [A call whose answer was lost](#a-call-whose-answer-was-lost), and [recovery](#recovery-after-a-takeover)
+- [Letting a call finish when its caller leaves](#letting-a-call-finish-when-its-caller-leaves)
 - [The checkpoint store, and examples](#the-checkpoint-store-and-examples)
 - [What taking a session over does not do](#what-taking-a-session-over-does-not-do)
 - [What the daemon keeps of an answer](#what-the-daemon-keeps-of-an-answer)
@@ -81,7 +82,8 @@ dispatched once. The record says whether the daemon answered it: a
 result digest when the daemon answered (the answer then never reached the worker), which
 does not show that the call ran to its end (a step stopped at its time limit and a setup
 that failed are answers too), or an unanswered code when the call ended without an answer
-(for example `canceled`, when the worker that sent it went away), which does not show that
+(for example `canceled`, when the worker that sent it went away and the daemon
+[stopped the call](#letting-a-call-finish-when-its-caller-leaves)), which does not show that
 it started: it may have done none, part or all of its work.
 The client checks the record itself (its own digest, its version, that it states a result
 digest or an unanswered code and not both, a code from the closed set, the session, its
@@ -159,6 +161,71 @@ lost call again. That is its choice, made after it has seen the outcome; plimsol
 know which calls are safe to repeat. A program that does not use the official clients can
 skip the recovering state, since it is the clients' rule; what the daemon enforces on every
 caller is the head, so a call sent from a stale view of the session never runs.
+
+## Letting a call finish when its caller leaves
+
+When a caller disconnects or stops waiting, the daemon stops its call. The session stays, but the
+work of that call is lost, and a takeover reads `canceled` (or an answer that timed out, when the caller's
+own deadline reached the daemon, which the Go client sends). Whoever runs the daemon can choose the
+other way with `SANDBOX_SESSION_KEEP_RUNNING=1`: a session call that has started then runs on to its
+own end or its time limit. A takeover that names the call waits for it, and gets its record, and its
+answer while [the daemon keeps it](#what-the-daemon-keeps-of-an-answer).
+
+| | Switch off (the default) | Switch on |
+|---|---|---|
+| The caller leaves while the code runs | the code is stopped | the code runs to its end or its time limit |
+| The takeover gets | a record that says `canceled`, or a timed-out answer | the record and, while it is kept, the answer |
+| The caller leaves while its call still waits for the session's turn | nothing ran | nothing ran |
+| The call carries a [grant](capability-grants.md) (it may reach an outside service) | stopped | stopped too, so code nobody waits for cannot go on, say, charging a card |
+
+What to know before you turn it on:
+
+- **It holds for every session of that daemon,** and callers are not told which way it is set. Single
+  runs, outside a session, still stop when their caller leaves.
+- **Nothing a caller does stops a kept call early.** The end of its session does, and the call's record and
+  answer go with it: most often the lifetime ran out, or the host ended the sandbox. So does the daemon's
+  own stop. Open the session with a lifetime longer than its calls, and give
+  calls a time limit you can live with. Until the call ends its session stays open, so a user already at
+  `SANDBOX_MAX_SESSIONS_PER_OWNER` is refused a new one.
+- **A call nobody waits for still costs.** It holds its session's place and memory up to its time limit, and a
+  provider that bills by the second, such as E2B, bills for it.
+- **Closing waits for the call.** A close you stop waiting for is still done when the call ends, unless the
+  daemon stops first, and the call's answer goes with the session. While that close waits, a takeover,
+  another call and a close sent again are refused at once, and nothing of them runs. For 10 minutes after
+  it, a close sent again collects its count.
+- **Canceling counts as leaving.** With the switch on, a canceled task, a `CancelHandle` or a framework that
+  cancels its tool call no longer stops the code. Leave the switch off where a cancel must stop it.
+- **Take the answer soon.** It is dropped when the session's idle timeout passes (5 minutes by default),
+  when the next call starts, and when the session closes.
+- **Do not close the session on the way out.** In Python, `with client.open_session(...) as s:` closes
+  the session when an error leaves the block, a timeout included, and the answer goes with it. Keep the
+  session in a variable and take it over as in [the examples below](#the-checkpoint-store-and-examples).
+- **It does not survive the daemon.** A daemon that stops or crashes loses its sessions, kept calls included.
+  A stop may end a kept call at once or wait for it to finish; its answer cannot be collected either way.
+  It may also wait for a close left behind one. A second stop signal ends both.
+- **It has been run on the docker provider only.** On E2B and OpenShell it follows from the same code and has
+  not been run.
+
+### Both ways at once: two daemons
+
+If some programs want their calls stopped and others want them finished, run two daemons, one with the
+switch and one without, and give each program the address of the one it wants:
+
+```sh
+# stops a call when its caller leaves
+PLIMSOLL_TOKEN="$TOKEN" SANDBOX_PROVIDER=docker SANDBOX_MAX_SESSIONS=4 \
+  PLIMSOLL_ADDR=127.0.0.1:8746 plimsolld
+# lets it finish (in another terminal)
+PLIMSOLL_TOKEN="$TOKEN" SANDBOX_PROVIDER=docker SANDBOX_MAX_SESSIONS=4 \
+  PLIMSOLL_ADDR=127.0.0.1:8747 \
+  SANDBOX_SESSION_KEEP_RUNNING=1 PLIMSOLL_METRICS_ADDR=127.0.0.1:9465 plimsolld
+```
+
+- They may share one docker host. Each leaves the other's live sandboxes alone.
+- Each counts its own limits only, so divide what the machine can hold between them
+  (`SANDBOX_MAX_SESSIONS`, `SANDBOX_MAX_CONCURRENT`).
+- A session belongs to the daemon that opened it. Take it over there, and give the two different
+  `daemon_name`s in your clients, so a checkpoint from one is refused by a client of the other before anything is sent.
 
 ## The checkpoint store, and examples
 

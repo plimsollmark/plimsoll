@@ -1060,9 +1060,9 @@ func TestGuestGuardCheckFailedSaysWhatTheExitSays(t *testing.T) {
 // TestGuestGuardClaimSaysWhatTheCheckProves holds the guest-guard claim (published on
 // docs/isolation-tiers.md) and docs/seccomp.md to what the startup check proves: each says
 // which of the check's answers tell the guest guard from no guest guard, since a mount is
-// refused without it too (finding guest-guard-31), that the guard's own bytes prove the rest, and
-// each names, among what is not covered, the sdk_env variant the check never runs under
-// (findings guest-guard-28 and guest-guard-26).
+// refused without it too (finding guest-guard-31), that the guard's own bytes prove the rest, that
+// the check runs under the sdk_env profile too (findings guest-guard-28 and guest-guard-26),
+// and, among what is not covered, a profile file changed after startup.
 func TestGuestGuardClaimSaysWhatTheCheckProves(t *testing.T) {
 	e, ok := boundary.For("docker").Entries[boundary.GuestGuard]
 	if !ok {
@@ -1088,8 +1088,14 @@ func TestGuestGuardClaimSaysWhatTheCheckProves(t *testing.T) {
 				t.Errorf("%s does not say %q", name, want)
 			}
 		}
-		if !strings.Contains(text[1], "`sdk_env`") || !strings.Contains(strings.Join(strings.Fields(text[1]), " "), "default") {
-			t.Errorf("%s's list of what is not covered does not name the sdk_env variant the startup check never runs under", name)
+		if !strings.Contains(text[0], "`sdk_env`") || strings.Contains(text[1], "`sdk_env`") {
+			t.Errorf("%s does not say that the startup check runs under the sdk_env profile, or lists it as not covered", name)
+		}
+		if covered := strings.Join(strings.Fields(text[0]), " "); !strings.Contains(covered, "runs under that profile too") && !strings.Contains(covered, "once more under that one") {
+			t.Errorf("%s does not say that the startup check runs once more under the sdk_env profile", name)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(text[1]), " "), "seccomp profile file changed after startup") {
+			t.Errorf("%s's list of what is not covered does not name a profile file changed after startup", name)
 		}
 	}
 }

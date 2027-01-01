@@ -261,8 +261,9 @@ func (e *encoder) floats(name string, vs ...float64) {
 func (e *encoder) sum() string { return hex.EncodeToString(e.h.Sum(nil)) }
 
 // RunRequestDigest is the request digest of a Run request: the protocol number,
-// the floor, the timeout and the payload as sent. The trace id is left out: it
-// is the caller's correlation key and changes nothing that runs.
+// the floor, the timeout and the payload as sent. Left out are the trace id, the
+// caller's correlation key, and prefer_warm, which chooses the sandbox a cell runs in:
+// neither changes what runs.
 func RunRequestDigest(m *plimsollv1.RunRequest) string {
 	return requestDigest(m.GetProtocol(), m.GetMinimumIsolation(), m.GetTimeoutMs(),
 		m.GetSoftwareRule(), m.GetJavascript(), m.GetProject(), m.GetModule(), m.GetCell(), m.GetFiles())

@@ -75,6 +75,8 @@ type Server struct {
 	openingBy    map[string]int        // the same, per approved app (connectorGrant.group)
 	openingGrant map[string]int        // the same, per connector grant ("" over stdio)
 	outstanding  int                   // run_code calls in progress
+	runningBy    map[string]int        // the same, per approved app
+	tasks        map[string]*task      // calls that hold a place for a ticket, by its ID
 
 	// calls counts the tool calls in progress, which Close waits for; one is added
 	// under mu with stopped false, so none is added once Close waits.
@@ -121,7 +123,7 @@ func New(cfg Config) (*Server, error) {
 		// stdio there is one caller, the owner, whose calls may fill the whole limit.
 		receipts.shared = cfg.RequireGrant
 	}
-	s := &Server{cfg: cfg, receipts: receipts, opts: opts, shares: map[string]shareClients{}, grants: map[string]*connectorGrant{}, records: map[string]keptRecord{}, held: map[string]*heldRecords{}, boxes: map[string]*box{}, closings: map[*closing]struct{}{}, openingBy: map[string]int{}, openingGrant: map[string]int{}}
+	s := &Server{cfg: cfg, receipts: receipts, opts: opts, shares: map[string]shareClients{}, grants: map[string]*connectorGrant{}, records: map[string]keptRecord{}, held: map[string]*heldRecords{}, boxes: map[string]*box{}, closings: map[*closing]struct{}{}, openingBy: map[string]int{}, openingGrant: map[string]int{}, runningBy: map[string]int{}, tasks: map[string]*task{}}
 	local, err := s.newClients("")
 	if err != nil {
 		return nil, fmt.Errorf("PLIMSOLL_URL: %w", err)
@@ -139,9 +141,10 @@ func New(cfg Config) (*Server, error) {
 			"run_code without sandbox runs fresh; open_sandbox gives a handle whose run_code calls keep files and interpreter state. " +
 			"Each result names the isolation tier the code ran behind and the run record's sha256; get_record returns the record.",
 	}
+	// Capabilities replaces the SDK's defaults, so logging, its one default, is kept.
+	mopts.Capabilities = &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+	mopts.Capabilities.AddExtension(tasksExtension, nil)
 	if len(cfg.Panels) > 0 {
-		// Capabilities replaces the SDK's defaults, so logging, its one default, is kept.
-		mopts.Capabilities = &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
 		mopts.Capabilities.AddExtension("io.modelcontextprotocol/ui", map[string]any{"mimeTypes": []string{PanelMIME}})
 	}
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, mopts)
@@ -154,7 +157,8 @@ func New(cfg Config) (*Server, error) {
 			})
 	}
 	s.register()
-	return s, nil
+	s.mcp.AddReceivingMiddleware(s.tickets)
+	return s, errors.Join(mcp.AddReceivingCustomMethod(s.mcp, "tasks/get", s.getTask), mcp.AddReceivingCustomMethod(s.mcp, "tasks/cancel", s.cancelTask))
 }
 
 // shareClients are the daemon clients one share's calls use: remote, and granted when
@@ -318,7 +322,8 @@ func (s *Server) failed(ctx context.Context, err error) *failure {
 		f.Ran = "no"
 		f.Summary = "Nothing ran: " + own.what + ": " + shown(own.err)
 	case errors.Is(err, context.DeadlineExceeded):
-		f.Summary = fmt.Sprintf("The call reached this server's %s deadline; the code may have run, and there is no checked answer for it. It was not retried; running it again could repeat what it did.", s.cfg.CallTimeout)
+		_, call := s.budgets(ctx)
+		f.Summary = fmt.Sprintf("The call reached this server's %s deadline; the code may have run, and there is no checked answer for it. It was not retried; running it again could repeat what it did.", call)
 	default:
 		f.Summary = fmt.Sprintf("The code may have run, and there is no checked answer for it: %s. It was not retried; running it again could repeat what it did.", shown(err))
 	}
@@ -972,7 +977,8 @@ func (s *Server) answer(ctx context.Context, tool string, fit *jsonschema.Resolv
 		defer grant.calls.Done()
 	}
 	defer s.calls.Done()
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	_, budget := s.budgets(ctx)
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	if grant != nil {
 		defer context.AfterFunc(grant.ctx, cancel)()

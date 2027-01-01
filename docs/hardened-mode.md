@@ -55,7 +55,9 @@ unless all of the following are verifiably in force:
   network, which is gone ([agentsandbox.md](agentsandbox.md#the-control-channel-is-tls));
 - an explicit per-run resource envelope (the memory, CPU and other limits each run
   gets), and for docker, whose runs share the daemon's machine, an aggregate memory
-  budget, the total memory all runs at once may use;
+  budget, the total memory all runs at once may use. Startup does not check that the kernel
+  holds the memory and CPU limits: it passes them to docker, and `docker info` warns when
+  the kernel cannot keep one;
 - per-caller rate limiting, with `SANDBOX_RATE_BURST` no larger than
   `SANDBOX_RATE_PER_MIN`: a burst past one minute's allowance lets a caller start more
   at once than the limit allows in a minute;

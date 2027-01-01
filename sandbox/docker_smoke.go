@@ -952,8 +952,7 @@ try{fs.closeSync(fs.openSync(p,f));out[k]="open"}catch(e){out[k]=e.code||"unknow
 process.stdout.write(JSON.stringify(out));`
 
 // smokeGuard proves the runner guard in a project image: the library is there, and a
-// program started exactly as a session starts its sweep, its quiesce and each cell
-// relay (sessionControlArgv) is non-dumpable, so a process of the guest user can open
+// program started exactly as a session starts each cell relay (sessionControlArgv) is non-dumpable, so a process of the guest user can open
 // none of its descriptors. The granted-run forwarder loads the same
 // library. A loader that cannot find a library named by LD_PRELOAD starts the program
 // without it and without a word (measured on the Alpine image, 2026-11-19), so nothing
@@ -1007,7 +1006,7 @@ type guardReport struct {
 }
 
 // guardUsers says what the library protects, for every refusal smokeGuard makes.
-const guardUsers = "plimsoll loads it, through LD_PRELOAD, into a session's sweep, quiesce and cell relays and the granted-run forwarder, to make each non-dumpable (a Linux setting that stops other programs of the same user from opening its descriptors or reading its memory)"
+const guardUsers = "plimsoll loads it, through LD_PRELOAD, into a session's cell relays and the granted-run forwarder, to make each non-dumpable (a Linux setting that stops other programs of the same user from opening its descriptors or reading its memory)"
 
 // check reads the report. Each refusal names the protection that is missing.
 func (r guardReport) check() error {

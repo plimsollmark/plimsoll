@@ -193,7 +193,8 @@ past the window too, and owes them until that time, across a midnight if there i
 `0` removes the allowance; `create` and `import` take the same `-paid-seconds-per-day`.
 `SANDBOX_PAID_SECONDS_PER_DAY` is one allowance for the whole daemon on top. The counts
 live in the daemon's memory, so a restart forgets the day's spend, every caller's and the
-daemon's: changing an allowance with `limit` takes a restart, which gives every caller a
+daemon's (restart it too when the host's clock ran ahead by a day or more and was corrected:
+until that wrong date passes, no new day opens): changing an allowance with `limit` takes a restart, which gives every caller a
 fresh day. Hardened mode (`PLIMSOLL_HARDENED=1`, which refuses to start unless
 every production safeguard is on) requires an allowance on every caller with such a
 provider. `rotate` replaces the token and keeps

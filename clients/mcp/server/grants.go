@@ -11,6 +11,23 @@ import (
 
 type grantContextKey struct{}
 
+// requestKey marks a context with the HTTP request it arrived on (FollowRequest).
+type requestKey struct{}
+
+// FollowRequest returns ctx, an HTTP request's own context, marked as that. It is the one
+// switch that makes a run_code call carrying the grant follow its HTTP request at every MCP
+// revision: the call is refused when this server finds that request already over, and
+// canceled when it learns that the request has ended (runCode). With
+// PropagateRequestCancellation the SDK follows the HTTP request for tool calls from revision
+// 2026-07-28 on; at an older one nothing else does. It is for a handler that serves this
+// server over HTTP without sessions (the SDK's Stateless), which passes the result on with
+// the request, through GrantContext when it binds a workspace. Never with sessions: there
+// the SDK hands a tool the values of the request that opened the session, which has ended,
+// so every granted run would be refused.
+func FollowRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requestKey{}, ctx)
+}
+
 type connectorGrant struct {
 	// group is the approved app the grant belongs to: grants of one app share its
 	// part of the sandbox cap (connectionShare), so approving an app twice does not
@@ -147,7 +164,9 @@ func (s *Server) Grants() []string {
 
 // GrantContext binds an authenticated HTTP request to a registered workspace.
 // Token validation and audience/scope checks must precede it. No client argument
-// can set this context value, and RequireGrant fails closed if it is missing.
+// can set this context value, and RequireGrant fails closed if it is missing. It keeps
+// what ctx carries and marks nothing itself: a handler without sessions that wants granted
+// runs to follow their requests passes FollowRequest's context.
 func (s *Server) GrantContext(ctx context.Context, id string) (context.Context, error) {
 	s.mu.Lock()
 	g := s.grants[id]
@@ -195,6 +214,12 @@ func (s *Server) RevokeGrant(ctx context.Context, id string) error {
 			}
 		}
 		s.forgetRecordsLocked(id)
+		for _, t := range s.tasks {
+			if t.owner.id == id {
+				t.expiry.Stop()
+				delete(s.tasks, t.id)
+			}
+		}
 		go func() {
 			g.calls.Wait()
 			var errs []error

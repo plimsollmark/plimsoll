@@ -1669,7 +1669,8 @@ class PlimsollWorkspace(AbstractCapability[AgentDepsT]):
 
     def destroy(self, ref: WorkspaceRef) -> Optional[SessionSummary]:
         """Closes the session ``ref`` names, when it is open in this process (``None`` otherwise): its sandbox and
-        files are gone, and every backend that reaches it raises :class:`PlimsollWorkspaceGoneError` from then on."""
+        files are gone, and every backend that reaches it raises :class:`PlimsollWorkspaceGoneError` from then on.
+        A close that raises is not sent again by a second call: the sandbox then ends at its idle limit."""
         with self._open_lock:
             env = self._open.pop(ref.id, None)
         if env is None:
@@ -1817,7 +1818,10 @@ def plimsoll_code_tool(
         "additionalProperties": False,
     }
 
-    async def _run_code(code: Any = None, language: Any = None, input_files: Any = None) -> ToolReturn:
+    async def _run_code(code: Any = None, language: Any = None, input_files: Any = None, **other: Any) -> ToolReturn:
+        if other:  # a refusal the model can act on; as a TypeError it would end the agent's run
+            answer = ct._refusal("request", f"this tool takes no {', '.join(map(repr, other))}")
+            return ToolReturn(return_value=answer, metadata=_closed_set_labels(answer))
         handle = CancelHandle()
         try:
             answer = await to_thread(ct.run, executor, langs, max_chars, code, language, input_files, cancel=handle)

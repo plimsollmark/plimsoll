@@ -11,7 +11,7 @@ func TestLoadSessionConfig(t *testing.T) {
 	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
 	c, err := loadSessionConfig(env(nil))
 	if err != nil || c.MaxSessions != 0 || c.Lifetime != 30*time.Minute || c.IdleTimeout != 5*time.Minute || c.DiskBytes != 1<<30 ||
-		c.KeptAnswerBytes != 4<<20 || c.KeptAnswersTotalBytes != 64<<20 {
+		c.KeptAnswerBytes != 4<<20 || c.KeptAnswersTotalBytes != 64<<20 || c.KeepRunning {
 		t.Fatalf("defaults: %+v, %v", c, err)
 	}
 	// The largest per-answer cap, and a total of 0 (keep none), are accepted.
@@ -23,7 +23,11 @@ func TestLoadSessionConfig(t *testing.T) {
 	if err != nil || c.MaxSessions != 3 || c.MaxPerCaller != 2 || c.MaxPerOwner != 3 || c.Lifetime != 90*time.Second || c.IdleTimeout != 0 || c.DiskBytes != 0 {
 		t.Fatalf("set: %+v, %v", c, err)
 	}
+	if c, err = loadSessionConfig(env(map[string]string{"SANDBOX_SESSION_KEEP_RUNNING": "1"})); err != nil || !c.KeepRunning {
+		t.Fatalf("keep running: %+v, %v", c, err)
+	}
 	for _, bad := range []map[string]string{
+		{"SANDBOX_SESSION_KEEP_RUNNING": "maybe"},
 		{"SANDBOX_MAX_SESSIONS": "-1"},
 		{"SANDBOX_MAX_SESSIONS": "two"},
 		{"SANDBOX_MAX_SESSIONS_PER_CALLER": "-1"},

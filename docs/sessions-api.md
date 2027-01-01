@@ -71,7 +71,8 @@ Four procedures beside `Run`, which also runs a cell by itself
   close with that count, returns the first close's answer and sends nothing, while a close
   that got no count back (lost on the way, timed out, or refused) is sent again. The daemon forgets a session once
   a close has worked, so a close sent again after its answer was lost gets `not_found`, never
-  the count.
+  the count. One exception: a close whose caller had already stopped waiting, on a daemon that
+  [lets calls finish](sessions-takeover.md#letting-a-call-finish-when-its-caller-leaves), can be sent again for its count.
 - `AttachSession` lets another process take an open session over
   ([carrying a session on](sessions-takeover.md)). It runs no code.
 

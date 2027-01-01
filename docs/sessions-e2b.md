@@ -204,9 +204,16 @@ shows the rule's header.
   idle timeout and the time a delete takes; a call the allowances cannot cover is refused,
   not dispatched, reason `capacity`, and the session goes on; a session that can neither
   suspend nor pay for another idle period is closed, and its calls are refused from then
-  on, not dispatched, with the end `closed`. A sandbox E2B did not delete goes on billing, so
-  its time to the end of E2B's own limit for it is charged to the caller, past the allowance
-  if need be.
+  on, not dispatched, with the end `closed`. The reservation is also the most that is
+  charged, so a resume or a pause that E2B answers slowly (each may take up to 60 s; the
+  times measured above are under a second) can bill more than the allowances count: up to
+  about a minute, or up to about a minute and a half when the pause fails after its 60 s
+  and the session's delete then takes the 33 s it is allowed (three tries of 10 s and the
+  waits between them). Both figures are for a slow resume and a slow pause only, are read
+  from the code's time limits and were never run; another slow answer, such as the check
+  of the sandbox before each call, can add more. A sandbox E2B did not delete goes on
+  billing, so its time to the end of E2B's own limit for it is charged to the caller, past
+  the allowance if need be.
 - **What a crash leaves.** Each session's sandbox declares its lifetime in its metadata,
   and E2B's own timeout for it is that lifetime plus a minute. E2B kills a running
   sandbox at its timeout, but never expires a paused one, and a sandbox that was paused

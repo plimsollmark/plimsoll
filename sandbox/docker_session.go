@@ -94,9 +94,9 @@ const (
 	dockerReapMargin = 5 * time.Minute
 	// dockerSessionWork is the working directory of every call.
 	dockerSessionWork = "/work"
-	// dockerRunnerGuard is the library plimsoll loads into each node program of its own
-	// beside guest code (a session's relays, the granted-run forwarder) to make it
-	// non-dumpable. The native helper (the project runner, a session's sweep and quiesce)
+	// dockerRunnerGuard is the library plimsoll loads into two node programs of its own
+	// beside guest code (a session's cell relays, the forwarder of a granted project run)
+	// to make them non-dumpable; the forwarder of a snippet starts without it. The native helper (the project runner, a session's sweep and quiesce)
 	// is non-dumpable from its exec, makes itself so with one call too, and loads nothing.
 	dockerRunnerGuard = "/usr/local/lib/plimsoll-runner-guard.so"
 	// dockerControlBudget bounds a create, inspect, pause, unpause or listing.

@@ -1231,7 +1231,8 @@ class PlimsollEnvironment(BaseEnvironment):
         session's (call it when the app stops, after ``Runner.close()``); otherwise the same as
         :meth:`close`. A conversation whose sandbox was closed here is refused from then on,
         never given an empty one unless ``reopen_after_close`` is set. The first error of a
-        close is raised once all were tried. Without it, a finalizer closes them when the
+        close is raised once all were tried; a second call does not send that close again, and the
+        sandbox ends at the daemon's idle limit. Without it, a finalizer closes them when the
         environment is collected or the interpreter exits normally (not on a signal)."""
         if self._scope is not EnvironmentScope.SESSION:
             await self.close()

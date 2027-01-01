@@ -16,7 +16,7 @@ const primeCode = `def is_prime(n):
     while d % 2 == 0:
         d //= 2
         s += 1
-    # Miller-Rabin with these twelve bases is exact for every n below 3.3 * 10**24.
+    # Miller-Rabin with these twelve bases is exact for every n below 2**64.
     for a in bases:
         x = pow(a, d, n)
         if x in (1, n - 1):

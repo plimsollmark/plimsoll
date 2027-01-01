@@ -132,7 +132,7 @@ type dockerShape struct {
 // TestCheckGuardedCommand. run and exec, the two that start a container's processes, have shapes
 // of their own (checkGuardedRun, checkGuardedExec). The callers:
 //
-//   - version --format: dockerSelectedPlatform and dockerDaemonPlatform (docker_preflight.go).
+//   - version --format: dockerDaemonPlatform (docker_preflight.go).
 //   - info --format: verifyDockerDaemon and dockerUsesContainerdStore (docker_preflight.go).
 //   - image inspect --format [--platform] IMAGE: verifyImageForRun and inspectPlatformImage
 //     (docker_preflight.go).

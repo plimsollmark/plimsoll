@@ -120,6 +120,8 @@ type DockerSandbox struct {
 	// so IsolationClass never reads these fields. See RuntimeBanner.
 	runtimeBannerLine string
 	runtimeBannerRead bool
+	// wall is the known-hole check of the first Preflight that passed (WallCheck).
+	wall WallCheck
 	// verifiedImageIDs maps the configured image references to the content-addressed
 	// IDs whose configs were actually inspected (no VOLUMEs). Runs launch these IDs,
 	// not the mutable tags, so a tag re-pointed after Preflight cannot substitute an

@@ -164,8 +164,8 @@ The nine operations, the two scopes, which backend takes which, and the limits
   files pass the disk budget, when the cleanup cannot prove the sandbox clean, and in the other
   cases [the session API](sessions-api.md#what-the-daemon-guarantees) lists.
 - **A call on an ended session** is refused before anything runs, with an error that says why it
-  ended. The daemon keeps that reason for 10 minutes after a session ends by itself; later, and after
-  a close, the refusal says only that there is no such session.
+  ended. The daemon keeps that reason for 10 minutes after a session ends by itself, or by a close
+  whose caller had stopped waiting; later, and after any other close, the refusal says only that there is no such session.
 
 ## Which providers
 

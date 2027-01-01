@@ -1067,7 +1067,8 @@ print("the print failed with", failed)`, 30*time.Second)
 // It never says the cell is over: what the parent prints after it is in the result, and the
 // cell's outcome is the parent's. Its end is not a script's: its exit code is 0, or 1 when
 // its code raised (a SystemExit too, whatever it carried), no exit handler runs and a file
-// it left open is not written out.
+// it left open is not written out. The cells below hold the exit codes of a normal end and a
+// raised ValueError; the rest was measured once (2026-12-23).
 func pythonForkedChildRunsOn(t *testing.T, p sandbox.SessionProvider, cfg Config) {
 	s := open(t, p, cfg.Lifetime)
 	for _, c := range [][2]string{

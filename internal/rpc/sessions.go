@@ -52,6 +52,9 @@ type SessionConfig struct {
 	// its bytes back. Without it the daemon could hold MaxSessions times
 	// KeptAnswerBytes of guest output, which no memory budget counts.
 	KeptAnswersTotalBytes int64
+	// KeepRunning lets a call that has its session's turn run on when its caller leaves
+	// (SANDBOX_SESSION_KEEP_RUNNING), unless it selects a grant profile; off by default.
+	KeepRunning bool
 	// RepeatHint lets a caller ask for the repeat hint at open (SANDBOX_SESSION_REPEAT_HINT);
 	// off by default, and a caller's ask is then ignored. RepeatHintN is the streak at which
 	// the hint is given (SANDBOX_SESSION_REPEAT_HINT_N; a convention, not a measured best).
@@ -1294,7 +1297,9 @@ func (s *SandboxService) SessionRun(ctx context.Context, req *connect.Request[pl
 	// A provider that panics may already have run the call: run's guarded dispatch
 	// recovers it as an unmarked error, so the call is chained as unanswered below like
 	// any other that may have run.
-	resp, err := s.run(ctx, env, k, t)
+	runCtx, done := s.sessionCallContext(ctx, k)
+	defer done()
+	resp, err := s.run(runCtx, env, k, t)
 	if fk, ok := k.(*filesKind); ok {
 		s.fileCalls.observe(fk, err)
 	}
@@ -1342,6 +1347,32 @@ func (s *SandboxService) SessionRun(ctx context.Context, req *connect.Request[pl
 		out.Ended, out.EndDetail = wireenum.SessionEndToWire(se.Reason), wireString(publicEndDetail(se))
 	}
 	return connect.NewResponse(out), nil
+}
+
+// sessionCallContext is the context a session's call runs under once it has its turn: its
+// caller's, or, on a daemon that keeps calls running, one with the caller's values that
+// ends only with the daemon's calls (run adds the time limit). A call that selects a grant
+// profile always follows its caller: code nobody waits for must not go on reaching an
+// outside service.
+func (s *SandboxService) sessionCallContext(ctx context.Context, k kind) (context.Context, context.CancelFunc) {
+	if k.profile() != "" {
+		return ctx, func() {}
+	}
+	return s.outliveCaller(ctx)
+}
+
+// outliveCaller is ctx, or with SessionConfig.KeepRunning a context that keeps its values
+// and ends with the server instead of with the caller.
+func (s *SandboxService) outliveCaller(ctx context.Context) (context.Context, context.CancelFunc) {
+	if !s.Sessions.KeepRunning {
+		return ctx, func() {}
+	}
+	kept, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	if s.Calls == nil {
+		return kept, cancel
+	}
+	unhook := context.AfterFunc(s.Calls, cancel)
+	return kept, func() { unhook(); cancel() }
 }
 
 // admitCall is a session call's admission: a slot first when the session is
@@ -1429,14 +1460,18 @@ func (s *SandboxService) CloseSession(ctx context.Context, req *connect.Request[
 	if err := e.checkGeneration(req.Msg.GetGeneration()); err != nil {
 		return nil, err
 	}
-	// Wait for a call in flight, so the count covers it.
-	give, err := e.takeTurn(ctx)
+	// Wait for a call in flight, so the count covers it. A call that outlives its caller
+	// holds the turn past a caller's patience, so the close waits on without its caller
+	// too: given up, it would leave the session open until its lifetime ends.
+	turnCtx, doneWaiting := s.outliveCaller(ctx)
+	defer doneWaiting()
+	give, err := e.takeTurn(turnCtx)
 	if err != nil {
 		return nil, err
 	}
 	defer give()
-	if ctx.Err() != nil {
-		return nil, busy(ctx)
+	if turnCtx.Err() != nil {
+		return nil, busy(turnCtx)
 	}
 	if err := e.checkGeneration(req.Msg.GetGeneration()); err != nil {
 		return nil, err
@@ -1447,7 +1482,7 @@ func (s *SandboxService) CloseSession(ctx context.Context, req *connect.Request[
 	e.dropKeptLocked()
 	e.mu.Unlock()
 	// The RPC edge's ceiling bounds a close as it bounds an open (review, 2026-10-26).
-	closeCtx, cancelClose := runContext(ctx, s.EdgeCeiling())
+	closeCtx, cancelClose := runContext(turnCtx, s.EdgeCeiling())
 	defer cancelClose()
 	s.closeSession(ctx, e.sess, "caller", e.principal, e.fingerprint)
 	// The session has ended, and Done says its sandbox is gone, which takes the
@@ -1460,7 +1495,9 @@ func (s *SandboxService) CloseSession(ctx context.Context, req *connect.Request[
 	case <-closeCtx.Done():
 		return nil, mapSandboxErr(closeCtx.Err())
 	}
-	s.sessions.remove(e.id)
+	if ctx.Err() == nil { // else nobody has the count: the entry stays for a close sent again
+		s.sessions.remove(e.id)
+	}
 	end := sandbox.SessionClosed
 	var se *sandbox.SessionEndedError
 	if errors.As(e.endErr(), &se) {

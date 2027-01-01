@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-27",
+  "gvisor": [
+    {
+      "repaired_in": "release-20261130.0",
+      "published": "2026-12",
+      "what": "three systrap bugs of a published chain from a container image to root on the host (gVisor changes 18072, 18073 and 18074)",
+      "source": "https://github.com/gvisor/gvisor/releases/tag/release-20261130.0"
+    },
+    {
+      "repaired_in": "release-20261116.0",
+      "published": "2026-12",
+      "what": "the same chain's DirectFS bug: a host file reopened by name could be another file (gVisor change 15597)",
+      "source": "https://github.com/google/gvisor/commit/ef6f56994114a42df0bb3263fed8437e4c305208"
+    },
+    {
+      "repaired_in": "release-20260831.0",
+      "published": "2026-10",
+      "what": "CVE-2026-95702: code execution in gVisor's own kernel process through an overlay file system",
+      "source": "https://github.com/google/gvisor/blob/master/website/_data/cve-track-record.yml"
+    },
+    {
+      "repaired_in": "release-20260824.0",
+      "published": "2026-09",
+      "what": "CVE-2026-96812: root on a host with CUSE enabled, through a device file in a container image",
+      "source": "https://www.cve.org/CVERecord?id=CVE-2026-96812"
+    }
+  ]
+}

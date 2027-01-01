@@ -326,9 +326,9 @@ export type ExecuteCodeOutput = {
   /** The tier the code ran behind: configuration and provider evidence, not attestation. */
   isolation: string;
   /**
-   * The sentence the provider states beside that tier, present only when it states one (only
-   * WSL runs so far: Microsoft's statement that WSL is not a security sandbox for running
-   * untrusted code). The record the client checked states it too.
+   * The sentence the provider states beside that tier, present only when it states one (WSL
+   * runs: Microsoft's statement that WSL is not a security sandbox for running untrusted
+   * code; docker under gVisor: whether that release has a known hole). The record the client checked states it too.
    */
   isolationQualification?: string;
   /** SHA-256 of the run record checked by the client before this result was returned. */
